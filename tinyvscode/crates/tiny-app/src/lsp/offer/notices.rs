@@ -189,15 +189,27 @@ fn list(names: &[String]) -> String {
     }
 }
 
-/// A catalog language's name as people write it.
-fn display(language: &str) -> String {
+/// A catalog language's name, or a protocol `languageId`, as people write it.
+pub(crate) fn display(language: &str) -> String {
     match language {
         "typescript" => "TypeScript".to_owned(),
         "javascript" => "JavaScript".to_owned(),
+        "typescriptreact" => "TypeScript JSX".to_owned(),
+        "javascriptreact" => "JavaScript JSX".to_owned(),
+        "jsonc" => "JSON with Comments".to_owned(),
+        "shellscript" => "Shell Script".to_owned(),
+        "powershell" => "PowerShell".to_owned(),
+        "coffeescript" => "CoffeeScript".to_owned(),
+        "graphql" => "GraphQL".to_owned(),
+        "bibtex" => "BibTeX".to_owned(),
+        "fsharp" => "F#".to_owned(),
+        "vb" => "Visual Basic".to_owned(),
         "cpp" => "C++".to_owned(),
         "csharp" => "C#".to_owned(),
         "objective-c" => "Objective-C".to_owned(),
-        "php" | "html" | "css" | "json" | "yaml" | "toml" | "sql" => language.to_uppercase(),
+        "objective-cpp" => "Objective-C++".to_owned(),
+        "php" | "html" | "css" | "scss" | "json" | "yaml" | "toml" | "sql" | "xml" | "xsl"
+        | "ini" => language.to_uppercase(),
         "latex" => "LaTeX".to_owned(),
         "cmake" => "CMake".to_owned(),
         other => {

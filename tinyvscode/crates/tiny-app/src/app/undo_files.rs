@@ -5,16 +5,34 @@ use anyhow::Result;
 use super::App;
 use super::msg::Msg;
 
+fn op_primary_path(op: &crate::editor::undo::Op) -> & std::path::Path {
+    use crate::editor::undo::Op;
+    match op {
+        Op::Created { path, .. } | Op::CreatedFolder(path) => path,
+        Op::Renamed { to, .. } => to,
+        Op::Duplicated { copy, .. } => copy,
+        Op::Deleted { from, .. } => from,
+    }
+}
+
 impl App {
     /// Keeps the trashed items of this folder and their rows for "File: Restore Deleted…":
     /// the path in the folder and how long ago it was deleted.
     pub(super) fn list_trash(&mut self, mut items: Vec<crate::editor::undo::Trashed>) {
-        items.retain(|item| item.origin.starts_with(&self.root));
+        let roots: Vec<_> = self
+            .all_workspace_roots()
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        items.retain(|item| roots.iter().any(|r| item.origin.starts_with(r)));
         let now = std::time::SystemTime::now();
         self.trash_labels = items
             .iter()
             .map(|item| {
-                let shown = item.origin.strip_prefix(&self.root).unwrap_or(&item.origin);
+                let shown = self
+                    .owning_root(&item.origin)
+                    .and_then(|(r, _)| item.origin.strip_prefix(r).ok())
+                    .unwrap_or(&item.origin);
                 let minutes = now.duration_since(item.when).unwrap_or_default().as_secs() / 60;
                 let ago = match minutes {
                     0 => "just now".to_owned(),
@@ -45,7 +63,9 @@ impl App {
         if self.autosave_on() {
             self.save_all();
         }
-        let root = self.root.clone();
+        let root = self
+            .owning_root(op_primary_path(&op))
+            .map_or_else(|| self.root.clone(), |(r, _)| r.to_owned());
         self.spawn(move || {
             let result = crate::editor::undo::undo(&root, &op);
             Msg::FileUndone(op, result)

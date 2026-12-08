@@ -24,7 +24,7 @@ fn frame(ctx: &Context, events: Vec<Event>) -> Option<usize> {
 #[test]
 fn a_click_on_each_button_answers_with_that_button() {
     for (index, label) in BUTTONS.into_iter().enumerate() {
-        let ctx = Context::default();
+        let ctx = crate::look::typeface::test_context();
         // The first frame lays the dialog out; the pointer arrives, presses, releases.
         assert_eq!(frame(&ctx, Vec::new()), None);
         assert_eq!(frame(&ctx, Vec::new()), None);
@@ -45,7 +45,7 @@ fn a_click_on_each_button_answers_with_that_button() {
 
 #[test]
 fn escape_answers_with_the_last_button() {
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     frame(&ctx, Vec::new());
     let escape = Event::Key {
         key: Key::Escape,

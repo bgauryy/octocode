@@ -118,7 +118,7 @@ fn acp_chunks_coalesce_and_tool_calls_feed_both_chat_and_activity_panel() {
 
     app.show_agent_panel = true;
     app.agent.tab = super::AgentTab::Chat;
-    let ctx = egui::Context::default();
+    let ctx = crate::look::typeface::test_context();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -188,7 +188,7 @@ impl LargeSearchHarness {
             locks: super::locks::FileLocks::default(),
             changesets: super::changeset::ChangesetTracker::default(),
             tx: tx.clone(),
-            ctx: egui::Context::default(),
+            ctx: crate::look::typeface::test_context(),
         };
         Self {
             _home: home,

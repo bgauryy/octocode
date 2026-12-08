@@ -21,6 +21,7 @@ pub(crate) struct UiState {
     pub(crate) split_ratio: f32,
     pub(crate) focused_pane: u8,
     pub(crate) preview_tab: Option<usize>,
+    pub(crate) pending_split_path: Option<std::path::PathBuf>,
     pub(crate) tab_mru: Vec<usize>,
     pub(crate) word_wrap: bool,
     pub(crate) scm_cursor: usize,
@@ -38,6 +39,7 @@ impl Default for UiState {
             split_ratio: 0.5,
             focused_pane: 0,
             preview_tab: None,
+            pending_split_path: None,
             tab_mru: Vec::new(),
             word_wrap: false,
             scm_cursor: 0,
@@ -80,5 +82,30 @@ impl UiState {
             }
         }
         self.tab_mru.last().copied()
+    }
+
+    pub(crate) fn remap_index_after_move(idx: usize, from: usize, to: usize) -> usize {
+        if idx == from {
+            to
+        } else if from < to && idx > from && idx <= to {
+            idx - 1
+        } else if to < from && idx >= to && idx < from {
+            idx + 1
+        } else {
+            idx
+        }
+    }
+
+    pub(crate) fn on_tab_reordered(&mut self, active_tab: &mut usize, from: usize, to: usize) {
+        *active_tab = Self::remap_index_after_move(*active_tab, from, to);
+        if let Some(s) = &mut self.split_tab {
+            *s = Self::remap_index_after_move(*s, from, to);
+        }
+        if let Some(p) = &mut self.preview_tab {
+            *p = Self::remap_index_after_move(*p, from, to);
+        }
+        for mru in &mut self.tab_mru {
+            *mru = Self::remap_index_after_move(*mru, from, to);
+        }
     }
 }

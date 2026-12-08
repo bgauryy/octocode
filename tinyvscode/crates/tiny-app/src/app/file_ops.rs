@@ -180,9 +180,25 @@ impl App {
             }
             FileDone::CreatedFolder(path) => {
                 self.journal(crate::editor::undo::Op::CreatedFolder(path.clone()));
+                self.files_changed();
+                self.expand_and_reveal_in_tree(&path);
                 self.notify(format!("Created the folder {}", name(&path)), false);
+                return;
             }
-            FileDone::Renamed { from, to } => self.on_renamed_done(&from, &to),
+            FileDone::Renamed { from, to } => {
+                self.on_renamed_done(&from, &to);
+                self.files_changed();
+                self.expand_and_reveal_in_tree(&to);
+                return;
+            }
+            FileDone::Copied { path, is_dir } => {
+                self.on_copied_done(&path, is_dir);
+                return;
+            }
+            FileDone::BatchImported { items } => {
+                self.on_batch_imported(&items);
+                return;
+            }
             FileDone::Duplicated(path) => {
                 self.journal(crate::editor::undo::Op::Duplicated {
                     stamp: crate::editor::undo::Stamp::of(&path),
@@ -304,7 +320,9 @@ impl App {
 
     /// Brings back an item of the trash (`File: Restore Deleted…`).
     pub(super) fn restore_deleted(&mut self, item: crate::editor::undo::Trashed) {
-        let root = self.root.clone();
+        let root = self
+            .owning_root(&item.origin)
+            .map_or_else(|| self.root.clone(), |(r, _)| r.to_path_buf());
         let op = crate::editor::undo::Op::Deleted {
             from: item.origin.clone(),
             trashed: item.path.clone(),

@@ -77,7 +77,7 @@ impl Theme {
         let yellow = theme.terminal.ansi[3];
         theme.modified = color(&file.modified, "modified", under)?
             .unwrap_or(Color32::from_rgb(yellow.r, yellow.g, yellow.b));
-        Ok(theme)
+        Ok(theme.legible())
     }
 }
 

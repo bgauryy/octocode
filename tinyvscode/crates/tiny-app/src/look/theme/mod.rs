@@ -7,6 +7,7 @@
 
 mod color;
 pub(crate) mod install;
+mod legible;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -96,7 +97,7 @@ impl Theme {
             background: Color32::from_rgb(0xff, 0xff, 0xff),
             panel: Color32::from_rgb(0xf6, 0xf6, 0xf6),
             text: Color32::from_rgb(0x2b, 0x2b, 0x2b),
-            weak_text: Color32::from_rgb(0x76, 0x76, 0x76),
+            weak_text: Color32::from_rgb(0x70, 0x70, 0x70),
             accent: Color32::from_rgb(0x09, 0x69, 0xda),
             border: Color32::from_rgb(0xdd, 0xdd, 0xdd),
             added: Color32::from_rgb(0x1a, 0x7f, 0x37),

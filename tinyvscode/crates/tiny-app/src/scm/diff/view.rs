@@ -162,7 +162,7 @@ impl View<'_> {
     /// at the right. The panes do not scroll sideways.
     fn split(&self, ui: &mut Ui, state: &mut DiffState, actions: &mut Vec<DiffAction>) {
         let total = state.split_rows.len();
-        let mut area = ScrollArea::vertical()
+        let area = ScrollArea::vertical()
             .id_salt("diff-split")
             .auto_shrink(false);
         let row = self.scroll_to.and_then(|hunk| {
@@ -171,10 +171,10 @@ impl View<'_> {
                 .iter()
                 .position(|row| *row == SplitRow::Hunk(hunk))
         });
-        if let Some(row) = row {
-            area = area.vertical_scroll_offset(points(row) * self.row_h);
-        }
         area.show_rows(ui, self.row_h, total, |ui, range| {
+            if let Some(row) = row {
+                design::motion::reveal_row(ui, range.start, row, self.row_h, false);
+            }
             let width = ui.available_width();
             for index in range {
                 let row = state.split_rows[index];
@@ -254,16 +254,16 @@ impl View<'_> {
         let layout = self.layout;
         let total = state.rows.len();
         let content_width = layout.gutter() + (points(state.longest_line) + 2.0) * layout.char_w;
-        let mut area = ScrollArea::both()
+        let area = ScrollArea::both()
             .id_salt("diff-unified")
             .auto_shrink(false);
         let row = self
             .scroll_to
             .and_then(|hunk| state.rows.iter().position(|row| *row == Row::Hunk(hunk)));
-        if let Some(row) = row {
-            area = area.vertical_scroll_offset(points(row) * self.row_h);
-        }
         area.show_rows(ui, self.row_h, total, |ui, range| {
+            if let Some(row) = row {
+                design::motion::reveal_row(ui, range.start, row, self.row_h, false);
+            }
             let width = content_width.max(ui.available_width());
             for index in range {
                 let row = state.rows[index];

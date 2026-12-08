@@ -108,7 +108,7 @@ fn popups_keep_active_line_visible_dismiss_topmost_on_escape_and_restore_editor_
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), Arc::new(|_| {}));
 
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     tight_frame(&ctx, &mut editor, Vec::new());
     let widget_id = editor.view.widget.unwrap();
 

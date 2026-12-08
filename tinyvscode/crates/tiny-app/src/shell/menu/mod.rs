@@ -35,7 +35,7 @@ mod workspace;
 mod tests;
 
 pub use key::scripted_key;
-pub use popup::{Open, Shown, attach, attach_row, open_scripted, publish, show, take_request};
+pub use popup::{Open, Shown, any_open, attach, attach_row, open_scripted, publish, show, take_request};
 
 /// The groups of a menu, in the order every menu shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

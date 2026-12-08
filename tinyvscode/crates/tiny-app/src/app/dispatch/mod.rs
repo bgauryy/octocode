@@ -1,5 +1,6 @@
 //! Carrying out the [`Action`]s of a frame, after the UI is drawn.
 
+pub(in crate::app) mod dnd_actions;
 pub(in crate::app) mod lean_actions;
 pub(in crate::app) mod ux_actions;
 mod workspace_actions;
@@ -27,6 +28,8 @@ impl App {
                 && matches!(
                     action,
                     Action::Named(..)
+                        | Action::MoveEntry { .. }
+                        | Action::CopyEntry { .. }
                         | Action::Duplicate(_)
                         | Action::ConfirmDelete(_)
                         | Action::Delete(_)

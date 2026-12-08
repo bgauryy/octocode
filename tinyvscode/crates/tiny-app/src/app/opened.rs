@@ -53,13 +53,36 @@ impl App {
         if activate && self.plugins_loaded {
             self.offer_highlighting(path);
         }
+        let open_in_split = self
+            .ui_state
+            .pending_split_path
+            .as_deref()
+            .is_some_and(|p| p == path);
+        if open_in_split {
+            self.ui_state.pending_split_path = None;
+        }
         let at = self.restored_place(&tab);
-        if at <= self.active_tab && !self.tabs.is_empty() && !activate {
+        if at <= self.active_tab && !self.tabs.is_empty() && (!activate || open_in_split) {
             self.active_tab += 1;
         }
+        if let Some(s) = &mut self.ui_state.split_tab
+            && at <= *s
+        {
+            *s += 1;
+        }
+        if let Some(p) = &mut self.ui_state.preview_tab
+            && at <= *p
+        {
+            *p += 1;
+        }
         self.tabs.insert(at, tab);
-        if activate {
+        if open_in_split && self.tabs.len() >= 2 && at != self.active_tab {
+            self.ui_state.split_tab = Some(at);
+            self.ui_state.focused_pane = 1;
+            self.ui_state.record_active(at, self.tabs.len());
+        } else if activate || open_in_split {
             self.active_tab = at;
+            self.ui_state.record_active(at, self.tabs.len());
         }
         self.note_workspace_ready_if_due();
     }

@@ -57,7 +57,7 @@ fn a_click_selects_and_opens_and_a_double_click_renames() {
     std::fs::write(root.join("src/lib.rs"), "").unwrap();
     std::fs::write(root.join("a.rs"), "").unwrap();
     let mut tree = Node::root(root);
-    let ctx = egui::Context::default();
+    let ctx = crate::look::typeface::test_context();
     tree_frame(&ctx, &mut tree, Vec::new());
     // Rows, one `design::ROW` each from the top: src, a.rs.
     let row = |index: u16| (f32::from(index) + 0.5) * design::ROW;
@@ -153,7 +153,7 @@ fn hidden_explorer_skips_root_listing_until_explorer_is_shown() {
     assert!(!app.tree.is_loaded());
 
     // Running frame 1 with Explorer hidden (`SourceControl`) must not enumerate the root tree.
-    let ctx = egui::Context::default();
+    let ctx = crate::look::typeface::test_context();
     app.first_frame(&ctx);
     app.receive();
     assert!(
@@ -188,7 +188,7 @@ fn inactive_smoke_mode_skips_button_publication_during_tree_draw() {
     std::fs::write(ws.path().join("alpha.rs"), "pub fn a() {}\n").unwrap();
 
     let mut tree = Node::root(ws.path());
-    let ctx = egui::Context::default();
+    let ctx = crate::look::typeface::test_context();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         tree.show(ui);
     });

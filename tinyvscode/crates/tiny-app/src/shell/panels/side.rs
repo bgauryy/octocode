@@ -110,7 +110,10 @@ impl App {
     }
 
     fn files_panel(&mut self, ui: &mut Ui) {
+        let panel_rect = ui.available_rect_before_wrap();
+        crate::shell::dnd::update_zones(ui.ctx(), |z| z.files_rect = Some(panel_rect));
         if self.workspace_spec.is_empty() {
+            self.files_add_folder_drop_bar(ui);
             design::padded(ui, |ui| {
                 note(ui, "No folder is open in this window.");
                 ui.add_space(design::UNIT);
@@ -120,8 +123,10 @@ impl App {
                     self.actions.push(Action::PromptOpenFolder);
                 }
             });
+            self.empty_files_drop_zone(ui, panel_rect);
             return;
         }
+        self.files_add_folder_drop_bar(ui);
         let shown = self
             .tabs
             .get(self.active_tab)
@@ -133,60 +138,24 @@ impl App {
             self.take_tree_ask(ask);
             return;
         }
-        let mut multi_ask = None;
-        egui::ScrollArea::vertical()
-            .id_salt("multi-root-files")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let primary_name = self.workspace_spec.roots().first().map_or_else(
-                    || "Folder 1".to_owned(),
-                    tiny_config::WorkspaceFolderSpec::display_name,
-                );
-                let p_resp = super::heading_row(ui, &primary_name);
-                crate::shell::menu::attach(
-                    ui,
-                    &p_resp,
-                    crate::shell::menu::key::workspace_root(&self.root),
-                    {
-                        let path = self.root.clone();
-                        move || crate::shell::menu::Target::WorkspaceRoot {
-                            path,
-                            can_remove: true,
-                        }
-                    },
-                );
-                self.tree.follow(ui.ctx(), &self.root, shown.as_deref());
-                let mut ask = self.tree.show_inline(ui);
-                for extra in &mut self.extra_roots {
-                    ui.add_space(design::UNIT);
-                    let r_resp = super::heading_row(ui, &extra.name);
-                    crate::shell::menu::attach(
-                        ui,
-                        &r_resp,
-                        crate::shell::menu::key::workspace_root(&extra.path),
-                        {
-                            let path = extra.path.clone();
-                            move || crate::shell::menu::Target::WorkspaceRoot {
-                                path,
-                                can_remove: true,
-                            }
-                        },
-                    );
-                    extra.tree.follow(ui.ctx(), &extra.path, shown.as_deref());
-                    ask = ask.or_else(|| extra.tree.show_inline(ui));
-                }
-                multi_ask = ask;
-            });
+        let multi_ask = self.multi_root_files_view(ui, shown.as_deref());
         self.take_tree_ask(multi_ask);
     }
 
     fn take_tree_ask(&mut self, ask: Option<crate::editor::files::TreeAsk>) {
+        use crate::editor::files::TreeAsk;
         match ask {
-            Some(crate::editor::files::TreeAsk::Open(path)) => {
-                self.actions.push(Action::OpenFile(path));
+            Some(TreeAsk::Open(path)) => self.actions.push(Action::OpenFile(path)),
+            Some(TreeAsk::Rename(path)) => self.actions.push(Action::Rename(path)),
+            Some(TreeAsk::Move { from, dest_dir }) => {
+                self.actions.push(Action::MoveEntry { from, dest_dir });
             }
-            Some(crate::editor::files::TreeAsk::Rename(path)) => {
-                self.actions.push(Action::Rename(path));
+            Some(TreeAsk::Copy { from, dest_dir }) => {
+                self.actions.push(Action::CopyEntry { from, dest_dir });
+            }
+            Some(TreeAsk::ImportExternal { sources, dest_dir }) => {
+                self.actions
+                    .push(Action::ImportExternal { sources, dest_dir });
             }
             None => {}
         }
@@ -202,6 +171,10 @@ impl App {
                     .add(IconButton::new(icons::COLLAPSE_ALL, "Collapse folders"))
                     .clicked()
                 {
+                    self.tree.collapse_all();
+                    for extra in &mut self.extra_roots {
+                        extra.tree.collapse_all();
+                    }
                     ui.data_mut(|data| data.insert_temp(egui::Id::unique(COLLAPSE_TREE), true));
                 }
                 if ui.add(IconButton::new(icons::RELOAD, "Refresh")).clicked() {

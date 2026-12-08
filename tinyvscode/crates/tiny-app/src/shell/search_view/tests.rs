@@ -95,7 +95,7 @@ fn starting_a_new_search_while_one_runs_keeps_only_the_replacement() {
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    let ctx = super::Context::default();
+    let ctx = crate::look::typeface::test_context();
     let mut state = SearchState::default();
     state.query.text = "alpha_needle".to_owned();
     state.start(dir.path(), &tx, &ctx);

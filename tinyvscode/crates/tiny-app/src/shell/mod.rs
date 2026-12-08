@@ -3,6 +3,7 @@
 
 pub(crate) mod commands;
 pub(crate) mod dialog_os;
+pub(crate) mod dnd;
 pub(crate) mod list_nav;
 pub(crate) mod menu;
 pub(crate) mod notify_view;

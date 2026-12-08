@@ -107,7 +107,7 @@ impl Overlay {
             .frame(frame)
             .anchor(Align2::CENTER_TOP, [0.0, design::OVERLAY_TOP])
             .show(ctx, |ui| {
-                ui.set_width(design::OVERLAY_WIDTH);
+                ui.set_width(super::overlay_width(ui.ctx()));
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .hint_text("Type :line or :line:column and press Enter")

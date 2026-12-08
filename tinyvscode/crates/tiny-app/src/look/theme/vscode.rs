@@ -86,7 +86,7 @@ impl Theme {
                 theme.terminal.ansi[index] = rgb(color);
             }
         }
-        Ok(theme)
+        Ok(theme.legible())
     }
 }
 

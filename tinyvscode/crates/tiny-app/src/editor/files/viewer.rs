@@ -229,17 +229,19 @@ impl Viewer {
         let width = gutter + (shown + 2.0) * char_w;
         let previous_spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
-        let mut area = ScrollArea::both()
+        let area = ScrollArea::both()
             .id_salt(("viewer", &self.path))
             .auto_shrink(false);
-        if let Some(line) = self.scroll_to_line.take() {
-            area = area.vertical_scroll_offset(points(line.saturating_sub(1) as usize) * row_h);
-        }
+        let reveal = self.scroll_to_line.take();
         let language = self.language.clone();
         let colors = crate::editor::highlight::CodeColors::current(ui);
         let sel_bg = ui.visuals().selection.bg_fill;
         let shift = ui.input(|i| i.modifiers.shift);
         area.show_rows(ui, row_h, self.lines(), |ui, range| {
+            if let Some(line) = reveal {
+                let row = line.saturating_sub(1) as usize;
+                design::motion::reveal_row(ui, range.start, row, row_h, true);
+            }
             self.window
                 .ensure(&self.index, &self.text, language.as_deref(), &range);
             let width = width.max(ui.available_width());

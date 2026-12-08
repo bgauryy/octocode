@@ -241,21 +241,32 @@ impl App {
             self.notify(format!("{} is not a folder", folder.display()), true);
             return;
         }
+        let canon = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
         if self.workspace_spec.is_empty() {
-            self.switch_workspace(WorkspaceSpec::SingleFolder(folder.to_path_buf()));
+            self.switch_workspace(WorkspaceSpec::SingleFolder(canon.clone()));
+            self.show_sidebar = true;
+            self.side_view = crate::app::SideView::Files;
+            self.tree.ensure_loaded();
+            self.tree.reveal_and_expand(&self.ctx, &canon);
             return;
         }
-        match self.workspace_spec.with_added_folder(folder) {
+        match self.workspace_spec.with_added_folder(&canon) {
             Ok(next) => {
                 self.workspace_spec = next;
                 self.rebuild_extra_roots();
+                self.show_sidebar = true;
+                self.side_view = crate::app::SideView::Files;
+                if let Some(extra) = self.extra_roots.iter_mut().find(|r| r.path == canon) {
+                    extra.tree.ensure_loaded();
+                    extra.tree.reveal_and_expand(&self.ctx, &canon);
+                }
                 let roots = self.build_workspace_roots();
                 self.agent.update_roots(roots);
                 if let Some(store) = &self.store {
                     let _ = store.record_recent(&self.workspace_spec);
                 }
                 self.update_viewport_title();
-                self.notify(format!("Added {} to workspace", folder.display()), false);
+                self.notify(format!("Added {} to workspace", canon.display()), false);
             }
             Err(err) => self.fail(err),
         }

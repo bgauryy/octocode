@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::text::CCursorRange;
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{Context, FontId};
 
 use super::conflicts::tint_conflicts;
@@ -47,7 +47,7 @@ fn a_replaced_selection_is_one_undo_step() {
     let path = dir.path().join("a.txt");
     std::fs::write(&path, "b\na\nc").unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     let id = Id::unique("test-editor");
     editor.view.widget = Some(id);
     let selection = Selection {
@@ -73,7 +73,7 @@ fn a_replaced_selection_is_one_undo_step() {
             )
         })
     };
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     editor.view.widget = Some(id);
     select(&ctx, id, 0, 3);
     assert_eq!(
@@ -153,7 +153,7 @@ fn viewport_windowed_galley_covers_large_450k_buffer_and_reuses_cache_under_fram
     }
     assert!(big.len() >= 450_000);
 
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     let colors = CodeColors::of(&Theme::dark());
     let font = FontId::monospace(13.0);
     let lang = highlight::builtin_shared(std::path::Path::new("large.rs"));

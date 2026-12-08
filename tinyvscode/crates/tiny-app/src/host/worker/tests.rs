@@ -2,7 +2,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use eframe::egui::Context;
 use serde_json::{Value, json};
 use tiny_plugin::{ViewItem, ViewNode};
 
@@ -89,7 +88,7 @@ fn rig(generation: u64) -> Rig {
         seen: seen_tx,
         release: release_rx,
     };
-    let worker = PluginWorker::spawn("p".into(), generation, guest, ui_tx, Context::default());
+    let worker = PluginWorker::spawn("p".into(), generation, guest, ui_tx, crate::look::typeface::test_context());
     Rig {
         worker,
         seen,

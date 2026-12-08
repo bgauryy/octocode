@@ -2,6 +2,7 @@
 
 mod bar;
 mod conflicts;
+mod decor;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ mod text_area;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use eframe::egui::text::{CCursor, LayoutJob};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, FontId, Galley, Id, ScrollArea, Ui};
 
@@ -27,7 +28,7 @@ use bar::{conflict_bar, unsaved_bar};
 use conflicts::tint_conflicts;
 use selection::trim_widget_undo;
 pub use selection::{copy_selection, put_cursor, replace, select};
-use text_area::{Text, gutter_width, lines_height, text_area};
+use text_area::{Text, gutter_width, text_area};
 
 /// Files up to this line count color every line once; larger files color a sliding viewport
 /// window (`±160` lines bucketed by `64` lines) so `450 KiB` files lay out in `< 2 ms`.
@@ -49,6 +50,7 @@ pub struct Cache {
     layouts: u64,
     pub lsp: Box<crate::lsp::State>,
     pub last_scroll_y: f32,
+    indents: decor::Indents,
     pub multi: MultiCursor,
     /// Per-file in-buffer Find & Replace state (`Cmd/Ctrl+F`, `Cmd/Ctrl+Alt+F`).
     pub find: Box<BufferFindState>,
@@ -235,6 +237,13 @@ impl Cache {
         galley
     }
 
+    /// The height of the text as last laid out.
+    fn laid_out_height(&self) -> f32 {
+        self.galley
+            .as_deref()
+            .map_or(0.0, |(_, galley)| galley.size().y)
+    }
+
     fn conflicts(&mut self, text: &str) -> usize {
         let hash = hash_str(text);
         match self.conflicts {
@@ -283,7 +292,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
 
     let prefs = EditorPrefs::current(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let mut area = if prefs.word_wrap {
+    let area = if prefs.word_wrap {
         ScrollArea::vertical()
     } else {
         ScrollArea::both()
@@ -291,16 +300,16 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     .id_salt(("editor", editor.id))
     .auto_shrink(false);
     let row = ui.fonts_mut(|fonts| fonts.row_height(&font)) + design::CODE_LEADING;
-    if let Some(line) = editor.scroll_to_line.take() {
-        area = area.vertical_scroll_offset(lines_height(line.saturating_sub(1), row));
-    }
     let gutter = gutter_width(ui, &font, editor);
     if prefs.sticky_scroll {
         show_sticky_bar(ui, editor, &font, &colors, gutter, row);
-        if let Some(line) = editor.scroll_to_line.take() {
-            area = area.vertical_scroll_offset(lines_height(line.saturating_sub(1), row));
-        }
     }
+    // A line asked for (go to, find, definition, a sticky header) is revealed from inside
+    // the scroll area, once the text is laid out; a tab's first frame jumps there at once.
+    let reveal = editor
+        .scroll_to_line
+        .take()
+        .map(|line| (line, editor.view.widget.is_none()));
     let id = Id::unique(("editor-text", editor.id));
     if editor.view.widget.is_none() {
         trim_widget_undo(ui.ctx(), id);
@@ -321,6 +330,8 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
         gutter,
         selected_before,
         word_wrap: prefs.word_wrap,
+        row,
+        reveal,
     };
     let scrolled = area.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -339,47 +350,4 @@ pub fn release_tab_state(ctx: &egui::Context, editor_id: u64, widget: Option<Id>
         data.remove::<TextEditState>(text_id);
         data.remove::<egui::scroll_area::State>(scroll_id);
     });
-}
-
-fn paint_gutter(
-    ui: &Ui,
-    galley: &Galley,
-    origin: egui::Pos2,
-    row_lines: &[Option<u32>],
-    right: f32,
-    (font, color, caret_color): (&FontId, egui::Color32, egui::Color32),
-    caret: Option<usize>,
-) {
-    let clip = ui.clip_rect();
-    let first = galley
-        .rows
-        .partition_point(|row| origin.y + row.rect().max.y < clip.min.y);
-    let caret_line = caret.and_then(|at| {
-        let row = galley.layout_from_cursor(CCursor::new(at)).row;
-        row_lines
-            .get(..=row)?
-            .iter()
-            .rev()
-            .flatten()
-            .next()
-            .copied()
-    });
-    let painter = ui.painter();
-    for (index, row) in galley.rows.iter().enumerate().skip(first) {
-        let rect = row.rect().translate(origin.to_vec2());
-        if rect.min.y > clip.max.y {
-            break;
-        }
-        let Some(line) = row_lines.get(index).copied().flatten() else {
-            continue;
-        };
-        let on_caret = caret_line == Some(line);
-        painter.text(
-            egui::pos2(right, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            line.to_string(),
-            font.clone(),
-            if on_caret { caret_color } else { color },
-        );
-    }
 }

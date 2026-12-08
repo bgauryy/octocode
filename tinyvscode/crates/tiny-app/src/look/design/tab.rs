@@ -69,7 +69,11 @@ pub fn tab(
     };
     let width = (galley.size().x + 2.0 * pad + close_w).clamp(TAB_MIN, TAB_MAX);
     let height = TAB;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let sense = match kind {
+        TabKind::Editor { .. } => Sense::click_and_drag(),
+        TabKind::Panel => Sense::click(),
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
 
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     match kind {
@@ -133,7 +137,7 @@ pub fn tab(
             visuals.text_color(),
         );
     }
-    let response = if tooltip.is_empty() {
+    let response = if tooltip.is_empty() || egui::DragAndDrop::has_any_payload(ui.ctx()) {
         response
     } else {
         response.on_hover_text(tooltip)

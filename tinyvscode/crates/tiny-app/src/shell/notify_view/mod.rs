@@ -24,7 +24,7 @@ use crate::look::theme::Theme;
 mod draw;
 
 #[cfg(test)]
-use draw::on_toast;
+use draw::{fit_count, on_toast};
 use draw::{history_row, toast};
 
 /// The most toasts on screen at once; the rest wait.

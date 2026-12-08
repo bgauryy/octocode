@@ -179,7 +179,7 @@ pub fn rename(root: &Path, from: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// The name of the `number`th copy of `name`: `a copy.rs`, then `a copy 2.rs`.
-fn copy_name(name: &str, number: usize) -> String {
+pub(crate) fn copy_name(name: &str, number: usize) -> String {
     // A leading dot is part of the name (`.env`), not the start of an extension.
     let split = name.rfind('.').filter(|at| *at > 0).unwrap_or(name.len());
     let (stem, extension) = name.split_at(split);
@@ -238,6 +238,9 @@ pub fn count_files(dir: &Path) -> usize {
         })
         .sum()
 }
+
+mod transfer;
+pub use transfer::{copy_into_dir, move_entry};
 
 #[cfg(test)]
 mod tests;

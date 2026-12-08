@@ -19,8 +19,8 @@ mod tab;
 pub use controls::{IconButton, button, pill, primary_button, title_bar};
 pub use motion::Spring;
 pub use paint::{
-    hover_fill, label_galley, line_color, list_row, one_line, padded, paint_left, row_text,
-    selected_fill, tight,
+    hover_fill, label_galley, line_color, list_row, list_row_draggable, one_line, padded,
+    paint_left, row_text, selected_fill, tight,
 };
 pub use tab::{TabKind, tab};
 
@@ -43,8 +43,8 @@ pub const MARK: f32 = 2.0;
 pub const RADIUS: u8 = 4;
 /// The width of the rail of view icons, and the height of one of its items.
 pub const RAIL: f32 = 48.0;
-/// The size of an icon on the rail.
-pub const RAIL_ICON: f32 = 21.0;
+/// The size of an icon on the rail: VS Code's `ActivitybarPart` `ICON_SIZE`.
+pub const RAIL_ICON: f32 = 24.0;
 /// How far a nested row is indented per level.
 pub const INDENT: f32 = 12.0;
 /// The padding inside panels and dialogs.
@@ -59,8 +59,9 @@ pub const BADGE_HEIGHT: f32 = 14.0;
 pub const BADGE: f32 = 9.5;
 /// The side of a square icon button in a title bar, a list row or a tab.
 pub const ICON_BUTTON: f32 = 20.0;
-/// The size of the glyph in an icon button.
-pub const ICON: f32 = 14.0;
+/// The size of the glyph in an icon button: codicons are drawn on a 16-point grid, the size
+/// VS Code gives them (`codicon.css`), so they stay sharp.
+pub const ICON: f32 = 16.0;
 /// The height of a primary or dialog button (the commit button, "Trust this folder").
 pub const BUTTON: f32 = 26.0;
 /// The width kept for the status letter at the right of a Source Control row, so letters
@@ -71,8 +72,12 @@ pub const LETTER: f32 = 16.0;
 pub const CODE_LEADING: f32 = 4.0;
 /// The width of a scroll bar while the pointer is on it; at rest it is a thin line.
 pub const SCROLL_BAR: f32 = 8.0;
-/// The width of the command palette and the other pop-up lists.
+/// The widest the command palette and the other pop-up lists get, frame included; on a
+/// narrow window they take [`OVERLAY_SHARE`] of its width (`quickInputController.ts`).
 pub const OVERLAY_WIDTH: f32 = 600.0;
+pub const OVERLAY_SHARE: f32 = 0.62;
+/// The widest a notification toast gets, frame included (`notificationsToasts.ts`).
+pub const TOAST_WIDTH: f32 = 450.0;
 /// How far below the top of the window the pop-up list opens.
 pub const OVERLAY_TOP: f32 = 48.0;
 /// The most rows the pop-up list shows before it scrolls.
@@ -111,6 +116,15 @@ pub const SUGGEST_DOCS_WIDTH: f32 = 380.0;
 /// half the gap between the dots of an information or hint).
 pub const WAVE_HEIGHT: f32 = 2.0;
 pub const WAVE_STEP: f32 = 2.0;
+/// The space between the editor's line numbers and its code: VS Code's line decorations
+/// (`10`) plus a little of its folding lane, so numbers do not crowd the text.
+pub const GUTTER_GAP: f32 = 14.0;
+/// The rows kept in view around a line a go-to, find or reveal scrolls to (VS Code's
+/// `cursorSurroundingLines`-style context); a target outside them is centered.
+pub const REVEAL_CONTEXT_ROWS: f32 = 3.0;
+/// How long a scroll to a revealed line takes (VS Code's smooth reveal is `125 ms`); it
+/// snaps under reduced motion.
+pub const REVEAL_SECS: f32 = 0.125;
 
 /// Text sizes, in points.
 pub const TEXT: f32 = 13.0;

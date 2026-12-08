@@ -329,4 +329,38 @@ pub enum Action {
     QuickFix,
     /// Apply a workspace-confined LSP `WorkspaceEdit` across open tabs and disk.
     ApplyWorkspaceEdit(tiny_lsp::WorkspaceEdit),
+    /// Move a file or folder inside the workspace via Drag-and-Drop.
+    MoveEntry {
+        from: PathBuf,
+        dest_dir: PathBuf,
+    },
+    /// Copy a file or folder inside the workspace via modifier Drag-and-Drop (`Option`/`Ctrl`).
+    CopyEntry {
+        from: PathBuf,
+        dest_dir: PathBuf,
+    },
+    /// Import external OS files/folders into a target directory inside the workspace.
+    ImportExternal {
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+    },
+    /// Open or add OS-dropped folders/files to the workspace, expanding and showing folders.
+    AddDroppedFolders(Vec<PathBuf>),
+    /// Open a file directly in the side-by-side right split pane.
+    OpenInSplit(PathBuf),
+    /// Reorder an editor tab from `from` to `to`.
+    ReorderTab {
+        from: usize,
+        to: usize,
+    },
+    /// Reorder a workspace root folder in multi-root Explorer from `from` to `to`.
+    ReorderWorkspaceRoot {
+        from: usize,
+        to: usize,
+    },
+    /// Paste shell-escaped file/folder paths into a terminal pane (`target_terminal` or active).
+    PastePathsInTerminal {
+        paths: Vec<PathBuf>,
+        target_terminal: Option<usize>,
+    },
 }

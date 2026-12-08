@@ -295,7 +295,7 @@ pub fn add_next_occurrence(ctx: &Context, editor: &mut Editor) -> bool {
     select(ctx, id, ns, ne);
     editor.cursor = Some(ne);
     let line = editor.text.chars().take(ns).filter(|c| *c == '\n').count() + 1;
-    editor.scroll_to_line = u32::try_from(line.saturating_sub(3)).ok();
+    editor.scroll_to_line = u32::try_from(line).ok();
     ctx.request_repaint();
     true
 }
@@ -329,7 +329,7 @@ pub fn replace_all_selected(editor: &mut Editor, primary: (usize, usize), replac
         old_text: old,
         secondary: editor.view.multi.ranges.clone(),
     };
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     let id = Id::unique("test-multi");
     let caret = editor
         .view

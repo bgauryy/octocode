@@ -103,33 +103,56 @@ fn jsonc_keeps_strings_and_drops_comments_and_trailing_commas() {
     assert_eq!(value["b"][1], 2);
 }
 
+/// Every color of `theme` reaches its floor on both surfaces it is drawn on.
+fn assert_readable(theme: &Theme) {
+    use super::legible::{MARK_CONTRAST, TEXT_CONTRAST};
+    let name = &theme.name;
+    for surface in [theme.background, theme.panel] {
+        for (color, floor, what) in [
+            (theme.text, TEXT_CONTRAST, "text"),
+            (theme.weak_text, TEXT_CONTRAST, "weak text"),
+            (theme.accent, MARK_CONTRAST, "accent"),
+            (theme.added, MARK_CONTRAST, "added"),
+            (theme.removed, MARK_CONTRAST, "removed"),
+            (theme.modified, MARK_CONTRAST, "modified"),
+        ] {
+            let ratio = contrast(color, surface);
+            assert!(
+                ratio >= floor,
+                "{name}: {what} is {ratio:.2}:1, under {floor}:1"
+            );
+        }
+    }
+    assert!(
+        contrast(theme.on_accent(), theme.accent) >= TEXT_CONTRAST,
+        "{name}: the commit button's text on the accent"
+    );
+}
+
+#[test]
+fn built_in_themes_are_readable() {
+    assert_readable(&Theme::dark());
+    assert_readable(&Theme::light());
+}
+
+#[test]
+fn a_low_contrast_theme_file_is_lifted_to_the_floors() {
+    // Gray on gray, accent on its own panel: everything under the floors as written.
+    let text = "name = \"Murky\"\ndark = true\nbackground = \"#202020\"\npanel = \"#222222\"\n\
+                text = \"#dddddd\"\nweak_text = \"#444444\"\naccent = \"#2a2a40\"\n\
+                added = \"#203020\"\nremoved = \"#302020\"\nmodified = \"#303020\"\n";
+    let theme = Theme::from_toml(text, "").unwrap();
+    assert_readable(&theme);
+}
+
 #[test]
 fn every_bundled_theme_loads_and_is_readable() {
     let mut names = Vec::new();
     for text in BUNDLED {
         let theme = Theme::from_toml(text, "").unwrap_or_else(|err| panic!("{err:#}\n{text}"));
         assert!(!theme.name.is_empty());
+        assert_readable(&theme);
         let name = &theme.name;
-        assert!(
-            contrast(theme.text, theme.background) >= 4.5,
-            "{name}: text on background"
-        );
-        assert!(
-            contrast(theme.text, theme.panel) >= 4.5,
-            "{name}: text on panel"
-        );
-        assert!(
-            contrast(theme.weak_text, theme.panel) >= 3.0,
-            "{name}: weak text on panel"
-        );
-        assert!(
-            contrast(theme.modified, theme.panel) >= 3.0,
-            "{name}: the M of a modified file on panel"
-        );
-        assert!(
-            contrast(Color32::WHITE, theme.accent) >= 3.0,
-            "{name}: the commit button's white text on the accent"
-        );
         assert_ne!(theme.background, theme.panel, "{name}: two surfaces");
         names.push(theme.name);
     }

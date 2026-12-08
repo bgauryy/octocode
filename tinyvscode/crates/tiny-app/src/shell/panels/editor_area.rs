@@ -76,14 +76,19 @@ fn output_content(ui: &mut Ui, text: &str, active: usize) {
 
 impl App {
     pub(super) fn central(&mut self, ui: &mut Ui) {
+        let full_rect = ui.available_rect_before_wrap();
         if self.tabs.is_empty() {
             if self.workspace_spec.is_empty() {
-                return self.welcome_screen(ui);
+                self.welcome_screen(ui);
+            } else {
+                self.empty_state(ui);
             }
-            return self.empty_state(ui);
+            self.central_drop_zones(ui, full_rect);
+            return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         self.tab_strip(ui);
+        let body_rect = ui.available_rect_before_wrap();
         let content = Margin {
             left: design::PAD,
             right: design::PAD,
@@ -93,6 +98,7 @@ impl App {
         Frame::NONE
             .inner_margin(content)
             .show(ui, |ui| self.editor_panes(ui));
+        self.central_drop_zones(ui, body_rect);
     }
 
     fn editor_panes(&mut self, ui: &mut Ui) {

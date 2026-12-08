@@ -358,7 +358,7 @@ mod tests {
             }))
             .unwrap();
 
-        let ctx = egui::Context::default();
+        let ctx = crate::look::typeface::test_context();
         let repainted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&repainted);
         ctx.set_request_repaint_callback(move |_| {

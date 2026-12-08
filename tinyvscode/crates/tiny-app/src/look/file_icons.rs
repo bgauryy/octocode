@@ -1,7 +1,7 @@
 //! The icon beside a file name: a glyph for the kind of file and a color for its language.
 //!
-//! The glyphs are from the symbol fonts already bundled with egui, so file icons add no
-//! asset. The color is one of the theme's terminal colors, so it suits every theme.
+//! The glyphs are codicons from the subset [`crate::look::typeface`] bundles, the same
+//! family as the button symbols. The color is one of the theme's terminal colors, so it suits every theme.
 
 use std::path::Path;
 
@@ -33,18 +33,18 @@ impl Tint {
     }
 }
 
-pub const CODE: &str = "📄";
-pub const TEXT: &str = "📝";
-pub const CONFIG: &str = "⚙";
-pub const IMAGE: &str = "🎨";
-pub const LOCK: &str = "🔒";
-pub const PACKAGE: &str = "📦";
-pub const SHELL: &str = "💻";
-pub const WEB: &str = "🌐";
-pub const DATA: &str = "📊";
-pub const BOOK: &str = "📖";
-pub const MEDIA: &str = "🎵";
-pub const ARCHIVE: &str = "📥";
+pub const CODE: &str = "\u{eae9}"; // file-code
+pub const TEXT: &str = "\u{ea7b}"; // symbol-file
+pub const CONFIG: &str = "\u{eb51}"; // settings-gear
+pub const IMAGE: &str = "\u{eaea}"; // file-media
+pub const LOCK: &str = "\u{ea75}"; // lock
+pub const PACKAGE: &str = "\u{eb29}"; // package
+pub const SHELL: &str = "\u{ea85}"; // terminal
+pub const WEB: &str = "\u{eb01}"; // globe
+pub const DATA: &str = "\u{ea8b}"; // symbol-namespace ({})
+pub const BOOK: &str = "\u{eaa4}"; // book
+pub const MEDIA: &str = "\u{ec1b}"; // music
+pub const ARCHIVE: &str = "\u{eaef}"; // file-zip
 
 /// Every glyph above, for the test that the bundled fonts have them.
 #[cfg(test)]
@@ -138,7 +138,7 @@ pub fn file_icon(path: &Path) -> (&'static str, Tint) {
     BY_EXTENSION
         .iter()
         .find(|(extensions, _, _)| extensions.contains(&extension))
-        .map_or((CODE, Tint::Dim), |(_, icon, tint)| (icon, *tint))
+        .map_or((TEXT, Tint::Dim), |(_, icon, tint)| (icon, *tint))
 }
 
 #[cfg(test)]
@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn every_file_icon_has_a_glyph_in_the_bundled_fonts() {
-        let ctx = egui::Context::default();
+        let ctx = crate::look::typeface::test_context();
         // One empty frame loads the fonts. Its texture updates have no renderer to go to.
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(file_icon(Path::new("photo.JPG")), (IMAGE, Tint::Magenta));
         assert_eq!(file_icon(Path::new("Makefile")), (SHELL, Tint::Green));
         // Nothing known: the plain document.
-        assert_eq!(file_icon(Path::new("mystery")), (CODE, Tint::Dim));
+        assert_eq!(file_icon(Path::new("mystery")), (TEXT, Tint::Dim));
         assert_eq!(
             file_icon(Path::new("archive.tar.gz")),
             (ARCHIVE, Tint::Yellow)

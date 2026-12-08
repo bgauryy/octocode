@@ -15,7 +15,10 @@ use crate::look::design;
 mod bottom;
 mod breadcrumbs;
 mod dialogs;
+mod dnd_editor;
+mod dnd_zones;
 mod editor_area;
+mod facts;
 mod glyphs;
 mod plugin;
 mod plugin_guardrails;
@@ -62,7 +65,7 @@ pub(crate) fn heading(ui: &mut Ui, text: &str) {
 /// Interactive section header row for a multi-root folder inside the Files view.
 pub(super) fn heading_row(ui: &mut Ui, text: &str) -> egui::Response {
     let size = Vec2::new(ui.available_width(), design::ROW);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, design::hover_fill(ui));
     }
@@ -119,6 +122,8 @@ fn note(ui: &mut Ui, text: &str) {
 
 impl App {
     pub(crate) fn panels(&mut self, ui: &mut Ui) {
+        crate::shell::dnd::begin_frame(ui.ctx());
+        let caret_before = self.caret_key();
         let (panel, background) = (self.theme.panel, self.theme.background);
         let panel_fill = panel;
         egui::Panel::top("top-bar")
@@ -202,6 +207,11 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(background))
             .show(ui, |ui| self.central(ui));
+        self.finish_dnd_frame(ui);
+        // The status bar was drawn before the editor moved its caret or changed its text.
+        if self.caret_key() != caret_before {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn plugin_and_agent_panels(&mut self, ui: &mut Ui, panel_fill: egui::Color32) {

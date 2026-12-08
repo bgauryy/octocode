@@ -1,9 +1,10 @@
 //! Drawing the tree: the rows in view, their guides, icons and marks, and the clicks on them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, ScrollArea, Sense, Ui};
 
+use super::dnd::{self, TreeDragFrame};
 use super::state::{double_click_id, focused_id, followed_id, scroll_to_id, selected_id};
 use super::{Node, TreeAsk, selected};
 use crate::editor::highlight::CodeColors;
@@ -35,6 +36,7 @@ impl Node {
     pub fn show(&mut self, ui: &mut Ui) -> Option<TreeAsk> {
         self.ensure_loaded();
         self.collapse_if_asked(ui);
+        let key_ask = self.handle_keys(ui);
         let mut rows = Vec::new();
         self.visible(0, &mut rows);
         let look = Look {
@@ -48,34 +50,53 @@ impl Node {
                 .data_mut(|data| data.remove_temp::<Option<PathBuf>>(double_click_id()))
                 .flatten(),
         };
-        let mut area = ScrollArea::vertical().auto_shrink(false);
-        if ui.data_mut(|data| data.remove_temp::<bool>(scroll_to_id())) == Some(true)
-            && let Some(at) = rows
-                .iter()
+        let scroll_id = ui.scope_id().with("files-tree-scroll");
+        let area = ScrollArea::vertical().id_salt(scroll_id).auto_shrink(false);
+        let reveal = if ui.data_mut(|data| data.remove_temp::<bool>(scroll_to_id())) == Some(true) {
+            rows.iter()
                 .position(|(_, node)| Some(&node.path) == look.revealed.as_ref())
-        {
-            // A few rows of what is around it stay in view above.
-            area = area.vertical_scroll_offset(points(at.saturating_sub(3)) * design::ROW);
-        }
+        } else {
+            None
+        };
+        let root_path = self.path.clone();
         let mut clicked: Clicked = None;
+        let mut drag_frame = TreeDragFrame::begin(ui.ctx());
+        let mut drawn_rows: Vec<(PathBuf, Rect)> = Vec::new();
         design::tight(ui, |ui| {
             let output = area.show_rows(ui, design::ROW, rows.len(), |ui, range| {
+                // The revealed file eases into view with a few rows around it.
+                if let Some(at) = reveal {
+                    design::motion::reveal_row(ui, range.start, at, design::ROW, false);
+                }
+                crate::shell::dnd::edge_auto_scroll(ui);
                 for (depth, node) in &rows[range] {
-                    if let Some(click) = draw_row(ui, &look, *depth, node) {
-                        clicked = Some(click);
+                    let (rect, click) =
+                        draw_row(ui, &root_path, &look, *depth, node, &mut drag_frame);
+                    drawn_rows.push((node.path.clone(), rect));
+                    if let Some(c) = click {
+                        clicked = Some(c);
                     }
                 }
             });
             note_focus(ui, output.inner_rect);
-            blank_menu(ui, rows.len(), &output);
+            let blank = blank_rect(rows.len(), &output);
+            blank_menu(ui, blank);
+            dnd::inspect_blank(ui, &root_path, blank, &mut drag_frame);
+            dnd::paint_highlights(ui, &root_path, output.inner_rect, &drawn_rows, &drag_frame);
         });
-        self.apply_clicked(ui, clicked)
+        if let Some(dir) = drag_frame.expand_now {
+            self.expand_dir(&dir);
+        }
+        drag_frame
+            .dropped_ask
+            .or(key_ask)
+            .or_else(|| self.apply_clicked(ui, clicked))
     }
 
     /// Draws the tree inline inside an outer multi-root `ScrollArea` without a nested scroll box.
     pub fn show_inline(&mut self, ui: &mut Ui) -> Option<TreeAsk> {
         self.ensure_loaded();
-        self.collapse_if_asked(ui);
+        let key_ask = self.handle_keys(ui);
         let mut rows = Vec::new();
         self.visible(0, &mut rows);
         let look = Look {
@@ -89,15 +110,30 @@ impl Node {
                 .data_mut(|data| data.remove_temp::<Option<PathBuf>>(double_click_id()))
                 .flatten(),
         };
+        let root_path = self.path.clone();
         let mut clicked: Clicked = None;
+        let mut drag_frame = TreeDragFrame::begin(ui.ctx());
+        let mut drawn_rows: Vec<(PathBuf, Rect)> = Vec::new();
+        let mut inline_rect = Rect::NOTHING;
         design::tight(ui, |ui| {
+            let start = ui.cursor().min;
             for (depth, node) in &rows {
-                if let Some(click) = draw_row(ui, &look, *depth, node) {
-                    clicked = Some(click);
+                let (rect, click) = draw_row(ui, &root_path, &look, *depth, node, &mut drag_frame);
+                drawn_rows.push((node.path.clone(), rect));
+                if let Some(c) = click {
+                    clicked = Some(c);
                 }
             }
+            inline_rect = Rect::from_min_max(start, ui.min_rect().max);
         });
-        self.apply_clicked(ui, clicked)
+        dnd::paint_highlights(ui, &root_path, inline_rect, &drawn_rows, &drag_frame);
+        if let Some(dir) = drag_frame.expand_now {
+            self.expand_dir(&dir);
+        }
+        drag_frame
+            .dropped_ask
+            .or(key_ask)
+            .or_else(|| self.apply_clicked(ui, clicked))
     }
 
     fn apply_clicked(&mut self, ui: &mut Ui, clicked: Clicked) -> Option<TreeAsk> {
@@ -115,27 +151,34 @@ impl Node {
 
     /// "Collapse folders" in the view's title bar asks through egui's memory.
     fn collapse_if_asked(&mut self, ui: &Ui) {
-        fn collapse(node: &mut Node) {
-            for child in node.children.iter_mut().flatten() {
-                child.expanded = false;
-                collapse(child);
-            }
-        }
         let collapse_id = egui::Id::unique(crate::shell::panels::COLLAPSE_TREE);
         if ui.data_mut(|data| data.remove_temp::<bool>(collapse_id)) == Some(true) {
-            collapse(self);
+            self.collapse_all();
         }
     }
 }
 
-/// Draws one row and returns its click, if it had one.
-fn draw_row(ui: &mut Ui, look: &Look, depth: usize, node: &Node) -> Clicked {
+/// Marks focus across an outer multi-root `ScrollArea` viewport.
+pub fn note_tree_viewport_focus(ui: &Ui, inner: Rect) {
+    note_focus(ui, inner);
+}
+
+/// Draws one row and returns `(rect, click)`.
+fn draw_row(
+    ui: &mut Ui,
+    root_path: &Path,
+    look: &Look,
+    depth: usize,
+    node: &Node,
+    drag_frame: &mut TreeDragFrame,
+) -> (Rect, Clicked) {
     let marked = look.revealed.as_ref() == Some(&node.path);
-    let (rect, response) = design::list_row(ui, marked);
+    let (rect, response) = design::list_row_draggable(ui, marked);
     if crate::shell::smoke::is_active() {
         crate::shell::smoke::publish_button(ui.ctx(), &format!("tree:{}", node.name), rect);
     }
     attach_menu(ui, &response, node);
+    dnd::inspect_row(ui, root_path, node, rect, &response, drag_frame);
     let indent = points(depth) * design::INDENT;
     // A thin guide per level, so deep trees stay readable.
     for level in 0..depth {
@@ -178,7 +221,8 @@ fn draw_row(ui: &mut Ui, look: &Look, depth: usize, node: &Node) -> Clicked {
     // The second click of a double-click is a click too: it renames, and does not open or
     // fold again.
     let double = response.double_clicked() || look.scripted.as_ref() == Some(&node.path);
-    (double || response.clicked()).then(|| (node.path.clone(), node.is_dir, double))
+    let click = (double || response.clicked()).then(|| (node.path.clone(), node.is_dir, double));
+    (rect, click)
 }
 
 /// The row's context menu: a file's or a folder's.
@@ -240,11 +284,15 @@ fn note_focus(ui: &Ui, inner: Rect) {
     }
 }
 
-/// Below the last row: the menu of the folder itself.
-fn blank_menu(ui: &mut Ui, rows: usize, output: &egui::scroll_area::ScrollAreaOutput<()>) {
+/// Below the last row: empty area inside the scroll viewport.
+fn blank_rect(rows: usize, output: &egui::scroll_area::ScrollAreaOutput<()>) -> Rect {
     let used = points(rows) * design::ROW - output.state.clamped_offset().y;
     let mut blank = output.inner_rect;
     blank.min.y += used.max(0.0);
+    blank
+}
+
+fn blank_menu(ui: &mut Ui, blank: Rect) {
     if blank.height() > 0.0 {
         let response = ui.interact(blank, ui.scope_id().with("tree-blank"), Sense::click());
         crate::shell::menu::attach(ui, &response, crate::shell::menu::key::tree_blank(), || {

@@ -2,7 +2,6 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 
-use eframe::egui::Context;
 use tiny_config::WorkspaceSpec;
 
 use super::handoff::{start_listener, try_handoff_to_existing_window};
@@ -143,7 +142,7 @@ fn reuse_window_handoff_delivers_open_request_over_private_socket() {
     std::fs::create_dir_all(&target_folder).unwrap();
 
     let (tx, rx) = channel();
-    let _guard = start_listener(dir.path(), tx, Context::default());
+    let _guard = start_listener(dir.path(), tx, crate::look::typeface::test_context());
     assert!(try_handoff_to_existing_window(
         dir.path(),
         Some(&target_folder),

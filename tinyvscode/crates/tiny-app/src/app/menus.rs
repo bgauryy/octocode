@@ -53,15 +53,28 @@ impl App {
                 })
             })
             .collect();
+        let (target_root, target_restricted, target_changes): (&std::path::Path, bool, &[_]) =
+            match target {
+                menu::Target::File { path } | menu::Target::Folder { path }
+                    if path.is_absolute() =>
+                {
+                    match self.owning_root(path) {
+                        Some((r, rest)) if r != self.root => (r, rest, &[]),
+                        Some((r, rest)) => (r, rest, &self.status.changes),
+                        None => (&self.root, self.restricted, &self.status.changes),
+                    }
+                }
+                _ => (&self.root, self.restricted, &self.status.changes),
+            };
         menu::items(
             target,
             &menu::Env {
-                root: &self.root,
-                restricted: self.restricted,
+                root: target_root,
+                restricted: target_restricted,
                 // A delete goes to the app's trash and Undo brings it back: no question.
                 trash: true,
                 previews: crate::shell::web::EMBEDDED,
-                changes: &self.status.changes,
+                changes: target_changes,
                 plugins: &plugins,
             },
         )

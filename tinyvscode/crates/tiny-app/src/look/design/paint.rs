@@ -62,8 +62,17 @@ pub fn line_color(ui: &Ui) -> Color32 {
 /// pointer and the selected fill when `selected`. The caller paints the content in the
 /// returned rectangle.
 pub fn list_row(ui: &mut Ui, selected: bool) -> (Rect, Response) {
+    list_row_sense(ui, selected, Sense::click())
+}
+
+/// Like [`list_row`], also sensing pointer drags for Explorer and reorderable rows.
+pub fn list_row_draggable(ui: &mut Ui, selected: bool) -> (Rect, Response) {
+    list_row_sense(ui, selected, Sense::click_and_drag())
+}
+
+fn list_row_sense(ui: &mut Ui, selected: bool, sense: Sense) -> (Rect, Response) {
     let size = Vec2::new(ui.available_width(), ROW);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     let fill = if selected {
         Some(selected_fill(ui))
     } else if response.hovered() {

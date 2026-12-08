@@ -200,6 +200,13 @@ pub enum FileDone {
         to: PathBuf,
     },
     Duplicated(PathBuf),
+    Copied {
+        path: PathBuf,
+        is_dir: bool,
+    },
+    BatchImported {
+        items: Vec<(PathBuf, bool)>,
+    },
     /// Moved into the app's trash, from where Undo brings it back.
     Deleted {
         path: PathBuf,

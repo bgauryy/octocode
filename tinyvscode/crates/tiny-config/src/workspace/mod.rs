@@ -244,6 +244,28 @@ impl WorkspaceSpec {
             }
         }
     }
+
+    /// Reorders root folder `from_idx` to `to_idx` inside a `MultiRoot` workspace.
+    #[must_use]
+    pub fn with_reordered_folder(&self, from_idx: usize, to_idx: usize) -> Self {
+        match self {
+            Self::MultiRoot {
+                file,
+                name,
+                folders,
+            } if from_idx < folders.len() && to_idx < folders.len() && from_idx != to_idx => {
+                let mut next = folders.clone();
+                let item = next.remove(from_idx);
+                next.insert(to_idx, item);
+                Self::MultiRoot {
+                    file: file.clone(),
+                    name: name.clone(),
+                    folders: next,
+                }
+            }
+            _ => self.clone(),
+        }
+    }
 }
 
 fn folder_leaf_name(path: &Path) -> String {

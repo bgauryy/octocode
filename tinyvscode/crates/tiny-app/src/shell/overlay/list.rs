@@ -1,10 +1,8 @@
 //! Quick open, commands, branches, themes and deleted items.
 
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
-    self, Align2, Color32, Context, CornerRadius, FontId, Frame, Key, Margin, ScrollArea, Ui,
-};
+use eframe::egui::{self, Align2, Color32, Context, FontId, Frame, Key, Margin, ScrollArea};
 
+use super::row::{RowLook, RowParts, draw_row, marks};
 use super::{Overlay, OverlayKind, TASK_PREFIX, TRUST, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::{Action, App};
 use crate::editor::files::{best_matches, split_line};
@@ -67,69 +65,6 @@ fn empty(kind: &OverlayKind) -> &'static str {
     }
 }
 
-/// How the rows are drawn on this frame.
-struct RowLook<'a> {
-    kind: &'a OverlayKind,
-    /// The current branch or theme, marked at the right of its row.
-    current: Option<&'a str>,
-    text: Color32,
-    weak: Color32,
-    body: FontId,
-    small: FontId,
-    /// Scroll the cursor's row into view.
-    follow: bool,
-}
-
-/// One row: its fill, the detail at the right and the label. Returns whether it was clicked.
-fn draw_row(ui: &mut Ui, look: &RowLook, row: &str, name_at: usize, selected: bool) -> bool {
-    let pad = f32::from(design::PAD);
-    let size = egui::vec2(ui.available_width(), design::ROW);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let radius = CornerRadius::same(design::RADIUS);
-    if selected {
-        ui.painter()
-            .rect_filled(rect, radius, design::selected_fill(ui));
-        if look.follow {
-            response.scroll_to_me(None);
-        }
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, radius, design::hover_fill(ui));
-    }
-    // At the right: a command's shortcut, or which branch or theme is the current one.
-    let detail = match look.kind {
-        OverlayKind::Commands => find(row)
-            .and_then(|command| command.keys)
-            .map(crate::shell::commands::Keys::label),
-        _ if look.current == Some(row) => Some("current".to_owned()),
-        _ => None,
-    };
-    let mut right = rect.right() - pad;
-    if let Some(detail) = detail {
-        let galley =
-            design::label_galley(ui, &detail, design::SMALL, look.weak, rect.width() / 3.0);
-        right -= galley.size().x;
-        design::paint_left(ui, rect, right, galley);
-        right -= 2.0 * design::UNIT;
-    }
-    let mut job = LayoutJob::default();
-    if *look.kind == OverlayKind::Files {
-        let (folder, name) = row.split_at(name_at.min(row.len()));
-        job.append(name, 0.0, TextFormat::simple(look.body.clone(), look.text));
-        job.append(
-            folder.trim_end_matches(['/', '\\']),
-            2.0 * design::UNIT,
-            TextFormat::simple(look.small.clone(), look.weak),
-        );
-    } else {
-        job.append(row, 0.0, TextFormat::simple(look.body.clone(), look.text));
-    }
-    let left = rect.left() + pad;
-    let galley = design::one_line(ui, job, right - left);
-    design::paint_left(ui, rect, left, galley);
-    response.clicked()
-}
-
 impl Overlay {
     /// A list overlay. Returns `false` once it should close.
     pub(super) fn show_list(&mut self, ctx: &Context, app: &mut App) -> bool {
@@ -167,7 +102,7 @@ impl Overlay {
         }
         let follow = std::mem::take(&mut self.follow);
         dim_behind(ctx, app);
-        let colors = (app.theme.text, app.theme.weak_text);
+        let colors = (app.theme.text, app.theme.weak_text, app.theme.accent);
         let window = self.draw(
             ctx,
             colors,
@@ -254,6 +189,19 @@ impl Overlay {
             .iter()
             .map(|row| row.rfind(['/', '\\']).map_or(0, |at| at + 1))
             .collect();
+        // What each row shows besides its text, made here once per ranking.
+        let commands = self.kind == OverlayKind::Commands;
+        self.details = self
+            .rows
+            .iter()
+            .map(|row| {
+                find(row)
+                    .filter(|_| commands)
+                    .and_then(|command| command.keys)
+                    .map(crate::shell::commands::Keys::label)
+            })
+            .collect();
+        self.marks = self.rows.iter().map(|row| marks(wanted, row)).collect();
         self.rows_for = Some(key);
     }
 
@@ -286,7 +234,7 @@ impl Overlay {
     fn draw(
         &mut self,
         ctx: &Context,
-        (text, weak): (Color32, Color32),
+        (text, weak, marked): (Color32, Color32, Color32),
         current: Option<&str>,
         follow: bool,
         cursor: &mut usize,
@@ -294,7 +242,8 @@ impl Overlay {
     ) -> Option<egui::Rect> {
         let (hint, empty) = (hint(&self.kind), empty(&self.kind));
         let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
-        let (rows, name_at, kind) = (&self.rows, &self.name_at, &self.kind);
+        let (rows, kind) = (&self.rows, &self.kind);
+        let (name_at, details, row_marks) = (&self.name_at, &self.details, &self.marks);
         let window = egui::Window::new("overlay")
             .title_bar(false)
             .resizable(false)
@@ -302,7 +251,7 @@ impl Overlay {
             .frame(frame)
             .anchor(Align2::CENTER_TOP, [0.0, design::OVERLAY_TOP])
             .show(ctx, |ui| {
-                ui.set_width(design::OVERLAY_WIDTH);
+                ui.set_width(super::overlay_width(ui.ctx()));
                 ui.spacing_mut().item_spacing.y = design::UNIT;
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
@@ -327,6 +276,7 @@ impl Overlay {
                     current,
                     text,
                     weak,
+                    marked,
                     body: egui::TextStyle::Body.resolve(ui.style()),
                     small: FontId::proportional(design::SMALL),
                     follow,
@@ -337,8 +287,12 @@ impl Overlay {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             for (index, row) in rows.iter().enumerate() {
-                                let at = name_at.get(index).copied().unwrap_or(0);
-                                if draw_row(ui, &look, row, at, index == *cursor) {
+                                let parts = RowParts {
+                                    name_at: name_at.get(index).copied().unwrap_or(0),
+                                    detail: details.get(index).and_then(Option::as_deref),
+                                    marks: row_marks.get(index).map_or(&[][..], Vec::as_slice),
+                                };
+                                if draw_row(ui, &look, row, &parts, index == *cursor) {
                                     *chosen = Some(index);
                                 }
                             }

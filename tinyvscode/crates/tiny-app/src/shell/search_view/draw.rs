@@ -11,6 +11,7 @@ use tiny_search::Match;
 
 use super::{Asked, MIN_TYPED_CHARS, Progress, Row, SearchState, Shown, TYPING_PAUSE};
 use crate::look::design::{self, IconButton};
+use crate::look::icons;
 use crate::look::theme::{Theme, mix};
 
 struct Look<'a> {
@@ -263,7 +264,11 @@ impl SearchState {
         };
         let mut edit_rect = Rect::NOTHING;
         ui.horizontal(|ui| {
-            let toggle_lbl = if self.show_replace { "▾" } else { "▸" };
+            let toggle_lbl = if self.show_replace {
+                icons::EXPANDED
+            } else {
+                icons::COLLAPSED
+            };
             if ui
                 .add(IconButton::new(toggle_lbl, "Toggle Replace in Files"))
                 .clicked()

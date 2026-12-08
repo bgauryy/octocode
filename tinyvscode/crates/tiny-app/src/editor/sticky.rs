@@ -257,7 +257,7 @@ pub fn show_sticky_bar(
         }
         ui.painter().text(
             Pos2::new(
-                rect.min.x + gutter - f32::from(design::PAD),
+                rect.min.x + gutter - design::GUTTER_GAP,
                 row_rect.center().y,
             ),
             egui::Align2::RIGHT_CENTER,

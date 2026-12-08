@@ -6,7 +6,7 @@ use eframe::egui::text::CCursorRange;
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{self, FontId, Frame, Id, Ui};
 
-use super::paint_gutter;
+use super::decor::{Decor, reveal_line};
 use super::selection::{editor_target, select, sorted};
 use crate::editor::brackets::paint_active_bracket_guide;
 use crate::editor::files::Editor;
@@ -25,18 +25,14 @@ pub(super) struct Text {
     /// The selection before a right-click inside it, which keeps it.
     pub(super) selected_before: Option<CCursorRange>,
     pub(super) word_wrap: bool,
+    /// The height of a line of code.
+    pub(super) row: f32,
+    /// A line to scroll into view, and whether to jump there rather than ease.
+    pub(super) reveal: Option<(u32, bool)>,
 }
 
-/// The height of `lines` rows of `row` points.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a line count is far below 2^24, where f32 stops counting exactly"
-)]
-pub(super) fn lines_height(lines: u32, row: f32) -> f32 {
-    lines as f32 * row
-}
-
-/// The gutter: as wide as the highest line number, at least two digits.
+/// The gutter: as wide as the highest line number, at least two digits, with the gap to
+/// the code.
 pub(super) fn gutter_width(ui: &Ui, font: &FontId, editor: &Editor) -> f32 {
     let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(font, '0'));
     let lines = editor
@@ -48,7 +44,9 @@ pub(super) fn gutter_width(ui: &Ui, font: &FontId, editor: &Editor) -> f32 {
         .copied()
         .unwrap_or(1);
     let digits = lines.to_string().len().max(2);
-    f32::from(u8::try_from(digits).unwrap_or(u8::MAX)) * char_w + 2.0 * f32::from(design::PAD)
+    f32::from(u8::try_from(digits).unwrap_or(u8::MAX)) * char_w
+        + f32::from(design::PAD)
+        + design::GUTTER_GAP
 }
 
 /// The gutter and the text widget, with the language server's pop-ups around it.
@@ -81,6 +79,12 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
         .then(|| TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range()));
     let language = editor.language.clone();
     let soft_wrap_w = text.word_wrap.then(|| ui.available_width().max(80.0));
+    // Past the last line the text scrolls on until that line is at the top (VS Code's
+    // `scrollBeyondLastLine`); last frame's layout gives the height, a frame behind an edit.
+    let (laid_out, shown) = (editor.view.laid_out_height(), viewport.height());
+    let min_size = egui::vec2(ui.available_width(), shown.max(laid_out + shown - text.row));
+    // The current line's fill goes under the text: its slot is taken before the text.
+    let backdrop = ui.painter().add(egui::Shape::Noop);
     // The text and the cache are two fields of the editor, borrowed side by side.
     let cache = &mut editor.view;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap: f32| {
@@ -98,20 +102,44 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
         .code_editor()
         .frame(Frame::NONE)
         .desired_width(f32::INFINITY)
-        .min_size(ui.available_size())
+        .min_size(min_size)
         .layouter(&mut layouter)
         .show(ui);
     editor.view.widget = Some(id);
-    let (number_color, caret_color) = (ui.visuals().weak_text_color(), ui.visuals().text_color());
-    paint_gutter(
+    let selecting = output
+        .state
+        .cursor
+        .char_range()
+        .is_some_and(|range| !range.is_empty());
+    let decor = Decor {
+        galley: &output.galley,
+        origin: output.galley_pos,
+        row_lines: &editor.view.row_lines,
+        font: &text.font,
+        numbers_right: gutter_rect.right() - design::GUTTER_GAP,
+        caret: editor.cursor,
+        selecting: selecting || !editor.view.multi.ranges.is_empty(),
+        span: (
+            output.response.rect.left(),
+            output.response.rect.right().max(viewport.right()),
+        ),
+    };
+    decor.paint(
         ui,
-        &output.galley,
-        output.galley_pos,
-        &editor.view.row_lines,
-        gutter_rect.right() - f32::from(design::PAD),
-        (&text.font, number_color, caret_color),
-        editor.cursor,
+        &mut editor.view.indents,
+        (&editor.text, editor.view.text_hash),
+        backdrop,
     );
+    if let Some((line, instant)) = text.reveal {
+        reveal_line(
+            ui,
+            &output.galley,
+            output.galley_pos,
+            &editor.view.row_lines,
+            line,
+            instant,
+        );
+    }
     keep_selection(ui, id, &mut output, text.selected_before, held);
     if let Some(range) = output.cursor_range {
         editor.cursor = Some(range.primary.index.into());

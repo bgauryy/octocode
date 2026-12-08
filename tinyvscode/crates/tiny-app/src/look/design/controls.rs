@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use super::{
-    BUTTON, ICON, ICON_BUTTON, PILL, PILL_HEIGHT, RADIUS, SMALL, TAB, TEXT, UNIT, hover_fill,
+    BUTTON, ICON, ICON_BUTTON, PAD, PILL, PILL_HEIGHT, RADIUS, SMALL, TAB, TEXT, UNIT, hover_fill,
     label_galley, paint_left,
 };
 
@@ -93,10 +93,13 @@ impl Widget for IconButton<'_> {
 
 /// The title row of a view or panel: its name in small capitals at the left, and at the
 /// right whatever `toolbar` adds, laid out right to left (put the most used action first).
+/// Both ends keep the panel padding, so the title and its last button line up with the boxes,
+/// counts and columns of the view below.
 pub fn title_bar(ui: &mut Ui, title: &str, toolbar: impl FnOnce(&mut Ui)) {
     let size = Vec2::new(ui.available_width(), TAB);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let left = rect.left() + 2.5 * UNIT;
+    let pad = f32::from(PAD);
+    let left = rect.left() + pad;
     let galley = label_galley(
         ui,
         &title.to_uppercase(),
@@ -107,7 +110,7 @@ pub fn title_bar(ui: &mut Ui, title: &str, toolbar: impl FnOnce(&mut Ui)) {
     paint_left(ui, rect, left, galley);
     let tools = Rect::from_min_max(
         Pos2::new(rect.center().x, rect.top()),
-        Pos2::new(rect.right() - 1.5 * UNIT, rect.bottom()),
+        Pos2::new(rect.right() - pad, rect.bottom()),
     );
     ui.scope_builder(
         UiBuilder::new()

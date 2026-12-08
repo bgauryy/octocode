@@ -143,6 +143,7 @@ impl App {
                     newly_focused_idx = Some(term_idx);
                 }
             }
+            self.terminal_pane_drop_zone(ui, pane_rect, term_idx);
             if slot + 1 < pane_count {
                 ui.painter().vline(
                     right + 0.5,

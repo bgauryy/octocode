@@ -72,7 +72,7 @@ fn an_open_suggestion_list_takes_its_keys_before_the_text_does() {
     let path = dir.path().join("a.rs");
     std::fs::write(&path, "ab\ncd").unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let id = editor.view.widget.unwrap();
     let caret_at = |editor: &mut Editor, at: usize| {
@@ -146,7 +146,7 @@ fn cmd_click_asks_for_the_definition_and_leaves_the_caret() {
         .view
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), sink);
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let id = editor.view.widget.unwrap();
     select(&ctx, id, 6, 6);
@@ -199,7 +199,7 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
         .view
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), Arc::new(|_| {}));
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let origin = editor.view.lsp.origin.unwrap();
     let font = egui::FontId::monospace(design::TEXT);

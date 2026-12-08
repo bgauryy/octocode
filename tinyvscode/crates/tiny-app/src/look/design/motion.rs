@@ -8,7 +8,8 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use eframe::egui::Context;
+use eframe::egui::style::ScrollAnimation;
+use eframe::egui::{Context, Rect, Ui, Vec2};
 
 const OMEGA: f32 = 34.0;
 const EPSILON_POS: f32 = 0.5;
@@ -119,6 +120,38 @@ impl Spring {
         self.velocity = 0.0;
         self.initialized = true;
     }
+}
+
+/// Called inside a vertical `ScrollArea`'s content: scrolls it so `target` (screen points)
+/// shows with `context` points around it. A target already in view with its context does not
+/// move; any other is centered. The scroll eases over [`super::REVEAL_SECS`] (egui's own
+/// scroll animation, which stops repainting when it lands) and snaps when `instant` or under
+/// reduced motion.
+pub fn reveal(ui: &Ui, target: Rect, context: f32, instant: bool) {
+    let clip = ui.clip_rect();
+    let wanted = target.expand2(Vec2::new(0.0, context));
+    if wanted.top() >= clip.top() && wanted.bottom() <= clip.bottom() {
+        return;
+    }
+    let delta = target.center().y - clip.center().y;
+    let animation = if instant || reduce_motion_enabled() {
+        ScrollAnimation::none()
+    } else {
+        ScrollAnimation::duration(super::REVEAL_SECS)
+    };
+    // egui's scroll delta moves the content: a positive offset change is a negative delta.
+    ui.scroll_with_delta_animation(Vec2::new(0.0, -delta), animation);
+}
+
+/// [`reveal`] for row `row` of a `ScrollArea::show_rows` list of `row_h`-point rows, called
+/// in its closure before any row is added, while the cursor is at row `first` (the start of
+/// the range shown).
+pub fn reveal_row(ui: &Ui, first: usize, row: usize, row_h: f32, instant: bool) {
+    let pitch = row_h + ui.spacing().item_spacing.y;
+    let cursor = ui.cursor();
+    let top = cursor.top() + (super::points(row) - super::points(first)) * pitch;
+    let target = Rect::from_x_y_ranges(cursor.left()..=cursor.left() + 1.0, top..=top + row_h);
+    reveal(ui, target, super::REVEAL_CONTEXT_ROWS * pitch, instant);
 }
 
 #[cfg(test)]

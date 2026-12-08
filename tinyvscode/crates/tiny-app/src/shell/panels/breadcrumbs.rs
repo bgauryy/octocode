@@ -1,12 +1,13 @@
-//! Clickable `folder ▸ file ▸ symbol` editor breadcrumbs and virtualized `Problems` list.
+//! Clickable `folder › file › symbol` editor breadcrumbs and virtualized `Problems` list.
 
 use std::path::Path;
 
-use eframe::egui::{self, Pos2, RichText, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Pos2, ScrollArea, Sense, Ui, Vec2};
 
-use super::note;
+use super::{facts, note};
 use crate::app::{Action, App, Tab};
 use crate::look::design;
+use crate::look::icons;
 use crate::shell::overlay::OverlayKind;
 
 impl App {
@@ -34,87 +35,70 @@ impl App {
         rect
     }
 
+    /// The path of the file on show as one crumb per folder, a chevron between them and the
+    /// file name last and brighter, then the symbol the caret is in: as VS Code's breadcrumbs.
+    /// A folder reveals itself in the Files view, the file opens Quick Open, the symbol Go to
+    /// Symbol.
     pub(super) fn editor_breadcrumb(&mut self, ui: &mut Ui, tab_index: usize) {
-        let (full_path, active_symbol) = match self.tabs.get(tab_index) {
-            Some(Tab::Editor(ed)) => (ed.path.clone(), active_breadcrumb_symbol(ed)),
+        let (full_path, symbol) = match self.tabs.get(tab_index) {
+            Some(Tab::Editor(ed)) => (ed.path.clone(), facts::caret(ui.ctx(), ed).symbol),
             Some(Tab::Viewer(viewer)) => (viewer.path.clone(), None),
             _ => return,
         };
         let rel = full_path.strip_prefix(&self.root).unwrap_or(&full_path);
-        let folder = rel
-            .parent()
-            .map(|p| p.display().to_string())
-            .filter(|s| !s.is_empty());
-        let file_name = rel
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let crumbs = facts::crumbs(ui.ctx(), rel);
+        let (text, weak) = (self.theme.text, self.theme.weak_text);
+        let mut clicked = None;
         ui.horizontal(|ui| {
             ui.set_height(design::ROW);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if let Some(dir) = folder {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(dir)
-                                .size(design::SMALL)
-                                .color(self.theme.weak_text),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text("Reveal in Files view")
-                    .clicked()
-                {
-                    self.actions.push(Action::RevealInTree(full_path.clone()));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // The first name starts where the tab titles start.
+            ui.add_space(2.5 * design::UNIT - CRUMB_PAD);
+            let last = crumbs.len().saturating_sub(1);
+            for (at, name) in crumbs.iter().enumerate() {
+                if at > 0 {
+                    chevron(ui, weak);
                 }
-                ui.label(
-                    RichText::new("▸")
-                        .size(design::SMALL)
-                        .color(self.theme.weak_text),
-                );
+                let (color, tip) = if at == last {
+                    (text, "Quick Open file (Cmd/Ctrl+P)")
+                } else {
+                    (weak, "Reveal in Files view")
+                };
+                if crumb(ui, name, color, tip).clicked() {
+                    clicked = Some(Crumb::Path(at));
+                }
             }
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(file_name)
-                            .size(design::SMALL)
-                            .color(self.theme.text),
-                    )
-                    .frame(false),
-                )
-                .on_hover_text("Quick Open file (Cmd/Ctrl+P)")
-                .clicked()
-            {
-                self.actions.push(Action::Open(OverlayKind::Files));
-            }
-            if let Some(sym) = active_symbol {
-                ui.label(
-                    RichText::new("▸")
-                        .size(design::SMALL)
-                        .color(self.theme.weak_text),
-                );
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(sym)
-                                .size(design::SMALL)
-                                .color(self.theme.accent),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text("Go to Symbol in Editor (Cmd/Ctrl+Shift+O)")
-                    .clicked()
-                {
-                    if self.ui_state.split_tab == Some(tab_index) {
-                        self.ui_state.focused_pane = 1;
-                    } else {
-                        self.ui_state.focused_pane = 0;
-                        self.active_tab = tab_index;
-                    }
-                    self.actions.push(Action::Open(OverlayKind::FileSymbols));
+            if let Some(symbol) = &symbol {
+                chevron(ui, weak);
+                let tip = "Go to Symbol in Editor (Cmd/Ctrl+Shift+O)";
+                if crumb(ui, symbol, text, tip).clicked() {
+                    clicked = Some(Crumb::Symbol);
                 }
             }
         });
+        match clicked {
+            Some(Crumb::Path(at)) if at + 1 == crumbs.len() => {
+                self.actions.push(Action::Open(OverlayKind::Files));
+            }
+            Some(Crumb::Path(at)) => {
+                // The folder is the path up to and including segment `at`.
+                let base = full_path.ancestors().nth(crumbs.len() - 1 - at);
+                if let Some(folder) = base {
+                    self.actions
+                        .push(Action::RevealInTree(folder.to_path_buf()));
+                }
+            }
+            Some(Crumb::Symbol) => {
+                if self.ui_state.split_tab == Some(tab_index) {
+                    self.ui_state.focused_pane = 1;
+                } else {
+                    self.ui_state.focused_pane = 0;
+                    self.active_tab = tab_index;
+                }
+                self.actions.push(Action::Open(OverlayKind::FileSymbols));
+            }
+            None => {}
+        }
     }
 
     pub(super) fn problems_panel_view(&mut self, ui: &mut Ui) {
@@ -204,41 +188,39 @@ impl App {
     }
 }
 
-fn active_breadcrumb_symbol(editor: &crate::editor::files::Editor) -> Option<String> {
-    let caret = editor.cursor?;
-    let caret_line = u32::try_from(
-        editor
-            .text
-            .chars()
-            .take(caret)
-            .filter(|&c| c == '\n')
-            .count()
-            + 1,
-    )
-    .unwrap_or(1);
-    if let Some(best) = editor
-        .view
-        .lsp
-        .document_symbols()
-        .iter()
-        .filter(|s| s.line <= caret_line)
-        .max_by_key(|s| s.line)
-    {
-        return Some(best.name.clone());
+/// The padding at each side of a crumb's name, inside its hover fill.
+const CRUMB_PAD: f32 = design::UNIT;
+
+/// Which crumb was clicked: a segment of the path (a folder, or the file last), or the symbol.
+enum Crumb {
+    Path(usize),
+    Symbol,
+}
+
+/// One crumb: its name, filled under the pointer.
+fn crumb(ui: &mut Ui, name: &str, color: egui::Color32, tip: &str) -> egui::Response {
+    let galley = design::label_galley(ui, name, design::TEXT, color, f32::INFINITY);
+    let size = Vec2::new(galley.size().x + 2.0 * CRUMB_PAD, design::ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if response.hovered() {
+        let fill = egui::Rect::from_center_size(
+            rect.center(),
+            Vec2::new(rect.width(), design::ICON_BUTTON),
+        );
+        ui.painter().rect_filled(
+            fill,
+            egui::CornerRadius::same(design::RADIUS),
+            design::hover_fill(ui),
+        );
     }
-    let ext = editor
-        .path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let is_md = matches!(ext.as_str(), "md" | "markdown" | "mdx");
-    let start_line = usize::try_from(caret_line).unwrap_or(1);
-    let mut last_sym = None;
-    for line in editor.text.lines().take(start_line) {
-        if let Some((_, name)) = crate::app::symbols::extract_line_symbol(line.trim(), is_md) {
-            last_sym = Some(name);
-        }
-    }
-    last_sym
+    design::paint_left(ui, rect, rect.left() + CRUMB_PAD, galley);
+    response.on_hover_text(tip)
+}
+
+/// The chevron between two crumbs.
+fn chevron(ui: &mut Ui, color: egui::Color32) {
+    let galley = design::label_galley(ui, icons::COLLAPSED, design::SMALL, color, f32::INFINITY);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x, design::ROW), Sense::hover());
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, color);
 }

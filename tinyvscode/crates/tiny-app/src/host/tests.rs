@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, RwLock};
 
-use eframe::egui::Context;
 use serde_json::Value;
 use tiny_config::{Config, Store};
 use tiny_notify::{Level, Source};
@@ -103,7 +102,7 @@ fn host_ops_storage_scopes_and_restricted_net_fetch_guard() {
         store: Some(Arc::new(store)),
         config: Arc::new(RwLock::new(Config::default())),
         tx,
-        ctx: Context::default(),
+        ctx: crate::look::typeface::test_context(),
         unkeyed: 0,
     };
 

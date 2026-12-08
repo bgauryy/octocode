@@ -129,7 +129,7 @@ impl Overlay {
             .frame(frame)
             .anchor(Align2::CENTER_TOP, [0.0, design::OVERLAY_TOP])
             .show(ctx, |ui| {
-                ui.set_width(design::OVERLAY_WIDTH);
+                ui.set_width(super::overlay_width(ui.ctx()));
                 ui.spacing_mut().item_spacing.y = design::UNIT;
                 ui.label(egui::RichText::new(title).size(design::SMALL).color(weak));
                 let mut output = egui::TextEdit::singleline(&mut self.query)

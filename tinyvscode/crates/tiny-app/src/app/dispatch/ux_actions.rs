@@ -34,7 +34,7 @@ impl App {
             Action::RenameSymbol => self.lsp_start_rename(),
             Action::QuickFix => self.lsp_code_action(),
             Action::ApplyWorkspaceEdit(edit) => self.apply_workspace_edit(edit),
-            _ => {}
+            other => self.run_dnd_action(other),
         }
     }
 

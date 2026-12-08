@@ -1,13 +1,16 @@
-//! The status bar: the workspace (trust, branch, sync, left plugin items) at the left,
-//! what belongs to the moment (a notice, right plugin items, the panel toggles) at the right.
+//! The status bar: the workspace (trust, branch, sync, problems, left plugin items) at the
+//! left; the notifications, the focused editor (language, line endings, encoding, caret) and
+//! the panel toggles at the right.
 
-use eframe::egui::{Align, Button, Color32, Layout, Popup, RectAlign, Sense, Stroke, Ui, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{Align, Button, Color32, Id, Layout, Popup, RectAlign, Sense, Stroke, Ui, Vec2};
 use tiny_git::SyncVerb;
 use tiny_plugin::manifest::{StatusAlign, StatusClick};
 use tiny_plugin::{MenuPlace, ViewItem, ViewNode};
 
-use super::{status_item, with_shortcut};
-use crate::app::{Action, App};
+use super::{facts, status_item, with_shortcut};
+use crate::app::{Action, App, Tab};
 use crate::look::design;
 use crate::look::icons;
 use crate::look::theme::mix;
@@ -38,6 +41,7 @@ impl App {
                     "Git features are off here",
                 );
             }
+            self.problems_item(ui, text);
             self.plugin_status_items(ui, StatusAlign::Left, text);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -132,6 +136,7 @@ impl App {
         let tip = self.notifications.bell_tip();
         let bell = status_item(ui, self.notifications.bell_label(), text, tip);
         self.notifications.history(&bell, &self.theme);
+        self.editor_items(ui, text);
         if status_item(
             ui,
             "Agent",
@@ -162,20 +167,50 @@ impl App {
         {
             self.actions.push(Action::Open(OverlayKind::Commands));
         }
-        let (errors, warnings) = self.problem_counts();
-        if errors + warnings > 0 {
-            let plural = |count: usize| if count == 1 { "" } else { "s" };
-            let label = format!(
-                "{errors} error{} · {warnings} warning{}",
-                plural(errors),
-                plural(warnings)
-            );
-            let tip = "What language servers and plugins report. Click to list them.";
-            if status_item(ui, &label, text, tip).clicked() {
-                self.actions.push(Action::ShowProblems);
-            }
-        }
         self.plugin_status_items(ui, StatusAlign::Right, text);
+    }
+
+    /// The errors and warnings language servers and plugins report, always shown as VS Code
+    /// does; the label is made again only when a count changes.
+    fn problems_item(&mut self, ui: &mut Ui, text: Color32) {
+        let counts = self.problem_counts();
+        let label = facts::memo(ui.ctx(), Id::unique("status-problems"), counts, || {
+            let (errors, warnings) = counts;
+            Arc::<str>::from(format!(
+                "{} {errors}  {} {warnings}",
+                icons::ERROR,
+                icons::WARNING
+            ))
+        });
+        let tip = "Errors and warnings from language servers and plugins. Click to list them.";
+        if status_item(ui, &label, text, tip).clicked() {
+            self.actions.push(Action::ShowProblems);
+        }
+    }
+
+    /// What VS Code shows of the focused editor, right to left: its language, line endings,
+    /// encoding and the caret's line and column (click to go to a line).
+    fn editor_items(&mut self, ui: &mut Ui, text: Color32) {
+        let (language, caret) = match self.tabs.get(self.focused_tab_index()) {
+            Some(Tab::Editor(editor)) => (
+                facts::language(ui.ctx(), &editor.path),
+                Some(facts::caret(ui.ctx(), editor)),
+            ),
+            Some(Tab::Viewer(viewer)) => (facts::language(ui.ctx(), &viewer.path), None),
+            _ => return,
+        };
+        if let Some(language) = language {
+            status_item(ui, &language, text, "The language of the file");
+        }
+        let Some(caret) = caret else {
+            return;
+        };
+        status_item(ui, caret.eol, text, "How the file ends its lines");
+        status_item(ui, "UTF-8", text, "Edited files are UTF-8");
+        let tip = with_shortcut("Go to Line/Column", "Go to Line…");
+        if status_item(ui, &caret.position, text, &tip).clicked() {
+            self.actions.push(Action::Open(OverlayKind::GotoLine));
+        }
     }
 
     fn plugin_status_items(&mut self, ui: &mut Ui, align: StatusAlign, text: Color32) {

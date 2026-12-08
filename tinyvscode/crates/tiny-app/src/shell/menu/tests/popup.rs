@@ -65,7 +65,7 @@ fn frame(ctx: &Context, events: Vec<egui::Event>) -> (bool, Option<Open>) {
 
 #[test]
 fn a_right_click_or_a_scripted_run_opens_the_menu_once() {
-    let ctx = Context::default();
+    let ctx = crate::look::typeface::test_context();
     let at = Pos2::new(50.0, 10.0);
     let button = |pressed| egui::Event::PointerButton {
         pos: at,

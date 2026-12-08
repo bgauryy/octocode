@@ -20,9 +20,62 @@ fn level_color(ui: &Ui, theme: &Theme, level: Level) -> Color32 {
     }
 }
 
-/// Whether the button at `at` is drawn on the toast: the first [`MAX_PRIMARY`] primary ones.
-pub(super) fn on_toast(buttons: &[Button], at: usize) -> bool {
-    buttons[at].primary && buttons[..at].iter().filter(|b| b.primary).count() < MAX_PRIMARY
+/// Whether the button at `at` is drawn on the toast: the first `fit` primary ones, and never
+/// more than [`MAX_PRIMARY`].
+pub(super) fn on_toast(buttons: &[Button], at: usize, fit: usize) -> bool {
+    buttons[at].primary && buttons[..at].iter().filter(|b| b.primary).count() < fit.min(MAX_PRIMARY)
+}
+
+/// How many buttons of `widths` (in order) fit on one row `width` wide, with `gap` between
+/// them and room for the "More" button (`more` wide, plus a gap) whenever one goes under it.
+/// `under_more` says whether some button goes under "More" anyway. At least one fits, so a
+/// toast always offers its first answer.
+pub(super) fn fit_count(
+    widths: impl ExactSizeIterator<Item = f32>,
+    under_more: bool,
+    width: f32,
+    gap: f32,
+    more: f32,
+) -> usize {
+    let total = widths.len();
+    let (mut used, mut fit) = (0.0, 0);
+    for button in widths {
+        let next = if fit == 0 {
+            button
+        } else {
+            used + gap + button
+        };
+        let reserve = if under_more || fit + 1 < total {
+            gap + more
+        } else {
+            0.0
+        };
+        if fit > 0 && next + reserve > width {
+            break;
+        }
+        (used, fit) = (next, fit + 1);
+    }
+    fit
+}
+
+/// How many of the toast's buttons fit on its row: a row wider than the toast would push the
+/// toast's frame out to the left of its text.
+fn fitting(ui: &Ui, n: &Notification, width: f32, gap: f32) -> usize {
+    // A button is its label plus the button padding at each side (`design::apply`).
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let color = ui.visuals().text_color();
+    let (mut widths, mut len) = ([0.0; MAX_PRIMARY], 0);
+    for at in (0..n.buttons.len()).filter(|&at| on_toast(&n.buttons, at, MAX_PRIMARY)) {
+        let label = &n.buttons[at].label;
+        widths[len] = design::label_galley(ui, label, design::TEXT, color, f32::INFINITY)
+            .size()
+            .x
+            + padding;
+        len += 1;
+    }
+    let under_more = (0..n.buttons.len()).any(|at| !on_toast(&n.buttons, at, MAX_PRIMARY));
+    let widths = widths[..len].iter().copied();
+    fit_count(widths, under_more, width, gap, design::ICON_BUTTON)
 }
 
 /// A strip in the level's color along the left edge of `rect`.
@@ -38,11 +91,12 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
     let color = level_color(ui, theme, n.level);
     let frame = Frame::window(ui.style()).inner_margin(Margin::same(design::PAD));
     let shown = frame.show(ui, |ui| {
-        ui.set_width(design::DIALOG_WIDTH);
+        let width = design::TOAST_WIDTH - 2.0 * f32::from(design::PAD);
+        ui.set_width(width);
         ui.spacing_mut().item_spacing.y = design::UNIT;
         ui.horizontal_top(|ui| {
             ui.scope(|ui| {
-                ui.set_width(design::DIALOG_WIDTH - design::ICON_BUTTON - design::UNIT);
+                ui.set_width(width - design::ICON_BUTTON - design::UNIT);
                 ui.add(
                     Label::new(
                         RichText::new(&n.title)
@@ -96,22 +150,24 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
     level_strip(ui, shown.response.rect, color);
 }
 
-/// The buttons of a toast, at its right: up to [`MAX_PRIMARY`] drawn, the first filled with the
-/// accent, and the rest under "More".
+/// The buttons of a toast, at its right: up to [`MAX_PRIMARY`] drawn, as many as fit on the
+/// row, the first filled with the accent, and the rest under "More".
 fn buttons(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut Vec<Event>) {
     let count = n.buttons.len();
-    let first = (0..count).find(|&at| on_toast(&n.buttons, at));
+    let gap = 2.0 * design::UNIT;
+    let fit = fitting(ui, n, ui.available_width(), gap);
+    let first = (0..count).find(|&at| on_toast(&n.buttons, at, fit));
     // One row as high as a button: an unbounded right-to-left layout would take the whole
     // height of the toasts' area.
     let row = Vec2::new(ui.available_width(), design::BUTTON);
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0 * design::UNIT;
-        if (0..count).any(|at| !on_toast(&n.buttons, at)) {
+        ui.spacing_mut().item_spacing.x = gap;
+        if (0..count).any(|at| !on_toast(&n.buttons, at, fit)) {
             let more = ui.add(IconButton::new(icons::MORE, "More"));
             Popup::menu(&more).align(RectAlign::TOP_END).show(|ui| {
                 ui.set_min_width(design::MENU_WIDTH);
                 for button in (0..count)
-                    .filter(|&at| !on_toast(&n.buttons, at))
+                    .filter(|&at| !on_toast(&n.buttons, at, fit))
                     .map(|at| &n.buttons[at])
                 {
                     if ui.button(button.label.as_str()).clicked() {
@@ -124,7 +180,7 @@ fn buttons(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut Vec<Event>
             });
         }
         // Right to left: the last one first, so the first ends up leftmost.
-        for at in (0..count).rev().filter(|&at| on_toast(&n.buttons, at)) {
+        for at in (0..count).rev().filter(|&at| on_toast(&n.buttons, at, fit)) {
             let button = &n.buttons[at];
             let response = if Some(at) == first {
                 design::primary_button(ui, &button.label, theme.on_accent(), 0.0)

@@ -132,6 +132,8 @@ impl App {
                             if index == self.active_tab && changed {
                                 tab.response.scroll_to_me(None);
                             }
+                            let tab_path = self.tabs[index].path().map(Path::to_owned);
+                            self.tab_dnd(ui, index, title, tab_path.as_deref(), &tab.response);
                             let all_tabs = &self.tabs;
                             menu::attach(ui, &tab.response, menu::key::tab(index), || {
                                 let shown = &all_tabs[index];
@@ -168,6 +170,7 @@ impl App {
         if let Some(index) = close {
             self.ask_close_tab(index);
         }
+        self.tab_strip_drop(ui, strip);
     }
 
     fn activate_clicked_tab(&mut self, index: usize) {

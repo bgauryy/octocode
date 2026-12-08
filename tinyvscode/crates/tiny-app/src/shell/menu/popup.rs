@@ -40,6 +40,10 @@ fn shared(ctx: &Context) -> Shared {
         .unwrap_or_default()
 }
 
+pub fn any_open(ctx: &Context) -> bool {
+    shared(ctx).open.is_some()
+}
+
 /// Gives the widget behind `response` a menu. `key` names the widget across frames;
 /// `target` is called only on the right-click that opens the menu. Returns whether this
 /// widget's menu is open, so a row can stay highlighted meanwhile.

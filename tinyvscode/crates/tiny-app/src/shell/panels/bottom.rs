@@ -69,7 +69,7 @@ impl App {
         let (errors, warnings) = self.problem_counts();
         let total_problems = errors + warnings;
         let mut cursor_x = rect.left() + 2.0 * design::UNIT;
-        let pill_h = 24.0;
+        let pill_h = design::ROW + design::MARK;
         let pill_y = rect.center().y;
 
         for (view, label, count) in [
@@ -91,12 +91,12 @@ impl App {
                     count.to_string()
                 }
             });
-            let badge_galley = badge_txt
-                .as_deref()
-                .map(|b| design::label_galley(ui, b, design::SMALL - 1.0, self.theme.text, 48.0));
-            let badge_w = badge_galley
-                .as_ref()
-                .map_or(0.0, |g| (g.size().x + 2.0 * design::UNIT).max(16.0) + 5.0);
+            let badge_galley = badge_txt.as_deref().map(|b| {
+                design::label_galley(ui, b, design::BADGE, self.theme.text, f32::INFINITY)
+            });
+            let badge_w = badge_galley.as_ref().map_or(0.0, |g| {
+                (g.size().x + 2.0 * design::UNIT).max(design::PILL_HEIGHT) + design::UNIT
+            });
             let w = galley.size().x + 4.0 * design::UNIT + badge_w;
             let pill_rect = Rect::from_min_size(
                 Pos2::new(cursor_x, pill_y - pill_h * 0.5),
@@ -110,22 +110,25 @@ impl App {
             if active {
                 ui.painter().rect_filled(
                     pill_rect,
-                    CornerRadius::same(5),
+                    CornerRadius::same(design::RADIUS),
                     mix(self.theme.panel, self.theme.text, 0.13),
                 );
             } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(pill_rect, CornerRadius::same(5), design::hover_fill(ui));
+                ui.painter().rect_filled(
+                    pill_rect,
+                    CornerRadius::same(design::RADIUS),
+                    design::hover_fill(ui),
+                );
             }
             design::paint_left(ui, pill_rect, pill_rect.left() + 2.0 * design::UNIT, galley);
             if let Some(bg) = badge_galley {
-                let bw = (bg.size().x + 2.0 * design::UNIT).max(16.0);
+                let bw = (bg.size().x + 2.0 * design::UNIT).max(design::PILL_HEIGHT);
                 let brect = Rect::from_center_size(
                     Pos2::new(
                         pill_rect.right() - 2.0 * design::UNIT - bw * 0.5,
                         pill_rect.center().y,
                     ),
-                    Vec2::new(bw, 15.0),
+                    Vec2::new(bw, design::BADGE_HEIGHT),
                 );
                 let bfill = if errors > 0 {
                     mix(self.theme.panel, ui.visuals().error_fg_color, 0.28)
@@ -133,7 +136,7 @@ impl App {
                     mix(self.theme.panel, self.theme.text, 0.16)
                 };
                 ui.painter()
-                    .rect_filled(brect, CornerRadius::same(8), bfill);
+                    .rect_filled(brect, CornerRadius::same(design::PILL), bfill);
                 ui.painter()
                     .galley(brect.center() - bg.size() * 0.5, bg, self.theme.text);
             }

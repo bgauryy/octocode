@@ -6,6 +6,7 @@
 use eframe::egui::{self, Context};
 
 use crate::app::{Action, App};
+use crate::look::design;
 
 mod file_nav;
 mod lean_overlays;
@@ -13,6 +14,7 @@ mod list;
 mod open_path;
 mod prompt;
 mod recent;
+mod row;
 
 #[cfg(test)]
 mod tests;
@@ -72,6 +74,13 @@ fn outside(window: Option<egui::Rect>, pressed: bool, at: Option<egui::Pos2>) ->
     pressed && matches!((window, at), (Some(window), Some(at)) if !window.contains(at))
 }
 
+/// The width inside a pop-up list's frame: [`design::OVERLAY_WIDTH`] with the frame, or
+/// [`design::OVERLAY_SHARE`] of a narrower window.
+fn overlay_width(ctx: &Context) -> f32 {
+    let outer = design::OVERLAY_WIDTH.min(design::OVERLAY_SHARE * ctx.content_rect().width());
+    outer - 2.0 * f32::from(design::PAD)
+}
+
 /// Dims what is behind the overlay, so it does not read as part of the views it covers.
 /// Panels draw on the background layer too, and were drawn before this.
 fn dim_behind(ctx: &Context, app: &App) {
@@ -101,6 +110,10 @@ pub struct Overlay {
     rows_for: Option<(String, usize)>,
     /// Where each file row's name starts (after its folder), for the files list.
     name_at: Vec<usize>,
+    /// Each command row's shortcut, and the parts of each row the query matched; made with
+    /// the rows.
+    details: Vec<Option<String>>,
+    marks: Vec<Vec<std::ops::Range<usize>>>,
     /// The cursor moved by a key: scroll its row into view on this frame.
     follow: bool,
     /// The theme on preview, in the theme picker.
@@ -134,6 +147,8 @@ impl Overlay {
             rows: Vec::new(),
             rows_for: None,
             name_at: Vec::new(),
+            details: Vec::new(),
+            marks: Vec::new(),
             follow: false,
             previewed: None,
             error: None,

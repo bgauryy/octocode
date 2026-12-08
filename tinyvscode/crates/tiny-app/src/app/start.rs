@@ -54,6 +54,7 @@ impl App {
         started: Instant,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
+        crate::look::typeface::install(&ctx);
         let mut problems = Vec::new();
         if let Err(err) = crate::shell::quit::install(&ctx) {
             problems.push(format!("Cmd+Q will not ask about unsaved edits: {err}"));
@@ -104,7 +105,7 @@ impl App {
         let (config, config_file) = read_config(&home, &mut problems);
         let store = open_store(&home, &mut problems);
         Self::open(
-            Context::default(),
+            crate::look::typeface::test_context(),
             Start {
                 base_home: home.clone(),
                 active_profile: "default".to_owned(),

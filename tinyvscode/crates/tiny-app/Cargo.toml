@@ -17,9 +17,11 @@ tiny-search = { path = "../tiny-search" }
 tiny-lsp = { path = "../tiny-lsp" }
 tiny-notify = { path = "../tiny-notify" }
 tiny-agent = { path = "../tiny-agent" }
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
-# Only to switch on the symbol fonts (arrows, icons) for the egui that eframe re-exports.
-egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11"] }
+# The egui that eframe re-exports, named directly by a few modules. Neither `default_fonts`
+# (655 KiB) nor `monochrome_emoji_fonts` (726 KiB) is on: `src/look/typeface.rs` bundles 86 KiB of
+# subsets instead (`assets/fonts/README.md`).
+egui = { version = "0.38.0", default-features = false }
 alacritty_terminal = "0.26.0"
 # Already in the tree through eframe; used only to save the scripted-run screenshot.
 png = "0.18.1"

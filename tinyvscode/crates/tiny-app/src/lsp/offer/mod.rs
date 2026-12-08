@@ -24,7 +24,7 @@
 
 mod clicks;
 mod installs;
-mod notices;
+pub(crate) mod notices;
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

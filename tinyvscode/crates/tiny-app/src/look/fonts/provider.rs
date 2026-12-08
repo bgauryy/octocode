@@ -142,7 +142,7 @@ mod tests {
             assert!(has_color, "expected chromatic RGB pixels for {ch}");
         }
 
-        let ctx = egui::Context::default();
+        let ctx = crate::look::typeface::test_context();
         ctx.add_font_provider(Arc::new(OsFontProvider::new()));
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();

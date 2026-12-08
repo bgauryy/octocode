@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn covers_all_box_block_braille_and_powerline_ranges_without_panicking() {
-        let ctx = egui::Context::default();
+        let ctx = crate::look::typeface::test_context();
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(8.0, 16.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
