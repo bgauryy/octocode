@@ -101,6 +101,7 @@ export type TextUnit = {
   regions: number[];
   backendDOMNodeId: number;
   frame?: string;
+  frameTargetId?: string;
 };
 
 export const clip = (s: string, n: number) =>
@@ -126,6 +127,57 @@ async function fullTree(
 }
 
 // Main-frame AX nodes plus same-process child frames, each frame's ids prefixed so they cannot collide.
+/** The AX nodes of an isolated iframe target, read over a flattened session that is detached again. */
+async function isolatedAxNodes(
+  cdp: Session,
+  targetId: string,
+  params: { depth?: number }
+): Promise<AxNode[]> {
+  const { sessionId } = await cdp.send('Target.attachToTarget', {
+    targetId,
+    flatten: true,
+  });
+  try {
+    await cdp.send('DOM.enable', {}, sessionId);
+    await cdp.send('Accessibility.enable', {}, sessionId);
+    return (await cdp.send('Accessibility.getFullAXTree', params, sessionId))
+      .nodes;
+  } finally {
+    await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+  }
+}
+
+type DomNodeLite = {
+  backendNodeId: number;
+  frameId?: string;
+  children?: DomNodeLite[];
+  contentDocument?: DomNodeLite;
+  shadowRoots?: DomNodeLite[];
+};
+
+/** The backend id of the <iframe> element that hosts a frame (an isolated frame's id is its target id). */
+async function frameOwnerBackendId(cdp: Session, frameId: string) {
+  try {
+    return (await cdp.send('DOM.getFrameOwner', { frameId })).backendNodeId;
+  } catch {
+    const { root } = await cdp.send('DOM.getDocument', {
+      depth: -1,
+      pierce: true,
+    });
+    const stack: DomNodeLite[] = [root];
+    for (let node = stack.pop(); node; node = stack.pop()) {
+      if (node.frameId === frameId && !node.contentDocument)
+        return node.backendNodeId;
+      stack.push(
+        ...(node.children ?? []),
+        ...(node.shadowRoots ?? []),
+        ...(node.contentDocument ? [node.contentDocument] : [])
+      );
+    }
+    throw new Error('no <iframe> element owns this frame');
+  }
+}
+
 async function axForest(cdp: Session, depth: number, findings: string[]) {
   const params = depth > 0 ? { depth } : {};
   const main = await fullTree(cdp, params);
@@ -140,6 +192,8 @@ async function axForest(cdp: Session, depth: number, findings: string[]) {
   };
   walk(tree?.frameTree);
   const targets = await cdp.send('Target.getTargets').catch(() => null);
+  // Descendant iframe targets by frame id (an isolated frame's id is its target id).
+  const isolated = new Map<string, { targetId: string; url?: string }>();
   if (targets) {
     const targetList: {
       targetId?: string;
@@ -167,35 +221,78 @@ async function axForest(cdp: Session, depth: number, findings: string[]) {
       }
       return false;
     };
-    for (const target of targetList) {
-      if (isDescendantIframe(target))
-        findings.push(
-          `FRAME_TARGET ${target.url} target=${target.targetId} (isolated process; inspect with --target ${target.targetId})`
-        );
-    }
+    for (const target of targetList)
+      if (target.targetId && isDescendantIframe(target))
+        isolated.set(target.targetId, {
+          targetId: target.targetId,
+          url: target.url,
+        });
   } else
     findings.push(
       'FRAME_TARGET_COVERAGE_UNAVAILABLE target discovery failed; isolated frames may require --list-targets'
     );
 
   for (const [i, frame] of children.entries()) {
+    const tag = (n: AxNode): AxNode => ({
+      ...n,
+      nodeId: `f${i}:${n.nodeId}`,
+      childIds: (n.childIds ?? []).map(c => `f${i}:${c}`),
+      frameUrl: frame.url,
+    });
+    const isolatedTarget = isolated.get(frame.id);
     try {
       const owner = await cdp.send('DOM.getFrameOwner', { frameId: frame.id });
+      if (isolatedTarget) {
+        const nodes = await isolatedAxNodes(
+          cdp,
+          isolatedTarget.targetId,
+          params
+        );
+        frames.push({
+          ownerBackendId: owner.backendNodeId,
+          nodes: nodes.map(n => ({
+            ...tag(n),
+            frameTargetId: isolatedTarget.targetId,
+          })),
+        });
+        isolated.delete(frame.id);
+        continue;
+      }
       const nodes = (
         await cdp.send('Accessibility.getFullAXTree', {
           ...params,
           frameId: frame.id,
         })
-      ).nodes.map((n: AxNode) => ({
-        ...n,
-        nodeId: `f${i}:${n.nodeId}`,
-        childIds: (n.childIds ?? []).map(c => `f${i}:${c}`),
-        frameUrl: frame.url,
-      }));
+      ).nodes.map(tag);
       frames.push({ ownerBackendId: owner.backendNodeId, nodes });
-    } catch {
+    } catch (error) {
       findings.push(
-        `FRAME_SKIPPED ${clip(frame.url || frame.id, 100)} (cross-origin or detached; attach to its target to inspect)`
+        isolatedTarget
+          ? `FRAME_TARGET ${isolatedTarget.url} target=${isolatedTarget.targetId} (isolated process; inspect with --target ${isolatedTarget.targetId}): ${error instanceof Error ? error.message : String(error)}`
+          : `FRAME_SKIPPED ${clip(frame.url || frame.id, 100)} (cross-origin or detached; attach to its target to inspect)`
+      );
+    }
+  }
+  // Isolated frames the parent's frame tree does not list: find the owner <iframe> in the DOM.
+  let nextOrphan = 0;
+  for (const target of isolated.values()) {
+    try {
+      const ownerBackendId = await frameOwnerBackendId(cdp, target.targetId);
+      const prefix = `o${nextOrphan++}`;
+      const nodes = await isolatedAxNodes(cdp, target.targetId, params);
+      frames.push({
+        ownerBackendId,
+        nodes: nodes.map(n => ({
+          ...n,
+          nodeId: `${prefix}:${n.nodeId}`,
+          childIds: (n.childIds ?? []).map(c => `${prefix}:${c}`),
+          frameUrl: target.url,
+          frameTargetId: target.targetId,
+        })),
+      });
+    } catch (error) {
+      findings.push(
+        `FRAME_TARGET ${target.url} target=${target.targetId} (isolated process; inspect with --target ${target.targetId}): ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
@@ -306,7 +403,9 @@ export async function collectRefs(
 
   let starts: AxNode[];
   if (rootBackendId) {
-    let start = all.find(n => n.backendDOMNodeId === rootBackendId);
+    let start = all.find(
+      n => n.backendDOMNodeId === rootBackendId && !n.frameTargetId
+    );
     if (!start) {
       const partial = await cdp
         .send('Accessibility.getPartialAXTree', {
@@ -357,7 +456,7 @@ export async function collectRefs(
     const role = node.role?.value ?? '';
     const name = flat(node.name?.value);
     const id = node.backendDOMNodeId;
-    const visible = id && inViewport(id);
+    const visible = id && (node.frameTargetId || inViewport(id));
     const interactive = INTERACTIVE_ROLES.has(role);
     let labelled = false;
     if (!node.ignored && id && visible) {
@@ -386,6 +485,7 @@ export async function collectRefs(
           interactive,
           level,
           frame: node.frameUrl,
+          frameTargetId: node.frameTargetId,
         });
         labelled = true;
       }
@@ -402,6 +502,7 @@ export async function collectRefs(
           regions: [...openRegions],
           backendDOMNodeId: id,
           frame: node.frameUrl,
+          frameTargetId: node.frameTargetId,
         });
     }
     // Non-semantic clickables (div with a click handler and cursor:pointer): Chrome often marks
@@ -415,7 +516,7 @@ export async function collectRefs(
       !item.inControl &&
       !CLICKABLE_SKIP_ROLES.has(role)
     ) {
-      const l = layout?.get(id);
+      const l = node.frameTargetId ? undefined : layout?.get(id);
       const focusable = node.properties?.some(
         p => p.name === 'focusable' && p.value?.value
       );
@@ -443,6 +544,7 @@ export async function collectRefs(
           backendDOMNodeId: id,
           interactive: true,
           frame: node.frameUrl,
+          frameTargetId: node.frameTargetId,
         });
       }
     }
@@ -546,6 +648,7 @@ export async function collectRoleCandidates(
           backendDOMNodeId: id,
           interactive: INTERACTIVE_ROLES.has(nodeRole),
           frame: node.frameUrl,
+          frameTargetId: node.frameTargetId,
         });
       } else if (
         role &&
@@ -560,6 +663,7 @@ export async function collectRoleCandidates(
           backendDOMNodeId: id,
           interactive: INTERACTIVE_ROLES.has(nodeRole),
           frame: node.frameUrl,
+          frameTargetId: node.frameTargetId,
         });
       }
     }

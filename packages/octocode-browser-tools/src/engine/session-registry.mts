@@ -1,5 +1,6 @@
 // Where this workspace's browser sessions are recorded, and which one a command without an explicit
 // port should use. Reads files and probes localhost only, so the sandboxed runner can import it.
+import { randomBytes } from 'crypto';
 import {
   mkdirSync,
   readdirSync,
@@ -8,8 +9,13 @@ import {
   writeFileSync,
 } from 'fs';
 import { homedir } from 'os';
-import { dirname, join, resolve } from 'path';
-import { OCTOCODE_DIR, PACKAGE_TMP, cdpHttp } from './engine-io.mjs';
+import { basename, dirname, join, resolve } from 'path';
+import {
+  OCTOCODE_DIR,
+  PACKAGE_TMP,
+  cdpHttp,
+  packageTmpDir,
+} from './engine-io.mjs';
 
 type OctocodeConfigMod = {
   getOctocodeHome?: (env?: Record<string, string | undefined>) => string;
@@ -64,6 +70,87 @@ export const profileDirIn = (stateDir: string, port: string) =>
   join(stateDir, `cdp-chrome-profile-${port}`);
 export const activeFileIn = (stateDir: string) =>
   join(stateDir, 'active-session.json');
+export const SESSION_TMP_KEY_RE = /^(?:s-\d+-[0-9a-f]{8}|port-\d+)$/;
+const MINTED_SESSION_TMP_KEY_RE = /^s-\d+-[0-9a-f]{8}$/;
+export const sessionTmpStateFileIn = (stateDir: string, port: string) =>
+  join(stateDir, `session-tmp-${port}.json`);
+
+/** Mints (when `fresh` or missing) or reuses the per-session tmp folder under `.octocode/octocode-browser-tools/tmp/sessions/<key>`. */
+export function ensureSessionTmpDir(
+  workspace: string,
+  port: string,
+  { fresh = false }: { fresh?: boolean } = {}
+): { sessionKey: string; dir: string; relDir: string } {
+  const stateDir = stateDirFor(workspace);
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const stateFile = sessionTmpStateFileIn(stateDir, port);
+  const existing = !fresh
+    ? (readJson(stateFile) as { sessionKey?: unknown } | null)?.sessionKey
+    : undefined;
+  const sessionKey =
+    typeof existing === 'string' && MINTED_SESSION_TMP_KEY_RE.test(existing)
+      ? existing
+      : `s-${port}-${randomBytes(4).toString('hex')}`;
+  if (sessionKey !== existing) {
+    writeFileSync(
+      stateFile,
+      JSON.stringify({ sessionKey, port, createdAt: Date.now() }),
+      { mode: 0o600 }
+    );
+  }
+  const dir = join(
+    packageTmpDir(join(workspace, OCTOCODE_DIR)),
+    'sessions',
+    sessionKey
+  );
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const relDir = [OCTOCODE_DIR, ...PACKAGE_TMP, 'sessions', sessionKey].join(
+    '/'
+  );
+  return { sessionKey, dir, relDir };
+}
+
+/** The workspace-relative tmp folder commands from `workspace` use for `port`, read without writing any state. */
+export function sessionTmpRelDir(workspace: string, port: string): string {
+  const dir = sessionTmpDir(join(workspace, OCTOCODE_DIR), port);
+  return [OCTOCODE_DIR, ...PACKAGE_TMP, 'sessions', basename(dir)].join('/');
+}
+
+/** Clears the active session-tmp pointer on cleanup while leaving captured artifacts readable until pruned. */
+export function clearSessionTmpState(stateDir: string, port: string) {
+  try {
+    rmSync(sessionTmpStateFileIn(stateDir, port), { force: true });
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Resolves the dedicated tmp folder of the browser session on `port` (or the active session when `port` is omitted). */
+export function sessionTmpDir(octocodeDir: string, port?: string): string {
+  const stateDir = join(octocodeDir, ...PACKAGE_TMP, 'browser-state');
+  let effectivePort = port && /^\d+$/.test(port) ? port : undefined;
+  if (!effectivePort) {
+    const active = readJson(activeFileIn(stateDir));
+    if (
+      isActive(active) &&
+      typeof active.port === 'string' &&
+      /^\d+$/.test(active.port)
+    ) {
+      effectivePort = active.port;
+    }
+  }
+  if (!effectivePort) return packageTmpDir(octocodeDir);
+  const stored = (
+    readJson(sessionTmpStateFileIn(stateDir, effectivePort)) as {
+      sessionKey?: unknown;
+    } | null
+  )?.sessionKey;
+  const key =
+    typeof stored === 'string' && SESSION_TMP_KEY_RE.test(stored)
+      ? stored
+      : `port-${effectivePort}`;
+  return join(packageTmpDir(octocodeDir), 'sessions', key);
+}
 
 /** The /json/version fields this package reads. */
 export type ChromeVersion = { Browser: string; webSocketDebuggerUrl: string };

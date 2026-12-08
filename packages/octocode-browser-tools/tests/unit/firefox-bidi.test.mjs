@@ -97,16 +97,7 @@ test('key combos press modifiers around the key and release in reverse', () => {
 });
 
 test('the refusal router sends every Chrome-only command to one message that lists what works', () => {
-  for (const command of [
-    'cdp',
-    'protocol',
-    'check',
-    'script',
-    'flow',
-    'proxy',
-    'group',
-    'dev-check',
-  ]) {
+  for (const command of ['cdp', 'protocol', 'script', 'proxy']) {
     const message = refusal.refuseCommand(command);
     assert.match(message, /needs Chrome/, command);
     for (const op of refusal.FIREFOX_PLAN_OPS)
@@ -159,12 +150,42 @@ test('plans with unsupported ops, actions, fields or plan options are refused be
     refuse({ steps: [{ op: 'wait', loadState: 'networkIdle' }] }),
     /networkIdle/
   );
+  assert.equal(
+    refuse({
+      steps: [{ op: 'goto', url: 'http://x' }],
+      observe: { network: true, afterMs: 100 },
+      dialog: { accept: true, promptText: 'x' },
+    }),
+    undefined
+  );
   assert.match(
     refuse({
       steps: [{ op: 'goto', url: 'http://x' }],
-      observe: { network: true },
+      observe: { downloads: true },
     }),
-    /plan\.observe/
+    /plan\.observe\.downloads/
+  );
+  assert.match(
+    refuse({
+      steps: [{ op: 'goto', url: 'http://x' }],
+      routeFromHar: { file: 'a.har' },
+    }),
+    /acknowledge/
+  );
+  assert.equal(
+    refuse({
+      steps: [
+        { op: 'act', action: 'upload', selector: 'input', value: 'a' },
+        {
+          op: 'act',
+          action: 'click',
+          selector: 'a',
+          cache: 'go',
+          preview: true,
+        },
+      ],
+    }),
+    undefined
   );
 });
 
@@ -186,7 +207,6 @@ test('open refuses Chrome-only flags and connections refuse Chrome-only selector
     undefined
   );
   for (const flag of [
-    '--cookies',
     '--attach',
     '--remote',
     '--default-browser',
@@ -210,7 +230,21 @@ test('open refuses Chrome-only flags and connections refuse Chrome-only selector
     ]),
     undefined
   );
-  assert.match(refusal.refuseConnection(['--group', 'g']), /Chrome-only/);
+  assert.equal(
+    refusal.refuseConnection(['--group', 'g', '--group-index', '1']),
+    undefined
+  );
+  assert.match(refusal.refuseConnection(['--new-tab', 'x']), /Chrome-only/);
+  assert.equal(
+    refusal.refuseOpenFlags([
+      '--cookies',
+      '{}',
+      '--emulation',
+      '{}',
+      '--acknowledge',
+    ]),
+    undefined
+  );
 });
 
 test('the open contract refuses Chrome-only fields with browser firefox', () => {
@@ -221,9 +255,18 @@ test('the open contract refuses Chrome-only fields with browser firefox', () => 
     true
   );
   assert.equal(open({ port: 9484 }).success, true);
-  assert.equal(open({ browser: 'safari' }).success, false);
+  assert.equal(
+    open({
+      browser: 'firefox',
+      port: 9484,
+      cookies: { from: { storageState: 's.json' } },
+      emulation: { width: 400, userAgent: 'x', timezone: 'Asia/Tokyo' },
+      acknowledge: true,
+    }).success,
+    true
+  );
+  assert.equal(open({ browser: 'opera' }).success, false);
   for (const extra of [
-    { cookies: { domains: ['a.com'] } },
     { attach: true },
     { defaultBrowser: true },
     { remote: 'wss://x.test', acknowledge: true },

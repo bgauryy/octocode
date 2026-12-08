@@ -406,3 +406,36 @@ test('a time zone needs acknowledge (Emulation.setTimezoneOverride is gated); a 
   assert.equal(locale.steps.length, 1);
   assert.equal(locale.steps[0].method, 'Emulation.setLocaleOverride');
 });
+
+test('user workflow flows validate: storage state, clipboard and web vitals', () => {
+  for (const name of [
+    'save-storage-state',
+    'clipboard-read',
+    'clipboard-write',
+  ]) {
+    assert.equal(def(name).sensitive, true, `${name} is sensitive`);
+    assert.throws(
+      () => core.resolveParams(def(name), { text: 'x', acknowledge: false }),
+      /acknowledge/
+    );
+  }
+  const write = expand('clipboard-write', {
+    text: 'a"b\n`${x}`',
+    acknowledge: true,
+  });
+  assert.equal(
+    write.steps[2].params.arguments[0].value,
+    'a"b\n`${x}`',
+    'text travels as an argument, not script source'
+  );
+  assert.equal(write.steps[0].params.origin, undefined, 'origin is optional');
+  assert.equal(
+    expand('web-vitals-a11y', {}).steps[0].op,
+    'cdp',
+    'no url: no goto'
+  );
+  assert.equal(
+    expand('web-vitals-a11y', { url: 'https://example.com' }).steps[0].op,
+    'goto'
+  );
+});

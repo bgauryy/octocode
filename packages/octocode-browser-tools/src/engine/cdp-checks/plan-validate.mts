@@ -195,6 +195,21 @@ function validatePlanFields(
     throw new Error('Plan needs non-empty steps');
 }
 
+function validateDialogPolicy(value: unknown) {
+  if (typeof value === 'string') {
+    if (!['accept', 'dismiss'].includes(value))
+      throw new Error('dialog must be accept or dismiss');
+    return;
+  }
+  if (!isRecord(value) || typeof value.accept !== 'boolean')
+    throw new Error(
+      'dialog must be accept, dismiss or {accept: boolean, promptText?: string}'
+    );
+  fields(value, ['accept', 'promptText'], 'dialog');
+  if (value.promptText !== undefined && typeof value.promptText !== 'string')
+    throw new Error('dialog promptText must be text');
+}
+
 function validatePlanOptions(
   plan: unknown
 ): asserts plan is Json & { steps: unknown[] } {
@@ -204,12 +219,7 @@ function validatePlanOptions(
   integer(plan.settleMs ?? 0, 'settleMs');
   if (plan.traceEvents !== undefined && typeof plan.traceEvents !== 'boolean')
     throw new Error('traceEvents must be boolean');
-  if (
-    plan.dialog !== undefined &&
-    (typeof plan.dialog !== 'string' ||
-      !['accept', 'dismiss'].includes(plan.dialog))
-  )
-    throw new Error('dialog must be accept or dismiss');
+  if (plan.dialog !== undefined) validateDialogPolicy(plan.dialog);
   if (plan.enable !== undefined) validateEnable(plan.enable, 'plan enable');
   if (plan.observe !== undefined) {
     fields(plan.observe, OBSERVE_FIELDS, 'observe');
@@ -313,7 +323,7 @@ function validatePlanTypes(
 
   properties(plan, ['waitMs', 'settleMs', 'commandMs'], ['number']);
   properties(plan, ['traceEvents'], ['boolean']);
-  properties(plan, ['dialog'], ['string']);
+  properties(plan, ['dialog'], ['string', 'object']);
   textList(plan.enable, 'enable');
   accepts(plan.observe, ['object'], 'observe');
   if (isRecord(plan.observe)) {
@@ -340,9 +350,17 @@ function validatePlanTypes(
       accepts(raw.optional, ['boolean'], 'optional');
     properties(
       raw,
-      ['ignoreCache', 'allowEmpty', 'awaitPromise', 'acknowledge', 'close'],
+      [
+        'ignoreCache',
+        'allowEmpty',
+        'awaitPromise',
+        'acknowledge',
+        'close',
+        'preview',
+      ],
       ['boolean']
     );
+    properties(raw, ['dialog'], ['string', 'object']);
     properties(
       raw,
       [
@@ -527,6 +545,11 @@ function validateDomTarget(step: StepRecord) {
   for (const key of TEXT_FIELDS)
     if (step[key] !== undefined && !nonemptyText(step[key]))
       throw new Error(`${key} needs nonempty text`);
+  if (step.dialog !== undefined) validateDialogPolicy(step.dialog);
+  if (step.preview !== undefined && typeof step.preview !== 'boolean')
+    throw new Error('preview must be boolean');
+  if (step.preview === true && step.op !== 'act')
+    throw new Error('preview applies to act steps only');
   if (step.nth !== undefined) integer(step.nth, 'nth', 0);
   if (step.exact !== undefined && typeof step.exact !== 'boolean')
     throw new Error('exact must be boolean');
@@ -551,6 +574,8 @@ function domStep(step: StepRecord): RawStep {
     toRef: textField(step.toRef),
     toSelector: textField(step.toSelector),
     cache: textField(step.cache),
+    dialog: step.dialog as RawStep['dialog'],
+    preview: step.preview === true ? true : undefined,
   };
 }
 

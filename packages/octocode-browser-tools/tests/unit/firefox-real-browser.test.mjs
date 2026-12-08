@@ -25,6 +25,7 @@ const skip =
   !tryFindFirefox() && 'no Firefox installed (set OCTOCODE_FIREFOX_PATH)';
 const page = `<!doctype html><title>FF Fixture</title><h1>Fixture</h1>
 <label>Name <input id=name></label>
+<label>Secret <input id=pw type=password value="top-secret-pw"></label>
 <button id=go onclick="document.getElementById('out').textContent='Hello '+document.getElementById('name').value">Greet</button>
 <p id=out></p>
 <select aria-label=Color><option value=r>Red</option><option value=b>Blue</option></select>
@@ -88,6 +89,15 @@ test(
       ]);
       assert.equal(shot.ok, true, shot.raw);
       assert.match(shot.snapshot, /\[e\d+\] textbox "Name"/);
+      assert.ok(
+        !shot.raw.includes('top-secret-pw'),
+        'password value never appears in snapshot'
+      );
+      const found = run([
+        { op: 'snapshot', options: { SNAPSHOT_FIND: 'Greet' } },
+      ]);
+      assert.equal(found.ok, true, found.raw);
+      assert.match(found.snapshot, /» \[e\d+\] button "Greet"/);
       const ref = name =>
         /\[(e\d+)\] [a-z]+ "/.exec(
           shot.snapshot.split('\n').find(l => l.includes(`"${name}"`))

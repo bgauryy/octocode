@@ -1,6 +1,6 @@
 # Evidence files: save page data to disk, then query it
 
-Captures live in the run folder under `<workspace>/.octocode/octocode-browser-tools/tmp/`. Each reply's `evidence` field is the JSON manifest path (not a directory), and `files` lists workspace-relative artifact paths. Keep the same workspace when resolving relative paths. Inspect exact recipe options with `/cli schema --command check --recipe <name> --json`.
+Captures live in a timestamped run folder inside each browser session's own tmp directory (`open` returns `sessionTmpDir`: `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/<run>/`). Each reply's `evidence` field is the JSON manifest path (not a directory), and `files` lists workspace-relative artifact paths. Keep the same workspace when resolving relative paths. Inspect exact recipe options with `/cli schema --command check --recipe <name> --json`.
 
 ## What saves what
 
@@ -60,6 +60,21 @@ npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<returned-capt
 npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<observed-matching-file>","matchString":["<task-anchor>"],"contextLines":{"before":2,"after":2},"includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
 npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-matching-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
 ```
+
+## Where everything is stored & cleanup
+
+All runtime state, captures, and durable data stay inside `<workspace>/.octocode/octocode-browser-tools/` (git-ignored, mode `0700`/`0600`):
+
+| Path | Contents | Lifecycle / Cleanup |
+| --- | --- | --- |
+| `tmp/sessions/<sessionKey>/<run>/` | Per-session timestamped run captures (`evidence`, screenshots, HARs, snapshots, `saved/`, `downloads/`), plus `screencasts/`, `logpoints/`, `scratch/` | Readable after `cleanup`; auto-pruned after 3 days (`RUN_DIR_MAX_AGE_DAYS`) or with `cleanup { pruneDays }` / `helper prune` |
+| `tmp/browser-state/` | Active port session files (`cdp-session-<port>.json`, `safari-session-<port>.json`), isolated Chrome/Firefox profiles, `session-tmp-<port>.json`, `active-session.json` | Deleted on `cleanup` (stops browser/bridge + removes isolated profile) |
+| `tmp/session-meta/port-<port>/` | Per-port emulation, group, and origin metadata | Cleared on `cleanup` and pruned by age |
+| `tmp/{adapter,api-responses,evidence-index,flow-catalog,json-pointer-index,protocol,protocol-cache,proxy-captures,plans,redacted-har}/` | Ephemeral caches & indexes | Auto-pruned after 3 days and by `cleanup { pruneDays }` / `helper prune` |
+| `tmp/helpers/` | Content-addressed staged sandbox helper modules (`.stage-hash`) | Reused across runs |
+| `action-cache.json` | Self-healing `act.cache` locators (keyed by origin + label, zero field values) | Bounded LRU per origin |
+| `flows/<name>.json` | User-saved playbooks from `flow save` (`0600`) | Persistent until deleted |
+| `sessions/<id>/` | Durable research sessions from `session start` | Closed with `session close` |
 
 ## Semantic scouting (`clasify`)
 

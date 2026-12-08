@@ -2,12 +2,19 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorMessage } from '../error-message.mjs';
+import { hasTarget, type ActStep, type TargetSpec } from './dom.mjs';
+import { performActFull } from './act.mjs';
+import { DialogHandler, normalizeDialog, DISMISS } from './dialog.mjs';
+import type { DialogSpec, HandledDialog } from './dialog.mjs';
+import { EventLog, OBSERVED_EVENTS } from './events.mjs';
 import {
-  performAct,
-  hasTarget,
-  type ActStep,
-  type TargetSpec,
-} from './dom.mjs';
+  resolveHarFile,
+  startHarRoute,
+  writeObservation,
+  type HarRoute,
+  type HarRouteSpec,
+} from './network.mjs';
+import { octocodeOutputBase } from '../engine-io.mjs';
 import { waitFor, type Condition } from './conditions.mjs';
 import { pdf, screenshot, snapshot, type CaptureEnv } from './capture.mjs';
 import { EXTRACT } from './page-scripts.mjs';
@@ -22,7 +29,14 @@ type Step = Record<string, unknown> & {
   optional?: boolean | 'break';
   after?: Condition;
 };
-export type FfPlan = { steps: Step[]; waitMs?: number; settleMs?: number };
+export type FfPlan = {
+  steps: Step[];
+  waitMs?: number;
+  settleMs?: number;
+  observe?: { network?: boolean; afterMs?: number };
+  routeFromHar?: HarRouteSpec;
+  dialog?: DialogSpec;
+};
 type Row = {
   index: number;
   op: string;
@@ -35,6 +49,11 @@ type Row = {
   count?: number;
   note?: string;
   data?: Record<string, unknown>;
+  dialog?: HandledDialog;
+  dialogs?: HandledDialog[];
+  healed?: unknown;
+  preview?: unknown;
+  done?: unknown;
   condition?: Record<string, unknown>;
   source?: Record<string, unknown>;
   targetId?: string;
@@ -48,6 +67,8 @@ export type PlanContext = {
   port: string;
   outputDir: string;
   log: (line: string) => void;
+  /** Browser version for the HAR creator field. */
+  version?: string;
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -106,7 +127,21 @@ async function runStep(
       await waitFor(page, { loadState: 'load' }, undefined);
       return afterCondition();
     case 'act': {
-      row.data = await performAct(page, step as unknown as ActStep, refs());
+      const data = await performActFull(
+        page,
+        step as unknown as ActStep,
+        refs(),
+        {
+          workspace: ctx.workspace,
+          log: ctx.log,
+        }
+      );
+      if (data.healed) row.healed = data.healed;
+      if (data.preview) {
+        row.preview = data.preview;
+        row.done = data.done;
+      }
+      row.data = data;
       return afterCondition();
     }
     case 'wait': {
@@ -213,51 +248,98 @@ export async function runPlan(ctx: PlanContext, plan: FfPlan): Promise<number> {
     log: ctx.log,
   };
   let failure: Failure | undefined;
-  for (const [index, step] of plan.steps.entries()) {
-    const minMs = typeof step.ms === 'number' ? step.ms + 4000 : 0;
-    const timeout = step.timeoutMs ?? Math.max(plan.waitMs ?? 8000, minMs);
-    const row: Row = {
-      index: index + 1,
-      op: step.op,
-      status: 'running',
-      ...(step.optional ? { optional: true } : {}),
-      startedAt: new Date().toISOString(),
-      targetId: ctx.context,
-    };
-    rows.push(row);
-    const deadline = Date.now() + timeout;
-    const page = new FfPage(ctx.client, ctx.context, () => deadline);
-    ctx.log(
-      `[PROGRESS] BROWSER step=${index + 1}/${plan.steps.length} op=${step.op}`
-    );
-    try {
-      row.source = {
-        selectedUrl: String(
-          await page.evaluate('location.href').catch(() => '')
-        ),
-      };
-      await runStep(ctx, page, step, index, row, env);
-      row.status = 'complete';
-      if (plan.settleMs) await sleep(plan.settleMs);
-    } catch (error) {
-      row.status = 'failed';
-      row.error = errorMessage(error);
-      const failed: Failure = {
-        step: index + 1,
-        error: row.error,
-        ...(/timed out/i.test(row.error) ? { outcomeUncertain: true } : {}),
-      };
-      if (!step.optional) {
-        failure = failed;
-        break;
-      }
-      failedOptional.push(failed);
-      if (step.optional === 'break') break;
-    } finally {
-      row.finishedAt = new Date().toISOString();
-      row.source = { ...row.source, capturedAt: row.finishedAt };
+  const planDialog =
+    plan.dialog === undefined ? DISMISS : normalizeDialog(plan.dialog);
+  const observing = plan.observe?.network === true;
+  const routing = plan.routeFromHar;
+  const events = await EventLog.start(
+    ctx.client,
+    ctx.context,
+    observing
+      ? OBSERVED_EVENTS
+      : routing
+        ? ['network.beforeRequestSent', 'browsingContext.userPromptOpened']
+        : ['browsingContext.userPromptOpened']
+  );
+  const dialogs = new DialogHandler(ctx.client, ctx.context, ctx.log);
+  dialogs.attach(events);
+  let route: HarRoute | undefined;
+  let routeSummary: Record<string, unknown> | undefined;
+  let observed: Record<string, unknown> | undefined;
+  try {
+    await dialogs.sweep();
+    if (routing) {
+      const file = resolveHarFile(
+        routing.file,
+        ctx.workspace,
+        octocodeOutputBase()
+      );
+      route = await startHarRoute(ctx.client, ctx.context, routing, file);
     }
+    await runSteps();
+  } finally {
+    if (route) routeSummary = { ...(await route.stop()) };
+    await events.stop();
   }
+  async function runSteps(): Promise<void> {
+    for (const [index, step] of plan.steps.entries()) {
+      const minMs = typeof step.ms === 'number' ? step.ms + 4000 : 0;
+      const timeout = step.timeoutMs ?? Math.max(plan.waitMs ?? 8000, minMs);
+      const row: Row = {
+        index: index + 1,
+        op: step.op,
+        status: 'running',
+        ...(step.optional ? { optional: true } : {}),
+        startedAt: new Date().toISOString(),
+        targetId: ctx.context,
+      };
+      rows.push(row);
+      const deadline = Date.now() + timeout;
+      const page = new FfPage(ctx.client, ctx.context, () => deadline);
+      ctx.log(
+        `[PROGRESS] BROWSER step=${index + 1}/${plan.steps.length} op=${step.op}`
+      );
+      dialogs.answer =
+        step.dialog === undefined ? planDialog : normalizeDialog(step.dialog);
+      try {
+        row.source = {
+          selectedUrl: String(
+            await page.evaluate('location.href').catch(() => '')
+          ),
+        };
+        await runStep(ctx, page, step, index, row, env);
+        row.status = 'complete';
+        if (plan.settleMs) await sleep(plan.settleMs);
+      } catch (error) {
+        row.status = 'failed';
+        row.error = errorMessage(error);
+        const failed: Failure = {
+          step: index + 1,
+          error: row.error,
+          ...(/timed out/i.test(row.error) ? { outcomeUncertain: true } : {}),
+        };
+        if (!step.optional) {
+          failure = failed;
+          break;
+        }
+        failedOptional.push(failed);
+        if (step.optional === 'break') break;
+      } finally {
+        row.finishedAt = new Date().toISOString();
+        row.source = { ...row.source, capturedAt: row.finishedAt };
+        const answered = dialogs.take();
+        if (answered.length) {
+          row.dialog = answered[0];
+          if (answered.length > 1) row.dialogs = answered;
+        }
+      }
+    }
+    if (plan.observe?.afterMs && !failure) await sleep(plan.observe.afterMs);
+  }
+  if (observing)
+    observed = {
+      ...writeObservation(events, ctx.outputDir, ctx.log, ctx.version),
+    };
   const result = {
     ok: !failure,
     failure,
@@ -274,6 +356,8 @@ export async function runPlan(ctx: PlanContext, plan: FfPlan): Promise<number> {
         'the selected Firefox tab during this plan; no site-wide coverage',
     },
     eventCoverage: [],
+    ...(observed ? { observe: observed } : {}),
+    ...(routeSummary ? { routeFromHar: routeSummary } : {}),
   };
   saveArtifact(ctx, 'browser-result.json', result);
   for (const skipped of failedOptional)

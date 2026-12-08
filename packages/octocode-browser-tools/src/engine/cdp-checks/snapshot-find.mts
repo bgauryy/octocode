@@ -6,12 +6,60 @@ import type { RefRegion, RefUnit } from './dom-types.mjs';
 
 /** Items shown before and after each match, in snapshot order. */
 export const FIND_CONTEXT = 1;
+const MAX_FIND_PATTERN_CHARS = 256;
 
 export type FindMatcher = {
   label: string;
   test: (field: string) => boolean;
 };
 export type FindRow = { ref: string | null; lines: string[] };
+
+/** Detects quantified groups that themselves contain a repetition quantifier (e.g. `(a+)+`, `(.*){2,}`), which risk catastrophic backtracking. */
+function hasNestedRepetition(source: string): boolean {
+  const groupHasRepeat: boolean[] = [];
+  let inCharClass = false;
+  const repeatsAt = (i: number): number => {
+    const ch = source[i];
+    if (ch === '+' || ch === '*') return 1;
+    if (ch !== '{') return 0;
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(i));
+    if (!m) return 0;
+    const max =
+      m[2] === undefined ? Number(m[1]) : m[2] === '' ? Infinity : Number(m[2]);
+    return max > 1 ? m[0].length : 0;
+  };
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupHasRepeat.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadRepeat = groupHasRepeat.pop() ?? false;
+      const qLen = repeatsAt(i + 1);
+      if (hadRepeat && qLen > 0) return true;
+      if ((hadRepeat || qLen > 0) && groupHasRepeat.length)
+        groupHasRepeat[groupHasRepeat.length - 1] = true;
+      continue;
+    }
+    if (repeatsAt(i) > 0 && groupHasRepeat.length) {
+      groupHasRepeat[groupHasRepeat.length - 1] = true;
+    }
+  }
+  return false;
+}
 
 /** `/pattern/flags` is a regular expression; anything else a case-insensitive substring. */
 export function parseFind(query: string): FindMatcher {
@@ -23,6 +71,14 @@ export function parseFind(query: string): FindMatcher {
       test: field => field.toLowerCase().includes(needle),
     };
   }
+  if (literal[1].length > MAX_FIND_PATTERN_CHARS)
+    throw new Error(
+      `SNAPSHOT_FIND pattern exceeds ${MAX_FIND_PATTERN_CHARS} characters; shorten the regex or use plain text`
+    );
+  if (hasNestedRepetition(literal[1]))
+    throw new Error(
+      `SNAPSHOT_FIND ${JSON.stringify(query)} has nested repetition quantifiers that risk catastrophic backtracking; simplify the regex or use plain text`
+    );
   let pattern: RegExp;
   try {
     pattern = new RegExp(literal[1], literal[2].replace(/[gy]/g, ''));

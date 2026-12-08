@@ -3,7 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { freePort } from '../fixtures/free-port.mjs';
@@ -34,8 +40,8 @@ const worker = `chrome.action.onClicked.addListener(async () => {
 });`;
 
 const withBrowser = async body => {
-  const cwd = mkdtempSync(join(tmpdir(), 'octo-app-flows-'));
-  const extDir = mkdtempSync(join(tmpdir(), 'octo-ext-'));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'octo-app-flows-')));
+  const extDir = realpathSync(mkdtempSync(join(tmpdir(), 'octo-ext-')));
   writeFileSync(join(extDir, 'manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(extDir, 'sw.js'), worker);
   const web = spawnPageServer('<!doctype html><title>Host</title>');
@@ -82,7 +88,7 @@ const withBrowser = async body => {
       }).ok,
       true
     );
-    await body({ cli, flow, listed, stepData, port, extDir });
+    await body({ cli, flow, listed, stepData, port, extDir, webPort });
   } finally {
     cli('cleanup', { port });
     web.kill();
@@ -198,5 +204,19 @@ test(
         assert.equal(result.ok, false, JSON.stringify([name, params]));
       }
       assert.deepEqual(listed(), []);
+    })
+);
+
+test(
+  'pwa-state reaches the real PWA handler of the pipe host, and pwa-install refuses without acknowledge',
+  { skip, timeout: 240000 },
+  () =>
+    withBrowser(async ({ flow, webPort }) => {
+      const url = `http://127.0.0.1:${webPort}/`;
+      const state = flow('pwa-state', { manifestId: url });
+      assert.doesNotMatch(state.raw, /-32601/, state.raw);
+      assert.ok(state.ok || /-32602/.test(state.raw), state.raw);
+      const install = flow('pwa-install', { manifestId: url });
+      assert.equal(install.ok, false);
     })
 );

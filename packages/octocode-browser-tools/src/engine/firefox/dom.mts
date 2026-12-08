@@ -24,6 +24,10 @@ export type ActStep = TargetSpec & {
   action: string;
   value?: string | number | boolean;
   key?: string;
+  /** Remembered-locator label: the step heals through it when its own target no longer matches. */
+  cache?: string;
+  /** Describe the element and its form without acting. */
+  preview?: boolean;
 };
 type ElementState = {
   connected: boolean;
@@ -33,6 +37,7 @@ type ElementState = {
   role: string;
   name: string;
   checked: boolean | null;
+  inputType?: string;
 };
 
 export const hasTarget = (t: TargetSpec) =>
@@ -130,7 +135,7 @@ export async function resolveTarget(
             `Ref ${t.ref} is detached from the page: take a new snapshot`
           );
         reason = `${describeTarget(t)} is detached`;
-      } else if (!state.visible && action !== 'focus')
+      } else if (!state.visible && action !== 'focus' && action !== 'upload')
         reason = `${describeTarget(t)} is not visible`;
       else if (state.disabled && NEEDS_ENABLED.has(action))
         reason = `${describeTarget(t)} is disabled`;

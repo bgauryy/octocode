@@ -188,6 +188,7 @@ function successReply(
     snapshot?: string;
     summary?: { lines: string[]; truncated: boolean };
     flow?: unknown;
+    downloadedFiles?: unknown[];
     stdout?: string;
     artifacts: Artifact[];
     findings: string[];
@@ -222,6 +223,11 @@ function successReply(
   }
   if (parts.flow)
     reply.flow = relativeValues(parts.flow, roots) as Record<string, unknown>;
+  if (parts.downloadedFiles?.length)
+    reply.downloadedFiles = relativeValues(
+      parts.downloadedFiles,
+      roots
+    ) as Record<string, unknown>[];
   const next: Record<string, ContinuationCall | undefined> = { ...parts.next };
   const listed: Artifact[] = [];
   let at = 0;
@@ -336,6 +342,7 @@ export type CaptureEnvelope = Partial<ExitStatus> & {
   summary?: string[];
   summaryTruncated?: boolean;
   flow?: Record<string, unknown>;
+  downloadedFiles?: Record<string, unknown>[];
   files?: string[];
   evidence?: string;
   warnings?: string[];
@@ -398,7 +405,10 @@ export async function captureResult(
         artifacts.push({ label: match[1], path });
       }
     }
-    if (/^\[(FINDING|WARNING|ERROR)\]/.test(line) || REPLY_NOTE.test(line))
+    if (
+      /^\[(FINDING|WARNING|ERROR|HEALED)\]/.test(line) ||
+      REPLY_NOTE.test(line)
+    )
       findings.push(line);
     if (line.startsWith('[METRIC]')) metricLines.push(line);
     // A plan may snapshot more than once: the last page is the one the agent acts on.
@@ -480,6 +490,8 @@ export async function captureResult(
       return successReply(
         {
           flow: page.flow,
+          downloadedFiles: (page.flow as { downloadedFiles?: unknown[] })
+            .downloadedFiles,
           snapshot: inlineSnapshot,
           summary:
             !inlineSnapshot && metricLines.length

@@ -49,7 +49,7 @@ Without MCP, run `npx -y @octocodeai/octocode-browser-tools /cli` from your work
 | Chrome or Chromium | Yes | Auto-detected; pass `launch.chromePath` only for custom installs. |
 | Chrome 150+ | For WebMCP | Fresh launches enable `WebMCP` and surface `document.modelContext` + declarative `form[toolname][tooldescription]` tools automatically. |
 | Octocode MCP or CLI | No | Optional `localSearch` / `localFetch` over saved capture folders. |
-| User permission | For credentials | `defaultBrowser`, `attach`, real profiles, cookie transfer, non-read-only WebMCP calls, and sensitive mutations require explicit approval. |
+| User permission | For credentials | `defaultBrowser`, `remote`, `attach`, real profiles, cookie transfer, extension mutations, non-read-only WebMCP calls, and sensitive mutations require explicit approval. |
 
 ## Configuration
 
@@ -61,9 +61,12 @@ This skill needs no API keys. All 15 tools (`open`, `tabs`, `wait`, `run`, `flow
 | `open` `defaultBrowser: true, acknowledge: true` | Connects to personal Chrome (always visible) inside the purple `Octocode🐙` tab-strip group and hides personal tabs. Enable `chrome://inspect/#remote-debugging` (Chrome 144+) for full 59-domain CDP. | Isolated browser |
 | `open` `cookies: { domains: [...] }, acknowledge: true` | Copies approved domain cookies into an isolated Chrome (`Octocode🐙` group when visible). | Signed out |
 | `open` `attach: true`, `launch.profile` | Attaches to a debugging port or unlocked profile after user approval. | Isolated browser |
+| `open` `remote, acknowledge: true` | Attaches a cloud or remote CDP browser (`ws(s)://` or `http(s)://`) behind a local token bridge; credentials stay off argv and disk. | Local browser |
+| `open` `browser: "firefox"` | Launches isolated Firefox over WebDriver BiDi (`tabs` groups, `wait`, `dev-check`, `observe.network`, `routeFromHar`, `cookies` `storageState`, `emulation`, `extension-*`, and `run` ops). | `"chrome"` |
+| `open` `browser: "safari", headless: false` | Launches visible macOS Safari through `/usr/bin/safaridriver` (`tabs`, `wait`, `cleanup`, and `run` ops incl. `snapshot` + `SNAPSHOT_FIND`, `act.preview`, `dialog`, `cache`). | `"chrome"` |
 | `open` `launch` / `emulation` / `allowOrigins` | Fresh-launch flags (`windowSize`, `userAgent`, `proxy`, `enableFeatures`), persistent port emulation, and origin mistake guard. | Unset |
 | `connection.stealth: true` | Opt-in CDP-only headless-marker overrides with 12 isolated-world checks. | Off |
-| Capture root | Ephemeral captures (`tmp/`) and durable sessions (`browser/<id>/`). | `<workspace>/.octocode/` |
+| Capture root | Ephemeral captures (`tmp/`), durable sessions (`sessions/`), and selector cache (`action-cache.json`). | `<workspace>/.octocode/octocode-browser-tools/` |
 
 ## Scripts and tools
 
@@ -71,9 +74,9 @@ The skill ships no standalone scripts; it drives the package MCP tools and CLI (
 
 | Tool | Purpose |
 | --- | --- |
-| `open`, `tabs`, `cleanup` | Launch/reuse Chrome, list tabs or manage isolated tab groups, and stop/prune session resources. |
-| `wait`, `run`, `flow` | Timer or DOM/JS/`networkIdle` `wait`, 16-op `run` plans, and 46 parametrized `flow`s (`paginate-list`, `virtual-clock`, gestures). |
-| `check`, `cdp`, `protocol`, `schema` | 29 DevTools `check` recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`), single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 19 `topic` guides). |
+| `open`, `tabs`, `cleanup` | Launch/reuse Chrome, Firefox, or Safari, attach remote/default browsers, list tabs or manage isolated tab groups, and stop/prune session resources. |
+| `wait`, `run`, `flow` | Timer or DOM/JS/`networkIdle` `wait`, 16-op `run` plans (with OOPIF refs, `act.cache` DOM/Shadow self-repair, `act.preview`, and `SNAPSHOT_FIND`), and 59 parametrized `flow`s (`pwa-*`, `extension-*`, `logpoint-*`, `screencast-*`, `save-storage-state`, `clipboard-*`, `web-vitals-a11y`, gestures). |
+| `check`, `cdp`, `protocol`, `schema` | 29 DevTools `check` recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`), single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 20 `topic` guides). |
 | `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, durable `session`s, token-protected `proxy`, consent-gated `script`, and offline saved-evidence `helper`s. |
 
 ## Troubleshooting

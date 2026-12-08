@@ -32,6 +32,7 @@ import {
 import { propagateOctocodeEnvIfAvailable } from './engine/session-registry.mjs';
 import { BROWSER_COMMANDS } from './engine/firefox/refusal.mjs';
 import { firefoxSessionForArgs } from './engine/firefox/registry.mjs';
+import { safariSessionForArgs } from './engine/safari/registry.mjs';
 import type { WarmJobRequest, WarmJobResponse } from './engine/warm-runner.mjs';
 import type { ChromeInvocation } from './contract/chrome.js';
 import { canRunOffline } from './command-policy.js';
@@ -438,12 +439,38 @@ export function tabsGroupArgs(input: ChromeInvocation): string[] {
     }),
   ];
 }
-/** A `query` call is window mode (an artifact page) when it names a window or a non-row format. */
-const isWindowQuery = (input: ChromeInvocation) =>
-  input.offset !== undefined ||
-  input.length !== undefined ||
-  input.format === 'text' ||
-  input.format === 'binary';
+const inferredQueryFormat = (
+  file: unknown
+): 'jsonl' | 'text' | 'binary' | undefined => {
+  if (typeof file !== 'string') return undefined;
+  if (/\.(?:jsonl|ndjson)$/i.test(file)) return 'jsonl';
+  if (/\.(?:csv|tsv|txt|log|md|html?|mhtml|xml|svg|css|m?js)$/i.test(file))
+    return 'text';
+  if (/\.(?:png|jpe?g|webp|gif|pdf|zip|wasm|bin)$/i.test(file)) return 'binary';
+  return undefined;
+};
+/** A `query` call is window mode (an artifact page) when it names a window, a non-row format, or a plain text/binary capture with no row filters. */
+const isWindowQuery = (input: ChromeInvocation) => {
+  if (
+    input.offset !== undefined ||
+    input.length !== undefined ||
+    input.format === 'text' ||
+    input.format === 'binary'
+  ) {
+    return true;
+  }
+  if (
+    input.format === undefined &&
+    input.where === undefined &&
+    input.select === undefined &&
+    input.cursor === undefined &&
+    input.pointer === undefined
+  ) {
+    const inferred = inferredQueryFormat(input.file);
+    return inferred === 'text' || inferred === 'binary';
+  }
+  return false;
+};
 const WAIT_BROWSER_KEYS = [
   'ref',
   'selector',
@@ -461,14 +488,54 @@ const isPureTimerWait = (input: ChromeInvocation) =>
   typeof input.ms === 'number' &&
   WAIT_BROWSER_KEYS.every(key => input[key] === undefined);
 
+const isPureTimerPlan = (input: ChromeInvocation): number[] | null => {
+  if (input.connection !== undefined) return null;
+  const plan = input.plan as
+    | {
+        steps?: Record<string, unknown>[];
+        observe?: unknown;
+        routeFromHar?: unknown;
+      }
+    | undefined;
+  if (
+    !plan ||
+    plan.observe ||
+    plan.routeFromHar ||
+    !Array.isArray(plan.steps) ||
+    !plan.steps.length
+  )
+    return null;
+  const durations: number[] = [];
+  for (const step of plan.steps) {
+    if (
+      step.op !== 'wait' ||
+      typeof step.ms !== 'number' ||
+      Object.keys(step).some(
+        key => !['op', 'ms', 'timeoutMs', 'optional'].includes(key)
+      )
+    )
+      return null;
+    durations.push(step.ms);
+  }
+  return durations;
+};
+
 /** Engine command, argv and stdin of one typed call. */
 export function engineArgs(command: string, input: ChromeInvocation) {
   // `query` is one MCP tool over two engine readers: row filtering and byte windows.
   if (command === 'query' && isWindowQuery(input)) {
     const { file, format, pointer, offset, length, sha256 } = input;
+    const resolvedFormat = format ?? inferredQueryFormat(input.file);
     return {
       command: 'artifact',
-      args: flags({ file, format, pointer, offset, length, sha256 }),
+      args: flags({
+        file,
+        format: resolvedFormat === 'jsonl' ? 'text' : resolvedFormat,
+        pointer,
+        offset,
+        length,
+        sha256,
+      }),
       stdin: undefined,
     };
   }
@@ -983,14 +1050,26 @@ async function invokeEngine(
   propagateOctocodeEnvIfAvailable(process.cwd());
   const { command, args, stdin } = prepared;
   const unstubbed = hasUnstubbedCli();
+  const isOfflineFlow = command === 'flow' && input.action !== 'run';
   // A port opened with browser "firefox" runs its calls through the Firefox engine (WebDriver BiDi), outside the Chrome runner.
   const firefoxEntry =
     !input.dryRun &&
+    !isOfflineFlow &&
     (BROWSER_COMMANDS as readonly string[]).includes(command) &&
     existsSync(join(scripts, 'firefox/cli.mjs')) &&
     firefoxSessionForArgs(args, process.cwd()) !== undefined
       ? join(scripts, 'firefox/cli.mjs')
       : undefined;
+  const safariEntry =
+    !input.dryRun &&
+    !isOfflineFlow &&
+    !firefoxEntry &&
+    (BROWSER_COMMANDS as readonly string[]).includes(command) &&
+    existsSync(join(scripts, 'safari/cli.mjs')) &&
+    safariSessionForArgs(args, process.cwd()) !== undefined
+      ? join(scripts, 'safari/cli.mjs')
+      : undefined;
+  const altEngineEntry = firefoxEntry ?? safariEntry;
   const hasRouteFromHar =
     command === 'run' &&
     Boolean(
@@ -998,7 +1077,7 @@ async function invokeEngine(
     );
   if (
     !input.dryRun &&
-    !firefoxEntry &&
+    !altEngineEntry &&
     !hasRouteFromHar &&
     unstubbed &&
     WARM_COMMANDS.has(command) &&
@@ -1016,8 +1095,8 @@ async function invokeEngine(
     existsSync(join(scripts, 'open-browser.mjs'))
       ? join(scripts, 'open-browser.mjs')
       : undefined;
-  const childArgv = firefoxEntry
-    ? [firefoxEntry, command, ...args]
+  const childArgv = altEngineEntry
+    ? [altEngineEntry, command, ...args]
     : helperEntry && existsSync(helperEntry)
       ? [helperEntry, ...args]
       : openEntry
@@ -1131,6 +1210,43 @@ export const invoke = async (
   input: ChromeInvocation,
   signal?: AbortSignal
 ) => {
+  if (command === 'run') {
+    const timers = isPureTimerPlan(input);
+    if (timers) {
+      throwIfCancelled(signal);
+      let total = 0;
+      const steps = [];
+      try {
+        for (const [index, ms] of timers.entries()) {
+          await sleep(ms, undefined, { signal });
+          total += ms;
+          steps.push({
+            step: index + 1,
+            op: 'wait',
+            status: 'complete',
+            data: { mode: 'timer', waitedMs: ms },
+          });
+        }
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
+          throw createCancelledError(signal?.reason ?? error);
+        }
+        throw error;
+      }
+      return {
+        ok: true,
+        summary: [`[WAIT] timer ${total}ms complete`],
+        flow: {
+          requestedSteps: timers.length,
+          completedSteps: timers.length,
+          steps,
+        },
+      };
+    }
+  }
   if (command === 'wait' && isPureTimerWait(input)) {
     throwIfCancelled(signal);
     const ms = input.ms!;

@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-browser-tools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "description": "Chrome DevTools & WebMCP server and CLI for AI agents: unified 15-tool surface for UI plans, browser/timer waits, reusable flows, source-mapped debugging, coverage/network/storage audits, and full live CDP.",

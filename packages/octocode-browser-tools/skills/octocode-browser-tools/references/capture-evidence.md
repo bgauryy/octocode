@@ -4,7 +4,7 @@ Load when answering from saved browser captures: locate, narrow, read, and cite 
 
 ## Where evidence lives
 
-Captures write under `<workspace>/.octocode/octocode-browser-tools/tmp/<run>/` (durable sessions: `.octocode/browser/<id>/`). Replies return workspace-relative `files`, the JSON `evidence` manifest (not a directory), and `{tool, query}` continuations in `next.*`. Query `/artifacts` on `evidence` to inspect files beyond the inline preview (`{label, path}`).
+Captures write under the session's own tmp folder (`open` returns `sessionTmpDir`: `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/<run>/`; durable sessions: `.octocode/octocode-browser-tools/sessions/<id>/`). Replies return workspace-relative `files`, the JSON `evidence` manifest (not a directory), and `{tool, query}` continuations in `next.*`. Query `/artifacts` on `evidence` to inspect files beyond the inline preview (`{label, path}`).
 
 ## Locate without reading whole files
 
@@ -17,7 +17,7 @@ Captures write under `<workspace>/.octocode/octocode-browser-tools/tmp/<run>/` (
 | Context lines around a match | `octocode-mcp localFetch` with the hit's line range (shell fallback: `rg -n -C3 'X' <file>`). |
 | Control refs beyond inline preview | `helper` `{name:"snapshot-query", args:["--file","<page-snapshot.json>","--page","2"]}` or `localSearch` on `page-nodes.txt`. |
 
-Search narrowest first (single artifact or run folder before `tmp/`). A no-match covers only the searched paths and literal spelling.
+Search narrowest first (single artifact or run folder, then `sessionTmpDir`, before `tmp/`). A no-match covers only the searched paths and literal spelling.
 
 ## Semantic scouting (`clasify`)
 

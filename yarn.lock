@@ -489,7 +489,7 @@ __metadata:
     "@octocodeai/octocode-native-win32-x64-msvc":
       optional: true
   bin:
-    octocode-mcp: ./out/octocode-mcp
+    octocode-mcp: out/octocode-mcp
   languageName: unknown
   linkType: soft
 

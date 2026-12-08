@@ -9,7 +9,7 @@ A flow is a reusable `run` plan with `{{param}}` placeholders, optional finite `
 | `flow list` | Returns `{areas, more, total, returned, invalid, catalog}`: whole descriptions for the first rows (input flows first) and, in `more`, the names of every other flow by area, so one call names the whole catalog. Follow `next.flows` (`query` on `catalog` `/flows`) for remaining rows and `next.invalid` for unreadable workspace files. `source` appears on workspace flows; built-ins omit it. |
 | `flow show <name> [--params JSON]` | Read-only definition `{name, description, area, sensitive, source, params, expects, valid, missing, spliceable, plan}`. `valid` is `true` only when no required param (or `acknowledge` on `sensitive` flows) is missing and the expanded `plan` passes full validation. Secret values render as `[secret:name]`. |
 | `flow run <name> --params JSON` | Validates params and the expanded plan before connecting, executes the plan, scrubs secret values from saved files and output, and appends `[FLOW] {"flow","expects"}`. |
-| `flow save <name> --plan file\|-` | Saves a plan template to `<workspace>/.octocode/octocode-browser-tools/flows/<name>.json` (mode `0600`). Refuses built-in collisions or overwriting an existing file. |
+| `flow save <name> --plan file\|-` | Saves a plain plan or a typed playbook envelope `{description?, sensitive?, ownTab?, expects?, params?, plan}` (`params.<key>`: `{kind?: "string"\|"number"\|"boolean", required?, default?, secret?, enum?, pattern?, min?, max?, description?}`) to `<workspace>/.octocode/octocode-browser-tools/flows/<name>.json` (mode `0600`). Refuses built-in collisions, invalid param specs, or overwriting an existing file. |
 
 ```bash
 octocode-browser-tools /cli flow --action show --name login-form --params '{"userLabel":"User","userValue":"bob","passwordLabel":"Password","passwordValue":"pw","submitName":"Sign in","successText":"Welcome"}'
@@ -41,7 +41,7 @@ Filter the saved catalog directly with `query`:
 | `Unknown param` or type/bound/enum/pattern error | Match `params` types (`string \| number \| boolean`, `min`, `max`, `enum`, `pattern`); never pack JSON objects into scalar strings. |
 | `valid: false` on expanded plan | Fix the reported plan constraint or supply/omit dependent optional steps together. |
 
-## Built-in flows (46)
+## Built-in flows (59)
 
 ### Page workflows (6)
 
@@ -80,7 +80,7 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 {"action":"show","name":"select-options","params":{"selector":"select[multiple]","optionSelector":"option[value='a'], option[value='b']","acknowledge":true}}
 ```
 
-### Emulation, permissions, inspection, and audit fragments (27)
+### Emulation, permissions, inspection, and audit fragments (31)
 
 | Area | Flow | Params (default) | Saved output / effect |
 | --- | --- | --- | --- |
@@ -93,6 +93,8 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | emulation | `network-mock` | `pattern`; `status` (`200`), `body` (base64), `trigger`, `ms` (`5000`), `acknowledge` | Fulfills first matching request through `Fetch`, then disables `Fetch` (`events-paused.jsonl`). |
 | emulation | `block-urls` | `pattern`, `acknowledge` | Blocks matching URLPattern for the run. |
 | permissions | `grant-permission` | `permission` (`geolocation`\|`notifications`\|`clipboardReadWrite`\|`clipboardSanitizedWrite`\|`midi`\|`sensors`), `origin`, `acknowledge` | Grants permission without UI prompt. |
+| permissions | `clipboard-read` | `origin`, `acknowledge` | Grants clipboard permission and returns `navigator.clipboard.readText()`. |
+| permissions | `clipboard-write` | `text`, `origin`, `acknowledge` | Grants clipboard permission and writes `text` safely via `Runtime.callFunctionOn` (`saved/clipboard-write.json`). |
 | permissions | `webauthn-authenticator` | `protocol` (`ctap2`), `transport` (`internal`), `acknowledge` | Adds virtual passkey authenticator (`cdp-2.json` → `authenticatorId`). |
 | input | `handle-dialog` | `accept` (`true`), `promptText`, `trigger`, `ms` (`5000`) | Evaluates `trigger` and answers the resulting JS dialog. |
 | inspection | `css-styles` | `selector` | `saved/css-styles.json` (computed), `saved/css-matched.json` (rules). |
@@ -106,15 +108,17 @@ All 8 input flows require `acknowledge: true` and accept optional `successText`.
 | inspection | `service-worker-state` | `ms` (`3000`) | `events-registrations.jsonl`, `events-versions.jsonl`, `events-errors.jsonl`. |
 | inspection | `system-info` | none | `saved/system-info.json` (GPU, model, switches; auto-routed to `browser` scope). |
 | inspection | `storage-quota` | `origin` | `saved/storage-quota.json` (usage, quota, breakdown). |
+| inspection | `save-storage-state` | `acknowledge` | Writes `0600` `saved/storage-state.json` (all cookies incl. `HttpOnly`) and `saved/local-storage-state.json` (importable via `open.cookies.from.storageState`). |
 | inspection | `layer-tree` | `ms` (`3000`) | `events-layers.jsonl` (forces paint frame in headless). |
+| audits | `web-vitals-a11y` | `url` | `saved/web-vitals-a11y.json` (`ttfbMs`, `domContentLoadedMs`, `loadMs`, `lcpMs`, `cls`, plus missing-alt/unlabeled-control/unnamed-button/title/lang findings) and `saved/web-vitals-metrics.json`. |
 | audits | `audits-window` | `ms` (`3000`) | `events-issues.jsonl` (DevTools Issues). |
 | audits | `bfcache-audit` | `awayUrl` (`about:blank`), `ms` (`1500`) | Navigates away and `history` `back`; records `Page.backForwardCacheNotUsed` in `events-bfcache.jsonl` (enable `BackForwardCache` feature in headless). |
 | audits | `animation-timeline` | `ms` (`3000`) | `events-started.jsonl`, `events-updated.jsonl`, `events-canceled.jsonl`. |
 | audits | `media-events` | `ms` (`3000`) | `events-events.jsonl`, `events-properties.jsonl`. |
 
-### Extension flows (area `apps`)
+### Extension, PWA, and persistent host flows (area `apps`, 14)
 
-Unpacked Chrome extensions over the browser-level `Extensions` CDP domain (`scope: browser`). They work on a browser that `open` launched isolated (it adds `--enable-unsafe-extension-debugging`); an attached or default browser refuses them. The changing flows are `sensitive` and need `acknowledge: true`.
+Unpacked Chrome extensions (`Extensions.*`), installable web apps (`PWA.*` over the `--remote-debugging-pipe` host), and across-call persistent target state (`block-urls-persist`, `logpoint-*`, `screencast-*`) run on an isolated Chrome launched by `open` (Firefox also runs `extension-install` and `extension-uninstall` natively over BiDi `webExtension`). State-changing flows are `sensitive` and require `acknowledge: true`.
 
 | Flow | Required params | Effect |
 | --- | --- | --- |
@@ -122,8 +126,15 @@ Unpacked Chrome extensions over the browser-level `Extensions` CDP domain (`scop
 | `extension-list` | none | `Extensions.getExtensions`; `saved/extensions.json` lists `id`, `name`, `version`, `path`, `enabled`. |
 | `extension-reload` | `path`, `acknowledge` | One `Extensions.loadUnpacked` on the already loaded path: reloads in place (same id, `chrome.storage` kept, new manifest version listed). A broken manifest fails the run and leaves the loaded extension untouched. |
 | `extension-uninstall` | `id`, `acknowledge` | `Extensions.uninstall`. |
-| `extension-action` | `id`, `tab`, `acknowledge` | `Extensions.triggerAction` on the `tab` target id (from `cdp Target.getTargets {filter:[{type:"tab"}]}`: pick the entry with `embedderData.tabActive`; the list order changes between calls and windowless tabs fail with `Tab target is not attached to a browser window`); runs the extension's `action.onClicked` listener or popup. A tab it opens makes later runs ambiguous: pass `connection.target`. |
+| `extension-action` | `id`, `tab`, `acknowledge` | `Extensions.triggerAction` on the `tab` target id (from `cdp Target.getTargets {filter:[{type:"tab"}]}`: pick the entry with `embedderData.tabActive`). |
+| `pwa-state` | `manifestId` | `PWA.getOsAppState` over Chrome's pipe host; `saved/pwa-state.json` holds `badgeCount` and `fileHandlers`. |
+| `pwa-install` | `manifestId`, `acknowledge` (`installUrlOrBundleUrl` optional) | `PWA.install` over Chrome's pipe host. |
+| `pwa-uninstall` | `manifestId`, `acknowledge` | `PWA.uninstall` over Chrome's pipe host. |
+| `pwa-launch` | `manifestId`, `acknowledge` (`url` optional) | `PWA.launch` over Chrome's pipe host; `saved/pwa-launch.json` holds `targetId`. |
+| `block-urls-persist` | `acknowledge` (`url` pattern optional; omit to clear) | Persistent `Fetch` URL blocker held across later `run` calls and reloads (`saved/blocked.json`). |
+| `logpoint-set` | `urlRegex`, `lineNumber` (0-based), `expression` | Non-pausing `[LOGPOINT]` conditional breakpoint across reloads; resolves original source-mapped `.ts` lines (`saved/logpoint.json` -> `breakpointId`, `logFile`). |
+| `logpoint-clear` | `breakpointId` | Removes a persistent logpoint set by `logpoint-set`. |
+| `screencast-start` | none (`maxFrames` default `120`) | Records `Page.startScreencast` frames across later `run` calls (`saved/screencast.json`). |
+| `screencast-stop` | none | Stops recording and writes `manifest.json` + self-contained `player.html` (`saved/screencast.json`). |
 
-Installed web apps (PWA) are not offered as flows: Chrome 158 registers the `PWA` domain only for a pipe connection (`AllowUnsafeOperations`), so over this package's port connection every `PWA.*` method fails with `'PWA.install' wasn't found` (-32601), also with `--enable-devtools-pwa-handler`, which that Chrome honours on ChromeOS only. Raw `cdp` still requires `acknowledge` for `PWA.install`, `PWA.launch` and `PWA.uninstall`.
-
-Downloads use `plan.observe.downloads: true` or `check downloads` rather than a flow so download paths remain confined to the run folder.
+Downloads use `plan.observe.downloads: true` (returning top-level `downloadedFiles`) or `check downloads` so download paths remain confined to the run folder.

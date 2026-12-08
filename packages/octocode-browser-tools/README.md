@@ -1,27 +1,18 @@
-# @octocodeai/octocode-browser-tools
+# Octocode Browser Tools
 
-**Chrome MCP and CLI built for AI agents.** Connects Claude Code, Cursor, Codex, Gemini, Windsurf, or your terminal to Chrome over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/) with one unified 15-tool surface (`5,208` `tools/list` tokens, zero presets): batched `run` plans, `wait`, **WebMCP**, 46 `flow`s, 29 DevTools `check` recipes, pure-MCP `query` pagination, ECMA-426 source maps, 59-domain live CDP, and **`Octocode🐙`** personal-Chrome isolation.
+Browser MCP server and CLI for AI agents (`@octocodeai/octocode-browser-tools`). Drive, audit, and debug Chrome, remote cloud browsers, Firefox, and macOS Safari through one unified 15-tool surface with batched plans, live Chrome DevTools Protocol access, WebMCP, and strict sandboxing.
 
-[Built for agents](#chrome-mcp-built-for-agents) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [CDP](#full-chrome-devtools-protocol-cdp-support) · [WebMCP](#webmcp-and-web-agent-discovery) · [Features](#complete-feature-matrix) · [Modes](#how-a-session-works) · [15 tools](#unified-15-tool-surface) · [Skill](#agent-skill) · [Checks](#browser-checks)
-
----
-
-## Chrome MCP built for agents
-
-| QA-runner MCP bottleneck | Octocode Browser Tools |
-| --- | --- |
-| **Click-by-click LLM ping-pong** | **`run` & `flow`** batch navigation, verified locators, `<iframe>` steps, uploads, `optional: "break"` loops, and postconditions in one call. |
-| **Multi-MB context dumps & disk `.yml` pointers** | **Pure-MCP `query` + `SNAPSHOT_OUTLINE`** inline small replies (`<= 6 KB`) and filter HARs, CSVs, and `8.7k`-node AX trees with `0` host file reads. |
-| **`browser_run_code_unsafe` escapes** | **[Live CDP](#full-chrome-devtools-protocol-cdp-support) + 29 `check` recipes** cover coverage, source maps, metrics, and virtual time inside a `node --permission` sandbox. |
-| **Unscoped personal-Chrome attach** | **Headless isolated default; consent-gated `Octocode🐙`** confines personal-Chrome tabs to a visible purple group and hides personal tabs. |
-
----
+[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Tools](#tools-and-capabilities) · [Session modes](#how-a-session-works) · [Skill](#agent-skill)
 
 ## Quick start
 
-Requires **Chrome** (or Chromium) and **Node.js 24.15+**. Start from your project root:
+Requires **Node.js 24.15+** and **Chrome** (or Chromium). One package serves both interfaces: piped bare invocation (or `--mcp`) runs the stdio MCP server; passing a command runs the CLI. Start from your project root so captures stay under git-ignored `.octocode/`.
 
-```json config
+### Connect an MCP client
+
+Add to your MCP client configuration (Claude Code, Cursor, Codex, Windsurf, or Gemini):
+
+```json
 {
   "mcpServers": {
     "octocode-browser-tools": {
@@ -32,97 +23,134 @@ Requires **Chrome** (or Chromium) and **Node.js 24.15+**. Start from your projec
 }
 ```
 
-- _"Open `http://localhost:3000`, walk through checkout, and trace why submit fails to our TypeScript source."_
-- _"Paginate through the audit table, filter `CRITICAL` rows, and measure unused JS and CSS bytes."_
-- _"Open GitHub in my default Chrome (ask me first) and summarize the failing checks on PR #42."_
+Ask your agent to verify the connection:
 
----
+> _"Open `https://example.org`, extract the main heading and links, and close the browser when done."_
+
+### Run from the CLI
+
+```sh
+npx -y @octocodeai/octocode-browser-tools --help
+npx -y @octocodeai/octocode-browser-tools check --recipe dev-check --options '{"DEV_URL":"https://example.org"}' --json
+```
 
 ## Benchmarks
 
-> **Summary — Overall Winner: Octocode Browser Tools** (`T1`–`T17` suite: `11` local apps in [site.mjs](benchmark/site.mjs) + `6` live sites; `0` skills, [full ledger](benchmark/COMPARISON.md))
-> - **Quality & safety — Octocode:** **`170 / 170` (`100%`)** across `T1`–`T17` (`34 / 34` + WebMCP vs `33 / 34` on `T1`–`T8`), **`17 / 17` sandboxed (`0` unsafe JS escapes vs `37` `browser_run_code_unsafe` calls & `3` leaked Chrome processes on Playwright)**, **`0` disk `Read`s** (`100%` pure MCP).
-> - **Speed — Octocode:** **`3.60x` faster** MCP exec (`61.3s` vs `220.7s`) and **`-29.5%` wall time** (`7/8` tasks) on `T1`–`T8`; **`0.63x` median (`0.74x` geomean) per-call latency** across `T1`–`T17` (`12/17` tasks; **`4.21x` faster** on `7.5 MB` ECMAScript `T16`; **`2.14x`/call** on `flash`).
-> - **Tokens — Octocode:** **`-16.4%` to `-20.8%` uncached**, **`-14.3%` to `-27.4%` cached** (`-256k` to `-851k` `cache_read` tok), **`-14.4%` to `-16.8%` billed cost** on declarative MCP runs (`T1`–`T8` frontier & `T1`–`T7` `flash`).
+Measured head-to-head against **`@playwright/mcp`** on Chrome (`0` preloaded skills, `0` repository reads).
 
-| Pillar · Metric | Octocode (`v0.1.0`) | `@playwright/mcp` | Winner |
-| --- | --- | --- | --- |
-| **Quality · Checks passed** | `██████████` **`170 / 170` (`T1`–`T17`) · `34 / 34` (`T1`–`T8`)** | `█████████░` `170 / 170` · `33 / 34` (`97%`) | **Octocode** (`+WebMCP`) |
-| **Quality · Safe tasks (`0` unsafe JS)** | `██████████` **`17 / 17` (`0` unsafe, `0` leaks)** | `██░░░░░░░░` `3 / 17` (`37` unsafe, `3` leaks) | **Octocode** (`0` escapes) |
-| **Speed · Browser / MCP exec** _(lower)_ | `███░░░░░░░` **`61.3 s` (`T1`–`T8`) · `0.63x`/call (`T1`–`T17`)** | `██████████` `220.7 s` · `1.00x` (`1,379 ms`/call) | **Octocode** (`3.60x` · `12/17`/call) |
-| **Speed · Wall time & turns** _(lower)_ | `███████░░░` **`24.4m` · `95` turns (`T1`–`T8`)** | `██████████` `34.6m` · `110` turns (`T1`–`T8`) | **Octocode** (`-29.5%`, `7/8` tasks) |
-| **Tokens · Uncached input** _(lower)_ | `████████░░` **`142.2k` tok (`T1`–`T8`)** | `██████████` `179.4k` tok (`T1`–`T8`) | **Octocode** (`-20.8%` · `-16.4%` `flash`) |
-| **Tokens · Cached `cache_read`** _(lower)_ | `████████░░` **`1.53M` tok (`T1`–`T8`)** | `██████████` `1.78M` tok (`T1`–`T8`) | **Octocode** (`-14.3%` · `-27.4%` `flash`) |
-| **Tokens · Billed & output** _(lower)_ | `████████░░` **`398.9k` (`34.6k` out)** | `██████████` `479.1k` (`40.4k` out) | **Octocode** (`-16.8%` cost) |
-| **Tokens · Payload & `Read`s** _(lower)_ | `█████░░░░░` **`55.2k` (`0` Reads)** | `██████████` `116.8k` (`17` Reads) | **Octocode** (`2.11x` leaner) |
+**Bottom line:** For sandboxed AI agents driving, auditing, or debugging live pages, **Octocode Browser Tools is faster, safer, and leaner** — `0` unsandboxed host JS escapes, `0` leaked Chrome processes, `3.6x` faster MCP execution, and `71.5x` smaller wire payloads on the 10-challenge wire suite. `@playwright/mcp` only uses fewer turns/tokens when the model collapses multi-step loops into unsandboxed `browser_run_code_unsafe` Node.js scripts (`37` calls across `14/17` tasks), or when you need headless Linux/Windows WebKit.
 
-| Benchmark (`T1`–`T8` frontier + `T9`–`T17` stress) | Quality & Safety | Speed (Wall / MCP) | Tokens / Highlights | Winner |
-| --- | --- | --- | --- | --- |
-| **`T1` · Checkout + `iframe` + CSV** | **Octocode** (`0` vs `1` unsafe) | Split (`178s` vs `181s` wall; `12` turns R4b) | PW (`38k` vs `48k`; **Octo** on `flash`) | **Split** |
-| **`T2` · `320`-link DOM + `120` rows** | Tie (`5/5`, `0` vs `4` `Read`s, `0` vs `1` unsafe) | **Octocode** (`124s` vs `150s` · `631` vs `712 ms`/call) | **Octocode** (`42k` vs `112k` · `123k` vs `349k` cached) | **Octocode** |
-| **`T3` · Minified crash + source map** | **Octocode** (`0` vs `1` unsafe & `1` Chrome leak on R4) | Split (`5` vs `10` turns R4; PW `179s` vs `182s` R-A) | PW (`34k` vs `50k` R-A; **Octo** fewer `cache_read` R4) | **Split** |
-| **`T4` · Shadow + WebMCP + `30s` clock** | **Octocode** (`+WebMCP`, `0` vs `2` unsafe) | **Octocode** (`1.8s` vs `183s` R-A · `2.00s` vs `2.79s` R4) | **Octocode** (`36k` vs `55k` · `110k` vs `267k` cached) | **Octocode** |
-| **`T5` · `14,000 px` PNG + coverage** | **Octocode** (`0` vs `1–3` unsafe, tiled `<= 8,000 px`) | **Octocode** (`149s` vs `203s` · `2.41s` vs `4.38s` R4) | **Octocode** (`40k` vs `48k` · `-38%` `flash`) | **Octocode** |
-| **`T6` · Live `nodejs.org` + metrics** | **Octocode** (`0` vs `1–4` unsafe, `0` err) | **Octocode** (`184s` vs `223s` · `16.11s` vs `17.12s` R4) | **Octocode** (`57k` vs `76k` · `216k` vs `321k` cached) | **Octocode** |
-| **`T7` · Live `react.dev` + AX/JS** | **Octocode** (`0` vs `3–4` unsafe) | **Octocode** (`252s` vs `425s` R-A · `49.3s` vs `60.9s` R4) | **Octocode** (`$0.1035` vs `$0.1063` R4 · `-33%` `flash`) | **Octocode** |
-| **`T8` · `5,000`-row virtual grid** | **Octocode** (`0` vs `3` unsafe & `1` Chrome leak R4) | **Octocode** (`7.53s` vs `12.01s` R4 · `260s` vs `277s` R-A) | Split (`180k` vs `186k` cached; `49k` vs `46k`) | **Octocode** |
-| **`T9`–`T17` · Kanban, OOPIF, `1.6`–`7.5 MB` DOMs, `4` paginations, `12` `isTrusted` stations, `50`-page crawl** | **Octocode** (`90/90` both; **`9/9` sandboxed vs `2/9`** — `23` PW `unsafe` calls + `1` leak) | **Octocode** faster/call on `7/9` (`T16` ECMAScript **`5.91s` vs `24.90s`**, `4.21x`; `T14` `14.1s` vs `18.6s`; `T15` `8.0s` vs `10.8s`; `T17` `10.1s` vs `14.6s`) | Won turns on declarative `T10` (`20` vs `21`), `T14` (`11` vs `13`), `T16` (`6` vs `9` & lower cost); PW collapsed loops via `unsafe` JS | **Octocode** (Safety & Engine) |
+```text
+Octocode Browser Tools vs @playwright/mcp  (lower is better)
 
-Use **Playwright** for Firefox/WebKit suites or unsandboxed inline Playwright scripting (`browser_run_code_unsafe`); use **Octocode Browser Tools** when an agent drives, audits, or debugs Chrome inside a strict sandbox. [Local benchmark app (`site.mjs`)](benchmark/site.mjs) · [MCP wire harness (`mcp-driver.mjs`)](benchmark/mcp-driver.mjs) · [Full benchmark comparison](benchmark/COMPARISON.md) · [Behavioral skill checks (`B1`–`B6`)](../octocode-benchmark/BROWSER.md)
+MCP Execution Time    Octocode   ██████░░░░░░░░░░░░░░░░  61.3 s   (3.6x faster)
+                      Playwright ██████████████████████ 220.7 s
 
----
+End-to-End Wall Time  Octocode   ███████████████░░░░░░░  24.4 min (-29.5%)
+                      Playwright ██████████████████████  34.6 min
 
-## Full Chrome DevTools Protocol (CDP) support
+Uncached Input Tok    Octocode   █████████████████░░░░░ 142.2k    (-20.8%)
+                      Playwright ██████████████████████ 179.4k
 
-`protocol` reflects your installed Chrome's `/json/protocol` (`59` domains in Chrome `158`), validates parameters locally while staying forward-compatible, auto-enables prerequisite domains (`DOM` → `CSS`), routes `cdp` (`scope: "auto"`) across `page` and `browser` sockets, chains `{"$step": 1, "pointer": "..."}` / `{"$event": "id", "pointer": "..."}` outputs, and gates destructive/cookie/spoofing calls behind `acknowledge: true`. [CDP protocol & routing](docs/cdp-protocol.md) · [All 59 CDP domains](docs/cdp-domains.md)
+Billed-Equiv Tokens   Octocode   ██████████████████░░░░ 398.9k    (-16.8%)
+                      Playwright ██████████████████████ 479.1k
 
----
+Unsafe Host JS        Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (0 escapes)
+                      Playwright ██████████████████████  37
 
-## WebMCP and web agent discovery
+Off-Wire Disk Reads   Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (pure MCP)
+                      Playwright ██████████████████████  17
 
-Fresh `open` launches enable `--enable-features=WebMCP`, surfacing tools from the `WebMCP` CDP domain, `document.modelContext`, and `form[toolname][tooldescription]` in `open`, `run`, `snapshot` (`[WEBMCP]`), and `dev-check`. Call `{ op: "webmcp", name, input }` in `run` (non-`readOnlyHint` tools require `acknowledge: true` and mark replies `untrustedContent: true`). Server `instructions` also index `/.well-known/{agent-card,mcp,agents,ard}.json`, `/llms.txt`, `/agents.txt`, and `/robots.txt`.
+Wire Suite MCP Calls  Octocode   ██████████░░░░░░░░░░░░  15       (2.1x fewer)
+                      Playwright ██████████████████████  32
 
----
+Wire Suite Payload    Octocode   ▏░░░░░░░░░░░░░░░░░░░░░  12.4k    (71.5x smaller)
+                      Playwright ██████████████████████ 886.8k
+```
 
-## Complete feature matrix
+### Agent benchmark (11 local apps + 6 live sites, `v0.1.0` vs `@playwright/mcp`)
 
-| Area | Capabilities | Guide |
+`64` paired cold LLM trials across 3 evaluation rounds plus `4` verification reruns (`68` total).
+
+| Metric | Octocode Browser Tools | `@playwright/mcp` | Difference |
+| --- | ---: | ---: | --- |
+| **Correctness (core suite + WebMCP)** | **`34 / 34`** (`100%`) | `33 / 34` (`97%`) | Octocode (+WebMCP) |
+| **Correctness (full 17-task suite)** | **`170 / 170`** (`100%`) | `170 / 170` (`100%`) | Tie |
+| **Unsandboxed host JS escapes** _(lower)_ | **`0`** (`17/17` safe) | `37` (`3/17` safe) | **Octocode (`0` escapes)** |
+| **Leaked Chrome processes** _(lower)_ | **`0`** | `3` | **Octocode (`0` leaks)** |
+| **MCP execution time (core suite)** _(lower)_ | **`61.3 s`** | `220.7 s` | **`3.6x` faster** |
+| **End-to-end wall time (core suite)** _(lower)_ | **`24.4 min`** (`95` turns) | `34.6 min` (`110` turns) | **`-29.5%` wall time** |
+| **Uncached input tokens (core suite)** _(lower)_ | **`142.2k`** | `179.4k` | **`-20.8%` tokens** |
+| **Billed-equiv tokens (frontier / Flash)** _(lower)_ | **`398.9k` / `781.4k`** | `479.1k` / `912.6k` | **`-16.8%` / `-14.4%`** |
+| **Off-wire disk `Read`s (frontier / Flash)** _(lower)_ | **`0` / `1`** | `17` / `30` | **Pure MCP (`0` `.yml` dumps)** |
+| **Full 17-task Sonnet run (with PW `unsafe`)** | `209` turns · `842.1 s` · `$2.48` (`0` unsafe) | **`160` turns · `629.6 s` · `$1.49`** (`37` `unsafe`) | Trade-off: PW uses `unsafe` JS |
+
+### 10-challenge wire suite (deterministic non-LLM, `v0.2.0` vs `@playwright/mcp@0.0.86`)
+
+Run live over stdio JSON-RPC on all [10 head-to-head challenges](benchmark/QUESTIONS.md#5-10-head-to-head-mcp-challenges) against [site.mjs](benchmark/site.mjs) (1.6 MB DOM search, multi-hop Back/Forward, `nth` click, form + iframe + upload, drag + right-click, closed Shadow DOM + WebMCP, 4-page table, 5xx + source map, cookie redaction + private tab group, 14,000 px screenshot + coverage + 30 s virtual clock):
+
+| Metric | Octocode (`v0.2.0`) | `@playwright/mcp` (`0.0.86`) | Difference |
+| --- | ---: | ---: | --- |
+| **Challenges passed** | **`10 / 10`** | `9 / 10` _(no WebMCP)_ | **Octocode (`+WebMCP`)** |
+| **Total MCP calls** _(lower)_ | **`15`** | `32` | **`2.1x` fewer calls** |
+| **Unsafe host JS calls** _(lower)_ | **`0`** | `7` (`70%` of tasks) | **Octocode (`0` escapes)** |
+| **Total MCP execution time** _(lower)_ | **`11.4 s`** | `15.8 s` | **`1.4x` faster** |
+| **Total wire payload (est. tokens)** _(lower)_ | **`12,396`** | `886,809` | **`71.5x` smaller** |
+| **Connect `tools/list` schema** _(lower)_ | **`15` tools · `5,070` tok** | `25` tools · `5,300` tok | **`-4.3%` smaller schema** |
+
+<details>
+<summary><strong>Feature comparison &amp; per-scenario ledger</strong></summary>
+
+| Capability | Octocode Browser Tools (`v0.2.0`) | `@playwright/mcp` |
 | --- | --- | --- |
-| **`run` plans & `wait`** | 16 ops (`goto`, `history`, `reload`, `act` incl. `rightclick`/`holdMs`/`upload`/`drag`, `wait`, `extract`, `webmcp`, `evaluate`, `cdp`, `protocol`, `listen`, `waitEvent`, `readStream`, `snapshot`, `screenshot`, `pdf`), inline/OOPIF `frame`s, prerender rebinding. | [Browser plans](docs/browser-execution.md) · [Recovery](docs/recovery.md) |
-| **46 `flow`s & 29 `check`s** | `paginate-list`, `virtual-clock`, touch/IME/drop gestures, `dev-check`, ECMA-426 `source-map`, JS/CSS `coverage`, `trace-capture`, `heap-snapshot`, `<= 8,000 px` `page-screenshot`, pierced `page-html`. | [Flows](docs/flows.md) · [Checks](docs/cdp-checks.md) · [Source maps](docs/scripts-and-sourcemaps.md) |
-| **Network, storage & `query`** | Redacted `observe.network`, `routeFromHar`, WS/SSE `network-events`, `storage-dump`, `downloads`, domain-confirmed `cookies`, SHA-256-pinned `query` row and byte/UTF-16 windows. | [Storage & network](docs/storage-and-network.md) · [Evidence](docs/evidence-files.md) |
-| **Isolation, stealth & proxy** | Headless default, purple **`Octocode🐙`** tab isolation, private `BrowserContext`s, `allowOrigins`, `emulation`, opt-in `stealth`, token-gated `proxy`, `node --permission` warm workers. | [Tabs & policy](docs/tabs-and-policy.md) · [Launch & stealth](docs/launch-stealth.md) · [Proxy](docs/cdp-proxy.md) |
+| Batched declarative `run` plans & 59 `flow`s | Built in (`16` ops, `optional: "break"`) | 1 action/call or `browser_run_code_unsafe` |
+| Sandboxed execution | `node --permission` (`script` consent-gated) | Unsandboxed `browser_run_code_unsafe` |
+| Large-DOM & evidence handling | Bounded `<= 6 KB` replies, `SNAPSHOT_FIND`, `query` | Writes `.yml` dumps to disk |
+| Live CDP & DevTools audits | All `59` domains, `29` `check`s, ECMA-426 source maps | Requires `unsafe` JS |
+| WebMCP & personal-Chrome isolation | `--enable-features=WebMCP`, purple `Octocode🐙` group | None / unscoped profile |
+| Multi-engine support | Chrome, Firefox (BiDi), macOS Safari, remote CDP | Chromium, Firefox, WebKit (all OS) |
 
----
+| Scenario | Quality & Safety | Speed (Wall / MCP) | Tokens / Highlights | Winner |
+| --- | --- | --- | --- | --- |
+| **Checkout + `iframe` + CSV** | Octocode (`0` vs `1` unsafe) | Split (`178s` vs `181s`; `12` turns post-fix) | PW (`38k` vs `48k` frontier; Octo on Flash) | Split |
+| **`320`-link DOM + `120` rows** | Tie (`5/5`; `0` vs `4` Reads; `0` vs `1` unsafe) | Octocode (`124s` vs `150s`; `631` vs `712 ms`/call) | Octocode (`42k` vs `112k`) | Octocode |
+| **Minified crash + source map** | Octocode (`0` vs `1` unsafe & `1` leak) | Split (`5` vs `10` turns Sonnet; `179s` vs `182s`) | PW (`34k` vs `50k`; Octo fewer cached on Sonnet) | Split |
+| **Shadow + WebMCP + `30s` clock** | Octocode (`+WebMCP`, `0` vs `2` unsafe) | Octocode (`1.8s` vs `183s`; `2.0s` vs `2.8s`) | Octocode (`36k` vs `55k`) | Octocode |
+| **`14,000 px` PNG + coverage** | Octocode (`0` vs `1–3` unsafe, tiled `<= 8,000 px`) | Octocode (`149s` vs `203s`; `2.4s` vs `4.4s`) | Octocode (`40k` vs `48k`; `-38%` Flash) | Octocode |
+| **Live `nodejs.org` + metrics** | Octocode (`0` vs `1–4` unsafe, `0` err) | Octocode (`184s` vs `223s`; `16.1s` vs `17.1s`) | Octocode (`57k` vs `76k`) | Octocode |
+| **Live `react.dev` + AX/JS** | Octocode (`0` vs `3–4` unsafe) | Octocode (`252s` vs `425s`; `49.3s` vs `60.9s`) | Octocode (`$0.1035` vs `$0.1063`; `-33%` Flash) | Octocode |
+| **`5,000`-row virtual grid** | Octocode (`0` vs `3` unsafe & `1` leak) | Octocode (`7.5s` vs `12.0s`; `260s` vs `277s`) | Split (`180k` vs `186k` cached) | Octocode |
+| **Stress suite (`9` scenarios)** | Octocode (`90/90`; `9/9` safe vs `3/9` — `20` PW `unsafe` + `1` leak) | Octocode faster/call on `6/9` (`4.21x` faster on 7.5 MB spec) | Octocode won turns on SPA/OOPIF, 4-style pagination & 7.5 MB spec; PW used `unsafe` JS | Octocode (Safety & Engine) |
+
+</details>
+
+[10 head-to-head challenges](benchmark/QUESTIONS.md#5-10-head-to-head-mcp-challenges) · [All 17 benchmark questions (`QUESTIONS.md`)](benchmark/QUESTIONS.md) · [Full ledger (`COMPARISON.md`)](benchmark/COMPARISON.md) · [Local test apps (`site.mjs`)](benchmark/site.mjs) · [Wire driver (`mcp-driver.mjs`)](benchmark/mcp-driver.mjs)
+
+## Tools and capabilities
+
+All **15 tools** are enabled by default on both MCP and CLI (zero presets):
+
+| Family | Tools | What they do | Guide |
+| --- | --- | --- | --- |
+| **Browser & tabs** | `open`, `tabs`, `cleanup` | Launch or reuse Chrome, Firefox (BiDi), macOS Safari, or remote CDP; manage `Octocode🐙` or private contexts; stop and prune sessions. | [Tabs & policy](docs/tabs-and-policy.md) · [Firefox & Safari](docs/firefox.md) |
+| **Plans, waits & flows** | `wait`, `run`, `flow` | Timer or DOM/URL/JS `wait`; 16-op `run` plans (`act` with `cache`/`preview`/OOPIF refs/Shadow `>>>`, `extract`, `snapshot` `SNAPSHOT_FIND`, `webmcp`, `observe.network`); 59 `flow`s + typed `flow save`. | [Browser plans](docs/browser-execution.md) · [Flows](docs/flows.md) |
+| **DevTools & live CDP** | `check`, `cdp`, `protocol`, `schema` | 29 DevTools recipes (`dev-check`, ECMA-426 `source-map`, `coverage`, `storage-dump`, `trace-capture`); live 59-domain CDP reflection and invocation (`PWA.*` pipe host); offline contract & 20 guide topics. | [Checks](docs/cdp-checks.md) · [CDP protocol](docs/cdp-protocol.md) · [All 59 domains](docs/cdp-domains.md) |
+| **Evidence & sessions** | `query`, `session`, `proxy`, `script`, `helper` | SHA-256-pinned `query` pagination (rows or byte windows); durable `session`s; loopback token `proxy`; consent-gated `script`; offline evidence `helper`s. | [Evidence & storage](docs/evidence-files.md) · [MCP & CLI](docs/mcp-cli.md) |
+
+- **WebMCP & agent discovery:** Fresh `open` launches enable `--enable-features=WebMCP`, auto-reporting tools from CDP `WebMCP`, `document.modelContext`, and `form[toolname][tooldescription]`. Invoke them with `{ op: "webmcp", name, input }` (non-read-only calls require `acknowledge: true`). Server instructions also index `/.well-known/{agent-card,mcp,agents,ard}.json` and `/llms.txt`.
+- **Sandboxed execution & storage:** Captures live under `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/`, auto-pruned after 3 days or on `cleanup { pruneDays }`. See [evidence-files.md](docs/evidence-files.md#where-everything-is-stored--cleanup) for the full layout.
 
 ## How a session works
 
 | Workload | Browser mode |
 | --- | --- |
-| **UI checks, `localhost`, CI, public pages** | **Headless isolated** (`open` `{ url }` — default background Chrome, auto-cleaned on exit). |
-| **Signed-in personal Chrome (Passkeys, DBSC, SSO)** | **Default Chrome** (`open` `{ url, defaultBrowser: true, acknowledge: true }`) — visible purple **`Octocode🐙`** group, hides personal tabs, preserves browser on `cleanup` (`chrome://inspect/#remote-debugging` or bundled `extension/` for full CDP; macOS JXA runs `goto` + `evaluate`). |
-| **Live visual run or domain cookie import** | **Visible isolated** (`open` `{ url, headless: false }`; add `cookies: { domains: [...] }, acknowledge: true` to copy approved cookies). |
+| **UI checks, `localhost`, CI, public pages** | **Headless isolated** (`open { url }` — default background Chrome, auto-cleaned on exit). |
+| **Signed-in personal Chrome (Passkeys, SSO)** | **Default Chrome** (`open { url, defaultBrowser: true, acknowledge: true }`) — visible purple **`Octocode🐙`** group, hides personal tabs, preserves browser on `cleanup`. |
+| **Visual run or domain cookie import** | **Visible isolated** (`open { url, headless: false }`; add `cookies: { domains: [...] }, acknowledge: true` for approved cookies). |
+| **Cloud / remote browsers** | **Remote CDP bridge** (`open { url, remote, acknowledge: true }` — secret URL stays off argv/disk; `cleanup` stops only the local bridge). |
+| **Cross-browser checks** | **Firefox BiDi or macOS Safari** (`open { url, browser: "firefox" }` or `{ url, browser: "safari", headless: false }`). |
 
----
-
-A host that owns browser cleanup across several MCP connections can start the server with
-`--mcp --browser-lifetime=host`. Disconnect and shutdown still stop engine children and warm
-workers, but leave Chrome available for the next connection. The host must call `cleanup`
-when its work ends. Without this option (`--browser-lifetime=server`), the server cleans up
-the isolated browsers it launched when it shuts down. Explicit `cleanup` works in either mode.
-
-## Unified 15-tool surface
-
-| Family | Tools | Purpose |
-| --- | --- | --- |
-| **Browser & tabs** | `open`, `tabs`, `cleanup` | Launch/attach isolated or `defaultBrowser` Chrome, manage tab groups, stop/prune session resources. |
-| **Wait, plans & flows** | `wait`, `run`, `flow` | Timer or browser `wait`, 16-op `run` plans, and 46 parametrized `flow`s. |
-| **DevTools & CDP** | `check`, `cdp`, `protocol`, `schema` | 29 `check` recipes, single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 19 `topic` guides). |
-| **Evidence & sessions** | `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, `.octocode/browser/<id>` `session`s, loopback `proxy`, consent-gated `script`, offline `helper`s. |
-
-[MCP & CLI reference](docs/mcp-cli.md) · [Choosing the right tool](docs/intents.md) · [Operating guide index](docs/operating.md#detailed-topics)
-
----
+To retain Chrome across multiple MCP connections, start the server with `--mcp --browser-lifetime=host` and call `cleanup` when the host finishes (default `--browser-lifetime=server` stops launched isolated browsers on server exit).
 
 ## Agent skill
 
@@ -130,17 +158,9 @@ the isolated browsers it launched when it shuts down. Explicit `cleanup` works i
 npx -y @octocodeai/octocode-mcp skill install octocode-browser-tools --platform codex --project-dir .
 ```
 
-Supports `codex`, `claude`, `cursor`, `copilot`, `gemini`, `opencode`, `pi`, or `all` (`--global` for user-wide install). Source: [`skills/octocode-browser-tools/SKILL.md`](skills/octocode-browser-tools/SKILL.md) · [Web research](docs/web-research.md)
+Supports `codex`, `claude`, `cursor`, `copilot`, `gemini`, `opencode`, `pi`, or `all` (`--global` for user-wide install). Source: [skills/octocode-browser-tools/SKILL.md](skills/octocode-browser-tools/SKILL.md) · [Operating guide](docs/operating.md)
 
----
-
-## Use from the CLI or Node.js
-
-```sh
-npx -y @octocodeai/octocode-browser-tools --help
-npx -y @octocodeai/octocode-browser-tools wait --ms 250 --json
-npx -y @octocodeai/octocode-browser-tools check --recipe dev-check --options '{"DEV_URL":"http://127.0.0.1:3000","DEV_WAIT_UNTIL":"networkIdle"}' --json
-```
+## Node.js API
 
 ```js
 import {
@@ -152,8 +172,13 @@ await chrome.open({ url: 'https://example.org' });
 closeChrome();
 ```
 
----
+## Develop
 
-## Browser checks
+From the repository package directory (`packages/octocode-browser-tools`):
 
-Run `node tools/verify-browser.mjs --run` ([browser verification suite](docs/browser-verification.md)) to verify live Chrome navigation, frames/OOPIFs, tab groups, cookies, workers, network interception, and source maps. Engine ownership, execution lanes, and trust boundaries live in [ARCHITECTURE.md](ARCHITECTURE.md).
+```sh
+yarn verify
+node tools/verify-browser.mjs --run
+```
+
+[Browser verification suite](docs/browser-verification.md) · [Architecture](ARCHITECTURE.md)

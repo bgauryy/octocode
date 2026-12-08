@@ -17,6 +17,8 @@ import { originViolation, readSessionMeta } from './session-meta.mjs';
 import { errorMessage } from './error-message.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
 import { actionCacheWritePaths } from './action-cache.mjs';
+import { createRunDir } from './cdp-runner-session.mjs';
+import { sessionTmpDir } from './session-registry.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const RUNNER = resolve(__dir, 'cdp-runner.mjs');
@@ -79,6 +81,7 @@ const CORE_ENGINE_READ_MODULES = [
   'action-cache.mjs',
   // Source maps for dev-server-check stacks.
   'sourcemap-resolver.mjs',
+  'chrome-host-client.mjs',
   'warm-runner.mjs',
 ];
 
@@ -204,26 +207,16 @@ export async function runSandboxed(
   const mergedSourceEnv = { ...process.env, ...extraEnv };
 
   const OCTOCODE_OUTPUT_BASE = octocodeOutputBase();
-  const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   const RUNS_DIR = packageTmpDir(OCTOCODE_OUTPUT_BASE);
   mkdirSync(RUNS_DIR, { recursive: true, mode: 0o700 });
-  const OUTPUT_DIR = (() => {
-    for (let n = 1; ; n++) {
-      const dir = join(RUNS_DIR, n === 1 ? timestamp : `${timestamp}-${n}`);
-      try {
-        mkdirSync(dir, { mode: 0o700 });
-        return dir;
-      } catch (e) {
-        if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST'))
-          throw e;
-      }
-    }
-  })();
+  const SESSION_TMP_DIR = sessionTmpDir(OCTOCODE_OUTPUT_BASE, PORT);
+  mkdirSync(SESSION_TMP_DIR, { recursive: true, mode: 0o700 });
+  const OUTPUT_DIR = createRunDir(OCTOCODE_OUTPUT_BASE, PORT);
   const SESSION_META_DIR = join(RUNS_DIR, 'session-meta', `port-${PORT}`);
   mkdirSync(SESSION_META_DIR, { recursive: true, mode: 0o700 });
 
   const HELPERS_DIR = join(RUNS_DIR, 'helpers');
-  const SCRATCH_DIR = join(RUNS_DIR, 'tmp');
+  const SCRATCH_DIR = join(SESSION_TMP_DIR, 'scratch');
   mkdirSync(HELPERS_DIR, { recursive: true, mode: 0o700 });
   mkdirSync(SCRATCH_DIR, { recursive: true, mode: 0o700 });
   const SCRATCH_REAL = safePath(SCRATCH_DIR);

@@ -24,6 +24,8 @@ type Enrichment = {
 } | null;
 type SavedRef = Pick<RefUnit, 'backendDOMNodeId' | 'role' | 'name'> & {
   frame?: string;
+  /** The isolated iframe target holding the element (its backendDOMNodeId is that process's). */
+  frameTargetId?: string;
 };
 
 // Compact, ref-based page view from the accessibility tree: controls, headings, and
@@ -237,6 +239,7 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
       role: n.role,
       name: n.fullName,
       frame: n.frame,
+      ...(n.frameTargetId ? { frameTargetId: n.frameTargetId } : {}),
     };
   });
   const regionRefs: Record<string, SavedRef> = {};

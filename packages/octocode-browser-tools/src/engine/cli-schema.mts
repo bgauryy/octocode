@@ -17,6 +17,7 @@ import {
   chromeInputExamples,
   chromeLaunchGuide,
   chromeEmulationGuide,
+  chromeWaitGuide,
   chromePlanOperationGuides,
   chromeRecipeGuides,
 } from './chrome-contract.mjs';
@@ -183,6 +184,7 @@ function commandOptions(name: string | undefined) {
         close: 'Close a named group or one tab',
       },
     };
+  if (name === 'wait') return { wait: chromeWaitGuide };
   if (name === 'cleanup')
     return { options: ['--port', '--dry-run', '--prune-days'] };
   return {};

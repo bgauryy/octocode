@@ -51,7 +51,7 @@ const HELPER_SW = `globalThis.octoSyncTabGroup = async (targetIds, title, color)
           if (tab.windowId === windowId) tabIds.push(item.tabId);
         } catch {}
       }
-      if (tabIds.length) {
+      if (tabIds.length && (tabIds.length >= wanted.size || poll >= 14)) {
         const existing = await chrome.tabGroups.query(windowId !== undefined ? { title, windowId } : { title });
         const groupId = existing[0]?.id !== undefined
           ? await chrome.tabs.group({ groupId: existing[0].id, tabIds })
@@ -146,7 +146,7 @@ export async function syncVisualTabGroup(
     }
     if (!extId) return null;
 
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 40; attempt++) {
       const { targetInfos } = await cdp.send('Target.getTargets', {});
       const sw = (
         targetInfos as { type?: string; targetId?: string; url?: string }[]
@@ -157,30 +157,34 @@ export async function syncVisualTabGroup(
           t.url.includes(extId!)
       );
       if (sw?.targetId) {
-        const { sessionId } = await cdp.send('Target.attachToTarget', {
-          targetId: sw.targetId,
-          flatten: true,
-        });
-        const evaluated = await cdp.send(
-          'Runtime.evaluate',
-          {
-            expression: `typeof globalThis.octoSyncTabGroup === 'function' ? globalThis.octoSyncTabGroup(${JSON.stringify([...targetIds])}, ${JSON.stringify(title)}, ${JSON.stringify(color)}) : 'PENDING_SW'`,
-            awaitPromise: true,
-            returnByValue: true,
-          },
-          sessionId
-        );
-        if (evaluated?.result?.value === 'PENDING_SW') {
-          await new Promise(r => setTimeout(r, 100));
-          continue;
+        try {
+          const { sessionId } = await cdp.send('Target.attachToTarget', {
+            targetId: sw.targetId,
+            flatten: true,
+          });
+          const evaluated = await cdp.send(
+            'Runtime.evaluate',
+            {
+              expression: `typeof globalThis.octoSyncTabGroup === 'function' ? globalThis.octoSyncTabGroup(${JSON.stringify([...targetIds])}, ${JSON.stringify(title)}, ${JSON.stringify(color)}) : 'PENDING_SW'`,
+              awaitPromise: true,
+              returnByValue: true,
+            },
+            sessionId
+          );
+          if (evaluated?.result?.value === 'PENDING_SW') {
+            await new Promise(r => setTimeout(r, 125));
+            continue;
+          }
+          const value = evaluated?.result?.value as
+            VisualTabGroupInfo | undefined;
+          return value && typeof value.grouped === 'number' && value.grouped > 0
+            ? value
+            : null;
+        } catch {
+          // Transient attach/evaluate failure while SW initializes; retry until deadline.
         }
-        const value = evaluated?.result?.value as
-          VisualTabGroupInfo | undefined;
-        return value && typeof value.grouped === 'number' && value.grouped > 0
-          ? value
-          : null;
       }
-      await new Promise(r => setTimeout(r, 100));
+      await new Promise(r => setTimeout(r, 125));
     }
     return null;
   } catch {

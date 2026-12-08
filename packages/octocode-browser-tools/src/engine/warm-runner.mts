@@ -429,7 +429,7 @@ async function executeWarmCommand(
         return 143;
       }
 
-      const outputDir = createRunDir(octocodeBase);
+      const outputDir = createRunDir(octocodeBase, port);
       pruneOldRunDirs(runsDir, Date.now(), outputDir);
       const runLogFile = join(sessionMetaDir, 'run-history.json');
       const nowIso = new Date().toISOString();

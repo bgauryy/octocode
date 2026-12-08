@@ -14,7 +14,7 @@ Use `run` for multi-step interactions, `wait` for timers or in-browser condition
 | Inspect origin storage & cookies | `check` `storage-dump` (redacted by default) | Check `complete` and `errors` before claiming absence ([storage-and-network.md](storage-and-network.md#storage-dump)). |
 | Audit unused JS/CSS, traces, or heap | `check` `coverage`, `trace-capture`, `heap-snapshot`, or `*-measure-check` | Page findings with `query` or `helper` `measure-query` ([coverage-trace-flags.md](coverage-trace-flags.md)). |
 | Drive UI forms, frames, or WebMCP | `run` (`goto`, `act`, `wait`, `extract`, `webmcp`) | Check auto-reported `webmcpTools` first; verify actions with task-specific `after` ([browser-execution.md](browser-execution.md#user-input-and-event-coverage)). |
-| Native touch/pinch/IME/drop or pagination | `flow` (`list` → `show` → `run`) | 46 built-ins including `paginate-list`, `virtual-clock`, and `webauthn-authenticator` ([flows.md](flows.md)). |
+| Native gestures, PWA, persistent debug, or pagination | `flow` (`list` → `show` → `run`) | 59 built-ins including `paginate-list`, `virtual-clock`, `pwa-*`, `logpoint-*`, `screencast-*`, `save-storage-state`, and `web-vitals-a11y` ([flows.md](flows.md)). |
 
 ## Auth and browser mode choice
 
@@ -26,6 +26,9 @@ Pick the narrowest browser mode that satisfies authentication and visibility:
 | **Visible isolated** | `open` `{ url, headless: false }` | Watch live UI transitions or let the user sign in once inside a clean disposable window. Use `tabs` (`action: "open"`, `private: true`) for multi-account `BrowserContext`s. |
 | **Cookie-seeded isolated + `'Octocode🐙'`** | `open` `{ url, cookies: { domains, from: "default" }, acknowledge: true }` | Ask user first; imports **only** approved domain cookies into an isolated Chrome (grouped in purple `'Octocode🐙'` when visible). Does not carry Chrome 146+ DBSC hardware keys or extensions. |
 | **Default user Chrome + `'Octocode🐙'`** | `open` `{ url, defaultBrowser: true, acknowledge: true, allowOrigins }` | Ask user first; always visible inside purple `'Octocode🐙'`, hides personal tabs, and preserves your browser on `cleanup`. Use for DBSC hardware sessions, Passkeys/TouchID, or SSO extensions (enable `chrome://inspect/#remote-debugging` for full 59-domain CDP). |
+| **Remote / cloud browser** | `open` `{ url, remote, acknowledge: true }` | Ask user first; connects to a dedicated remote CDP endpoint (`ws(s)://` or `http(s)://`) behind a local loopback bridge without writing secret URLs to argv or disk; `cleanup` stops only the local bridge ([tabs-and-policy.md](tabs-and-policy.md#remote-browser-remote)). |
+| **Isolated Firefox** | `open` `{ url, browser: "firefox" }` | Runs `tabs` (incl. private `userContext` groups), `wait`, `check` (`dev-check`, `page-snapshot`, `page-screenshot`, `page-pdf`), `flow`, `observe.network`, `routeFromHar`, `cookies` (`storageState`), `emulation`, and `run` ops over WebDriver BiDi ([firefox.md](firefox.md)). |
+| **macOS Safari** | `open` `{ url, browser: "safari", headless: false }` | Drives visible macOS Safari through `/usr/bin/safaridriver` (`tabs`, `wait`, `cleanup`, and `run` ops including `snapshot` + `SNAPSHOT_FIND`, `act.preview`, `dialog`, and `act.cache`; [firefox.md](firefox.md#safari-macos-safaridriver)). |
 
 Standalone cookie transfer examples (`acknowledge: true` required; values are never printed):
 

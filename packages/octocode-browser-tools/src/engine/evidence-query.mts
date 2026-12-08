@@ -352,7 +352,10 @@ async function runCli() {
       realFile,
       stat,
     } = assertConfinedCaptureFile(fileArg);
-    const format = get('--format', 'json'),
+    const format = get(
+        '--format',
+        /\.(?:jsonl|ndjson)$/i.test(file) ? 'jsonl' : 'json'
+      ),
       path = toPointer(get('--pointer', ''));
     const cursor = Number(get('--cursor', '0')),
       limit = Number(

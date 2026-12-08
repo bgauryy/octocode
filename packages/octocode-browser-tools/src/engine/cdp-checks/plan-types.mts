@@ -2,6 +2,7 @@
 import type { Handler, Session } from '../cdp-connection.mjs';
 import type { CdpProtocolSchema } from '../cdp-types.mjs';
 import type { CheckSession } from '../cdp-runner-session.mjs';
+import type { DialogPolicy, StepPreview } from './dom-types.mjs';
 
 /** A value taken from an earlier CDP result ($step) or listener event ($event). */
 export type ResultReference = {
@@ -34,6 +35,8 @@ export type PlanStep = {
   toRef?: string;
   toSelector?: string;
   cache?: string;
+  dialog?: DialogPolicy;
+  preview?: boolean;
   after?: PageCondition;
   timeoutMs?: number;
   optional?: boolean | 'break';
@@ -74,7 +77,7 @@ export type Plan = {
   settleMs?: number;
   traceEvents?: boolean;
   /** act steps: accept or dismiss JavaScript dialogs (default dismiss). */
-  dialog?: 'accept' | 'dismiss';
+  dialog?: DialogPolicy;
   /** CDP domains to enable first. */
   enable?: string[];
   observe?: { network?: boolean; downloads?: boolean; afterMs?: number };
@@ -131,6 +134,21 @@ export type StepRow = {
   cleanupError?: string;
   observed?: number;
   matched?: number;
+  /** Action-cache recovery record when the step's own target missed. */
+  healed?: { cache: string; via: 'selector' | 'role+name' };
+  /** The JS dialog an act step answered. */
+  dialog?: {
+    type: string;
+    message: string;
+    accepted: boolean | null;
+    promptText?: string;
+  };
+  /** The window an act step opened. */
+  popup?: { url: string; targetId?: string };
+  /** 'previewed' when an act step only reported its target. */
+  done?: string;
+  /** A previewed act step: the target and its form; nothing was dispatched. */
+  preview?: StepPreview;
   /** What an evaluate or wait step read: { result, waitedMs }. */
   data?: { result?: unknown; waitedMs?: number; loadState?: string };
 };

@@ -163,8 +163,37 @@ test(
       // Routing: the port does not count as a live Firefox, so a Chrome-style tool is not sent to the Firefox engine.
       const targets = cli('tabs', { port: 9492 });
       assert.doesNotMatch(targets.raw, /"browser":"firefox"/);
-      const cleaned = cli('cleanup', { port: 9492 });
+      // Dry-run /raw open --browser firefox and omitted-port cleanup with --prune-days work cleanly.
+      const dryOpen = spawnSync(
+        process.execPath,
+        [
+          bin,
+          '/raw',
+          'open',
+          '--browser',
+          'firefox',
+          '--port',
+          '9492',
+          '--dry-run',
+        ],
+        { cwd, encoding: 'utf8' }
+      );
+      assert.equal(dryOpen.status, 0, dryOpen.stderr);
+      assert.equal(JSON.parse(dryOpen.stdout).executed, false);
+      writeFileSync(
+        join(stateDir, 'active-session.json'),
+        JSON.stringify({
+          port: '9492',
+          pid: stranger.pid,
+          wsUrl: 'ws://127.0.0.1:1/x',
+          openedAt: 2,
+          reused: false,
+        })
+      );
+      const cleaned = cli('cleanup', { pruneDays: 7 });
       assert.equal(cleaned.ok, true, cleaned.raw);
+      assert.equal(cleaned.data.port, '9492');
+      assert.ok(cleaned.data.pruned, 'cleanup --prune-days reports pruned');
       assert.equal(
         alive(stranger.pid),
         true,

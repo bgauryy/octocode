@@ -4,8 +4,8 @@ Lead with the verified finding, source URL or capture path, observed post-action
 
 ## Paths
 
-- Ephemeral captures: `<workspace>/.octocode/octocode-browser-tools/tmp/`
-- Durable `session` captures: `<workspace>/.octocode/browser/<id>/`
+- Ephemeral captures (per browser session, returned as `sessionTmpDir` by `open`): `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/<run>/`
+- Durable `session` captures: `<workspace>/.octocode/octocode-browser-tools/sessions/<id>/`
 - Saved reports (when requested or needed for multi-step handoff): `<workspace>/.octocode/octocode-browser-tools/<YYYY-MM-DD>-<slug>.md` (a user-named path takes precedence).
 
 ## Saved report format

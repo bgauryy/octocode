@@ -148,6 +148,14 @@ test(
       });
       assert.equal(second.run.ok, true, second.run.raw);
       assert.deepEqual(second.detail.healed, { cache: 'go', via: 'selector' });
+      assert.deepEqual(second.run.flow.steps[0]?.healed, {
+        cache: 'go',
+        via: 'selector',
+      });
+      assert.ok(
+        second.run.warnings?.some(w => w.startsWith('[HEALED]')),
+        'reply warnings include [HEALED]'
+      );
       assert.deepEqual(hits(), ['v1', 'v2']);
       assert.equal(entry('go').name, 'Continue');
       assert.ok(

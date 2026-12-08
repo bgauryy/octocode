@@ -6,6 +6,7 @@ import { observedDomFailure } from './dom-failure.mjs';
 import { waitEndsAt } from './dom-config.mjs';
 import {
   DESCRIBE_ELEMENT_FN,
+  SHADOW_COMBINATOR,
   actionCachePath,
   readCacheEntry,
   type CacheEntry,
@@ -66,11 +67,52 @@ const checkArgs = (step: DomStep, cfg: DomConfig) =>
     .map(v => JSON.stringify(v))
     .join(', ');
 
+/**
+ * The matches of a `host >>> inner` selector: each segment but the last picks hosts in the current
+ * roots, whose open shadow roots become the next roots. Returns the match count and a resolver.
+ */
+async function piercedMatches(cdp: Session, selector: string) {
+  const segments = selector.split(SHADOW_COMBINATOR).map(s => s.trim());
+  const list = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+      const segments = ${JSON.stringify(segments)};
+      let roots = [document];
+      for (const segment of segments.slice(0, -1))
+        roots = roots.flatMap(r => [...r.querySelectorAll(segment)]).flatMap(el => el.shadowRoot ? [el.shadowRoot] : []);
+      return roots.flatMap(r => [...r.querySelectorAll(segments[segments.length - 1])]);
+    })()`,
+  });
+  const listId = list.result?.objectId;
+  if (list.exceptionDetails || !listId)
+    throw new Error(
+      list.exceptionDetails?.exception?.description?.split('\n')[0] ??
+        `Invalid selector: ${selector}`
+    );
+  const length = await cdp.send<number>('Runtime.callFunctionOn', {
+    objectId: listId,
+    functionDeclaration: 'function() { return this.length; }',
+    returnByValue: true,
+  });
+  return {
+    count: length.result?.value ?? 0,
+    async at(index: number) {
+      const item = await cdp.send('Runtime.callFunctionOn', {
+        objectId: listId,
+        functionDeclaration: 'function(i) { return this[i]; }',
+        arguments: [{ value: index }],
+      });
+      return item.result?.objectId ?? null;
+    },
+    release: () => releaseObject(cdp, listId),
+  };
+}
+
 async function selectorObject(
   cdp: Session,
   step: DomStep,
   strict = false
 ): Promise<{ objectId: string | null; details?: StepDetails }> {
+  if (step.selector.includes(SHADOW_COMBINATOR)) return pierceObject(cdp, step);
   if (step.action === 'wait' && !strict) {
     // Waits choose a visible text match among all candidates, which native CSS
     // querying alone cannot express. The read stays in the selected frame realm.
@@ -120,6 +162,39 @@ async function selectorObject(
   return { objectId: object?.objectId ?? null };
 }
 
+async function pierceObject(
+  cdp: Session,
+  step: DomStep
+): Promise<{ objectId: string | null; details?: StepDetails }> {
+  const matches = await piercedMatches(cdp, step.selector);
+  try {
+    if (!matches.count) return { objectId: null };
+    if (step.nth !== undefined) {
+      if (step.nth >= matches.count)
+        return {
+          objectId: null,
+          details: {
+            found: false,
+            error: `Selector matched ${matches.count} elements; nth=${step.nth} is out of range`,
+          },
+        };
+      return { objectId: await matches.at(step.nth) };
+    }
+    if (matches.count > 1 && step.action !== 'inspect')
+      return {
+        objectId: null,
+        details: {
+          found: false,
+          ambiguous: true,
+          error: `Ambiguous selector: ${matches.count} matches`,
+        },
+      };
+    return { objectId: await matches.at(0) };
+  } finally {
+    await matches.release();
+  }
+}
+
 async function releaseObject(cdp: Session, objectId: string | null) {
   if (objectId)
     await cdp.send('Runtime.releaseObject', { objectId }).catch(() => {});
@@ -161,6 +236,8 @@ function matchByName(
 }
 
 /** Roles an action can operate on; a name-only step that matches several elements keeps these. */
+const PICKER_ROLES = new Set(['Date', 'DateTime', 'InputTime', 'ColorWell']);
+
 const ACTION_ROLES: Record<string, readonly string[]> = {
   // Date, DateTime, InputTime and ColorWell are Chrome's roles for picker inputs.
   fill: [
@@ -169,10 +246,7 @@ const ACTION_ROLES: Record<string, readonly string[]> = {
     'spinbutton',
     'combobox',
     'slider',
-    'Date',
-    'DateTime',
-    'InputTime',
-    'ColorWell',
+    ...PICKER_ROLES,
   ],
   type: ['textbox', 'searchbox', 'spinbutton', 'combobox'],
   select: ['combobox', 'listbox'],
@@ -203,7 +277,7 @@ function narrowToAction(
 function sameNameOtherRoles(step: DomStep, others: RefUnit[] = []) {
   if (!step.role || !step.name) return [];
   return matchByName(others, step.name, step.exact)
-    .filter(n => n.interactive)
+    .filter(n => n.interactive || PICKER_ROLES.has(n.role))
     .map(n => ({ role: n.role, name: n.fullName }));
 }
 
@@ -491,7 +565,7 @@ async function locateByRefOrRole(
     ? `ref:${step.ref}`
     : `role:${step.role} name:${step.name}`;
   let entry: SnapshotRef;
-  if (step.ref) entry = resolveRefEntry(cdp, step.ref);
+  if (step.ref) entry = step.resolved ?? resolveRefEntry(cdp, step.ref);
   else {
     const found = await entryByRoleName(cdp, step, label);
     if (found.miss) return found.miss;

@@ -1,6 +1,7 @@
 // Evidence captures on a Firefox page: snapshot (eN refs), screenshot and PDF, saved as files.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FIND_CONTEXT, parseFind } from '../cdp-checks/snapshot-find.mjs';
 import { SNAPSHOT } from './page-scripts.mjs';
 import { fromRemote, type FfPage } from './page.mjs';
 import { saveRefs, type RefRow } from './refs.mjs';
@@ -15,7 +16,12 @@ export type CaptureEnv = {
   log: (line: string) => void;
 };
 
-const SNAPSHOT_OPTIONS = ['SNAPSHOT_MAX', 'SNAPSHOT_PAGE', 'SNAPSHOT_URLS'];
+const SNAPSHOT_OPTIONS = [
+  'SNAPSHOT_MAX',
+  'SNAPSHOT_PAGE',
+  'SNAPSHOT_URLS',
+  'SNAPSHOT_FIND',
+];
 const SCREENSHOT_OPTIONS = [
   'SHOT_FULL',
   'SHOT_SELECTOR',
@@ -73,6 +79,11 @@ export async function snapshot(
   checkOptions('snapshot', options);
   const max = Math.min(300, Math.max(1, Number(options.SNAPSHOT_MAX ?? 60)));
   const pageNo = Math.max(1, Number(options.SNAPSHOT_PAGE ?? 1));
+  const findQuery =
+    typeof options.SNAPSHOT_FIND === 'string'
+      ? options.SNAPSHOT_FIND.trim()
+      : '';
+  const matcher = findQuery ? parseFind(findQuery) : null;
   const raw = await page.call(SNAPSHOT, {
     urls: flag(options.SNAPSHOT_URLS),
   });
@@ -111,23 +122,91 @@ export async function snapshot(
     url: value.url,
     refs,
   });
-  const pages = Math.max(1, Math.ceil(rows.length / max));
   const first = (pageNo - 1) * max;
-  const shown = rows.slice(first, first + max);
   env.log(`[PAGE] "${clip(value.title, 120)}" ${value.url}`);
-  env.log(
-    `[METRIC] SNAPSHOT refs=${rows.length}${shown.length ? ` showing=e${first + 1}-e${first + shown.length}` : ''} page=${pageNo}/${pages} engine=firefox`
-  );
-  for (const row of shown) {
+  const formatRow = (row: (typeof rows)[number]) => {
     const name = row.name ? ` "${row.name}"` : '';
     const state = row.state.length ? ` [${row.state.join(' ')}]` : '';
     const href = row.href ? ` → ${row.href}` : '';
-    env.log(`[SNAPSHOT] [${row.ref}] ${row.role}${name}${state}${href}`);
+    return `[${row.ref}] ${row.role}${name}${state}${href}`;
+  };
+  let findMeta:
+    | {
+        query: string;
+        total: number;
+        rows: { ref: string; lines: string[] }[];
+      }
+    | undefined;
+  if (matcher) {
+    const matchedIndices: number[] = [];
+    rows.forEach((row, idx) => {
+      if (
+        (row.role && matcher.test(row.role)) ||
+        (row.name && matcher.test(row.name))
+      )
+        matchedIndices.push(idx);
+    });
+    const findRowsList = matchedIndices.map(at => {
+      const lines: string[] = [];
+      for (
+        let k = Math.max(0, at - FIND_CONTEXT);
+        k <= Math.min(rows.length - 1, at + FIND_CONTEXT);
+        k++
+      )
+        lines.push(`${k === at ? '» ' : '  '}${formatRow(rows[k])}`);
+      return { ref: rows[at].ref, lines };
+    });
+    findMeta = {
+      query: findQuery,
+      total: findRowsList.length,
+      rows: findRowsList,
+    };
+    const pages = Math.max(1, Math.ceil(findRowsList.length / max));
+    const shownMatches = findRowsList.slice(first, first + max);
+    const span = shownMatches.length
+      ? ` showing=m${first + 1}-m${first + shownMatches.length}`
+      : ' showing=none';
+    env.log(
+      `[METRIC] SNAPSHOT refs=${rows.length}${span} page=${pageNo}/${pages} matches=${findRowsList.length} query=${matcher.label} engine=firefox`
+    );
+    env.log(
+      `[SNAPSHOT] [FIND] ${matcher.label}: ${findRowsList.length} match${findRowsList.length === 1 ? '' : 'es'} in ${rows.length} refs; page ${pageNo}/${pages}`
+    );
+    if (!findRowsList.length) {
+      env.log(`[SNAPSHOT] [FIND] Nothing matched.`);
+    } else {
+      shownMatches.forEach((block, i) => {
+        env.log(
+          `[SNAPSHOT] [FIND] match ${first + i + 1}/${findRowsList.length}`
+        );
+        for (const line of block.lines) env.log(`[SNAPSHOT] ${line}`);
+      });
+    }
+  } else {
+    const pages = Math.max(1, Math.ceil(rows.length / max));
+    const shown = rows.slice(first, first + max);
+    const span = shown.length
+      ? ` showing=e${first + 1}-e${first + shown.length}`
+      : ' showing=none';
+    env.log(
+      `[METRIC] SNAPSHOT refs=${rows.length}${span} page=${pageNo}/${pages} engine=firefox`
+    );
+    for (const row of shown) env.log(`[SNAPSHOT] ${formatRow(row)}`);
   }
   const file = destination(env, 'snapshot', step, 'page-snapshot.json');
   writeFileSync(
     file,
-    `${JSON.stringify({ title: value.title, url: value.url, engine: 'firefox', refs: rows }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        title: value.title,
+        url: value.url,
+        engine: 'firefox',
+        refs: rows,
+        ...(findMeta ? { find: findMeta } : {}),
+      },
+      null,
+      2
+    )}\n`,
     {
       mode: 0o600,
     }

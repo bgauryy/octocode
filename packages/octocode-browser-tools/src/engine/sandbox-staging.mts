@@ -16,6 +16,8 @@ import { join } from 'path';
 export const RUN_DIR_MAX_AGE_DAYS = 3;
 /** Same name shape the sandbox gives a run folder and `prune` matches. */
 export const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}(?:-\d+)?$/;
+/** Per-session folder shape under `tmp/sessions/`. */
+export const SESSION_TMP_DIR_RE = /^(?:s-\d+-[0-9a-f]{8}|port-\d+)$/;
 /** Names the stamp of the helper set staged in a helpers folder. */
 export const STAMP_FILE = '.stage-hash';
 
@@ -83,12 +85,15 @@ export function stageHelpers(
 /** Ephemeral cache directories under `packageTmpDir()` pruned by age/count. */
 export const PRUNABLE_CACHE_DIRS = [
   'adapter',
+  'api-responses',
   'evidence-index',
+  'flow-catalog',
   'json-pointer-index',
   'protocol',
   'protocol-cache',
   'proxy-captures',
   'plans',
+  'redacted-har',
 ] as const;
 
 /** A folder's last activity: nested writes do not bump its own mtime, so take its direct entries too. */
@@ -142,6 +147,85 @@ export function pruneOldRunDirs(
       removed.push(path);
     } catch {
       // Best effort: `prune` reports failures; a call never fails over old folders.
+    }
+  }
+  const sessionsBase = join(runsDir, 'sessions');
+  let sessionNames: string[] = [];
+  try {
+    sessionNames = readdirSync(sessionsBase);
+  } catch {
+    sessionNames = [];
+  }
+  for (const sessionName of sessionNames) {
+    if (!SESSION_TMP_DIR_RE.test(sessionName)) continue;
+    const sessionPath = join(sessionsBase, sessionName);
+    if (keep === sessionPath || keep.startsWith(`${sessionPath}/`)) continue;
+    const sessionTouchedBefore = newestMtimeMs(sessionPath);
+    let children: string[] = [];
+    try {
+      children = readdirSync(sessionPath);
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      const childPath = join(sessionPath, child);
+      if (childPath === keep) continue;
+      if (RUN_DIR_RE.test(child)) {
+        try {
+          const touched = newestMtimeMs(childPath);
+          if (touched === null || nowMs - touched <= maxAgeMs) continue;
+          rmSync(childPath, { recursive: true, force: true });
+          removed.push(childPath);
+        } catch {
+          // Best effort.
+        }
+        continue;
+      }
+      if (
+        child === 'screencasts' ||
+        child === 'logpoints' ||
+        child === 'scratch'
+      ) {
+        let subEntries: string[] = [];
+        try {
+          subEntries = readdirSync(childPath);
+        } catch {
+          continue;
+        }
+        for (const sub of subEntries) {
+          const subPath = join(childPath, sub);
+          if (subPath === keep) continue;
+          try {
+            const info = statSync(subPath, { throwIfNoEntry: false });
+            if (!info) continue;
+            const touched = info.isDirectory()
+              ? (newestMtimeMs(subPath) ?? info.mtimeMs)
+              : info.mtimeMs;
+            if (nowMs - touched <= maxAgeMs) continue;
+            rmSync(subPath, { recursive: true, force: true });
+            removed.push(subPath);
+          } catch {
+            // Best effort.
+          }
+        }
+        try {
+          if (readdirSync(childPath).length === 0)
+            rmSync(childPath, { recursive: true, force: true });
+        } catch {
+          // Best effort.
+        }
+      }
+    }
+    try {
+      if (
+        sessionTouchedBefore !== null &&
+        nowMs - sessionTouchedBefore > maxAgeMs &&
+        readdirSync(sessionPath).length === 0
+      ) {
+        rmSync(sessionPath, { recursive: true, force: true });
+      }
+    } catch {
+      // Best effort.
     }
   }
   for (const cacheName of PRUNABLE_CACHE_DIRS) {

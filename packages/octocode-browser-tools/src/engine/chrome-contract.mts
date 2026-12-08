@@ -18,6 +18,7 @@ export {
   chromeFlagDenylist,
   chromeLaunchGuide,
   chromeEmulationGuide,
+  chromeWaitGuide,
   chromePlanOperationGuides,
   chromeRecipeGuides,
   chromeDomainFamilies,

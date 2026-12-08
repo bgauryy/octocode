@@ -21,6 +21,8 @@ export type HostConfig = {
   readyFile: string;
   /** Written as soon as Firefox spawns, so the opener can stop it when startup fails. */
   pidFile: string;
+  /** Extra profile prefs (emulation of color scheme and motion). */
+  prefs?: Record<string, string | boolean | number>;
 };
 export type HostReady =
   | {
@@ -116,7 +118,10 @@ async function main() {
   ) as HostConfig;
   readyFile = config.readyFile;
   mkdirSync(config.profileDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(config.profileDir, 'user.js'), userJs());
+  writeFileSync(
+    join(config.profileDir, 'user.js'),
+    userJs({ ...PROFILE_PREFS, ...config.prefs })
+  );
   const child = spawn(
     config.firefoxPath,
     [
@@ -174,7 +179,12 @@ async function main() {
   );
   let created: Record<string, unknown>;
   try {
-    created = await upstream.send('session.new', { capabilities: {} });
+    // Prompts stay open until a plan answers them (dialog setting); a plan dismisses by default.
+    created = await upstream.send('session.new', {
+      capabilities: {
+        alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } },
+      },
+    });
   } catch (error) {
     fail(messageOf(error));
   }

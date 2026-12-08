@@ -9,6 +9,7 @@ export {
   chromeEmulationGuide,
   chromeEmulationSchema,
   chromeLaunchGuide,
+  chromeWaitGuide,
   chromeOutputLimits,
   chromePlan,
   chromePlanOperationGuides,

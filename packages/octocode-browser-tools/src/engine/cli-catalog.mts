@@ -210,6 +210,7 @@ export const connection = {
 
 export const launchValues = [
   '--port',
+  '--browser',
   '--url',
   '--profile',
   '--chromePath',

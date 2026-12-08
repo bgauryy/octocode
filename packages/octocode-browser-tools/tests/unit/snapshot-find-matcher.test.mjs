@@ -12,9 +12,17 @@ test('plain text is a case-insensitive substring; /re/flags is a regex', () => {
   assert.equal(parseFind('/^buy/i').test('Buy 7'), true);
 });
 
-test('an invalid regular expression is refused', () => {
+test('an invalid or catastrophic-backtracking regular expression is refused', () => {
   assert.throws(() => parseFind('/(x/'), /not a valid regular expression/);
   assert.throws(() => parseFind('/x/zz'), /not a valid regular expression/);
+  assert.throws(() => parseFind('/(a+)+/'), /nested repetition quantifiers/);
+  assert.throws(() => parseFind('/(.*){2,}/'), /nested repetition quantifiers/);
+  assert.throws(
+    () => parseFind(`/${'a'.repeat(257)}/`),
+    /exceeds 256 characters/
+  );
+  assert.equal(parseFind('/^(Sign|Log)\\s+in$/i').test('Sign in'), true);
+  assert.equal(parseFind('/[a-z+]+\\d+/').test('ab+7'), true);
 });
 
 test('matches carry their region path and a bounded context', () => {

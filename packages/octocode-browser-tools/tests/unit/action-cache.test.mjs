@@ -13,9 +13,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import {
   CACHE_LABEL_PATTERN,
   CHOOSE_SELECTOR_SOURCE,
+  DESCRIBE_ELEMENT_FN,
+  SHADOW_COMBINATOR,
   MAX_ENTRIES_PER_ORIGIN,
   MAX_ENTRIES_TOTAL,
   loadStore,
@@ -23,10 +26,10 @@ import {
   writeCacheEntry,
 } from '../../dist/engine/action-cache.mjs';
 
-const withDir = body => {
+const withDir = async body => {
   const dir = mkdtempSync(join(tmpdir(), 'octo-action-cache-'));
   try {
-    return body(join(dir, 'browser', 'action-cache.json'), dir);
+    return await body(join(dir, 'browser', 'action-cache.json'), dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -239,3 +242,83 @@ test('an unreadable or corrupt store reads as empty and says so', () =>
     assert.equal(warnings.length, 2);
     assert.equal(existsSync(dir), true);
   }));
+
+test('parallel writes use distinct temp files and leave none behind', async () =>
+  withDir(async (file, dir) => {
+    const tmpSub = join(dir, 'browser', 'tmp');
+    mkdirSync(tmpSub, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        Promise.resolve().then(() =>
+          writeCacheEntry(file, 'http://a.test', `k${i}`, locator(i), at(i))
+        )
+      )
+    );
+    assert.ok(readCacheEntry(file, 'http://a.test', 'k11'));
+    assert.deepEqual(
+      readdirSync(join(dir, 'browser')).filter(n => n.endsWith('.tmp')),
+      []
+    );
+    assert.deepEqual(
+      readdirSync(tmpSub).filter(n => n.endsWith('.tmp')),
+      []
+    );
+  }));
+
+test('a description of an element in nested open shadow roots chains one selector per root', () => {
+  // A minimal DOM: each root answers querySelectorAll by a fixed table of counts.
+  const makeRoot = counts => ({
+    querySelectorAll: s => ({ length: counts[s] ?? 0 }),
+  });
+  const document = makeRoot({ 'x-outer': 1 });
+  const outerRoot = makeRoot({ 'x-inner': 1 });
+  const innerRoot = makeRoot({ button: 1 });
+  function ShadowRoot() {}
+  const asShadow = (root, host) =>
+    Object.assign(Object.setPrototypeOf(root, ShadowRoot.prototype), { host });
+  const outerHost = {
+    nodeType: 1,
+    localName: 'x-outer',
+    id: '',
+    getAttribute: () => null,
+    getRootNode: () => document,
+    parentElement: null,
+  };
+  const innerHost = {
+    nodeType: 1,
+    localName: 'x-inner',
+    id: '',
+    getAttribute: () => null,
+    getRootNode: () => outerRoot,
+    parentElement: null,
+  };
+  const button = {
+    nodeType: 1,
+    localName: 'button',
+    id: '',
+    getAttribute: () => null,
+    getRootNode: () => innerRoot,
+    parentElement: null,
+    ownerDocument: { ...document, defaultView: { frameElement: null } },
+  };
+  asShadow(outerRoot, outerHost);
+  asShadow(innerRoot, innerHost);
+  outerHost.shadowRoot = outerRoot;
+  innerHost.shadowRoot = innerRoot;
+  button.ownerDocument = Object.assign(document, {
+    defaultView: { frameElement: null },
+  });
+  const describe = runInNewContext(`(${DESCRIBE_ELEMENT_FN})`, {
+    ShadowRoot,
+    CSS: { escape: s => s },
+  });
+  const described = describe.call(button);
+  assert.equal(
+    described.selector,
+    ['x-outer', 'x-inner', 'button'].join(SHADOW_COMBINATOR)
+  );
+  assert.equal(described.tag, 'button');
+  // A closed root (the host does not expose it) leaves no selector.
+  innerHost.shadowRoot = null;
+  assert.equal(describe.call(button).selector, '');
+});

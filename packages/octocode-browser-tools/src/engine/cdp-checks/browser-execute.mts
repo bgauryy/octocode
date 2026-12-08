@@ -1,4 +1,5 @@
 import { connectionOverrideNote, tabLastingNote } from '../cdp-policy.mjs';
+import { persistentAction } from '../chrome-host-client.mjs';
 import { redactPlanForEvidence } from './plan-redact.mjs';
 import {
   readFileSync,
@@ -11,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { run as monitor } from './live-har-monitor.mjs';
 import {
   startPlanDownloads,
+  downloadedFilesOf,
   type CapturedDownloadRow,
 } from './downloads-capture.mjs';
 import { startHarReplay, type HarReplaySummary } from './har-replay.mjs';
@@ -721,7 +723,7 @@ export async function run(connection: CheckSession, input?: unknown) {
           ? request.catch((error: unknown) => {
               throw errorMessage(error).startsWith('CDP timeout')
                 ? new Error(
-                    `Browser step budget exhausted during ${method} (${Math.round(remaining)}ms left); raise timeoutMs`,
+                    `Browser step budget exhausted during ${method}: no reply within the step's remaining ${Math.round(remaining)}ms (command limit ${commandMs}ms); the page or browser did not answer, so check it is reachable, or raise timeoutMs if it is only slow`,
                     { cause: error }
                   )
                 : error;
@@ -1059,7 +1061,11 @@ export async function run(connection: CheckSession, input?: unknown) {
       // A last step that only set per-connection state leaves nothing behind for the next call.
       const last = plan.steps.at(-1);
       const note =
-        !failure && last?.op === 'cdp' && connectionOverrideNote(last.method);
+        !failure &&
+        last?.op === 'cdp' &&
+        last.method &&
+        !persistentAction(last.method, last.scope) &&
+        connectionOverrideNote(last.method);
       if (note) log(note);
       const lasting = tabLastingNote(
         plan.steps.map(step => (step.op === 'cdp' ? step.method : undefined))
@@ -1146,6 +1152,14 @@ export async function run(connection: CheckSession, input?: unknown) {
       ...(fedcmPrompts.length ? { fedcmPrompts } : {}),
       ...(webmcpTools.length ? { webmcpTools } : {}),
       ...(capturedDownloads.length ? { downloads: capturedDownloads } : {}),
+      ...(downloadedFilesOf(capturedDownloads, cdp.outputDir).length
+        ? {
+            downloadedFiles: downloadedFilesOf(
+              capturedDownloads,
+              cdp.outputDir
+            ),
+          }
+        : {}),
       ...(harReplaySummary ? { harReplay: harReplaySummary } : {}),
       coverage: {
         executedSteps: results.length,

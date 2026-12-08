@@ -67,8 +67,12 @@ test(
   { skip, timeout: 180000 },
   () =>
     withBrowser(async ({ cli, port, url, pageValue }) => {
-      const tabs = () => cli('tabs', { port }).data.map(tab => tab.id);
-      const before = tabs();
+      const pageTabs = () =>
+        cli('tabs', { port })
+          .data.filter(tab => tab.url === url)
+          .map(tab => tab.id);
+      const before = pageTabs();
+      assert.equal(before.length, 1);
       const run = cli('flow', {
         action: 'run',
         name: 'virtual-clock',
@@ -76,7 +80,7 @@ test(
         connection: { port },
       });
       assert.equal(run.ok, true, run.raw);
-      assert.deepEqual(tabs(), before, 'the flow closed the tab it opened');
+      assert.deepEqual(pageTabs(), before, 'the flow closed the tab it opened');
       const timer = pageValue(timerFires);
       assert.equal(timer.ok, true, timer.raw);
       assert.equal(timer.flow.steps.at(-1).data.result, 'fired');
@@ -159,5 +163,25 @@ test(
       assert.match(miss.error, /exists as spinbutton/);
       // The wrong-role miss does not wait out the 20 s step deadline.
       assert.ok(Date.now() - started < 20000, `${Date.now() - started} ms`);
+
+      const dateStarted = Date.now();
+      const dateMiss = cli('run', {
+        connection: { port },
+        plan: {
+          steps: [
+            {
+              op: 'act',
+              action: 'fill',
+              role: 'textbox',
+              name: 'When',
+              value: '2026-01-01',
+              timeoutMs: 20000,
+            },
+          ],
+        },
+      });
+      assert.equal(dateMiss.ok, false);
+      assert.match(dateMiss.error, /exists as Date/);
+      assert.ok(Date.now() - dateStarted < 20000);
     })
 );

@@ -1,5 +1,6 @@
 // Page-side scripts run through script.callFunction. Each is a function declaration taking one JSON string
 // of parameters (and elements as BiDi shared references) so values never get spliced into code.
+import { CHOOSE_SELECTOR_SOURCE } from '../action-cache.mjs';
 
 /** Shared helpers: implicit ARIA role, accessible name, visibility. Prepended to every script that needs them. */
 const LIB = `
@@ -82,7 +83,7 @@ export const FIND_BY_ROLE_NAME = wrap(
 export const ELEMENT_STATE = wrap(
   'el, params',
   `return { connected: el.isConnected, visible: visible(el), disabled: !!el.disabled, tag: el.localName,
-    role: roleOf(el), name: nameOf(el), checked: 'checked' in el ? !!el.checked : null };`
+    role: roleOf(el), name: nameOf(el), checked: 'checked' in el ? !!el.checked : null, inputType: String(el.type ?? '') };`
 );
 
 /** Scrolls the element to the viewport center. Arguments: element, params. */
@@ -175,8 +176,29 @@ export const SNAPSHOT = wrap(
      if (el.disabled) state.push('disabled');
      if ('checked' in el && (role === 'checkbox' || role === 'radio' || role === 'switch') && el.checked) state.push('checked');
      if (role === 'heading') state.push('level=' + (el.localName.match(/^h(\\d)$/)?.[1] ?? el.getAttribute('aria-level') ?? ''));
-     if (['textbox','searchbox','combobox','spinbutton'].includes(role) && el.value) state.push('value=' + JSON.stringify(String(el.value).slice(0, 60)));
      rows.push({ el, role, name: name.slice(0, 160), tag: el.localName, href: P.urls && el.localName === 'a' ? el.href : null, state });
    }
    return { rows, title: document.title, url: location.href, viewport: { w: window.innerWidth, h: window.innerHeight } };`
+);
+
+/** What an act would touch: the element, its text and the fields of its form (password values masked). Arguments: element, params. */
+export const PREVIEW = wrap(
+  'el, params',
+  `const form = el.form ?? el.closest('form');
+   const fields = form ? [...form.elements].filter(f => f.name || f.id).slice(0, 50).map(f => {
+     const type = (f.getAttribute('type') || f.localName).toLowerCase();
+     const value = type === 'password' ? '[REDACTED]' : f.type === 'checkbox' || f.type === 'radio' ? String(!!f.checked) : String(f.value ?? '').slice(0, 200);
+     return { name: f.name || f.id, type, value };
+   }) : [];
+   return { tag: el.localName, role: roleOf(el), name: nameOf(el), text: textOf(el).slice(0, 200), formFields: fields };`
+);
+
+/** The element's tag and a stable unique selector ('' when none is unique or it lives in a shadow tree). Arguments: element, params. */
+export const DESCRIBE_FOR_CACHE = wrap(
+  'el, params',
+  `const choose = ${CHOOSE_SELECTOR_SOURCE};
+   const doc = el.ownerDocument;
+   const selector = el.getRootNode() === doc && !doc.defaultView.frameElement
+     ? choose(el, s => { try { return doc.querySelectorAll(s).length; } catch { return 0; } }, CSS.escape) : '';
+   return { selector, tag: el.localName, role: roleOf(el), name: nameOf(el), origin: location.origin };`
 );

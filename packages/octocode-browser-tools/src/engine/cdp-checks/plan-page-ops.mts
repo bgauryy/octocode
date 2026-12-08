@@ -253,8 +253,12 @@ async function domStep(state: PlanState, current: StepContext) {
   const operation = createDomOperations({
     steps: [{ ...step, action: act ? step.action : 'wait' }],
     waitMs: timeout,
-    // The step began at row.startedAt: a wait ends there + timeout, so WAIT_TIMEOUT is reported before the step deadline.
-    deadlineAt: Date.parse(row.startedAt) + timeout,
+    // The step began at row.startedAt: a wait ends a little before there + timeout, so WAIT_TIMEOUT
+    // and the diagnostics that follow it (auth handoff) are reported before the step deadline.
+    deadlineAt:
+      Date.parse(row.startedAt) +
+      timeout -
+      Math.min(1000, Math.floor(timeout / 3)),
     settleMs: plan.settleMs ?? 0,
     waitText: act ? (step.after?.text ?? '') : '',
     afterAwaited: act && Boolean(step.after?.selector || step.after?.url),
@@ -283,6 +287,16 @@ async function domStep(state: PlanState, current: StepContext) {
     throw Object.assign(new Error(message), {
       outcomeUncertain: details?.outcomeUncertain === true,
     });
+  }
+  const last = result.results.at(-1);
+  const healed = last?.details?.healed;
+  if (healed) row.healed = healed;
+  const { dialog, popup } = last?.details?.effects ?? {};
+  if (dialog) row.dialog = dialog;
+  if (popup) row.popup = popup;
+  if (last?.details?.preview) {
+    row.preview = last.details.preview;
+    row.done = last.details.done;
   }
   if (step.after)
     row.condition = await domCondition(state, current, step.after);

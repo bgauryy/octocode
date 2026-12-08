@@ -6,7 +6,7 @@ Run `@octocodeai/octocode-browser-tools` from the workspace where captures belon
 
 | Need | Call |
 | --- | --- |
-| Tool/step/recipe schema or an operating guide | `schema` with `command` (+ `operation` or `recipe`), or `topic` (`operating` indexes all 19 guides). |
+| Tool/step/recipe schema or an operating guide | `schema` with `command` (+ `operation` or `recipe`), or `topic` (`operating` indexes all 20 guides). |
 | Pause for a timer, an in-browser condition, or both | `wait` with `ms`, DOM/text/URL/`expression`/`loadState`, or both. |
 | Multi-step UI actions and observations | `run` with `plan` and optional `connection` ([browser-execution.md](browser-execution.md)). |
 | Live Chrome domains and methods | `protocol` to inspect, then `cdp` to invoke ([cdp-protocol.md](cdp-protocol.md)). |

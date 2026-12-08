@@ -6,8 +6,8 @@ on is here or in tracked files it links. Read it with [AGENTS.md](../../../AGENT
 
 ## Bottom line
 
-v20 costs 0.42 times v19 at equal or better quality, and is level with the `gh` CLI on GitHub questions with half
-the tool calls ([final round](../../../packages/octocode-benchmark/results/rounds/20.0.0-2026-12-05-v20-final/README.md)).
+v20 costs 0.42–0.77 times v19 at equal or better quality, and is fastest and most reliable against `gh` CLI on GitHub questions
+([20.3.2 comparison](../../../packages/octocode-benchmark/results/rounds/20.3.2-2026-12-08/COMPARISON.md)).
 The remaining cost is file reading after a hit. Wording changes did not move it; the next step is a native read
 default, measured in a same-window A/B.
 
@@ -38,10 +38,8 @@ list; `dev bench analyze` prints a repeated-lines table. Untracked `*.orig` file
 
 ## Results
 
-One pass each, every arm fresh in one window on Claude Code 2.1.336, release build
-([final round](../../../packages/octocode-benchmark/results/rounds/20.0.0-2026-12-05-v20-final/README.md); the
-[same-version round](../../../packages/octocode-benchmark/results/rounds/20.0.0-2026-12-05-v20-same-host/README.md)
-explains why earlier ratios were wrong).
+One pass each, every arm fresh on one Claude Code version, release build
+([20.3.2 comparison](../../../packages/octocode-benchmark/results/rounds/20.3.2-2026-12-08/COMPARISON.md)).
 
 | Round | Quality | Cost | Tool calls (failed) | Notes |
 |---|---|---|---|---|

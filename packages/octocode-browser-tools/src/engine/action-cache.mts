@@ -1,6 +1,7 @@
 // Remembered locators for `act` steps: <workspace>/.octocode/octocode-browser-tools/action-cache.json maps
 // page origin + label to a stable selector, role, accessible name and tag of the element a step used.
 // Only locator facts are stored: never a typed value or other page content.
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -8,6 +9,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -38,14 +40,19 @@ const MAX_FIELD_CHARS = 300;
 export const actionCachePath = (octocodeDir = octocodeWorkspace()) =>
   join(octocodeDir, ...PACKAGE_DIR, 'action-cache.json');
 
-/** The one temp file a save writes before renaming it over the cache file. */
-const tempPath = (file: string) => `${file}.tmp`;
+/** A per-write temp file (under `tmp/` when sandboxed, else beside `file`) so concurrent writers never collide. */
+function uniqueTempPath(file: string) {
+  const siblingTmp = join(dirname(file), 'tmp');
+  if (existsSync(siblingTmp))
+    return join(siblingTmp, `action-cache-${process.pid}-${randomUUID()}.tmp`);
+  return `${file}.${process.pid}.${randomUUID()}.tmp`;
+}
 
-/** The exact paths a sandboxed engine may write (the cache file and its temp file), also through the folder's real path. */
+/** The exact target paths a sandboxed engine may rename onto (temp writes go inside the already-writable `tmp/` dir). */
 export function actionCacheWritePaths(octocodeDir = octocodeWorkspace()) {
   const file = actionCachePath(octocodeDir);
   const real = join(realpathOrSelf(dirname(file)), basename(file));
-  return [...new Set([file, tempPath(file), real, tempPath(real)])];
+  return [...new Set([file, real])];
 }
 
 function realpathOrSelf(path: string) {
@@ -158,15 +165,23 @@ export function evict(
     if (!Object.keys(labels).length) delete store.origins[origin];
 }
 
-/** Writes through a temp file and a rename, so a reader never sees half a file. */
+/** Writes through a unique temp file and a rename, so concurrent writers never collide and readers never see half a file. */
 export function saveStore(file: string, store: CacheStore) {
   const dir = dirname(file);
   // The package folder normally exists; a sandboxed engine may not touch it, so create it only when missing.
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const temp = tempPath(file);
-  writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(temp, 0o600);
-  renameSync(temp, file);
+  const temp = uniqueTempPath(file);
+  try {
+    writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    chmodSync(temp, 0o600);
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
 }
 
 /** Remembers `entry` for origin + label, evicting the least recently used entries past the caps. */
@@ -236,12 +251,30 @@ export const CHOOSE_SELECTOR_SOURCE = `(el, count, escape) => {
   return only(full) ? full : '';
 }`;
 
-/** The page function describing the element it is called on: selector ('' in a shadow tree or a child frame) and tag. */
+/** Joins the selectors of an element's nested open shadow roots, outermost host first. */
+export const SHADOW_COMBINATOR = ' >>> ';
+
+/**
+ * The page function describing the element it is called on: selector and tag. An element in open
+ * shadow roots gets one selector per root joined by ' >>> ' (host selector first); '' in a closed
+ * shadow root or a child frame.
+ */
 export const DESCRIBE_ELEMENT_FN = `function() {
   const choose = ${CHOOSE_SELECTOR_SOURCE};
   const doc = this.ownerDocument;
-  const selector = this.getRootNode() === doc && !doc.defaultView.frameElement
-    ? choose(this, s => { try { return doc.querySelectorAll(s).length; } catch { return 0; } }, CSS.escape)
-    : '';
-  return { selector, tag: this.localName };
+  const segments = [];
+  if (!doc.defaultView.frameElement) {
+    let el = this;
+    for (;;) {
+      const root = el.getRootNode();
+      const count = s => { try { return root.querySelectorAll(s).length; } catch { return 0; } };
+      const segment = choose(el, count, CSS.escape);
+      if (!segment) { segments.length = 0; break; }
+      segments.unshift(segment);
+      if (root === doc) break;
+      if (!(root instanceof ShadowRoot) || root.host.shadowRoot !== root) { segments.length = 0; break; }
+      el = root.host;
+    }
+  }
+  return { selector: segments.join(${JSON.stringify(SHADOW_COMBINATOR)}), tag: this.localName };
 }`;

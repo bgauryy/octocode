@@ -1,4 +1,4 @@
-// Durable research sessions under <workspace>/.octocode/browser/<session>/.
+// Durable research sessions under <workspace>/.octocode/octocode-browser-tools/sessions/<session>/.
 // One owner for path construction, manifest versions, atomic replacement and the
 // session writer lease. Not yet the default layout: producers move here in S2.
 import {

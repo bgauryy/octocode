@@ -309,6 +309,28 @@ export function activateDefaultBrowserApp(
   }
 }
 
+/** True when a live `DevToolsActivePort` or remote bridge process is recorded on `port`. */
+export function hasLiveDefaultBrowserBridge(
+  port: string,
+  stateDir: string
+): boolean {
+  const file = bridgeStateFile(stateDir, port);
+  if (!existsSync(file)) return false;
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as BridgeRecord;
+    return Boolean(
+      record?.pid &&
+      Number.isSafeInteger(record.pid) &&
+      record.pid > 1 &&
+      record.pid !== process.pid &&
+      pidAlive(record.pid) &&
+      isBridgeProcessCommand(getProcessCommand(record.pid))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Stops any local `DevToolsActivePort` bridge running on `port` without touching unrelated PIDs or Chrome. */
 export async function stopDefaultBrowserBridge(
   port: string,

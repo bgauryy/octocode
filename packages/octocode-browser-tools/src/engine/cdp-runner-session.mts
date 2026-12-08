@@ -6,6 +6,7 @@ import type { Session } from './cdp-connection.mjs';
 import type { CdpProtocolSchema } from './cdp-types.mjs';
 import { errorMessage } from './error-message.mjs';
 import { packageTmpDir } from './engine-io.mjs';
+import { sessionTmpDir } from './session-registry.mjs';
 
 type Json = Record<string, unknown>;
 type Log = (line: string) => void;
@@ -107,15 +108,15 @@ export function writeTargetSnapshot(
   });
 }
 
-/** A new run folder under <base>/octocode-browser-tools/tmp, named by its start second. */
-export function createRunDir(base: string) {
+/** A new run folder under the session's dedicated tmp folder, named by its start second. */
+export function createRunDir(base: string, port?: string) {
   const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  const runs = packageTmpDir(base);
-  mkdirSync(runs, { recursive: true });
+  const runs = sessionTmpDir(base, port);
+  mkdirSync(runs, { recursive: true, mode: 0o700 });
   for (let n = 1; ; n++) {
     const dir = join(runs, n === 1 ? ts : `${ts}-${n}`);
     try {
-      mkdirSync(dir);
+      mkdirSync(dir, { mode: 0o700 });
       return dir;
     } catch (e) {
       if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e;

@@ -175,9 +175,14 @@ const CORE_BODY_TEMPLATE = `
       globalThis.__octoTrace = { events, stop() { for (const type of types) root.removeEventListener(type, handler, true); delete globalThis.__octoTrace; return events; } };
     }
     if (!globalThis.__octoMut) {
-      globalThis.__octoMut = { n: 0 };
-      new MutationObserver(list => { globalThis.__octoMut.n += list.length; })
-        .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      const obs = new MutationObserver(list => { globalThis.__octoMut.n += list.length; });
+      globalThis.__octoMut = { n: 0, roots: new WeakSet(), obs };
+    }
+    for (let r = element.getRootNode(); r; r = r instanceof ShadowRoot ? r.host.getRootNode() : null) {
+      if (!globalThis.__octoMut.roots.has(r)) {
+        globalThis.__octoMut.roots.add(r);
+        globalThis.__octoMut.obs.observe(r, { subtree: true, childList: true, attributes: true, characterData: true });
+      }
     }
     const style = getComputedStyle(element);
     const rectCheck = await stableRect(element, stabilityMs);

@@ -9,7 +9,19 @@ import { validatePlan } from '../cdp-checks/plan-validate.mjs';
 import { connectBidi, type BidiClient } from './bidi.mjs';
 import { runPlan, type FfPlan } from './plan.mjs';
 import { firefoxSessionForArgs, type FirefoxSession } from './registry.mjs';
-import { refuseCommand, refuseConnection, refusePlan } from './refusal.mjs';
+import {
+  FIREFOX_NATIVE_FLOWS,
+  FIREFOX_RECIPES,
+  needsChrome,
+  refuseCommand,
+  refuseConnection,
+  refusePlan,
+} from './refusal.mjs';
+import { devCheck, devCheckOptions } from './checks.mjs';
+import { runNativeFlow } from './flows.mjs';
+import { groupTab, parseGroupArgs, runGroup } from './group.mjs';
+import { flowMain, parseFlowArgs } from '../flow-command.mjs';
+import { expandFlow, getFlow, resolveParams } from '../flows/flow-core.mjs';
 
 const fail = (message: string): number => {
   process.stderr.write(`[FIREFOX] ${message}\n`);
@@ -33,6 +45,17 @@ async function pickContext(
   const tabs = tree.contexts.filter(c => c.parent === null);
   const wanted = valueOf(args, '--target');
   const urlPart = valueOf(args, '--target-url');
+  const group = valueOf(args, '--group');
+  if (group) {
+    const index = Number(valueOf(args, '--group-index') ?? 0);
+    return groupTab(
+      process.cwd(),
+      session.port,
+      group,
+      index,
+      new Set(tabs.map(c => c.context))
+    );
+  }
   if (wanted) {
     const tab = tabs.find(c => c.context === wanted);
     if (!tab)
@@ -98,10 +121,34 @@ function readPlan(args: readonly string[], command: string): FfPlan {
     return JSON.parse(text) as FfPlan;
   }
   const options = valueOf(args, '--options');
+  const op = command === 'check' ? FIREFOX_RECIPES[args[0]] : command;
   return {
-    steps: [
-      { op: command, ...(options ? { options: JSON.parse(options) } : {}) },
-    ],
+    steps: [{ op, ...(options ? { options: JSON.parse(options) } : {}) }],
+  };
+}
+
+const DEV_CHECK_FLAGS = {
+  values: ['--url', '--wait-until', '--idle-ms', '--timeout-ms'],
+  booleans: ['--full-page', '--keep-tab', '--no-keep-tab', '--visible'],
+};
+const GROUP_FLAGS = {
+  values: ['--name', '--urls', '--tab'],
+  booleans: ['--private', '--no-private', '--background', '--new-window'],
+};
+
+/** The dev-check options an argv carries: the command's flags, or the DEV_* options of check dev-check. */
+function devCheckSource(command: string, args: readonly string[]) {
+  if (command === 'check') {
+    const text = valueOf(args, '--options');
+    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  }
+  return {
+    url: valueOf(args, '--url'),
+    waitUntil: valueOf(args, '--wait-until'),
+    idleMs: valueOf(args, '--idle-ms'),
+    timeoutMs: valueOf(args, '--timeout-ms'),
+    fullPage: args.includes('--full-page'),
+    keepTab: args.includes('--keep-tab'),
   };
 }
 
@@ -109,15 +156,88 @@ async function main(argv: readonly string[]): Promise<number> {
   const [command, ...args] = argv;
   const refusedCommand = refuseCommand(command ?? '');
   if (refusedCommand) return fail(refusedCommand);
-  const refusedConnection = refuseConnection(args);
+  const refusedConnection = refuseConnection(
+    args,
+    command === 'dev-check'
+      ? DEV_CHECK_FLAGS
+      : command === 'group'
+        ? GROUP_FLAGS
+        : {}
+  );
   if (refusedConnection) return fail(refusedConnection);
+  if (command === 'check' && !Object.hasOwn(FIREFOX_RECIPES, args[0] ?? ''))
+    return fail(needsChrome(`check recipe ${args[0]}`));
   const session = firefoxSessionForArgs(args, process.cwd());
   if (!session)
     return fail(
       'No running Firefox on this port: call open with browser "firefox" first'
     );
+  if (command === 'flow') {
+    const [action, name] = args;
+    if (action !== 'run') return flowMain([...args]);
+    const parsed = parseFlowArgs([...args]);
+    const native = (FIREFOX_NATIVE_FLOWS as readonly string[]).includes(name);
+    // Every other flow runs as a plan: its steps are refused by name when they need Chrome.
+    let flowPlan: FfPlan | undefined;
+    if (!native) {
+      const { def } = getFlow(process.cwd(), name);
+      const { values, missing } = resolveParams(def, parsed.params);
+      if (missing.length)
+        return fail(`Flow ${name} needs params: ${missing.join(', ')}`);
+      flowPlan = expandFlow(def, values).plan as unknown as FfPlan;
+      const refused = refusePlan(flowPlan);
+      if (refused) return fail(`flow ${name}: ${refused}`);
+      validatePlan(flowPlan);
+    }
+    const client = await connectBidi(session.relayUrl);
+    try {
+      const context = await pickContext(client, args, session);
+      const outputDir = createRunDir(octocodeOutputBase(), session.port);
+      process.stderr.write(`[FIREFOX] Output dir: ${outputDir}\n`);
+      const log = (line: string) => process.stdout.write(`${line}\n`);
+      if (flowPlan)
+        return await runPlan(
+          {
+            client,
+            context,
+            workspace: process.cwd(),
+            port: session.port,
+            outputDir,
+            log,
+            version: session.version,
+          },
+          flowPlan
+        );
+      return await runNativeFlow(
+        { client, context, outputDir, log },
+        process.cwd(),
+        name,
+        parsed.params
+      );
+    } finally {
+      client.close();
+    }
+  }
+  if (command === 'group') {
+    const request = parseGroupArgs(args);
+    const client = await connectBidi(session.relayUrl);
+    try {
+      const reply = await runGroup(
+        client,
+        process.cwd(),
+        session.port,
+        request
+      );
+      process.stdout.write(`${JSON.stringify(reply)}\n`);
+      return 0;
+    } finally {
+      client.close();
+    }
+  }
+  const isDevCheck =
+    command === 'dev-check' || (command === 'check' && args[0] === 'dev-check');
   let plan: FfPlan | undefined;
-  if (command !== 'targets') {
+  if (command !== 'targets' && !isDevCheck) {
     plan = readPlan(args, command);
     const refused = refusePlan(plan);
     if (refused) return fail(refused);
@@ -130,8 +250,18 @@ async function main(argv: readonly string[]): Promise<number> {
       return 0;
     }
     const context = await pickContext(client, args, session);
-    const outputDir = createRunDir(octocodeOutputBase());
+    const outputDir = createRunDir(octocodeOutputBase(), session.port);
     process.stderr.write(`[FIREFOX] Output dir: ${outputDir}\n`);
+    const log = (line: string) => process.stdout.write(`${line}\n`);
+    if (isDevCheck)
+      return await devCheck(
+        client,
+        context,
+        devCheckOptions(devCheckSource(command, args), command === 'dev-check'),
+        outputDir,
+        log,
+        session.version
+      );
     return await runPlan(
       {
         client,
@@ -139,7 +269,8 @@ async function main(argv: readonly string[]): Promise<number> {
         workspace: process.cwd(),
         port: session.port,
         outputDir,
-        log: line => process.stdout.write(`${line}\n`),
+        log,
+        version: session.version,
       },
       plan as FfPlan
     );

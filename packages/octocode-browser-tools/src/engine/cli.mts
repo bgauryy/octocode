@@ -38,6 +38,9 @@ import { schemaOutput } from './cli-schema.mjs';
 import { chromeHelperDescriptions } from './chrome-contract.mjs';
 import { resolvePort, stateDirFor } from './session-registry.mjs';
 import { packageTmpDir } from './engine-io.mjs';
+import { redactRemoteUrl } from './remote-browser.mjs';
+import { firefoxSessionForArgs } from './firefox/registry.mjs';
+import { safariSessionForArgs } from './safari/registry.mjs';
 import {
   defaultPortKey,
   heldPortEnv,
@@ -93,6 +96,16 @@ Use <command> --help, schema [command], or schema check [name].
 No npm install required. Exit 0: success; 2: invalid CLI input; runtime failures preserve engine exit codes.
 Calls retain tabs and attached state. Multiple matching targets fail; use targets then --target.
 `;
+function scrubCliArgs(args: readonly string[]): string[] {
+  const out = [...args];
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i] === '--remote' && out[i + 1] !== '-') {
+      out[i + 1] = redactRemoteUrl(out[i + 1]);
+    }
+  }
+  return out;
+}
+
 function execute(
   file: string,
   args: string[],
@@ -109,7 +122,7 @@ function execute(
       JSON.stringify(
         {
           command: process.execPath,
-          args: [path, ...args],
+          args: [path, ...scrubCliArgs(args)],
           env,
           cwd: process.cwd(),
           executed: false,
@@ -338,6 +351,33 @@ async function main(argv: string[]) {
     if (OFFLINE_HELPERS.has(command) || isHelpOrDry)
       return execute(helpers[command][0], args);
     const ports = helperLockPorts(args);
+    const ffFlow =
+      command === 'flow' &&
+      args[0] === 'run' &&
+      existsSync(join(scripts, 'firefox/cli.mjs'))
+        ? firefoxSessionForArgs(args, process.cwd())
+        : undefined;
+    const sfFlow =
+      command === 'flow' &&
+      args[0] === 'run' &&
+      !ffFlow &&
+      existsSync(join(scripts, 'safari/cli.mjs'))
+        ? safariSessionForArgs(args, process.cwd())
+        : undefined;
+    if (ffFlow || sfFlow) {
+      const targetPort = (ffFlow ?? sfFlow)!.port;
+      return withPortLocks([targetPort], () =>
+        execute(
+          ffFlow ? 'firefox/cli.mjs' : 'safari/cli.mjs',
+          [
+            'flow',
+            ...args,
+            ...(args.includes('--port') ? [] : ['--port', targetPort]),
+          ],
+          { OCTO_PORT_LOCK_HELD: heldPortEnv([targetPort]) }
+        )
+      );
+    }
     return withPortLocks(ports, () =>
       execute(helpers[command][0], args, {
         OCTO_PORT_LOCK_HELD: heldPortEnv(ports),
@@ -435,7 +475,21 @@ async function main(argv: string[]) {
   if (tail.length && !['check', 'script'].includes(command))
     fail(`${command} does not accept trailing recipe flags`);
   if (command === 'cdp') Object.assign(opts, cdpBrowserSelection(opts));
-  const { args: runner, port } = await connectionArgs(opts),
+  const headArgs = split < 0 ? args : args.slice(0, split);
+  const ffSession = existsSync(join(scripts, 'firefox/cli.mjs'))
+    ? firefoxSessionForArgs(headArgs, process.cwd())
+    : undefined;
+  const sfSession =
+    !ffSession && existsSync(join(scripts, 'safari/cli.mjs'))
+      ? safariSessionForArgs(headArgs, process.cwd())
+      : undefined;
+  const altSession = ffSession ?? sfSession;
+  const { args: runner, port } = altSession
+      ? {
+          args: runnerArgs({ ...opts, '--port': altSession.port }),
+          port: altSession.port,
+        }
+      : await connectionArgs(opts),
     dry = !!opts['--dry-run'];
   const maxPositionals = ['cdp', 'protocol', 'check', 'script'].includes(
     command
@@ -456,6 +510,15 @@ async function main(argv: string[]) {
       ? execute('cdp-sandbox.mjs', sandboxArgv, env, true)
       : runSandboxed(sandboxArgv, env);
   const runConnected = async () => {
+    if (altSession) {
+      const head = headArgs.filter(a => a !== '--dry-run');
+      return execute(
+        ffSession ? 'firefox/cli.mjs' : 'safari/cli.mjs',
+        [command, ...head, ...(opts['--port'] ? [] : ['--port', port])],
+        lockEnv,
+        dry
+      );
+    }
     if (command === 'targets')
       return execSandbox(['--list-targets', ...runner], lockEnv);
     if (command === 'script') {

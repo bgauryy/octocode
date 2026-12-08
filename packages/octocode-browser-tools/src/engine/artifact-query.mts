@@ -146,6 +146,7 @@ export function assertConfinedCaptureFile(fileArg: string): {
   const allowedRoots = [
     safeRealpath(join(cwd, '.octocode', 'octocode-browser-tools', 'tmp')),
     safeRealpath(join(cwd, '.octocode', 'octocode-browser-tools', 'flows')),
+    safeRealpath(join(cwd, '.octocode', 'octocode-browser-tools', 'sessions')),
     realOctoHome
       ? safeRealpath(join(realOctoHome, 'octocode-browser-tools'))
       : null,

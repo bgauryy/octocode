@@ -585,27 +585,139 @@ export function getFlow(workspace: string, name: string): LoadedFlow {
   return { def, source: 'workspace' };
 }
 
-/** A flow made from a plan: each {{placeholder}} becomes a required string param. */
-export function flowFromPlan(name: string, plan: unknown): FlowDefinition {
-  if (!isRecord(plan)) throw new Error('Plan must be an object');
-  const names = [...placeholders(plan)].sort();
-  const params = Object.fromEntries(
-    names.map(param => [
-      param,
-      {
-        type: 'string' as const,
-        required: true,
-        ...(SECRET_NAME.test(param) ? { secret: true } : {}),
-        description: `Value for {{${param}}}`,
-      },
-    ])
-  );
+const ENVELOPE_KEYS = [
+  'description',
+  'sensitive',
+  'ownTab',
+  'expects',
+  'params',
+  'plan',
+];
+const SPEC_KEYS = [
+  'kind',
+  'required',
+  'default',
+  'secret',
+  'description',
+  'min',
+  'max',
+  'enum',
+  'pattern',
+];
+
+/** A playbook envelope wraps the plan: `{ params?, description?, ..., plan: { steps } }`. */
+const isEnvelope = (value: Json) =>
+  isRecord(value.plan) && value.steps === undefined;
+
+/** One declared `ParamSpec` as a param definition; every malformed field fails here, before anything is written. */
+function paramFromSpec(name: string, spec: unknown): ParamDefinition {
+  if (!PARAM.test(name)) throw new Error(`Invalid param name ${name}`);
+  if (!isRecord(spec)) throw new Error(`Param ${name} must be an object`);
+  for (const key of Object.keys(spec))
+    if (!SPEC_KEYS.includes(key))
+      throw new Error(
+        `Param ${name}: unknown field ${key}; use ${SPEC_KEYS.join(', ')}`
+      );
+  if (!TYPES.includes(spec.kind as ParamType))
+    throw new Error(`Param ${name} needs kind: ${TYPES.join(', ')}`);
+  if (spec.description !== undefined && typeof spec.description !== 'string')
+    throw new Error(`Param ${name}: description is a text`);
+  if (spec.required !== undefined && typeof spec.required !== 'boolean')
+    throw new Error(`Param ${name}: required is true or false`);
+  if (spec.secret !== undefined && typeof spec.secret !== 'boolean')
+    throw new Error(`Param ${name}: secret is true or false`);
+  if (typeof spec.pattern === 'string')
+    try {
+      const compiled = new RegExp(spec.pattern);
+      void compiled;
+    } catch {
+      throw new Error(
+        `Param ${name}: pattern is not a valid regular expression`
+      );
+    }
+  const { kind, required, ...rest } = spec;
+  const def = {
+    ...rest,
+    type: kind as ParamType,
+    description:
+      typeof spec.description === 'string' && spec.description
+        ? spec.description
+        : `Value for {{${name}}}`,
+    ...((required ?? spec.default === undefined) ? { required: true } : {}),
+  } as ParamDefinition;
+  if (
+    spec.secret === undefined &&
+    SECRET_NAME.test(name) &&
+    def.type === 'string'
+  )
+    def.secret = true;
+  return def;
+}
+
+/**
+ * A flow made from a plan or a playbook envelope. A plain plan turns each {{placeholder}} into a
+ * required string param; an envelope declares typed params, merged with any placeholder it leaves undeclared.
+ */
+export function flowFromPlan(name: string, input: unknown): FlowDefinition {
+  if (!isRecord(input)) throw new Error('Plan must be an object');
+  const envelope = isEnvelope(input);
+  if (envelope)
+    for (const key of Object.keys(input))
+      if (!ENVELOPE_KEYS.includes(key))
+        throw new Error(
+          `Playbook: unknown field ${key}; use ${ENVELOPE_KEYS.join(', ')}`
+        );
+  const plan = envelope ? (input.plan as Json) : input;
+  const declared = envelope ? (input.params ?? {}) : {};
+  if (!isRecord(declared)) throw new Error('Playbook params must be an object');
+  const params: Record<string, ParamDefinition> = {};
+  for (const [key, spec] of Object.entries(declared))
+    params[key] = paramFromSpec(key, spec);
+  for (const param of [...placeholders(plan)].sort())
+    params[param] ??= {
+      type: 'string',
+      required: true,
+      ...(SECRET_NAME.test(param) ? { secret: true } : {}),
+      description: `Value for {{${param}}}`,
+    };
+  if (envelope) {
+    if (
+      input.description !== undefined &&
+      (typeof input.description !== 'string' || !input.description)
+    )
+      throw new Error('Playbook description is a non-empty text');
+    if (input.sensitive !== undefined && typeof input.sensitive !== 'boolean')
+      throw new Error('Playbook sensitive is true or false');
+    if (
+      input.expects !== undefined &&
+      (!Array.isArray(input.expects) ||
+        !input.expects.every(text => typeof text === 'string'))
+    )
+      throw new Error('Playbook expects is a list of texts');
+    if (
+      input.ownTab !== undefined &&
+      typeof input.ownTab !== 'boolean' &&
+      typeof input.ownTab !== 'string'
+    )
+      throw new Error('Playbook ownTab is true or the name of a url param');
+  }
+  const ownTab =
+    envelope && input.ownTab !== undefined && input.ownTab !== false
+      ? input.ownTab === true
+        ? 'url'
+        : (input.ownTab as string)
+      : undefined;
   const def: FlowDefinition = {
     name,
-    description: `Saved plan ${name}`,
+    description:
+      envelope && typeof input.description === 'string'
+        ? input.description
+        : `Saved plan ${name}`,
+    ...(envelope && input.sensitive ? { sensitive: true } : {}),
     params,
     plan,
-    expects: [],
+    ...(ownTab ? { ownTab } : {}),
+    expects: envelope && Array.isArray(input.expects) ? input.expects : [],
   };
   validateDefinition(def);
   return def;

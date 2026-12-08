@@ -6,6 +6,7 @@ import { errorMessage } from './error-message.mjs';
 import {
   PRUNABLE_CACHE_DIRS,
   RUN_DIR_MAX_AGE_DAYS,
+  SESSION_TMP_DIR_RE,
 } from './sandbox-staging.mjs';
 import { octocodeWorkspace, packageTmpDir } from './engine-io.mjs';
 
@@ -100,7 +101,14 @@ function prune(dirs: RunDir[], label: string) {
   return removed;
 }
 
-const runDirs = listDirs(BASE).filter(d => TIMESTAMP_RE.test(d.name));
+const directRunDirs = listDirs(BASE).filter(d => TIMESTAMP_RE.test(d.name));
+const sessionContainers = listDirs(join(BASE, 'sessions')).filter(d =>
+  SESSION_TMP_DIR_RE.test(d.name)
+);
+const sessionRunDirs = sessionContainers.flatMap(sessionDir =>
+  listDirs(sessionDir.path).filter(d => TIMESTAMP_RE.test(d.name))
+);
+const runDirs = [...directRunDirs, ...sessionRunDirs];
 const removedRuns = prune(runDirs, 'run directories');
 
 function listEntries(dir: string): RunDir[] {
@@ -116,6 +124,40 @@ function listEntries(dir: string): RunDir[] {
     const info = statSync(path, { throwIfNoEntry: false });
     return info ? [{ name: d.name, path, mtimeMs: info.mtimeMs }] : [];
   });
+}
+
+const sessionAuxEntries = sessionContainers.flatMap(sessionDir =>
+  ['screencasts', 'logpoints', 'scratch'].flatMap(sub =>
+    listEntries(join(sessionDir.path, sub))
+  )
+);
+const removedSessionAux = prune(sessionAuxEntries, 'session aux entries');
+
+if (!DRY_RUN) {
+  const maxAgeMs = MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  for (const sessionDir of sessionContainers) {
+    for (const sub of ['screencasts', 'logpoints', 'scratch']) {
+      const subPath = join(sessionDir.path, sub);
+      try {
+        if (existsSync(subPath) && listEntries(subPath).length === 0) {
+          rmSync(subPath, { recursive: true, force: true });
+        }
+      } catch {
+        // Best effort on empty session aux folders.
+      }
+    }
+    try {
+      if (
+        now - sessionDir.mtimeMs > maxAgeMs &&
+        listEntries(sessionDir.path).length === 0
+      ) {
+        rmSync(sessionDir.path, { recursive: true, force: true });
+      }
+    } catch {
+      // Best effort on empty session containers.
+    }
+  }
 }
 
 const sessionMetaBase = join(BASE, 'session-meta');
@@ -142,6 +184,11 @@ console.log(
         found: runDirs.length,
         removed: removedRuns.length,
         paths: removedRuns,
+      },
+      sessionAuxEntries: {
+        found: sessionAuxEntries.length,
+        removed: removedSessionAux.length,
+        paths: removedSessionAux,
       },
       sessionMetaDirs: {
         found: metaDirs.length,

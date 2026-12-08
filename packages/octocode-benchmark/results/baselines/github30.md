@@ -1,44 +1,36 @@
-# GitHub 30: per-question baselines
+# GitHub research: per-question baselines (`20.3.2`)
 
-Stored per-question numbers for every arm that answered the [30 GitHub questions](../../questions/github/README.md). A new Octocode version is compared against these rows, question by question ([METHOD.md](../../METHOD.md#compare-a-new-version)). Do not rerun these arms.
+Recorded per-question metrics for the [30 GitHub research questions](../../questions/github/README.md) on **Claude Code `2.1.339`** (`claude-sonnet-5-5` 1-by-1 isolated runners, `jobs: 1`, `warmup: true`, `2026-12-08`). Full analysis and cached-MCP breakdown: **[COMPARISON.md](../rounds/20.3.2-2026-12-08/COMPARISON.md)**.
 
-| Column | Source | Run | Judge |
-|---|---|---|---|
-| v20 | `results/github30-v20-2026-10-29/metrics.json` | 2026-10-29, Octocode 20.2.0 CLI (binary SHA-256 `30c301e0…a073`, commit `cb94ad744` plus uncommitted tree), 1 pass, Sonnet 5.5 runner | Opus 5.5, blind beside gh-lean |
-| gh-lean | same folder, `baseline-gh-lean/` and `gh-lean-p1-Q*.jsonl` | answers 2026-10-09 (campaign `lean-vs-mcp-114934-2026-10-09`), 1 pass, Sonnet 5.5 runner | same Opus 5.5 judge, blind beside v20 |
-| v18, gh | `results/overview/per_question_summary.json` | 2026-08-07, Octocode v18.1.1 local build, 3 passes (values are 3-pass means) | gpt-5.5; each baseline judged in its own pair with v18, so v18's score is its mean across the pairs |
-
-Characters are model-in plus model-out per question. Correctness is 0–10. Raw answers are kept for v20 and gh-lean only.
-
-| Q | v20 chars | v20 correct | gh-lean chars | gh-lean correct | v18 chars | v18 correct | gh chars | gh correct |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Q1 | 4,160 | 10 | 2,759 | 10 | 14,697 | 9.78 | 19,773 | 10 |
-| Q2 | 8,710 | 10 | 1,607 | 9 | 19,159 | 10 | 731 | 9.67 |
-| Q3 | 9,465 | 9 | 6,775 | 10 | 9,586 | 10 | 7,921 | 10 |
-| Q4 | 29,302 | 9 | 6,775 | 7 | 26,201 | 9.22 | 131,764 | 8 |
-| Q5 | 26,241 | 9 | 23,548 | 8 | 48,933 | 9.56 | 151,486 | 9.33 |
-| Q6 | 14,005 | 10 | 2,117 | 9 | 14,593 | 8.67 | 42,905 | 10 |
-| Q7 | 11,338 | 10 | 4,298 | 9 | 8,761 | 9.89 | 9,072 | 10 |
-| Q8 | 4,525 | 10 | 2,502 | 10 | 14,574 | 10 | 23,947 | 10 |
-| Q9 | 13,738 | 10 | 4,180 | 10 | 16,399 | 9.67 | 55,362 | 9 |
-| Q10 | 16,713 | 10 | 5,263 | 7 | 12,246 | 9.89 | 13,200 | 9 |
-| Q11 | 15,675 | 9 | 7,859 | 9 | 25,508 | 9.89 | 93,021 | 10 |
-| Q12 | 4,047 | 10 | 5,671 | 10 | 17,036 | 9.56 | 82,360 | 9.33 |
-| Q13 | 18,705 | 10 | 8,572 | 10 | 19,547 | 10 | 10,644 | 7.33 |
-| Q14 | 9,091 | 10 | 3,167 | 10 | 7,596 | 9.89 | 10,390 | 10 |
-| Q15 | 10,311 | 10 | 5,467 | 10 | 7,378 | 9.89 | 4,893 | 10 |
-| Q16 | 4,152 | 10 | 3,527 | 10 | 10,731 | 9.78 | 23,578 | 9.67 |
-| Q17 | 9,700 | 10 | 9,242 | 5 | 15,109 | 8.22 | 232,760 | 7 |
-| Q18 | 8,895 | 10 | 2,923 | 10 | 12,772 | 9.56 | 12,178 | 10 |
-| Q19 | 17,361 | 10 | 7,236 | 10 | 16,525 | 9.33 | 179,627 | 10 |
-| Q20 | 14,780 | 10 | 7,634 | 7 | 15,816 | 10 | 48,996 | 10 |
-| Q21 | 44,166 | 9 | 17,939 | 8 | 65,468 | 6.25 | 297,100 | 10 |
-| Q22 | 27,576 | 7 | 4,615 | 10 | 53,622 | 8.22 | 12,611 | 10 |
-| Q23 | 10,723 | 10 | 9,429 | 10 | 17,085 | 7.78 | 212,408 | 7.33 |
-| Q24 | 14,482 | 10 | 6,465 | 10 | 16,067 | 9.78 | 70,767 | 7.33 |
-| Q25 | 18,143 | 9 | 13,919 | 9 | 15,775 | 8.67 | 17,807 | 8.33 |
-| Q26 | 6,632 | 9 | 3,823 | 9 | 16,594 | 8.33 | 66,256 | 9 |
-| Q27 | 6,662 | 9 | 4,416 | 6 | 7,930 | 9.22 | 8,780 | 9.67 |
-| Q28 | 46,834 | 8 | 11,801 | 6 | 62,423 | 7.22 | 1,472,374 | 9.33 |
-| Q29 | 25,221 | 10 | 25,567 | 8 | 41,495 | 9.56 | 100,557 | 9.33 |
-| Q30 | 16,343 | 10 | 8,243 | 9 | 33,689 | 9.89 | 32,215 | 9.67 |
+| Question | `v20.3.2` (12) wall | `v20.3.2` (12) chars | `v20.3.2` (12) cost | `v19.1.0` (8) wall | `v19.1.0` (8) chars | `v19.1.0` (8) cost | `gh` CLI wall | `gh` CLI chars | `gh` CLI cost | `gh` / `v20 (6)` blind score |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Next.js route-regex result](../../questions/github/Q1.md) | `10.9s` | `4,168` | `$0.0300` | `14.2s` | `6,478` | `$0.0404` | `12.9s` | `2,411` | `$0.0263` | `9` / `9` |
+| [Repository discovery and bounded absence](../../questions/github/Q2.md) | `18.0s` | `2,252` | `$0.0388` | `23.9s` | `8,866` | `$0.0640` | `22.9s` | `499` | `$0.0350` | `7` / `5.5` |
+| [Flask route history](../../questions/github/Q3.md) | `14.5s` | `4,138` | `$0.0380` | `15.3s` | `7,529` | `$0.0450` | `15.7s` | `3,992` | `$0.0280` | `9` / `9` |
+| [Axios redirect implementation across repositories](../../questions/github/Q4.md) | `25.2s` | `12,839` | `$0.0706` | `24.6s` | `15,929` | `$0.0742` | `19.7s` | `5,929` | `$0.0339` | `8` / `6` |
+| [Vue hydration diff review](../../questions/github/Q5.md) | `27.7s` | `17,815` | `$0.0790` | `28.7s` | `45,694` | `$0.1221` | `32.2s` | `22,120` | `$0.0790` | `10` / `9` |
+| [Express router cross-repository trace](../../questions/github/Q6.md) | `20.4s` | `6,010` | `$0.0477` | `20.7s` | `10,911` | `$0.0606` | `17.6s` | `1,838` | `$0.0240` | `8` / `9` |
+| [Zustand's Next.js integration contract](../../questions/github/Q7.md) | `12.7s` | `4,617` | `$0.0334` | `15.3s` | `12,235` | `$0.0521` | `13.7s` | `2,440` | `$0.0244` | `8` / `9` |
+| [VS Code keybinding dispatch](../../questions/github/Q8.md) | `19.3s` | `1,198` | `$0.0293` | `17.6s` | `6,460` | `$0.0415` | `16.9s` | `1,788` | `$0.0260` | `8` / `8` |
+| [Fastify lifecycle contract](../../questions/github/Q9.md) | `10.2s` | `3,621` | `$0.0298` | `16.3s` | `9,344` | `$0.0439` | `8.9s` | `3,272` | `$0.0186` | `9` / `9` |
+| [Axios repository and Node entry chain](../../questions/github/Q10.md) | `15.4s` | `5,100` | `$0.0443` | `20.6s` | `11,488` | `$0.0629` | `22.6s` | `3,652` | `$0.0347` | `8` / `10` |
+| [Esbuild JavaScript-to-Go service boundary](../../questions/github/Q11.md) | `21.1s` | `5,040` | `$0.0449` | `29.7s` | `19,170` | `$0.0938` | `16.4s` | `3,697` | `$0.0298` | `10` / `8.5` |
+| [Stream and EventEmitter wiring](../../questions/github/Q12.md) | `12.1s` | `2,091` | `$0.0316` | `22.2s` | `10,739` | `$0.0601` | `15.3s` | `2,538` | `$0.0278` | `9` / `7` |
+| [Redis security issue and fix PR](../../questions/github/Q13.md) | `16.3s` | `14,065` | `$0.0585` | `22.4s` | `19,757` | `$0.0701` | `29.9s` | `12,163` | `$0.0567` | `10` / `10` |
+| [Vitest's dependency on Vite](../../questions/github/Q14.md) | `12.9s` | `4,888` | `$0.0381` | `15.2s` | `6,703` | `$0.0402` | `11.0s` | `726` | `$0.0173` | `9` / `2` |
+| [Hono JSX array component PR](../../questions/github/Q15.md) | `19.7s` | `8,946` | `$0.0517` | `19.1s` | `18,221` | `$0.0650` | `23.1s` | `11,356` | `$0.0488` | `9` / `8` |
+| [ESLint parser dependency chain](../../questions/github/Q16.md) | `12.0s` | `1,126` | `$0.0276` | `21.2s` | `10,063` | `$0.0549` | `15.7s` | `2,776` | `$0.0261` | `7` / `8` |
+| [Next.js fetch request memoization](../../questions/github/Q17.md) | `24.3s` | `8,940` | `$0.0541` | `30.3s` | `12,010` | `$0.0723` | `20.1s` | `7,275` | `$0.0395` | `9` / `10` |
+| [Vite dependency-section membership](../../questions/github/Q18.md) | `15.7s` | `2,155` | `$0.0377` | `22.1s` | `7,172` | `$0.0538` | `16.3s` | `2,033` | `$0.0295` | `10` / `10` |
+| [Node child-process async and sync paths](../../questions/github/Q19.md) | `29.1s` | `17,269` | `$0.0841` | `29.1s` | `14,106` | `$0.0787` | `26.6s` | `5,196` | `$0.0486` | `9` / `7` |
+| [Actions toolkit exec output path](../../questions/github/Q20.md) | `21.3s` | `7,541` | `$0.0537` | `25.9s` | `13,536` | `$0.0733` | `16.2s` | `5,625` | `$0.0333` | `10` / `10` |
+| [LangChain createAgent flow and graph](../../questions/github/Q21.md) | `32.9s` | `22,681` | `$0.1040` | `41.6s` | `66,878` | `$0.2103` | `35.4s` | `17,815` | `$0.0851` | `9` / `9` |
+| [Axios release-range compare](../../questions/github/Q22.md) | `17.1s` | `13,640` | `$0.0604` | `16.6s` | `9,394` | `$0.0490` | `17.4s` | `7,354` | `$0.0383` | `9` / `9` |
+| [Linux write() syscall to VFS dispatch flow](../../questions/github/Q23.md) | `24.0s` | `8,518` | `$0.0676` | `20.2s` | `11,677` | `$0.0684` | `17.5s` | `5,739` | `$0.0402` | `10` / `8.5` |
+| [Axios buildFullPath blast radius](../../questions/github/Q24.md) | `17.9s` | `4,412` | `$0.0432` | `19.6s` | `7,789` | `$0.0519` | `24.8s` | `4,394` | `$0.0438` | `8.5` / `6` |
+| [Axios PR selected-patch and review thread](../../questions/github/Q25.md) | `17.1s` | `12,275` | `$0.0562` | `21.9s` | `13,596` | `$0.0662` | `25.7s` | `12,519` | `$0.0537` | `8` / `8` |
+| [Zustand documentation surface](../../questions/github/Q26.md) | `24.1s` | `3,619` | `$0.0556` | `24.9s` | `5,013` | `$0.0535` | `20.1s` | `3,611` | `$0.0336` | `10` / `9` |
+| [React Query public API surface](../../questions/github/Q27.md) | `15.7s` | `4,251` | `$0.0418` | `20.0s` | `4,821` | `$0.0410` | `19.5s` | `4,456` | `$0.0388` | `7.5` / `9.5` |
+| [Hermes agent memory management](../../questions/github/Q28.md) | `33.4s` | `35,933` | `$0.1157` | `34.2s` | `47,724` | `$0.1380` | `29.2s` | `11,286` | `$0.0561` | `4.5` / `9` |
+| [MCP HTTP transport authorization flow](../../questions/github/Q29.md) | `26.9s` | `21,072` | `$0.0741` | `22.7s` | `17,135` | `$0.0719` | `32.4s` | `14,413` | `$0.0774` | `9` / `9` |
+| [Chromium inter-process communication](../../questions/github/Q30.md) | `20.2s` | `6,081` | `$0.0432` | `29.8s` | `13,363` | `$0.0616` | `18.0s` | `4,648` | `$0.0317` | `8` / `6` |

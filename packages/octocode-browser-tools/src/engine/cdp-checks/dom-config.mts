@@ -3,7 +3,13 @@ import { chromeDomActions } from '../chrome-contract.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { isCacheLabel } from '../action-cache.mjs';
 import { buildKeyPressEvents } from '../human-input.mjs';
-import type { DomConfig, DomOptions, DomStep, RawStep } from './dom-types.mjs';
+import type {
+  DialogAnswer,
+  DomConfig,
+  DomOptions,
+  DomStep,
+  RawStep,
+} from './dom-types.mjs';
 
 /** Every DOM step action, in documented order. */
 export const DOM_ACTIONS: readonly string[] = chromeDomActions;
@@ -62,6 +68,21 @@ function timing(options: DomOptions) {
 export const waitEndsAt = (cfg: DomConfig, start: number) =>
   Math.min(start + cfg.waitMs, cfg.deadlineAt);
 
+/** A dialog policy as an answer: 'accept' or an object accepts per its flag; anything else dismisses. */
+export function dialogAnswer(policy: unknown): DialogAnswer {
+  if (policy && typeof policy === 'object') {
+    const { accept, promptText } = policy as {
+      accept?: unknown;
+      promptText?: unknown;
+    };
+    return {
+      accept: accept === true,
+      ...(typeof promptText === 'string' ? { promptText } : {}),
+    };
+  }
+  return { accept: policy === 'accept' };
+}
+
 /** Run-wide settings; an option wins over its DOM_* environment variable. */
 export function readDomConfig(options: DomOptions): DomConfig {
   const env = process.env;
@@ -71,7 +92,7 @@ export function readDomConfig(options: DomOptions): DomConfig {
     ...timing(options),
     deadlineAt: options.deadlineAt ?? Infinity,
     waitText: options.waitText ?? env.DOM_WAIT_TEXT ?? '',
-    acceptDialog: (options.dialog ?? env.DOM_DIALOG) === 'accept',
+    dialog: dialogAnswer(options.dialog ?? env.DOM_DIALOG),
     diff: options.diff ?? env.DOM_DIFF !== '0',
     traceEvents: options.traceEvents ?? env.DOM_TRACE_EVENTS === '1',
     literalWaitText: options.literalWaitText,
@@ -137,6 +158,8 @@ function normalizeStep(s: RawStep, i: number): DomStep {
     toRef: s.toRef || '',
     toSelector: s.toSelector || '',
     ...(s.cache ? { cache: s.cache } : {}),
+    ...(s.dialog !== undefined ? { dialog: dialogAnswer(s.dialog) } : {}),
+    ...(s.preview === true ? { preview: true } : {}),
     index: i + 1,
   };
 }
@@ -150,6 +173,8 @@ function validateStep(step: DomStep, waitText: string) {
     throw new Error(
       `cache must be a label of 1-64 letters, digits, dots, dashes or underscores (step ${step.index})`
     );
+  if (step.preview && !step.waitTarget)
+    throw new Error(`preview needs a target (step ${step.index})`);
   if (step.action === 'press') buildKeyPressEvents(step.key); // fail fast on an unknown key
   if (
     step.holdMs !== undefined &&

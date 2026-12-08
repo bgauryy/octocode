@@ -25,6 +25,7 @@ export const FIREFOX_ACTIONS = [
   'uncheck',
   'focus',
   'scroll',
+  'upload',
 ] as const;
 /** Engine commands a Firefox port answers; tabs is `targets`, wait is a one-step run. */
 export const FIREFOX_COMMANDS = [
@@ -32,6 +33,24 @@ export const FIREFOX_COMMANDS = [
   'run',
   'snapshot',
   'screenshot',
+  'check',
+  'dev-check',
+  'flow',
+  'group',
+] as const;
+/** check recipes Firefox runs, and the plan op each one is. */
+export const FIREFOX_RECIPES: Record<string, string> = {
+  'dev-check': 'dev-check',
+  'page-snapshot': 'snapshot',
+  'page-screenshot': 'screenshot',
+  'page-pdf': 'pdf',
+};
+/** Flows Firefox runs itself over BiDi; every other flow runs its plan and is refused step by step. */
+export const FIREFOX_NATIVE_FLOWS = [
+  'extension-install',
+  'extension-uninstall',
+  'save-storage-state',
+  'network-mock',
 ] as const;
 /** Engine commands that address a browser port and therefore need Chrome. */
 export const BROWSER_COMMANDS = [
@@ -49,7 +68,7 @@ export const BROWSER_COMMANDS = [
   'dev-check',
 ] as const;
 
-const SUPPORTED = `Firefox supports open, cleanup, tabs (list), wait, snapshot, screenshot and run with the ops ${FIREFOX_PLAN_OPS.join(', ')} (act: ${FIREFOX_ACTIONS.join(', ')}). It speaks WebDriver BiDi, not CDP.`;
+const SUPPORTED = `Firefox (WebDriver BiDi, not CDP) supports open (cookies from a storage-state file, emulation), cleanup, tabs (list, groups, open, add, close), wait, check (${Object.keys(FIREFOX_RECIPES).join(', ')}), flow (list, show, save, run: extension-install, extension-uninstall, save-storage-state, network-mock and flows made of Firefox plan steps) and run with the ops ${FIREFOX_PLAN_OPS.join(', ')} (act: ${FIREFOX_ACTIONS.join(', ')}; observe.network, routeFromHar, dialog, preview, cache).`;
 
 /** The message for something Firefox cannot do: names the thing, lists what works, points to Chrome. */
 export const needsChrome = (what: string) =>
@@ -61,12 +80,8 @@ export function refuseCommand(command: string): string | undefined {
   const label: Record<string, string> = {
     cdp: 'cdp',
     protocol: 'protocol',
-    check: 'check recipes',
     script: 'script',
-    flow: 'flow',
     proxy: 'proxy',
-    group: 'tab groups',
-    'dev-check': 'dev-check',
   };
   return needsChrome(label[command] ?? command);
 }
@@ -81,12 +96,17 @@ const OPEN_FIELDS_FIREFOX = new Set([
   '--cleanup',
   '--dry-run',
   '--prune-days',
+  '--cookies',
+  '--emulation',
+  '--acknowledge',
 ]);
 const OPEN_VALUE_FLAGS = new Set([
   '--browser',
   '--port',
   '--url',
   '--prune-days',
+  '--cookies',
+  '--emulation',
 ]);
 
 /** Open fields that only Chrome has: the first one found in the argv, as a message. */
@@ -98,50 +118,53 @@ export function refuseOpenFlags(args: readonly string[]): string | undefined {
       i++;
     else if (OPEN_VALUE_FLAGS.has(arg)) i++;
     if (!OPEN_FIELDS_FIREFOX.has(arg))
-      return `open ${arg} is a Chrome-only field: with browser "firefox" open accepts only port, url and headless.`;
+      return `open ${arg} is a Chrome-only field: with browser "firefox" open accepts only port, url, headless, cookies (a storage-state file), emulation and acknowledge.`;
   }
   return undefined;
 }
 
-const CONNECTION_FLAGS = new Set(['--port', '--target', '--target-url']);
-/** Connection selectors Firefox cannot map (groups, new tabs, stealth ...). */
-export function refuseConnection(args: readonly string[]): string | undefined {
-  const own = new Set(['--plan', '--options', '--json']);
+const CONNECTION_FLAGS = new Set([
+  '--port',
+  '--target',
+  '--target-url',
+  '--group',
+  '--group-index',
+]);
+/** Value flags a command owns besides the connection ones (run: --plan; flow: --params ...). */
+const OWN_VALUE_FLAGS = ['--plan', '--options', '--json', '--params'];
+/** Connection selectors Firefox cannot map (new tabs, stealth ...); `own` adds the command's own flags. */
+export function refuseConnection(
+  args: readonly string[],
+  own: { values?: readonly string[]; booleans?: readonly string[] } = {}
+): string | undefined {
+  const values = new Set([...OWN_VALUE_FLAGS, ...(own.values ?? [])]);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg.startsWith('--')) continue;
-    if (own.has(arg) || CONNECTION_FLAGS.has(arg)) {
+    if (values.has(arg) || CONNECTION_FLAGS.has(arg)) {
       i++;
       continue;
     }
     // Boolean engine defaults the invocation always adds.
     if (
-      ['--strict-target', '--no-reload', '--keep-tab', '--dry-run'].includes(
-        arg
-      )
+      [
+        '--strict-target',
+        '--no-reload',
+        '--keep-tab',
+        '--dry-run',
+        ...(own.booleans ?? []),
+      ].includes(arg)
     )
       continue;
-    return `connection ${arg} is Chrome-only: on Firefox a call selects its tab only with connection.port, target (a tabs id) or targetUrl.`;
+    return `connection ${arg} is Chrome-only: on Firefox a call selects its tab only with connection.port, target (a tabs id), targetUrl or group.`;
   }
   return undefined;
 }
 
 type Step = Record<string, unknown>;
 const STEP_KEYS_UNSUPPORTED = ['frame', 'session'] as const;
-const PLAN_KEYS_UNSUPPORTED = [
-  'observe',
-  'routeFromHar',
-  'enable',
-  'traceEvents',
-  'commandMs',
-  'dialog',
-] as const;
-const ACT_KEYS_UNSUPPORTED = [
-  'holdMs',
-  'toRef',
-  'toSelector',
-  'cache',
-] as const;
+const PLAN_KEYS_UNSUPPORTED = ['enable', 'traceEvents', 'commandMs'] as const;
+const ACT_KEYS_UNSUPPORTED = ['holdMs', 'toRef', 'toSelector'] as const;
 
 /** A plan Firefox cannot run, as one message before any step runs; undefined when every step is supported. */
 export function refusePlan(plan: unknown): string | undefined {
@@ -150,6 +173,12 @@ export function refusePlan(plan: unknown): string | undefined {
   const record = plan as Record<string, unknown>;
   for (const key of PLAN_KEYS_UNSUPPORTED)
     if (record[key] !== undefined) return needsChrome(`plan.${key}`);
+  const observe = record.observe as Record<string, unknown> | undefined;
+  if (observe?.downloads !== undefined)
+    return needsChrome('plan.observe.downloads');
+  const routed = record.routeFromHar as Record<string, unknown> | undefined;
+  if (routed && routed.acknowledge !== true)
+    return 'plan.routeFromHar needs acknowledge: true (replaying recorded responses stands in for the network)';
   const steps = record.steps;
   if (!Array.isArray(steps)) return 'run needs plan.steps';
   for (const [index, raw] of steps.entries()) {

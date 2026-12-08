@@ -51,10 +51,22 @@ const newestFirst = (a: string, b: string) => {
 function latestRunDir(under: string) {
   const root = resolve(under);
   if (!existsSync(root)) return null;
+  const direct = readdirSync(root)
+    .map(name => join(root, name))
+    .filter(isDirectory);
+  const sessionsRoot = join(root, 'sessions');
+  const perSession = isDirectory(sessionsRoot)
+    ? readdirSync(sessionsRoot)
+        .map(name => join(sessionsRoot, name))
+        .filter(isDirectory)
+        .flatMap(sessionDir =>
+          readdirSync(sessionDir)
+            .map(name => join(sessionDir, name))
+            .filter(isDirectory)
+        )
+    : [];
   return (
-    readdirSync(root)
-      .map(name => join(root, name))
-      .filter(isDirectory)
+    [...direct, ...perSession]
       .toSorted(newestFirst)
       .find(dir => MEASURES.some(name => existsSync(join(dir, name)))) ?? null
   );

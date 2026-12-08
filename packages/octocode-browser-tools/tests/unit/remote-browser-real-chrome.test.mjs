@@ -196,7 +196,26 @@ test(
           'saved outputs hold the secret'
         );
 
-        // cleanup stops the bridge only.
+        // cleanup --dry-run reports wouldStopBridge without stopping it; cleanup stops the bridge only.
+        const dryClean = run('cleanup', { port, dryRun: true });
+        assert.equal(dryClean.ok, true, dryClean.raw);
+        assert.equal(dryClean.data.status, 'CLEANUP_DRY_RUN');
+        assert.equal(dryClean.data.wouldStopBridge, true);
+        const rawDry = spawnSync(
+          process.execPath,
+          [
+            bin,
+            '/raw',
+            'open',
+            '--remote',
+            `wss://user:${SECRET}@connect.example.test/session?apikey=${SECRET}`,
+            '--acknowledge',
+            '--dry-run',
+          ],
+          { cwd, encoding: 'utf8' }
+        );
+        assert.equal(rawDry.status, 0, rawDry.stderr);
+        assert.ok(!(rawDry.stdout + rawDry.stderr).includes(SECRET));
         const cleaned = run('cleanup', { port });
         assert.equal(cleaned.ok, true, cleaned.raw);
         assert.ok(!cleaned.raw.includes(SECRET));
