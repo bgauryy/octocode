@@ -9,14 +9,9 @@ use std::ops::Range;
 use eframe::egui::text::CCursor;
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Stroke, Ui};
 
+use crate::editor::indent::{indent_unit, leading_columns};
 use crate::look::design;
 use crate::look::theme::mix;
-
-/// The width of a tab in columns: the monospace font's tab is four spaces (`epaint`'s
-/// `FontTweak::tab_size` default).
-const TAB_COLUMNS: u16 = 4;
-/// The indent unit when a file shows none (no line indents deeper than the one above it).
-const DEFAULT_UNIT: u16 = 4;
 
 /// The indent of each line (in columns, tabs expanded), measured once per text revision.
 #[derive(Default)]
@@ -37,40 +32,6 @@ impl Indents {
         self.levels = levels(&columns, self.unit);
         self.hash = Some(hash);
     }
-}
-
-/// The leading columns of a line, or `None` when it holds only whitespace.
-fn leading_columns(line: &str) -> Option<u16> {
-    let mut columns = 0u16;
-    for ch in line.chars() {
-        match ch {
-            ' ' => columns = columns.saturating_add(1),
-            '\t' => columns = columns.saturating_add(TAB_COLUMNS),
-            '\r' => {}
-            _ => return Some(columns),
-        }
-    }
-    None
-}
-
-/// The most common step by which a line indents deeper than the one above it (2, 3, 4 or
-/// 8 columns; a one-column step is alignment, not an indent).
-fn indent_unit(columns: &[Option<u16>]) -> u16 {
-    let mut counts = [0usize; 9];
-    let mut above = 0u16;
-    for &cols in columns.iter().flatten() {
-        if let Some(step) = cols.checked_sub(above)
-            && let Some(count) = counts.get_mut(usize::from(step))
-        {
-            *count += 1;
-        }
-        above = cols;
-    }
-    [4u16, 2, 8, 3]
-        .into_iter()
-        .max_by_key(|&step| counts[usize::from(step)])
-        .filter(|&step| counts[usize::from(step)] > 0)
-        .unwrap_or(DEFAULT_UNIT)
 }
 
 /// Guides per line. A whitespace-only line takes its guides from the code around it, as VS
@@ -197,6 +158,10 @@ impl Decor<'_> {
             else {
                 continue;
             };
+            // A folded line's row has no height.
+            if row.rect().height() < 1.0 {
+                continue;
+            }
             painter.text(
                 egui::pos2(self.numbers_right, self.origin.y + row.rect().center().y),
                 egui::Align2::RIGHT_CENTER,
@@ -277,6 +242,7 @@ pub(super) fn reveal_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::indent::DEFAULT_UNIT;
 
     #[test]
     fn indents_follow_the_files_unit_and_bridge_blank_lines() {

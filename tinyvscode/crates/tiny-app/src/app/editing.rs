@@ -160,7 +160,7 @@ impl App {
                 .iter()
                 .position(|tab| matches!(tab, Tab::Editor(editor) if editor.id == left))
         {
-            self.save_tab(index, false);
+            self.autosave_tab(index);
         }
         self.last_editor = shown;
         let (now, delay) = (
@@ -173,9 +173,7 @@ impl App {
                 continue;
             };
             match editor.save_due_in(now, delay) {
-                Some(Duration::ZERO) => {
-                    self.save_tab(index, false);
-                }
+                Some(Duration::ZERO) => self.autosave_tab(index),
                 Some(wait) => next = Some(next.map_or(wait, |next| next.min(wait))),
                 None => {}
             }
@@ -217,11 +215,7 @@ impl App {
     /// Carries out the choice made in the bar of an editor whose edits are not on disk.
     pub(super) fn on_disk(&mut self, path: &Path, choice: crate::editor::view::OnDisk) {
         use crate::editor::view::OnDisk;
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| matches!(tab, Tab::Editor(editor) if editor.path == path))
-        else {
+        let Some(index) = super::tabs::editor_index(&self.tabs, path) else {
             return;
         };
         if choice == OnDisk::Close {

@@ -143,6 +143,7 @@ impl App {
             }
             app.load_plugins();
             spawn_trash_clean(app.trash_dir());
+            spawn_sandbox_sweep(app.home.clone());
             return app;
         }
 
@@ -152,11 +153,7 @@ impl App {
             .map(PathBuf::from)
             .unwrap_or_default();
         let first = raw_first.canonicalize().unwrap_or(raw_first);
-        let trusted = start.trust
-            || start
-                .store
-                .as_ref()
-                .is_some_and(|store| store.is_trusted(&first).unwrap_or(false));
+        let trusted = start.trust || super::workspace::trusted_in(start.store.as_deref(), &first);
         let repo = Repo::discover_as(&first, !trusted).ok();
         let root = match &start.spec {
             WorkspaceSpec::SingleFolder(_) => {
@@ -188,6 +185,7 @@ impl App {
             app.notify(problems.join("\n"), true);
         }
         app.load_plugins();
+        spawn_sandbox_sweep(app.home.clone());
         app
     }
 
@@ -319,6 +317,7 @@ impl App {
             menu: None,
             menu_serial: 0,
             confirm_discard: None,
+            confirm_revert: None,
             confirm_delete: None,
             confirm_patch: None,
             unsaved: None,
@@ -374,6 +373,17 @@ impl App {
             smoke_lines: Vec::new(),
         }
     }
+}
+
+/// How old an agent's worktree sandbox gets before startup removes it, when it holds no work.
+const SANDBOX_MAX_AGE: Duration = Duration::from_hours(7 * 24);
+
+/// Removes agent worktree sandboxes older than [`SANDBOX_MAX_AGE`] that hold no uncommitted or
+/// unmerged work, on a worker.
+fn spawn_sandbox_sweep(home: PathBuf) {
+    std::thread::spawn(move || {
+        tiny_git::AgentSandbox::sweep_stale(&home, SANDBOX_MAX_AGE);
+    });
 }
 
 pub(super) fn spawn_trash_clean(trash: PathBuf) {

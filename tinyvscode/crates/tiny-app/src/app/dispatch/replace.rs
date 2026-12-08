@@ -8,9 +8,8 @@ use tiny_search::Query;
 
 use crate::editor::fileops::confined;
 
-use super::super::msg::Msg;
-use super::super::tabs::Tab;
 use super::super::App;
+use super::super::msg::Msg;
 
 /// What one Replace All did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,10 +56,7 @@ impl App {
             let Ok(safe_path) = confined(root, full.strip_prefix(root).unwrap_or(&full)) else {
                 continue;
             };
-            let open = self.tabs.iter_mut().find_map(|t| match t {
-                Tab::Editor(ed) if ed.path == safe_path => Some(ed),
-                _ => None,
-            });
+            let open = super::super::tabs::editor_mut(&mut self.tabs, &safe_path);
             let Some(ed) = open else {
                 closed.push(safe_path);
                 continue;

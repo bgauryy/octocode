@@ -202,24 +202,18 @@ impl TermView {
             let hw = f32::from(hit.col_end.saturating_sub(hit.col_start).max(1)) * cell.x;
             let hy = rect.top() + f32::from(row) * cell.y;
             let hrect = Rect::from_min_size(Pos2::new(hx, hy), Vec2::new(hw, cell.y));
+            // The theme's terminal yellows: bright for the current match, dim for the rest.
+            let (bright, dim) = (color(frame.palette.ansi[11]), color(frame.palette.ansi[3]));
             if idx == self.find_active {
-                painter.rect_filled(
-                    hrect,
-                    CornerRadius::same(2),
-                    Color32::from_rgba_unmultiplied(255, 150, 35, 110),
-                );
+                painter.rect_filled(hrect, CornerRadius::same(2), bright.linear_multiply(0.45));
                 painter.rect_stroke(
                     hrect,
                     CornerRadius::same(2),
-                    Stroke::new(1.0, Color32::from_rgb(255, 180, 60)),
+                    Stroke::new(1.0, bright),
                     egui::StrokeKind::Inside,
                 );
             } else {
-                painter.rect_filled(
-                    hrect,
-                    CornerRadius::same(2),
-                    Color32::from_rgba_unmultiplied(245, 198, 66, 68),
-                );
+                painter.rect_filled(hrect, CornerRadius::same(2), dim.linear_multiply(0.27));
             }
         }
     }
@@ -247,7 +241,7 @@ fn paint_prompt_marks(ui: &Ui, outer_painter: &Painter, snapshot: &Snapshot, fra
                 );
             }
             Some(_) => {
-                outer_painter.circle_filled(center, 2.8, Color32::from_rgb(241, 76, 76));
+                outer_painter.circle_filled(center, 2.8, color(frame.palette.ansi[1]));
             }
         }
     }

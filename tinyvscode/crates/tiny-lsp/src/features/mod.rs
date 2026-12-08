@@ -22,7 +22,8 @@ pub use refactor::{
     CodeActionItem, DocumentSymbolItem, RefactorCapabilities, WorkspaceEdit, apply_text_edits,
 };
 pub(crate) use refactor::{
-    code_actions_of, document_symbols_of, locations_of, refactor_capabilities_of, workspace_edit_of,
+    code_actions_of, document_symbols_of, locations_of, refactor_capabilities_of, text_edits_of,
+    workspace_edit_of,
 };
 pub(crate) use signature::signatures_of;
 pub use signature::{Signature, Signatures};

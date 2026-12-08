@@ -13,15 +13,13 @@ use crate::view::{ViewNode, parse_view_nodes};
 use crate::wasm_check::validate_wasm_contract;
 use crate::{
     FUEL_PER_CALL, Host, LANGUAGE_API, MAX_MANIFEST_BYTES, MAX_MEMORY_BYTES, NOTIFICATION, NoHost,
-    Permission, PluginCommand, PluginMenu, PluginView, STATUS_CHANGED, ViewItem, parse_view,
+    Permission, PluginCommand, PluginMenu, PluginView, ViewItem, parse_view,
 };
 
 /// Loaded plugin instance (`manifest_version = 1` or legacy `api = 2..4`), compiling `plugin.wasm` lazily.
 pub struct Plugin {
     manifest: PluginManifest,
     views: Vec<PluginView>,
-    status: Vec<PluginView>,
-    wants_status: bool,
     wants_notifications: bool,
     path: PathBuf,
     has_module: bool,
@@ -87,17 +85,12 @@ impl Plugin {
                 );
             }
         }
-        let wants_status =
-            manifest.wants_event(STATUS_CHANGED) || manifest.wants_event("git:status-changed");
         let wants_notifications =
             manifest.wants_event(NOTIFICATION) || manifest.wants_event("ui:notification");
         let views = manifest.legacy_views();
-        let status = manifest.legacy_status();
         Ok(Self {
             manifest,
             views,
-            status,
-            wants_status,
             wants_notifications,
             path: if has_module { module } else { dir.to_owned() },
             has_module,
@@ -137,10 +130,6 @@ impl Plugin {
         &self.views
     }
 
-    pub fn status_items(&self) -> &[PluginView] {
-        &self.status
-    }
-
     pub fn menus(&self) -> &[PluginMenu] {
         &self.manifest.menus
     }
@@ -159,10 +148,6 @@ impl Plugin {
 
     pub fn has_module(&self) -> bool {
         self.has_module
-    }
-
-    pub fn wants_status_changes(&self) -> bool {
-        self.wants_status
     }
 
     pub fn wants_notifications(&self) -> bool {

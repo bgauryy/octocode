@@ -178,12 +178,13 @@ impl SearchState {
     fn results_list(&mut self, ui: &mut Ui, theme: &Theme, asked: &mut Asked) {
         let row_len = self.rows.len();
         self.cursor = self.cursor.min(row_len.saturating_sub(1));
-        if row_len > 0
-            && ui.ui_contains_pointer()
-            && let Some(step) =
+        let step = (row_len > 0 && crate::shell::list_nav::panel_has_keys(ui, "search"))
+            .then(|| {
                 crate::shell::list_nav::consume_vertical_nav(ui.ctx(), row_len, &mut self.cursor)
-            && step.activated
-        {
+            })
+            .flatten();
+        let moved = step.as_ref().is_some_and(|s| s.moved);
+        if step.is_some_and(|s| s.activated) {
             asked.open = match self.rows[self.cursor] {
                 Row::File { first, .. } => {
                     self.results.get(first).map(|f| (f.path.clone(), f.line))
@@ -220,6 +221,16 @@ impl SearchState {
                 design::ROW,
                 row_len,
                 |ui, range| {
+                    if moved {
+                        // A key moved the cursor: keep its row in view.
+                        design::motion::reveal_row(
+                            ui,
+                            range.start,
+                            selected_row,
+                            design::ROW,
+                            false,
+                        );
+                    }
                     for row_idx in range {
                         let selected = row_idx == selected_row;
                         let open = match self.rows[row_idx] {

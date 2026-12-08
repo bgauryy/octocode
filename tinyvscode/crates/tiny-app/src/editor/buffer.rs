@@ -105,7 +105,6 @@ impl PieceBuffer {
         buf
     }
 
-    #[cfg(test)]
     pub fn len_bytes(&self) -> usize {
         self.total_bytes
     }

@@ -34,8 +34,9 @@ mod process;
 mod test_dir;
 
 pub use client::{
-    Diagnostic, EditDelta, Location, OnDiagnostics, OnExit, REQUEST_TIMEOUT, RequestId,
-    START_TIMEOUT, Server, Severity, join_command, path_of, quote_word, split_command, uri,
+    Diagnostic, EditDelta, FormatOptions, Location, OnDiagnostics, OnExit, REQUEST_TIMEOUT,
+    RequestId, START_TIMEOUT, Server, Severity, join_command, path_of, quote_word, split_command,
+    uri,
 };
 pub use features::{
     Capabilities, ChangeKind, CodeActionItem, Completion, CompletionOptions, Completions,

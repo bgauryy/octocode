@@ -14,6 +14,16 @@ use crate::look::icons;
 use crate::look::theme::mix;
 use crate::shell::menu;
 
+/// A terminal row: a list row with a point above and below for its outline.
+const ROW_H: f32 = design::ROW + 2.0;
+/// A row's split and kill buttons.
+const ROW_BUTTON: f32 = 18.0;
+/// How far a row's fill and its accent mark sit inside the row.
+const ROW_INSET: f32 = 3.0;
+/// The room kept at a row's right for its buttons: shown under the pointer, else the status dot.
+const ACTIONS_SHOWN: f32 = 42.0;
+const ACTIONS_HIDDEN: f32 = 14.0;
+
 /// Where a row sits among its neighbours.
 #[derive(Clone, Copy)]
 struct Place {
@@ -47,9 +57,9 @@ enum Click {
 
 /// The name box of the row being renamed. Escape cancels; leaving the box keeps the name.
 fn rename_row(ui: &mut Ui, text: &mut String, rename: &mut Option<RenameEnd>) {
-    let row_w = (ui.available_width() - 8.0).max(60.0);
+    let row_w = (ui.available_width() - 2.0 * design::UNIT).max(60.0);
     ui.horizontal(|ui| {
-        ui.add_space(4.0);
+        ui.add_space(design::UNIT);
         let edit = ui.add(egui::TextEdit::singleline(text).desired_width(row_w));
         if !edit.has_focus() && !edit.lost_focus() {
             edit.request_focus();
@@ -66,11 +76,11 @@ fn rename_row(ui: &mut Ui, text: &mut String, rename: &mut Option<RenameEnd>) {
 fn quick_actions(ui: &mut Ui, index: usize, look: Look) -> (bool, bool) {
     let kill_rect = Rect::from_center_size(
         Pos2::new(look.bg_rect.right() - 11.0, look.full_row.center().y),
-        Vec2::splat(18.0),
+        Vec2::splat(ROW_BUTTON),
     );
     let split_rect = Rect::from_center_size(
         Pos2::new(kill_rect.left() - 10.0, look.full_row.center().y),
-        Vec2::splat(18.0),
+        Vec2::splat(ROW_BUTTON),
     );
     let split_btn = ui.put(
         split_rect,
@@ -97,9 +107,9 @@ impl App {
         let active_group = self.terminals.get(self.active_terminal).map(|t| t.group_id);
         let (mut select, mut close, mut split, mut rename) = (None, None, None, None);
 
-        let inner = list_rect.shrink2(Vec2::new(0.0, 3.0));
+        let inner = list_rect.shrink2(Vec2::new(0.0, ROW_INSET));
         let count = self.terminals.len();
-        let row_h = design::ROW + 2.0;
+        let row_h = ROW_H;
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             let area = ScrollArea::vertical()
                 .id_salt("terminal-tabs")
@@ -194,10 +204,10 @@ impl App {
         let tab = &self.terminals[index];
         let active = index == self.active_terminal;
 
-        let row_h = design::ROW + 2.0;
+        let row_h = ROW_H;
         let (full_row, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
-        let bg_rect = full_row.shrink2(Vec2::new(3.0, 0.0));
+        let bg_rect = full_row.shrink2(Vec2::new(ROW_INSET, 0.0));
         let ptr_inside = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| full_row.contains(p));
@@ -273,22 +283,25 @@ impl App {
         if active {
             ui.painter().rect_filled(
                 bg_rect,
-                CornerRadius::same(4),
+                CornerRadius::same(design::RADIUS),
                 mix(self.theme.panel, self.theme.text, 0.13),
             );
             let mark = Rect::from_min_size(
-                Pos2::new(bg_rect.left(), bg_rect.top() + 3.0),
-                Vec2::new(design::MARK, bg_rect.height() - 6.0),
+                Pos2::new(bg_rect.left(), bg_rect.top() + ROW_INSET),
+                Vec2::new(design::MARK, bg_rect.height() - 2.0 * ROW_INSET),
             );
             ui.painter()
                 .rect_filled(mark, CornerRadius::same(1), self.theme.accent);
         } else if hovered {
-            ui.painter()
-                .rect_filled(bg_rect, CornerRadius::same(4), design::hover_fill(ui));
+            ui.painter().rect_filled(
+                bg_rect,
+                CornerRadius::same(design::RADIUS),
+                design::hover_fill(ui),
+            );
         } else if place.sibling_visible {
             ui.painter().rect_filled(
                 bg_rect,
-                CornerRadius::same(4),
+                CornerRadius::same(design::RADIUS),
                 mix(self.theme.panel, self.theme.text, 0.06),
             );
         }
@@ -326,7 +339,11 @@ impl App {
         x = icon_rect.right() + 6.0;
 
         // Reserve right space for hover quick-actions or unread activity dot.
-        let actions_w = if hovered { 42.0 } else { 14.0 };
+        let actions_w = if hovered {
+            ACTIONS_SHOWN
+        } else {
+            ACTIONS_HIDDEN
+        };
         let avail_text = (bg_rect.right() - actions_w - x).max(16.0);
         let text_col = if active || hovered {
             self.theme.text

@@ -199,14 +199,22 @@ fn a_change_the_server_missed_is_healed_by_the_whole_text_never_by_range_edits()
         return;
     };
     let file = synced.file.clone();
-    synced.server.open_zero_copy(&file, "rust", EDITS[0]).unwrap();
+    synced
+        .server
+        .open_zero_copy(&file, "rust", EDITS[0])
+        .unwrap();
     // As when a change could not be queued: the server's copy is behind the editor's.
     synced.server.documents.get_mut(&file).unwrap().stale = true;
     let delta = crate::EditDelta {
         range: crate::features::Range::default(),
         replacement: "x".into(),
     };
-    assert!(synced.server.change_delta(&file, std::slice::from_ref(&delta), None).is_err());
+    assert!(
+        synced
+            .server
+            .change_delta(&file, std::slice::from_ref(&delta), None)
+            .is_err()
+    );
     assert!(synced.server.needs_full_text(&file));
     synced
         .server

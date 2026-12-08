@@ -24,7 +24,7 @@ mod message;
 pub(crate) mod path_complete;
 mod place;
 mod signature;
-mod text;
+pub(crate) mod text;
 mod typing;
 mod waves;
 mod worker;
@@ -121,6 +121,9 @@ pub struct State {
     diagnostics: Arc<Vec<Diagnostic>>,
     doc_symbols: Vec<DocSymbol>,
     doc_symbols_hash: Option<u64>,
+    path_dirs: path_complete::DirCache,
+    /// When the text last changed without its symbols asked, so typing asks once it rests.
+    doc_symbols_due: Option<(u64, f64)>,
     /// Counts the lists of problems received, so a new one is mapped again.
     generation: u64,
     /// The problems as characters, for the text hash and generation they were made for.
@@ -128,6 +131,8 @@ pub struct State {
     /// The underlines, for the layout (its number) and generation they were made for.
     waves: Option<(u64, u64, Vec<Wave>)>,
     outbox: Vec<Request>,
+    /// The format request waiting for its answer, and the text revision it was asked at.
+    pending_format: Option<(u64, u64)>,
     seq: u64,
     waiting: Waiting,
     pointer: Option<Rest>,
@@ -296,6 +301,31 @@ impl State {
         &self.doc_symbols
     }
 
+    /// Asks for formatting edits of `text` (revision `revision`); `false` when the server
+    /// cannot format (that range).
+    pub fn send_format(&mut self, ask: Ask, text: &str, revision: u64) -> bool {
+        if !self.send_now(ask, text) {
+            return false;
+        }
+        self.pending_format = Some((self.seq, revision));
+        true
+    }
+
+    /// Records a format request as [`Self::send_format`] does, without a server.
+    #[cfg(test)]
+    pub fn expect_format(&mut self, seq: u64, revision: u64) {
+        self.pending_format = Some((seq, revision));
+    }
+
+    /// The revision a format answer numbered `seq` was asked at; `None` for one superseded.
+    pub fn take_format(&mut self, seq: u64) -> Option<u64> {
+        let (asked, revision) = self.pending_format?;
+        (asked == seq).then(|| {
+            self.pending_format = None;
+            revision
+        })
+    }
+
     /// Sends an immediate LSP request (`References`, `Rename`, `CodeAction`) via the attached sink.
     pub fn send_now(&mut self, ask: Ask, text: &str) -> bool {
         let Some(server) = &self.server else {
@@ -306,6 +336,8 @@ impl State {
             Ask::Rename { .. } => server.capabilities.refactor.rename,
             Ask::CodeAction { .. } => server.capabilities.refactor.code_action,
             Ask::DocumentSymbols => server.capabilities.refactor.document_symbol,
+            Ask::Format { range: None, .. } => server.capabilities.refactor.formatting,
+            Ask::Format { range: Some(_), .. } => server.capabilities.refactor.range_formatting,
             _ => true,
         };
         if !supported {

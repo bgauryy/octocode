@@ -352,6 +352,9 @@ fn every_command_gets_the_base_env_and_its_own_env_overrides_it() {
         .expect("create env session");
     gov.wait_for_exit(&tid, Duration::from_secs(5))
         .expect("env wait");
-    assert_eq!(gov.output(&tid).expect("env output").output, "41000:/own/tmp");
+    assert_eq!(
+        gov.output(&tid).expect("env output").output,
+        "41000:/own/tmp"
+    );
     gov.release(&tid).expect("release env");
 }

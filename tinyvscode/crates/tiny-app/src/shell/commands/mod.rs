@@ -3,6 +3,7 @@
 //! and the README's key table all read this list.
 
 mod catalog;
+mod keymap;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +13,7 @@ use eframe::egui::{Key, Modifiers};
 
 use crate::app::Action;
 pub use catalog::COMMANDS;
+pub use keymap::Keymap;
 
 /// A keyboard shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,8 @@ pub(super) const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::S
 pub(super) const COMMAND_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 pub(super) const CTRL: Modifiers = Modifiers::CTRL;
 pub(super) const CTRL_SHIFT: Modifiers = Modifiers::CTRL.plus(Modifiers::SHIFT);
+pub(super) const ALT: Modifiers = Modifiers::ALT;
+pub(super) const SHIFT_ALT: Modifiers = Modifiers::SHIFT.plus(Modifiers::ALT);
 
 #[expect(
     clippy::unnecessary_wraps,

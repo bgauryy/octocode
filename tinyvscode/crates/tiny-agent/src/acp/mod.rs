@@ -116,14 +116,12 @@ impl AcpClient {
         let stdout = child.stdout.take().context("missing child stdout")?;
         let stderr = child.stderr.take().context("missing child stderr")?;
 
-        let governor = options
-            .allow_terminal
-            .then(|| {
-                let sem = options
-                    .build_semaphore
-                    .unwrap_or_else(|| BuildSemaphore::new(options.max_concurrent_builds));
-                ExecGovernor::with_env(sem, options.exec_idle_timeout, options.env.clone())
-            });
+        let governor = options.allow_terminal.then(|| {
+            let sem = options
+                .build_semaphore
+                .unwrap_or_else(|| BuildSemaphore::new(options.max_concurrent_builds));
+            ExecGovernor::with_env(sem, options.exec_idle_timeout, options.env.clone())
+        });
 
         let shared = Arc::new(Mutex::new(Shared {
             stdin: Some(stdin),

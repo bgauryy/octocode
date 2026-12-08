@@ -7,6 +7,7 @@ use eframe::egui::{Color32, Context, Galley, Id, Key, Modifiers, Pos2, Rect, Str
 
 use crate::editor::files::Editor;
 use crate::editor::view::select;
+use crate::lsp::text::byte_at;
 
 /// Active secondary occurrence ranges (character indices `start..end`, sorted & disjoint from primary).
 #[derive(Debug, Default, Clone)]
@@ -20,12 +21,6 @@ pub struct MultiSnapshot {
     primary: (usize, usize),
     old_text: String,
     secondary: Vec<(usize, usize)>,
-}
-
-fn char_to_byte(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(b, _)| b)
 }
 
 fn word_bounds_at(text: &str, caret: usize) -> Option<(usize, usize)> {
@@ -71,8 +66,26 @@ fn find_occurrences(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
 }
 
 impl MultiCursor {
+    /// Whether secondary cursors are placed.
+    pub fn is_active(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.ranges.clear();
+    }
+
+    /// Alt+click: the selection the widget had before the click (`before`) stays as another
+    /// cursor beside the clicked one (`now`); a click on an existing cursor takes it away.
+    pub fn add_at_click(&mut self, before: (usize, usize), now: (usize, usize)) {
+        if let Some(at) = self.ranges.iter().position(|r| *r == now) {
+            self.ranges.remove(at);
+            return;
+        }
+        if before != now && !self.ranges.contains(&before) {
+            self.ranges.push(before);
+            self.ranges.sort_by_key(|r| r.0);
+        }
     }
 
     /// Consumes `Escape` to collapse secondary selections while keeping the primary caret.
@@ -147,8 +160,8 @@ impl MultiCursor {
 
         let mut primary_caret = edit_start + ins_chars;
         for &(t_start, t_end) in &targets {
-            let b_from = char_to_byte(text, t_start);
-            let b_to = char_to_byte(text, t_end);
+            let b_from = byte_at(text, t_start);
+            let b_to = byte_at(text, t_end);
             if b_from <= b_to && b_to <= text.len() {
                 text.replace_range(b_from..b_to, &inserted);
                 if t_start < edit_start {
@@ -321,8 +334,8 @@ fn add_next_headless(editor: &mut Editor) -> bool {
 #[cfg(test)]
 pub fn replace_all_selected(editor: &mut Editor, primary: (usize, usize), replacement: &str) {
     let old = editor.text.clone();
-    let b0 = char_to_byte(&editor.text, primary.0);
-    let b1 = char_to_byte(&editor.text, primary.1);
+    let b0 = byte_at(&editor.text, primary.0);
+    let b1 = byte_at(&editor.text, primary.1);
     editor.text.replace_range(b0..b1, replacement);
     let snap = MultiSnapshot {
         primary,
@@ -359,5 +372,15 @@ mod tests {
         // Single undo restores all three occurrences together.
         ed.undo(Instant::now());
         assert_eq!(ed.text, "let count = 1;\nlet next = count + count;\n");
+    }
+
+    #[test]
+    fn alt_click_keeps_the_old_caret_and_a_second_click_takes_a_cursor_away() {
+        let mut multi = MultiCursor::default();
+        multi.add_at_click((2, 2), (9, 9));
+        multi.add_at_click((9, 9), (5, 5));
+        assert_eq!(multi.ranges, vec![(2, 2), (9, 9)]);
+        multi.add_at_click((5, 5), (2, 2));
+        assert_eq!(multi.ranges, vec![(9, 9)]);
     }
 }

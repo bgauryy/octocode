@@ -114,9 +114,10 @@ impl App {
             return;
         };
         let avail = ui.available_rect_before_wrap();
-        let divider_w = 6.0;
+        let divider_w = design::SPLIT_DIVIDER;
+        let min = design::SPLIT_MIN_PANE;
         let left_w = ((avail.width() - divider_w) * self.ui_state.split_ratio)
-            .clamp(120.0, (avail.width() - divider_w - 120.0).max(120.0));
+            .clamp(min, (avail.width() - divider_w - min).max(min));
         let left_rect = egui::Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
         let div_rect = egui::Rect::from_min_size(
             egui::pos2(left_rect.max.x, avail.min.y),
@@ -136,20 +137,36 @@ impl App {
         let div_resp = ui.interact(
             div_rect,
             egui::Id::unique("editor-split-div"),
-            Sense::drag(),
+            Sense::click_and_drag(),
         );
+        let active = div_resp.hovered() || div_resp.dragged() || div_resp.has_focus();
         if div_resp.hovered() || div_resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        if div_resp.dragged() && avail.width() > 240.0 {
-            self.ui_state.split_ratio = (self.ui_state.split_ratio
-                + div_resp.drag_delta().x / avail.width())
-            .clamp(0.2, 0.8);
+        let mut ratio = self.ui_state.split_ratio;
+        if div_resp.dragged() && avail.width() > 2.0 * min {
+            ratio += div_resp.drag_delta().x / avail.width();
         }
+        // With the keyboard on the divider, Left and Right move it.
+        if div_resp.has_focus() {
+            let (left, right) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                )
+            });
+            ratio += 0.05 * (f32::from(u8::from(right)) - f32::from(u8::from(left)));
+        }
+        self.ui_state.split_ratio = ratio.clamp(0.2, 0.8);
+        let (width, color) = if active {
+            (2.0, ui.visuals().selection.stroke.color)
+        } else {
+            (1.0, design::line_color(ui))
+        };
         ui.painter().vline(
             div_rect.center().x,
             div_rect.y_range(),
-            Stroke::new(1.0, design::line_color(ui)),
+            Stroke::new(width, color),
         );
         ui.scope_builder(UiBuilder::new().max_rect(right_rect), |ui| {
             ui.set_clip_rect(right_rect);
@@ -339,10 +356,7 @@ impl App {
                     );
                 }
                 let pad = 2.0 * design::UNIT;
-                let keys = command
-                    .keys
-                    .map(crate::shell::commands::Keys::label)
-                    .unwrap_or_default();
+                let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
                 let keys = design::label_galley(
                     ui,
                     &keys,

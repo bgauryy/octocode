@@ -10,6 +10,7 @@ use crate::editor::view::put_cursor;
 
 use super::super::App;
 use super::super::actions::Action;
+use super::super::msg::Msg;
 use super::super::tabs::{SideView, Tab};
 use super::super::terminals::TerminalDo;
 
@@ -173,11 +174,7 @@ impl App {
         at: usize,
         new_name: String,
     ) {
-        let Some(Tab::Editor(ed)) = self
-            .tabs
-            .iter_mut()
-            .find(|t| matches!(t, Tab::Editor(e) if e.path == path))
-        else {
+        let Some(ed) = super::super::tabs::editor_mut(&mut self.tabs, path) else {
             return;
         };
         if !ed
@@ -281,29 +278,33 @@ impl App {
             };
             validated.push((safe, edits));
         }
+        // Open tabs change in memory and save after the pause as usual; the files no tab has
+        // open are read and written on a worker.
         let now = Instant::now();
-        let mut touched = 0usize;
+        let mut open = 0usize;
+        let mut closed = Vec::new();
         for (safe_path, edits) in validated {
-            let mut handled_open = false;
-            for tab in &mut self.tabs {
-                if let Tab::Editor(ed) = tab
-                    && ed.path == safe_path
-                {
-                    ed.text = tiny_lsp::apply_text_edits(&ed.text, &edits);
-                    ed.changed(now);
-                    let _ = ed.save(false);
-                    touched += 1;
-                    handled_open = true;
-                }
-            }
-            if !handled_open && let Ok(src) = std::fs::read_to_string(&safe_path) {
-                let updated = tiny_lsp::apply_text_edits(&src, &edits);
-                if crate::editor::files::write_file(&safe_path, updated.as_bytes()).is_ok() {
-                    touched += 1;
-                }
+            let tab = super::super::tabs::editor_mut(&mut self.tabs, &safe_path);
+            if let Some(ed) = tab {
+                ed.text = tiny_lsp::apply_text_edits(&ed.text, &edits);
+                ed.changed(now);
+                open += 1;
+            } else {
+                closed.push((safe_path, edits));
             }
         }
-        self.notify(format!("Applied edits across {touched} file(s)"), false);
+        self.spawn(move || {
+            let written = closed
+                .iter()
+                .filter(|(path, edits)| {
+                    std::fs::read_to_string(path).is_ok_and(|src| {
+                        let updated = tiny_lsp::apply_text_edits(&src, edits);
+                        crate::editor::files::write_file(path, updated.as_bytes()).is_ok()
+                    })
+                })
+                .count();
+            Msg::EditsApplied(open + written)
+        });
     }
 }
 

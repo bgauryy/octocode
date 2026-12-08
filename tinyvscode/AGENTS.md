@@ -76,7 +76,7 @@ rustfmt --edition 2024 --check <touched-files.rs>
 
 ## Scope boundaries
 
-- Editable UTF-8 buffers cap at `512 KiB`; `512 KiB - 64 MiB` and non-UTF-8 files open in the virtualized read-only viewer; files above `64 MiB` are refused in the editor (closed-file MCP `read` streams arbitrary sizes in `64 KiB` chunks).
+- Editable UTF-8 buffers cap at `16 MiB` (`MAX_EDITOR_BYTES`; viewport-windowed above `2,000` lines); `16 MiB - 64 MiB` and non-UTF-8 files open in the virtualized read-only viewer; files above `64 MiB` are refused in the editor (closed-file MCP `read` streams arbitrary sizes in `64 KiB` chunks).
 - Syntax highlighting uses a table-driven lexical scanner, not Tree-sitter or semantic tokens.
 - VS Code JS extensions do not run; `tinyeditor --install` imports only `colors` from VS Code themes.
 - Out of scope: built-in DAP debugger, three-way merge editor, and workspace-wide LSP rename.

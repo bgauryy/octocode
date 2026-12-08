@@ -1,22 +1,18 @@
 //! The daemon process: its socket, its sessions, and one thread per connected window.
 
-use std::collections::{HashMap, VecDeque};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::tty;
 use anyhow::{Context, Result, bail};
+use tiny_agent::{LocalListener, LocalStream};
 
 use super::client::ping_socket;
-use super::session::{
-    EXITED_NONE, SessionOutput, SessionShared, apply_winsize, lock, pump_client_inputs,
-    spawn_pty_reader,
-};
+use super::session::{EXITED_NONE, SessionShared, lock, pump_client_inputs, start_session};
 use super::socket_path;
 use super::subscriber::{Subscriber, encode_wire_frame};
 use super::wire::{
@@ -68,6 +64,17 @@ pub(super) struct InProcessDaemon {
 #[cfg(test)]
 impl InProcessDaemon {
     pub(super) fn start(sock: PathBuf) -> Result<Self> {
+        Self::start_with(sock, LocalListener::bind)
+    }
+
+    pub(super) fn start_loopback(sock: PathBuf) -> Result<Self> {
+        Self::start_with(sock, LocalListener::bind_loopback_token)
+    }
+
+    fn start_with(
+        sock: PathBuf,
+        bind: impl FnOnce(&Path) -> Result<LocalListener>,
+    ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
         let sock_bg = sock.clone();
@@ -75,7 +82,7 @@ impl InProcessDaemon {
             std::fs::create_dir_all(parent)?;
         }
         let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock)?;
+        let listener = bind(&sock)?;
         let join = std::thread::Builder::new()
             .name("test-pty-daemon".into())
             .spawn(move || serve_listener(&listener, &sock_bg, Some(&stop_bg)))?;
@@ -91,7 +98,7 @@ impl InProcessDaemon {
 impl Drop for InProcessDaemon {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.sock);
+        let _ = LocalStream::connect(&self.sock);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -105,7 +112,11 @@ fn run_daemon_at(sock: &Path, external_stop: Option<&AtomicBool>) -> Result<()> 
         .parent()
         .context("daemon socket has no parent folder")?;
     std::fs::create_dir_all(run_dir)?;
-    let _ = std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700));
+    }
 
     if sock.exists() {
         if ping_socket(sock).is_ok() {
@@ -115,29 +126,33 @@ fn run_daemon_at(sock: &Path, external_stop: Option<&AtomicBool>) -> Result<()> 
     }
 
     let listener =
-        UnixListener::bind(sock).with_context(|| format!("could not bind {}", sock.display()))?;
-    let _ = std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600));
+        LocalListener::bind(sock).with_context(|| format!("could not bind {}", sock.display()))?;
     serve_listener(&listener, sock, external_stop);
     Ok(())
 }
 
+fn should_stop(state: &DaemonState, external_stop: Option<&AtomicBool>) -> bool {
+    state.shutdown.load(Ordering::SeqCst) || external_stop.is_some_and(|s| s.load(Ordering::SeqCst))
+}
+
 #[cold]
-fn serve_listener(listener: &UnixListener, sock: &Path, external_stop: Option<&AtomicBool>) {
+fn serve_listener(listener: &LocalListener, sock: &Path, external_stop: Option<&AtomicBool>) {
     let standalone = external_stop.is_none();
     let state = Arc::new(DaemonState::new());
     if standalone {
         maybe_schedule_idle_exit(&state, sock);
     }
 
-    for incoming in listener.incoming() {
-        if state.shutdown.load(Ordering::SeqCst)
-            || external_stop.is_some_and(|s| s.load(Ordering::SeqCst))
-        {
+    loop {
+        if should_stop(&state, external_stop) {
             break;
         }
-        let Ok(stream) = incoming else {
+        let Ok(stream) = listener.accept() else {
             continue;
         };
+        if should_stop(&state, external_stop) {
+            break;
+        }
         state.active_clients.fetch_add(1, Ordering::SeqCst);
         let state_cl = Arc::clone(&state);
         let sock_cl = sock.to_path_buf();
@@ -182,13 +197,13 @@ fn maybe_schedule_idle_exit(state: &Arc<DaemonState>, sock: &Path) {
                 std::process::exit(0);
             }
             if is_empty && !state_cl.shutdown.swap(true, Ordering::SeqCst) {
-                let _ = UnixStream::connect(&sock_cl);
+                let _ = LocalStream::connect(&sock_cl);
             }
         });
 }
 
 #[cold]
-fn handle_client(mut stream: UnixStream, state: &Arc<DaemonState>) -> Result<()> {
+fn handle_client(mut stream: LocalStream, state: &Arc<DaemonState>) -> Result<()> {
     let (tag, payload) = read_frame(&mut stream)?;
     match tag {
         TAG_PING => {
@@ -205,7 +220,7 @@ fn handle_client(mut stream: UnixStream, state: &Arc<DaemonState>) -> Result<()>
 
 /// Reads session status purely from atomic fields so slow/paused subscriber sockets never stall
 /// session listing.
-fn handle_list(stream: &mut UnixStream, state: &DaemonState) -> Result<()> {
+fn handle_list(stream: &mut LocalStream, state: &DaemonState) -> Result<()> {
     let mut items: Vec<DaemonSessionInfo> = state
         .sessions
         .lock()
@@ -230,25 +245,14 @@ fn handle_list(stream: &mut UnixStream, state: &DaemonState) -> Result<()> {
 }
 
 /// Ends a session: disconnects any subscriber and signals its shell process group + leader.
-fn handle_kill(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -> Result<()> {
+fn handle_kill(stream: &mut LocalStream, payload: &[u8], state: &DaemonState) -> Result<()> {
     let mut cur = 0;
     let Some(id) = get_u64(payload, &mut cur) else {
         bail!("bad kill payload");
     };
     let removed = state.sessions.lock().ok().and_then(|mut m| m.remove(&id));
     if let Some(sess) = removed {
-        sess.killed.store(true, Ordering::SeqCst);
-        sess.abort_subscriber();
-        if sess.shell_pid > 1 {
-            let pgrp = format!("-{}", sess.shell_pid);
-            let pid = sess.shell_pid.to_string();
-            let _ = std::process::Command::new("/bin/kill")
-                .args(["-HUP", "--", &pgrp, &pid])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+        sess.kill_session();
     }
     write_frame(stream, TAG_KILLED, &[])?;
     Ok(())
@@ -280,6 +284,8 @@ fn spawn_request(payload: &[u8]) -> Result<(tty::Options, WindowSize)> {
         working_directory: Some(cwd),
         drain_on_exit: true,
         env: env_map,
+        #[cfg(target_os = "windows")]
+        escape_args: true,
     };
     let win = WindowSize {
         num_lines: lines.max(2),
@@ -291,7 +297,7 @@ fn spawn_request(payload: &[u8]) -> Result<(tty::Options, WindowSize)> {
 }
 
 /// Starts a session and serves the window that asked for it until it detaches.
-fn handle_spawn(stream: &mut UnixStream, payload: &[u8], state: &Arc<DaemonState>) -> Result<()> {
+fn handle_spawn(stream: &mut LocalStream, payload: &[u8], state: &Arc<DaemonState>) -> Result<()> {
     let (options, win) = spawn_request(payload)?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let pty = match tty::new(&options, win, id) {
@@ -301,43 +307,16 @@ fn handle_spawn(stream: &mut UnixStream, payload: &[u8], state: &Arc<DaemonState
             return Ok(());
         }
     };
-    if let Ok(flags) = rustix::fs::fcntl_getfl(pty.file()) {
-        let _ = rustix::fs::fcntl_setfl(pty.file(), flags - rustix::fs::OFlags::NONBLOCK);
-    }
-    let shell_pid = pty.child().id();
-    let pty_writer = pty.file().try_clone()?;
-    let pty_ctrl = pty.file().try_clone()?;
     let out_clone = stream.try_clone()?;
     let generation = state.next_attach_gen.fetch_add(1, Ordering::Relaxed).max(1);
-    let attached_gen = Arc::new(AtomicU64::new(generation));
-    let sub = Subscriber::create(id, generation, out_clone, Arc::clone(&attached_gen))?;
-    let ready_frame = encode_wire_frame(TAG_READY, &encode_ready(id, shell_pid, None, None, &[]));
-    let _ = sub.enqueue_raw_frame(ready_frame);
-
-    let session = Arc::new(SessionShared {
-        shell_pid,
-        pty_writer: Mutex::new(pty_writer),
-        pty_ctrl,
-        output: Mutex::new(SessionOutput {
-            replay: VecDeque::new(),
-            fg_proc: None,
-            exited: None,
-            subscriber: Some(sub),
-        }),
-        attached_gen,
-        exited_state: AtomicI64::new(EXITED_NONE),
-        killed: AtomicBool::new(false),
-    });
-    lock(&state.sessions).insert(id, Arc::clone(&session));
-
-    spawn_pty_reader(id, pty, Arc::clone(&session), Arc::clone(state));
+    let session = start_session(id, pty, out_clone, generation, state)?;
     pump_client_inputs(stream, &session, generation);
     Ok(())
 }
 
 /// Hands a running session to a window through a single ordered subscriber queue so `TAG_READY`
 /// and subsequent live output never race or interleave.
-fn handle_attach(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -> Result<()> {
+fn handle_attach(stream: &mut LocalStream, payload: &[u8], state: &DaemonState) -> Result<()> {
     let mut cur = 0;
     let Some(id) = get_u64(payload, &mut cur) else {
         bail!("bad attach id");
@@ -351,7 +330,7 @@ fn handle_attach(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -
         write_frame(stream, TAG_NOT_FOUND, &[])?;
         return Ok(());
     };
-    apply_winsize(&session.pty_ctrl, cols, lines, cell_width, cell_height);
+    session.resize_pty(cols, lines, cell_width, cell_height);
 
     let out_clone = stream.try_clone()?;
     let generation = state.next_attach_gen.fetch_add(1, Ordering::Relaxed).max(1);

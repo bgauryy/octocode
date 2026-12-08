@@ -2,6 +2,8 @@
 //! [`crate::shell::panels`] and [`crate::scm::panel`].
 
 mod actions;
+mod autosave;
+pub(crate) mod blame;
 mod dispatch;
 mod editing;
 mod file_ops;
@@ -61,11 +63,12 @@ use crate::shell::search_view::SearchState;
 use crate::shell::smoke::Smoke;
 use crate::shell::watch::Poke;
 
-pub use actions::{Action, BottomView, OnActive};
+pub use actions::{Action, BottomView, FoldOp, OnActive};
 pub(crate) use file_ops::{DeleteAsk, Unsaved};
 pub use msg::{Clip, Msg};
 pub use plugins::LoadedPlugin;
 pub use tabs::{SideView, Tab};
+pub(crate) use tabs::{editor_index, editor_mut, editor_ref};
 pub(crate) use terminals::TermTab;
 pub use terminals::TerminalDo;
 
@@ -243,6 +246,8 @@ pub struct App {
     /// How many menus were opened: each is a new pop-up to egui.
     menu_serial: u64,
     pub(crate) confirm_discard: Option<Vec<Change>>,
+    /// An agent changeset waiting for the user to confirm its Revert: the agent and its files.
+    pub(crate) confirm_revert: Option<(String, usize)>,
     pub(crate) confirm_delete: Option<DeleteAsk>,
     /// Discarding a hunk or lines from a menu, waiting for the user's answer.
     pub(crate) confirm_patch: Option<DiffAction>,

@@ -1,7 +1,7 @@
 //! Execution of Lean VS Code actions: `Cmd+D` multi-cursor, `tasks.json` + test runner,
 //! File Timeline diffs, live HTML/SVG preview, stack profile switching, and editor toggles.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tiny_config::ConfigFile;
@@ -51,6 +51,33 @@ pub(crate) fn render_live_html(path: &Path, raw: &str) -> String {
 }
 
 impl App {
+    /// Runs an editing operation on the focused editor; a comment toggle in a file whose
+    /// language has no comment markers says so.
+    fn run_edit_op(&mut self, op: crate::editor::edit_ops::Op) {
+        use crate::editor::edit_ops::Op;
+        let index = self.focused_tab_index();
+        let Some(Tab::Editor(editor)) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if crate::editor::edit_ops::keys::run(&self.ctx, editor, op) {
+            return;
+        }
+        let language = editor.language.as_deref();
+        let missing = match op {
+            Op::ToggleLineComment => {
+                language.is_none_or(|l| l.line_comment().is_none() && l.block_comment().is_none())
+            }
+            Op::ToggleBlockComment => language.is_none_or(|l| l.block_comment().is_none()),
+            _ => false,
+        };
+        if missing {
+            self.notify(
+                "This file's language has no comment markers for that",
+                false,
+            );
+        }
+    }
+
     pub(super) fn run_lean_action(&mut self, action: Action) {
         match action {
             Action::AddNextOccurrence => {
@@ -58,6 +85,9 @@ impl App {
                     crate::editor::multi_cursor::add_next_occurrence(&self.ctx, editor);
                 }
             }
+            Action::Edit(op) => self.run_edit_op(op),
+            Action::Format { selection } => self.format_focused(selection),
+            Action::Fold(op) => self.fold_focused(op),
             Action::RunTaskCommand { name, command } => {
                 self.run_in_terminal(name, command);
             }
@@ -168,10 +198,8 @@ impl App {
                 });
             }
             TimelineSource::LocalSave { snapshot_path } => {
-                let open_text = self.tabs.iter().find_map(|t| match t {
-                    Tab::Editor(ed) if ed.path == path => Some(ed.text.clone()),
-                    _ => None,
-                });
+                let open_text =
+                    super::super::tabs::editor_ref(&self.tabs, path).map(|ed| ed.text.clone());
                 let target = path.to_path_buf();
                 let subject = entry.label;
                 self.spawn(move || {
@@ -200,10 +228,13 @@ impl App {
         };
         let clean =
             tiny_config::sanitize_profile_name(raw_name).unwrap_or_else(|_| "default".into());
-        if let Some(store) = &self.store
+        if let Some(store) = self.store.clone()
             && !self.workspace_spec.is_empty()
         {
-            let _ = store.set_workspace_profile(&self.workspace_spec.storage_key(), &clean);
+            let (key, clean) = (self.workspace_spec.storage_key(), clean.clone());
+            self.spawn(move || {
+                super::super::msg::Msg::Quiet(store.set_workspace_profile(&key, &clean))
+            });
         }
         self.bisect = None;
         for plugin in &mut self.plugins {
@@ -236,38 +267,79 @@ impl App {
         );
     }
 
-    pub(crate) fn rewrite_imports_after_rename(&mut self, from: &Path, to: &Path) -> usize {
+    /// Rewrites the imports that named `from` to name `to`: the walk, the reads and the writes of
+    /// files no tab has open run on a worker; open tabs take their new text when it is back.
+    pub(crate) fn rewrite_imports_after_rename(&mut self, from: &Path, to: &Path) {
         if !self.config.update_imports_on_rename {
-            return 0;
+            return;
         }
         let roots: Vec<_> = self
             .all_workspace_roots()
             .into_iter()
             .map(|(p, _, _)| p)
             .collect();
-        let updates =
-            collect_workspace_import_updates(&roots, &self.config.exclude_globs, from, to);
-        let mut applied = 0usize;
-        let now = Instant::now();
-        for (file_path, new_text) in updates {
-            let mut updated_open_tab = false;
-            for tab in &mut self.tabs {
-                if let Tab::Editor(ed) = tab
-                    && ed.path == file_path
-                {
-                    ed.text.clone_from(&new_text);
-                    ed.changed(now);
-                    let _ = ed.save(false);
-                    updated_open_tab = true;
+        let open: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(Tab::path)
+            .map(Path::to_path_buf)
+            .collect();
+        let (excludes, from, to) = (
+            self.config.exclude_globs.clone(),
+            from.to_owned(),
+            to.to_owned(),
+        );
+        self.spawn(move || {
+            let mut written = 0usize;
+            let mut for_tabs = Vec::new();
+            for (path, text) in collect_workspace_import_updates(&roots, &excludes, &from, &to) {
+                if open.contains(&path) {
+                    for_tabs.push((path, text));
+                } else if crate::editor::files::write_file(&path, text.as_bytes()).is_ok() {
+                    written += 1;
                 }
             }
-            if updated_open_tab
-                || crate::editor::files::write_file(&file_path, new_text.as_bytes()).is_ok()
-            {
-                applied += 1;
+            super::super::msg::Msg::ImportsRewritten { written, for_tabs }
+        });
+    }
+
+    /// Puts rewritten imports into open tabs; one with unsaved edits keeps them and is counted.
+    pub(in crate::app) fn on_imports_rewritten(
+        &mut self,
+        written: usize,
+        for_tabs: Vec<(PathBuf, String)>,
+    ) {
+        let (mut updated, mut kept) = (written, 0usize);
+        let now = Instant::now();
+        for (path, text) in for_tabs {
+            let tab = super::super::tabs::editor_mut(&mut self.tabs, &path);
+            match tab {
+                Some(ed) if ed.dirty => kept += 1,
+                Some(ed) => {
+                    ed.text = text;
+                    ed.changed(now);
+                    let _ = ed.save(false);
+                    updated += 1;
+                }
+                None => {
+                    if crate::editor::files::write_file(&path, text.as_bytes()).is_ok() {
+                        updated += 1;
+                    }
+                }
             }
         }
-        applied
+        if updated + kept == 0 {
+            return;
+        }
+        let msg = if kept > 0 {
+            format!(
+                "Updated imports in {updated} file(s); {kept} open file(s) with unsaved edits were \
+                 left as they are"
+            )
+        } else {
+            format!("Updated imports in {updated} file(s)")
+        };
+        self.notify(msg, kept > 0);
     }
 
     pub(crate) fn open_live_html_preview(&mut self, path: &Path, html: String) {

@@ -336,3 +336,31 @@ fn partial_staged_write_and_rename_failures_preserve_original_and_adopt_saved_pa
     );
     assert_eq!(std::fs::read(&target).unwrap(), original);
 }
+
+#[test]
+fn one_diff_per_edit_keeps_the_line_index_and_undo_exact_across_the_size_limit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "fn a() {}\n").unwrap();
+    let mut editor = Editor::open(&path).unwrap();
+    let now = Instant::now();
+    let check = |editor: &mut Editor| assert_eq!(&*editor.buf.snapshot(), editor.text.as_str());
+
+    editor.text.insert_str(3, "bc");
+    editor.typed(now);
+    check(&mut editor);
+    // Past `1 MiB` the history is skipped, and back under it the index must not trust it.
+    editor.text.push_str(&"x".repeat(1 << 20));
+    editor.changed(now);
+    check(&mut editor);
+    let cut = editor.text.len() - (1 << 20);
+    editor.text.truncate(cut);
+    editor.changed(now);
+    check(&mut editor);
+    editor.text.insert(0, 'z');
+    editor.typed(now);
+    check(&mut editor);
+    editor.undo(now);
+    check(&mut editor);
+    assert_eq!(editor.text, "fn bca() {}\n");
+}

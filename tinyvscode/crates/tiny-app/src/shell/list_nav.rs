@@ -1,7 +1,7 @@
 //! Shared keyboard list navigation (`ArrowUp/Down`, `Home/End`, `Enter`, `ArrowLeft/Right`)
 //! for sidebar and bottom-dock list panels when no `TextEdit` holds keyboard focus.
 
-use eframe::egui::{Context, Key, Modifiers};
+use eframe::egui::{Context, Id, Key, Modifiers, Ui};
 
 #[derive(Debug, Default, Clone, Copy)]
 #[expect(
@@ -48,4 +48,16 @@ pub fn consume_vertical_nav(ctx: &Context, len: usize, cursor: &mut usize) -> Op
         }
     });
     (step.moved || step.activated || step.left || step.right).then_some(step)
+}
+
+/// Whether the list panel `ui` takes arrow keys: the pointer is over it, or the last click
+/// landed in it (so a keyboard user can click once and keep the mouse away). `key` names the
+/// panel.
+pub fn panel_has_keys(ui: &Ui, key: &str) -> bool {
+    let id = Id::unique(("panel-keys", key));
+    let over = ui.ui_contains_pointer();
+    if ui.input(|i| i.pointer.any_click()) {
+        ui.data_mut(|d| d.insert_temp(id, over));
+    }
+    over || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false)
 }

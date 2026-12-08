@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Color32, Galley, Id, Key, Margin, Modifiers, Pos2, RichText, Ui};
+use eframe::egui::{self, Id, Key, Margin, Modifiers, RichText, Ui};
 use tiny_search::{Query, find_spans};
 
 use crate::editor::files::Editor;
@@ -87,12 +87,18 @@ impl BufferFindState {
         self.cached_key = Some(key);
     }
 
-    pub fn show_bar(&mut self, ui: &mut Ui, editor_text: &mut String, dirty: &mut EditorEdit<'_>) {
+    pub fn show_bar(
+        &mut self,
+        ui: &mut Ui,
+        editor_text: &mut String,
+        key: u64,
+        dirty: &mut EditorEdit<'_>,
+    ) {
         if !self.open {
             return;
         }
         let mut intents = self.draw_find_rows(ui);
-        self.refresh(editor_text, super::view::hash_str(editor_text));
+        self.refresh(editor_text, key);
         if intents.replace_one {
             self.apply_replace_one(ui.ctx(), editor_text, dirty);
             intents.jump_to_active = true;
@@ -225,34 +231,6 @@ impl BufferFindState {
         }
     }
 
-    pub fn paint_highlights(&self, ui: &Ui, galley: &Galley, origin: Pos2, accent: Color32) {
-        if !self.open || self.matches.is_empty() {
-            return;
-        }
-        let painter = ui.painter();
-        let passive = accent.gamma_multiply(0.24);
-        let active_fill = accent.gamma_multiply(0.50);
-        for (idx, &(_, _, c_start, c_end)) in self.matches.iter().enumerate() {
-            let p1 = galley.pos_from_cursor(CCursor::new(c_start));
-            let p2 = galley.pos_from_cursor(CCursor::new(c_end));
-            if (p1.min.y - p2.min.y).abs() < 1.0 {
-                let rect =
-                    egui::Rect::from_min_max(origin + p1.min.to_vec2(), origin + p2.max.to_vec2());
-                if ui.clip_rect().intersects(rect) {
-                    painter.rect_filled(
-                        rect,
-                        2.0,
-                        if idx == self.active {
-                            active_fill
-                        } else {
-                            passive
-                        },
-                    );
-                }
-            }
-        }
-    }
-
     fn step_match(&mut self, forward: bool) {
         let len = self.matches.len();
         if len == 0 {
@@ -345,15 +323,22 @@ impl<'a> EditorEdit<'a> {
     }
 }
 
+/// The key the find matches are cached by: the editor and its text revision, so the matches are
+/// found once per edit rather than every frame.
+pub fn find_key(editor: &Editor) -> u64 {
+    (editor.id << 32) ^ editor.revision.wrapping_add(1)
+}
+
 pub fn show_editor_find_bar(ui: &mut Ui, editor: &mut Editor) {
     if !editor.view.find.open {
         return;
     }
     let mut find = std::mem::take(&mut editor.view.find);
     let prev_rev = editor.revision;
+    let key = find_key(editor);
     {
         let (text, mut edit) = EditorEdit::from_editor(editor);
-        find.show_bar(ui, text, &mut edit);
+        find.show_bar(ui, text, key, &mut edit);
     }
     if editor.revision != prev_rev {
         editor.changed(Instant::now());
@@ -379,21 +364,6 @@ fn byte_spans_to_chars(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usiz
     out
 }
 
+mod paint;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn buffer_find_maps_utf8_byte_spans_to_char_indices_and_steps() {
-        let text = "const café = 1;\nconst café_2 = café;\n";
-        let mut find = BufferFindState::default();
-        find.open_bar(true, Some("café".into()));
-        find.query.whole_word = true;
-        find.refresh(text, 7);
-        assert_eq!(find.matches.len(), 2);
-        find.step_match(true);
-        assert_eq!(find.active, 1);
-        find.step_match(true);
-        assert_eq!(find.active, 0);
-    }
-}
+mod tests;

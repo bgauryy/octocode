@@ -74,10 +74,12 @@ impl App {
             Action::DuplicateWorkspace => self.duplicate_workspace_in_new_window(),
             Action::PickedPath { purpose, path } => self.apply_picked_path(purpose, path),
             Action::SetRecentPinned { key, pinned } => {
-                if let Some(store) = &self.store
-                    && let Err(err) = store.set_recent_pinned(&key, pinned)
-                {
-                    self.fail(err);
+                if let Some(store) = self.store.clone() {
+                    self.spawn(move || {
+                        super::super::msg::Msg::Quiet(
+                            store.set_recent_pinned(&key, pinned).map(drop),
+                        )
+                    });
                 }
             }
             Action::RemoveRecent(key) => {

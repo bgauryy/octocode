@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 
 use crate::editor::highlight::Language;
-pub use editor::Editor;
+pub use editor::{DiskCheck, DiskSeen, Editor};
 pub use quick_open::{best_matches, parse_goto_line, split_line};
 pub use save::write_file;
 pub use tree::{

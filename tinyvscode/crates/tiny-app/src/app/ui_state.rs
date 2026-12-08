@@ -34,7 +34,14 @@ pub(crate) struct UiState {
     pub(crate) tab_mru: Vec<usize>,
     pub(crate) word_wrap: bool,
     pub(crate) scm_cursor: usize,
+    /// The keyboard moved the Source Control cursor (`Some(true)` on the frame it moved), so
+    /// its row is outlined; a click hides it again.
+    pub(crate) scm_keyboard: Option<bool>,
     pub(crate) problems_cursor: usize,
+    pub(crate) activity_cursor: usize,
+    pub(crate) blame: super::blame::BlameState,
+    /// A worker is looking at the open files on disk.
+    pub(crate) disk_looking: bool,
 }
 
 impl Default for UiState {
@@ -54,7 +61,11 @@ impl Default for UiState {
             tab_mru: Vec::new(),
             word_wrap: false,
             scm_cursor: 0,
+            scm_keyboard: None,
             problems_cursor: 0,
+            activity_cursor: 0,
+            blame: super::blame::BlameState::default(),
+            disk_looking: false,
         }
     }
 }

@@ -1,15 +1,19 @@
 //! Bounded per-client `ChangesetTracker` (`<= 16` clients, `<= 64` files/client) and soft
 //! `60 s` advisory path leases across concurrent coding agents.
 //!
-//! Pre-edit snapshots `<= 256 KiB` stay inline in memory; larger files inside a Git repository
-//! spill into `.git/objects` via `git hash-object -w --stdin` so resident heap stays bounded.
+//! Pre-edit snapshots `<= 256 KiB` stay inline in memory; larger files spill into a private
+//! `0700`/`0600` content-addressed snapshot directory outside `.git/objects` (immune to
+//! `git gc --prune=now`, works in non-Git folders, and cleans up via RAII `Drop`) so resident
+//! heap stays `O(1)` per spilled file.
+
+mod spill;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use spill::{SpillDir, SpillHandle};
 
 use super::roots::ResolvedPath;
 
@@ -22,7 +26,7 @@ const PATH_LEASE_TTL: Duration = Duration::from_mins(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SnapshotRef {
     Inline(String),
-    GitBlob { repo_root: PathBuf, oid: String },
+    Spill(SpillHandle),
 }
 
 #[derive(Debug, Clone)]
@@ -38,11 +42,11 @@ pub(crate) struct OriginalFile {
 }
 
 impl OriginalFile {
-    /// Materializes the pre-edit UTF-8 text from inline memory or `git cat-file blob`.
+    /// Materializes the pre-edit UTF-8 text from inline memory or the private disk spill file.
     pub(crate) fn read_before_text(&self) -> Option<String> {
         match self.before.as_ref()? {
             SnapshotRef::Inline(text) => Some(text.clone()),
-            SnapshotRef::GitBlob { repo_root, oid } => read_git_blob(repo_root, oid),
+            SnapshotRef::Spill(handle) => handle.read_text(),
         }
     }
 }
@@ -62,9 +66,19 @@ struct Lease {
 struct State {
     changesets: VecDeque<ClientChangeset>,
     leases: HashMap<PathBuf, Lease>,
+    spill_dir: Option<Arc<SpillDir>>,
 }
 
 impl State {
+    fn ensure_spill_dir(&mut self) -> Option<Arc<SpillDir>> {
+        if let Some(dir) = &self.spill_dir {
+            return Some(Arc::clone(dir));
+        }
+        let created = SpillDir::create()?;
+        self.spill_dir = Some(Arc::clone(&created));
+        Some(created)
+    }
+
     fn needs_snapshot(&self, client: &str, full: &Path) -> bool {
         let Some(cs) = self.changesets.iter().find(|cs| cs.client == client) else {
             return true;
@@ -123,7 +137,7 @@ impl ChangesetTracker {
         had_expected_revision: bool,
     ) -> Option<String> {
         let now = Instant::now();
-        let (lease_warning, spill_text) = {
+        let (lease_warning, spill_text, spill_dir) = {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             st.leases.retain(|_, l| l.expires_at > now);
 
@@ -155,13 +169,15 @@ impl ChangesetTracker {
                     st.push_original(client, resolved, Some(SnapshotRef::Inline(text.to_owned())));
                     return lease_warning;
                 }
-                Some(text) => (lease_warning, text),
+                Some(text) => (lease_warning, text, st.ensure_spill_dir()),
             }
         };
 
-        if let Some(blob_ref) = store_git_blob(&resolved.root, spill_text.as_bytes()) {
+        if let Some(dir) = spill_dir
+            && let Some(handle) = SpillHandle::write(&dir, spill_text.as_bytes())
+        {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            st.push_original(client, resolved, Some(blob_ref));
+            st.push_original(client, resolved, Some(SnapshotRef::Spill(handle)));
         }
         lease_warning
     }
@@ -199,7 +215,9 @@ impl ChangesetTracker {
             return;
         };
         for file in files {
-            if cs.files.len() < MAX_FILES_PER_CHANGESET && !cs.files.iter().any(|f| f.full == file.full) {
+            if cs.files.len() < MAX_FILES_PER_CHANGESET
+                && !cs.files.iter().any(|f| f.full == file.full)
+            {
                 cs.files.push(file);
             }
         }
@@ -236,7 +254,7 @@ impl ChangesetTracker {
             .flat_map(|cs| &cs.files)
             .map(|file| match &file.before {
                 Some(SnapshotRef::Inline(text)) => text.len(),
-                Some(SnapshotRef::GitBlob { .. }) | None => 0,
+                Some(SnapshotRef::Spill(_)) | None => 0,
             })
             .sum()
     }
@@ -266,78 +284,6 @@ impl ChangesetTracker {
         };
         self.record_write(client, &resolved, pre_text, had_expected_revision)
     }
-}
-
-fn is_valid_oid(oid: &str) -> bool {
-    (40..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn store_git_blob(repo_root: &Path, bytes: &[u8]) -> Option<SnapshotRef> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["hash-object", "-w", "--stdin"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let mut stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
-
-    let (write_ok, out_buf) = std::thread::scope(|s| {
-        let writer = s.spawn(move || {
-            let res = stdin.write_all(bytes);
-            drop(stdin);
-            res.is_ok()
-        });
-        let err_drain = s.spawn(move || {
-            let mut err = Vec::new();
-            let _ = stderr.read_to_end(&mut err);
-        });
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        let _ = err_drain.join();
-        (writer.join().unwrap_or(false), out)
-    });
-
-    let status = child.wait().ok()?;
-    if !status.success() || !write_ok {
-        return None;
-    }
-    let oid = String::from_utf8(out_buf).ok()?.trim().to_owned();
-    if !is_valid_oid(&oid) {
-        return None;
-    }
-    Some(SnapshotRef::GitBlob {
-        repo_root: repo_root.to_path_buf(),
-        oid,
-    })
-}
-
-fn read_git_blob(repo_root: &Path, oid: &str) -> Option<String> {
-    if !is_valid_oid(oid) {
-        return None;
-    }
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["cat-file", "blob", oid])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(
-        String::from_utf8(out.stdout)
-            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
-    )
 }
 
 #[cfg(test)]

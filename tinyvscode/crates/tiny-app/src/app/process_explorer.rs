@@ -4,13 +4,18 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use tiny_config::RECOMMENDED_MAX_PLUGINS;
 use tiny_notify::{Level, Notification, Source};
 
 use super::App;
+use super::msg::Msg;
 use super::tabs::Tab;
 use crate::shell::notify_view::NeverChoices;
+
+/// How often language-server memory is checked.
+const RSS_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 struct ProcTable {
     rss_kib: HashMap<u32, u64>,
@@ -106,35 +111,52 @@ impl App {
         }
     }
 
-    /// Checks running language-server process trees against `config.lsp_max_rss_mb` once per
-    /// session check interval (`30 s`), warning at most once per server generation.
+    /// Checks running language-server process trees against `config.lsp_max_rss_mb` every
+    /// [`RSS_CHECK_EVERY`]: `ps` runs on a worker, and each server generation warns once.
     pub(crate) fn check_lsp_rss_budget(&mut self) {
         if self.lsp.running.is_empty() || !cfg!(unix) {
             return;
         }
+        if self
+            .lsp
+            .rss_checked
+            .is_some_and(|at| at.elapsed() < RSS_CHECK_EVERY)
+        {
+            return;
+        }
+        self.lsp.rss_checked = Some(Instant::now());
         let ceiling_kib = u64::try_from(self.config.lsp_max_rss_mb)
             .unwrap_or(4096)
             .saturating_mul(1024);
-        let table = ProcTable::snapshot();
-        let mut alerts = Vec::new();
-        for (server_id, running) in &self.lsp.running {
-            if self
-                .lsp
-                .rss_warned_generations
-                .contains(&running.generation)
-            {
-                continue;
-            }
-            let Some(pid) = running.pid else {
-                continue;
-            };
-            let (tree_kib, _, _) = table.tree_stats(pid);
-            if tree_kib > ceiling_kib {
-                alerts.push((running.generation, server_id.to_string(), tree_kib / 1024));
-            }
+        let watched: Vec<(u64, String, u32)> = self
+            .lsp
+            .running
+            .iter()
+            .filter(|(_, r)| !self.lsp.rss_warned_generations.contains(&r.generation))
+            .filter_map(|(id, r)| Some((r.generation, id.to_string(), r.pid?)))
+            .collect();
+        if watched.is_empty() {
+            return;
         }
+        self.spawn(move || {
+            let table = ProcTable::snapshot();
+            let alerts = watched
+                .into_iter()
+                .filter_map(|(generation, name, pid)| {
+                    let (tree_kib, _, _) = table.tree_stats(pid);
+                    (tree_kib > ceiling_kib).then_some((generation, name, tree_kib / 1024))
+                })
+                .collect();
+            Msg::LspRss(alerts)
+        });
+    }
+
+    /// Warns about each server whose process tree is above `lsp_max_rss_mb`.
+    pub(crate) fn on_lsp_rss(&mut self, alerts: Vec<(u64, String, u64)>) {
         for (generation, name, tree_mib) in alerts {
-            self.lsp.rss_warned_generations.insert(generation);
+            if !self.lsp.rss_warned_generations.insert(generation) {
+                continue;
+            }
             let note = Notification::new(
                 format!("lsp.rss.{generation}"),
                 format!(

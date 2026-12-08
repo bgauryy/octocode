@@ -260,10 +260,7 @@ impl App {
             return;
         };
         let first_folder = raw_first.canonicalize().unwrap_or(raw_first);
-        let trusted = self
-            .store
-            .as_ref()
-            .is_some_and(|s| s.is_trusted(&first_folder).unwrap_or(false));
+        let trusted = super::trusted_in(self.store.as_deref(), &first_folder);
         let repo = Repo::discover_as(&first_folder, !trusted).ok();
         let root = match &spec {
             WorkspaceSpec::SingleFolder(_) => repo

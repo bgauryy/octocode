@@ -62,6 +62,14 @@ pub struct Editor {
     /// The language the text is colored in: chosen when the file opens and again when the
     /// plugins load (`App::languages`).
     pub language: Option<Arc<Language>>,
+    /// A save after a pause is writing on a worker.
+    saving: bool,
+    /// The undo history's copy of the text is the text as of the last edit, so an edit can be
+    /// found by one diff ([`Editor::record_edit`]).
+    history_current: bool,
+    /// The newest revision written to disk, shared with background saves so an older write
+    /// never lands after a newer one.
+    save_gate: Arc<std::sync::Mutex<Option<u64>>>,
 }
 
 /// A new number for each editor, so that its widget state is its own.
@@ -112,6 +120,9 @@ impl Editor {
             cursor: None,
             revision: 0,
             language: crate::editor::highlight::builtin_shared(path),
+            saving: false,
+            history_current: true,
+            save_gate: Arc::default(),
         })
     }
 
@@ -127,10 +138,11 @@ impl Editor {
         self.text.replace_range(range, replacement);
         self.push_delta(delta.clone());
         // Skip whole-file `History` snapshots above `1 MiB` so multi-megabyte typing stays `< 1 ms`.
-        if self.text.len() <= (1 << 20) {
+        self.history_current = self.text.len() <= (1 << 20);
+        if self.history_current {
             self.history.typed(&self.text);
         }
-        self.edited(now);
+        self.edited_at_line(now, Some(delta.range.start.line as usize));
         delta
     }
 
@@ -147,49 +159,71 @@ impl Editor {
         }
     }
 
-    fn sync_piece_buffer(&mut self) {
-        if let Some(delta) = self.buf.sync_from_text(&self.text) {
-            self.push_delta(delta);
-        }
+    fn sync_piece_buffer(&mut self) -> Option<usize> {
+        let delta = self.buf.sync_from_text(&self.text)?;
+        let dirty_line = delta.range.start.line as usize;
+        self.push_delta(delta);
+        Some(dirty_line)
     }
 
     /// The text was typed into: recorded for undo (joined by word) and saved after a pause.
     pub fn typed(&mut self, now: Instant) {
-        self.sync_piece_buffer();
-        if self.text.len() <= (1 << 20) {
-            self.history.typed(&self.text);
-        }
-        self.edited(now);
+        let dirty_line = self.record_edit(true);
+        self.edited_at_line(now, dirty_line);
     }
 
     /// The app changed the text (a conflict resolved, a plugin's result): one undo step.
     pub fn changed(&mut self, now: Instant) {
-        self.sync_piece_buffer();
-        if self.text.len() <= (1 << 20) {
-            self.history.step(&self.text);
-        }
-        self.edited(now);
+        let dirty_line = self.record_edit(false);
+        self.edited_at_line(now, dirty_line);
     }
 
-    fn edited(&mut self, now: Instant) {
+    /// Brings the undo history and the line index up to the text after an edit, with one diff:
+    /// the history's copy of the previous text finds the change, and the line index takes that
+    /// range. When the history is not current (skipped above `1 MiB`, parked) the line index
+    /// diffs on its own. The changed line, for the language server's delta.
+    fn record_edit(&mut self, typing: bool) -> Option<usize> {
+        let small = self.text.len() <= (1 << 20);
+        if small && self.history_current && self.history.seen_len() == Some(self.buf.len_bytes()) {
+            let (at, removed, inserted) = self.history.record_range(&self.text, typing)?;
+            let delta = self
+                .buf
+                .replace_bytes(at..at + removed, &self.text[at..at + inserted]);
+            let line = delta.range.start.line as usize;
+            self.push_delta(delta);
+            return Some(line);
+        }
+        let dirty_line = self.sync_piece_buffer();
+        if small {
+            let _ = self.history.record_range(&self.text, typing);
+        }
+        self.history_current = small;
+        dirty_line
+    }
+
+    fn edited_at_line(&mut self, now: Instant, dirty_line: Option<usize>) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
         self.edited_at = Some(now);
+        let line = dirty_line.unwrap_or_else(|| self.buf.len_lines());
+        self.view
+            .sparse_checkpoints
+            .invalidate_from_line(line, self.revision);
     }
 
     /// Takes back the newest change; returns where the text cursor goes, in characters.
     pub fn undo(&mut self, now: Instant) -> Option<usize> {
         let cursor = self.history.undo(&mut self.text)?;
-        self.sync_piece_buffer();
-        self.edited(now);
+        let dirty_line = self.sync_piece_buffer();
+        self.edited_at_line(now, dirty_line);
         Some(cursor)
     }
 
     /// Does the change undone last again; returns where the text cursor goes.
     pub fn redo(&mut self, now: Instant) -> Option<usize> {
         let cursor = self.history.redo(&mut self.text)?;
-        self.sync_piece_buffer();
-        self.edited(now);
+        let dirty_line = self.sync_piece_buffer();
+        self.edited_at_line(now, dirty_line);
         Some(cursor)
     }
 
@@ -227,9 +261,15 @@ impl Editor {
                 )));
             }
         }
+        let gate = Arc::clone(&self.save_gate);
+        let mut written = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(err) = write_file(&self.path, self.text.as_bytes()) {
             return Err(self.failed(err));
         }
+        *written = Some(self.revision);
+        drop(written);
         self.dirty = false;
         self.overwrite = false;
         self.disk_changed = false;
@@ -271,20 +311,27 @@ impl Editor {
     pub fn reload(&mut self) -> Result<()> {
         let stamp = stamp(&self.path);
         let text = read_text(&self.path)?;
+        self.take_disk_text(text, stamp);
+        Ok(())
+    }
+
+    /// Takes `text`, read from disk with `stamp`, in place of the edits, as one undo step.
+    fn take_disk_text(&mut self, text: String, stamp: Option<Stamp>) {
         self.buf = PieceBuffer::from_text(&text);
         self.pending_deltas.clear();
         self.text = text;
-        if self.text.len() <= (1 << 20) {
+        self.history_current = self.text.len() <= (1 << 20);
+        if self.history_current {
             self.history.step(&self.text);
         }
         self.revision = self.revision.wrapping_add(1);
+        self.view.sparse_checkpoints.invalidate_all();
         self.stamp = stamp;
         self.dirty = false;
         self.overwrite = false;
         self.disk_changed = false;
         self.save_error = None;
         self.edited_at = None;
-        Ok(())
     }
 
     fn changed_on_disk(&self) -> bool {
@@ -310,5 +357,8 @@ impl Editor {
     }
 }
 
+mod background_save;
+mod disk;
+pub use disk::{DiskCheck, DiskSeen};
 #[cfg(test)]
 mod tests;

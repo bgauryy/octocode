@@ -7,7 +7,6 @@ use anyhow::Result;
 use eframe::egui;
 
 use crate::scm::commit::CommitView;
-use crate::shell::notify_view::NeverChoices;
 
 use super::App;
 use super::file_ops::DeleteAsk;
@@ -139,10 +138,7 @@ impl App {
             | Msg::PluginStaged(_)) => self.take_plugin_v1_msg(msg),
             Msg::HostUi(req) => crate::host::ops_ui::handle_host_ui(self, req),
             Msg::PluginTerminal { plugin, command } => self.on_plugin_terminal(plugin, command),
-            Msg::PluginNotification(notification) => {
-                let never = NeverChoices(self.store.as_deref());
-                self.notifications.center.post(*notification, &never);
-            }
+            Msg::PluginNotification(notification) => self.post_notification(*notification),
             Msg::Recolored(path, recolored) => self.on_recolored(&path, recolored),
             Msg::HighlightAdded { title, result } => self.on_highlight_added(&title, result),
             Msg::SearchBatch(generation, batch) => self.search.add(generation, batch),
@@ -165,6 +161,7 @@ impl App {
             | Msg::Diagnostics { .. }
             | Msg::Definition(_)
             | Msg::LspResync(_)
+            | Msg::LspRss(_)
             | Msg::Lsp(_, _)
             | Msg::LspPlan(_)
             | Msg::LspChosen { .. }
@@ -175,10 +172,8 @@ impl App {
                 line,
                 activate,
             } => self.on_opened(&path, result, line, activate),
-            Msg::Branches(result) => match result {
-                Ok(branches) => self.branches = branches,
-                Err(err) => self.fail(err),
-            },
+            Msg::Branches(result) => self.on_branches(result),
+            Msg::Blame { key, blame } => self.on_blame(&key, blame),
             Msg::Files(result) => self.on_files(result),
             Msg::LastMessage(result) => self.on_last_message(result),
             Msg::FileDone(result) => self.on_file_done(result),
@@ -195,12 +190,28 @@ impl App {
             | Msg::TasksLoaded(_)
             | Msg::TimelineLoaded { .. }
             | Msg::Trash(_)
-            | Msg::AskDelete { .. }) => self.take_async_ui_msg(msg),
+            | Msg::AskDelete { .. }
+            | Msg::ImportsRewritten { .. }
+            | Msg::Saved { .. }
+            | Msg::EditsApplied(_)
+            | Msg::DiskSeen(_)) => self.take_async_ui_msg(msg),
         }
     }
 
     fn take_async_ui_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::DiskSeen(seen) => self.on_disk_seen(seen),
+            Msg::EditsApplied(files) => {
+                self.notify(format!("Applied edits across {files} file(s)"), false);
+            }
+            Msg::ImportsRewritten { written, for_tabs } => {
+                self.on_imports_rewritten(written, for_tabs);
+            }
+            Msg::Saved {
+                path,
+                revision,
+                result,
+            } => self.on_saved(&path, revision, result),
             Msg::PickedPath { purpose, path } => {
                 self.actions
                     .push(super::Action::PickedPath { purpose, path });
@@ -257,6 +268,7 @@ impl App {
             },
             Msg::Lsp(path, event) => self.on_lsp_event(path, event),
             Msg::LspResync(path) => self.lsp_resync(&path),
+            Msg::LspRss(alerts) => self.on_lsp_rss(alerts),
             Msg::LspPlan(offers) => self.on_lsp_plan(offers),
             Msg::LspChosen { key, command } => self.on_lsp_chosen(key, command),
             Msg::LspFileOffer { key, offer } => self.on_lsp_file_offer(&key, offer),
@@ -321,73 +333,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::channel;
-
-    use crate::agent::{Call, Request, Ticket};
-    use crate::app::{App, Msg};
-
-    #[test]
-    fn receive_scheduled_bounds_floods_requests_repaint_and_serves_both_queues_fairly() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.octocode/tmp/tiny-app-tests");
-        std::fs::create_dir_all(&base).unwrap();
-        let home = tempfile::TempDir::new_in(&base).unwrap();
-        let ws1 = tempfile::TempDir::new_in(&base).unwrap();
-        let ws2 = tempfile::TempDir::new_in(&base).unwrap();
-
-        let mut app = App::for_test(home.path().to_path_buf(), ws1.path().to_path_buf(), true);
-        let parked_tx = app.tx.clone();
-        app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(
-            ws2.path().to_path_buf(),
-        ));
-
-        // Flood both parked (`ws1`) and active (`ws2`) queues beyond a single pass budget,
-        // placing an Agent Context request after the initial slice in each queue.
-        for _ in 0..80 {
-            parked_tx.send(Msg::Quiet(Ok(()))).unwrap();
-            app.tx.send(Msg::Quiet(Ok(()))).unwrap();
-        }
-        let (parked_ctx_tx, parked_ctx_rx) = channel();
-        parked_tx
-            .send(Msg::Agent(Request {
-                ticket: Ticket::default(),
-                call: Call::Context {
-                    reply: parked_ctx_tx,
-                },
-            }))
-            .unwrap();
-        let (active_ctx_tx, active_ctx_rx) = channel();
-        app.tx
-            .send(Msg::Agent(Request {
-                ticket: Ticket::default(),
-                call: Call::Context {
-                    reply: active_ctx_tx,
-                },
-            }))
-            .unwrap();
-
-        let ctx = crate::look::typeface::test_context();
-        let repainted = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&repainted);
-        ctx.set_request_repaint_callback(move |_| {
-            flag.store(true, Ordering::Relaxed);
-        });
-
-        // Pass 1 must cap at its budget and request a repaint wakeup.
-        assert!(app.receive_scheduled(&ctx));
-        assert!(repainted.load(Ordering::Relaxed));
-
-        // Subsequent scheduled passes drain both queues fairly without starving either agent call.
-        for _ in 0..8 {
-            if !app.receive_scheduled(&ctx) {
-                break;
-            }
-        }
-        assert_eq!(parked_ctx_rx.try_recv().unwrap()["warm"], true);
-        assert!(active_ctx_rx.try_recv().is_ok());
-        assert!(!app.receive_scheduled(&ctx));
-    }
-}
+mod tests;

@@ -32,18 +32,10 @@ use crate::window::{CLIENT_META_KEY, ClientInfo};
 
 mod concurrent;
 
-/// Runs the proxy on `stdin` and `stdout` until the agent closes `stdin`. `home` is the app's home
-/// folder (holding `run/`), `cwd` the folder whose window serves the calls. `TINYEDITOR_SOCKET`,
-/// when set, names the socket instead.
-pub fn run_proxy(stdin: impl Read, stdout: impl Write, home: &Path, cwd: &Path) -> io::Result<()> {
-    let socket = std::env::var_os(SOCKET_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    Proxy::new(home, cwd, socket).run(&mut BufReader::new(stdin), &mut { stdout })
-}
-
-/// Concurrent stdio proxy entrypoint that monitors `stdin` while forwarding `tools/call`
-/// so `notifications/cancelled` and `stdin` disconnect reach the active window call immediately.
+/// Runs the proxy on `stdin` and `stdout` until the agent closes `stdin`, watching `stdin` while a
+/// `tools/call` is forwarded so `notifications/cancelled` and a disconnect reach the window's call
+/// at once. `home` is the app's home folder (holding `run/`), `cwd` the folder whose window serves
+/// the calls; `TINYEDITOR_SOCKET`, when set, names the socket instead.
 pub fn run_proxy_concurrent(
     stdin: impl Read + Send,
     mut stdout: impl Write,

@@ -173,7 +173,7 @@ fn folder_plugin_loads_lazily_and_reaches_the_host() {
     assert_eq!(loaded.name(), "files");
     assert_eq!(loaded.commands()[0].title, "Show notes");
     assert_eq!(loaded.views()[0].id, "files.changes");
-    assert!(loaded.wants_status_changes());
+    assert!(loaded.manifest().wants_status_events());
     assert!(loaded.running.is_none());
 
     assert_eq!(loaded.run("notes.txt", "").unwrap(), "from the workspace");

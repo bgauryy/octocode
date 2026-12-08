@@ -84,7 +84,14 @@ pub(super) fn draw_row(
     }
     let left = rect.left() + pad;
     let galley = design::one_line(ui, job, right - left);
+    let cut = galley.elided;
     design::paint_left(ui, rect, left, galley);
+    // A cut row shows its whole text under the pointer.
+    let response = if cut {
+        response.on_hover_text(row)
+    } else {
+        response
+    };
     response.clicked()
 }
 

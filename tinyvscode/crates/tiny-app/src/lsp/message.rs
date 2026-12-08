@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use tiny_lsp::{
-    CodeActionItem, Completion, Completions, DocumentSymbolItem, Hover, Location, Signatures,
-    WorkspaceEdit,
+    CodeActionItem, Completion, Completions, DocumentSymbolItem, FormatOptions, Hover, Location,
+    Signatures, TextEdit, WorkspaceEdit,
 };
 
 /// What the editor asks a language server about. Each `at` is a character index into the
@@ -31,6 +31,11 @@ pub enum Ask {
     CodeAction { start: usize, end: usize },
     /// Hierarchical / flat outline symbols of the file (`textDocument/documentSymbol`).
     DocumentSymbols,
+    /// The edits that format the file, or the characters `range` of it.
+    Format {
+        range: Option<(usize, usize)>,
+        options: FormatOptions,
+    },
 }
 
 /// A question with its number and the text it is about.
@@ -59,6 +64,7 @@ pub enum Answer {
     Rename(anyhow::Result<Option<WorkspaceEdit>>),
     CodeAction(Vec<CodeActionItem>),
     DocumentSymbols(Vec<DocumentSymbolItem>),
+    Format(anyhow::Result<Vec<TextEdit>>),
 }
 
 /// What travels between an editor and its file's server, through the app.

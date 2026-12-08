@@ -21,6 +21,7 @@ pub enum Kind {
     Rename,
     CodeAction,
     DocumentSymbols,
+    Format,
 }
 
 /// Asks the server `request` on the worker thread of `path`'s server, whose text the caller
@@ -46,6 +47,7 @@ pub fn serve(
         Ask::Rename { .. } => Kind::Rename,
         Ask::CodeAction { .. } => Kind::CodeAction,
         Ask::DocumentSymbols => Kind::DocumentSymbols,
+        Ask::Format { .. } => Kind::Format,
     };
     if let Some(older) = outstanding.remove(&kind) {
         server.cancel(older)?;
@@ -110,6 +112,19 @@ pub fn serve(
         Ask::DocumentSymbols => server.document_symbols(path, move |answer| {
             reply(seq, Answer::DocumentSymbols(answer.unwrap_or_default()));
         })?,
+        Ask::Format { range, options } => {
+            let on = move |answer| reply(seq, Answer::Format(answer));
+            match range {
+                None => server.formatting(path, options, on)?,
+                Some((start, end)) => {
+                    let range = tiny_lsp::Range {
+                        start: position(start),
+                        end: position(end),
+                    };
+                    server.range_formatting(path, range, options, on)?
+                }
+            }
+        }
     };
     outstanding.insert(kind, id);
     Ok(())

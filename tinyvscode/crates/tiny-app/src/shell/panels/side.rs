@@ -27,6 +27,7 @@ impl App {
                 self.show_sidebar && self.active_rail_plugin.is_none() && self.side_view == view;
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::splat(design::RAIL), Sense::click());
+            design::focus_ring(ui, &response);
             let color = if active || response.hovered() {
                 self.theme.text
             } else {
@@ -77,7 +78,7 @@ impl App {
                 SideView::Plugins => "View: Show Plugins",
             };
             if response
-                .on_hover_text(with_shortcut(view.title(), shortcut_title))
+                .on_hover_text(with_shortcut(ui.ctx(), view.title(), shortcut_title))
                 .clicked()
             {
                 self.actions.push(Action::ShowView(view));
@@ -251,6 +252,7 @@ impl App {
                     !unstaged.is_empty(),
                     egui::Button::new("Discard All Changes…"),
                 )
+                .on_disabled_hover_text("No unstaged changes to discard")
                 .clicked()
             {
                 actions.push(Action::ConfirmDiscard(unstaged));

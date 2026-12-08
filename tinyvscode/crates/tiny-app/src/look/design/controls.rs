@@ -81,6 +81,7 @@ impl Widget for IconButton<'_> {
         }
         let pos = rect.center() - galley.size() / 2.0;
         ui.painter().galley(pos, galley, color);
+        super::focus_ring(ui, &response);
         if self.tooltip.is_empty() {
             response
         } else if enabled {
@@ -152,12 +153,33 @@ pub fn pill(ui: &Ui, right: f32, y: f32, count: usize) -> Rect {
 /// The one primary action of a place (commit, trust, a dialog's answer): filled with the
 /// accent. `text_color` is the color that reads on it ([`crate::look::theme::Theme::on_accent`]).
 pub fn primary_button(ui: &mut Ui, text: &str, text_color: Color32, width: f32) -> Response {
+    let accent = ui.visuals().hyperlink_color;
+    filled_button(ui, text, (accent, text_color), width)
+}
+
+/// An answer that destroys work (discard, delete, kill): filled with the error color, so it
+/// never looks like the safe choice.
+pub fn danger_button(ui: &mut Ui, text: &str, width: f32) -> Response {
+    let fill = ui.visuals().error_fg_color;
+    filled_button(
+        ui,
+        text,
+        (fill, crate::look::theme::readable_on(fill)),
+        width,
+    )
+}
+
+fn filled_button(
+    ui: &mut Ui,
+    text: &str,
+    (accent, text_color): (Color32, Color32),
+    width: f32,
+) -> Response {
     let visuals = ui.visuals().clone();
     let enabled = ui.is_enabled();
     let galley = label_galley(ui, text, TEXT, text_color, f32::INFINITY);
     let width = width.max(galley.size().x + 4.0 * UNIT);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, BUTTON), Sense::click());
-    let accent = visuals.hyperlink_color;
     // Disabled is neutral, not a faded accent: a pale accent leaves a light label unreadable
     // on light themes.
     let fill = if !enabled {

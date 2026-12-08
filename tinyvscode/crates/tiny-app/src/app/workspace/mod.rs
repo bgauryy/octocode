@@ -323,3 +323,8 @@ impl JumpHistory {
         Some(target)
     }
 }
+
+/// Whether `store` records `folder` as trusted; no store trusts nothing.
+pub(crate) fn trusted_in(store: Option<&tiny_config::Store>, folder: &std::path::Path) -> bool {
+    store.is_some_and(|store| store.is_trusted(folder).unwrap_or(false))
+}

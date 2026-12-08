@@ -19,10 +19,7 @@ use super::tabs::Tab;
 impl App {
     /// Sends an open file's whole text to its server again, after the server missed an edit.
     pub(super) fn lsp_resync(&mut self, path: &std::path::Path) {
-        let text = self.tabs.iter().find_map(|tab| match tab {
-            Tab::Editor(ed) if ed.path == path => Some(ed.text.clone()),
-            _ => None,
-        });
+        let text = super::tabs::editor_ref(&self.tabs, path).map(|ed| ed.text.clone());
         if let Some(text) = text {
             self.lsp_sync_ref(path, &text, false);
         }
@@ -204,11 +201,9 @@ impl App {
                 crate::lsp::Answer::References(locs) => self.on_lsp_references(locs),
                 crate::lsp::Answer::Rename(res) => self.on_lsp_rename(res),
                 crate::lsp::Answer::CodeAction(items) => self.on_lsp_code_actions(items),
+                crate::lsp::Answer::Format(result) => self.on_lsp_format(&path, seq, result),
                 other => {
-                    let editor = self.tabs.iter_mut().find_map(|tab| match tab {
-                        Tab::Editor(editor) if editor.path == path => Some(editor),
-                        _ => None,
-                    });
+                    let editor = super::tabs::editor_mut(&mut self.tabs, &path);
                     if let Some(editor) = editor {
                         editor.view.lsp.answer(seq, other);
                     }

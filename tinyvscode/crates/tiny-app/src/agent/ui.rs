@@ -147,9 +147,7 @@ fn post_agent_notice(
 }
 
 fn editor_at(app: &App, full: &Path) -> Option<usize> {
-    app.tabs
-        .iter()
-        .position(|tab| matches!(tab, Tab::Editor(editor) if editor.path == full))
+    crate::app::editor_index(&app.tabs, full)
 }
 
 /// Puts `text` in the editor of tab `index` as one undo step, snapshots the pre-edit buffer

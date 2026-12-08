@@ -21,6 +21,10 @@ pub struct RefactorCapabilities {
     pub rename: bool,
     pub code_action: bool,
     pub document_symbol: bool,
+    /// `textDocument/formatting`.
+    pub formatting: bool,
+    /// `textDocument/rangeFormatting`.
+    pub range_formatting: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,7 +55,22 @@ pub(crate) fn refactor_capabilities_of(capabilities: &Value) -> RefactorCapabili
         rename: provided(capabilities.get("renameProvider")),
         code_action: provided(capabilities.get("codeActionProvider")),
         document_symbol: provided(capabilities.get("documentSymbolProvider")),
+        formatting: provided(capabilities.get("documentFormattingProvider")),
+        range_formatting: provided(capabilities.get("documentRangeFormattingProvider")),
     }
+}
+
+/// The edits of a formatting answer (`TextEdit[]` or `null`).
+pub(crate) fn text_edits_of(result: &Value) -> Vec<TextEdit> {
+    result
+        .as_array()
+        .map(|edits| {
+            edits
+                .iter()
+                .filter_map(super::completion::text_edit)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn locations_of(result: &Value) -> Vec<Location> {

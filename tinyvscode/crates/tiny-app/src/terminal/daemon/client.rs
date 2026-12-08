@@ -1,11 +1,19 @@
 //! The window's side of the daemon: connect (or start it), spawn or attach a session, and
 //! exchange input, resizes and output with it.
 
-use std::os::unix::net::UnixStream;
+#![cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "cross-platform daemon client API awaiting non-Unix session wiring"
+    )
+)]
+
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use tiny_agent::LocalStream;
 
 use super::wire::{
     DaemonSessionInfo, TAG_ATTACH, TAG_DETACH, TAG_ERROR, TAG_EXITED, TAG_FG_PROC, TAG_KILL,
@@ -21,8 +29,8 @@ pub struct AttachedDaemonPty {
     pub initial_fg_proc: Option<String>,
     pub initial_exited: Option<i32>,
     pub replay: Vec<u8>,
-    pub writer: UnixStream,
-    pub reader: UnixStream,
+    pub writer: LocalStream,
+    pub reader: LocalStream,
 }
 
 impl AttachedDaemonPty {
@@ -50,7 +58,7 @@ pub enum DaemonFrame {
     Exited,
 }
 
-pub fn read_daemon_frame(reader: &mut UnixStream) -> std::io::Result<DaemonFrame> {
+pub fn read_daemon_frame(reader: &mut LocalStream) -> std::io::Result<DaemonFrame> {
     loop {
         let (tag, payload) = read_frame(reader)?;
         match tag {
@@ -67,7 +75,7 @@ pub fn read_daemon_frame(reader: &mut UnixStream) -> std::io::Result<DaemonFrame
 }
 
 pub(super) fn ping_socket(sock: &Path) -> Result<()> {
-    let mut stream = UnixStream::connect(sock)?;
+    let mut stream = LocalStream::connect(sock)?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     write_frame(&mut stream, TAG_PING, &[])?;
@@ -80,16 +88,16 @@ pub(super) fn ping_socket(sock: &Path) -> Result<()> {
 }
 
 /// Connects immediately if a daemon socket is already up (`<0.2 ms`), without spawning.
-pub fn try_connect(home: &Path) -> Option<UnixStream> {
-    UnixStream::connect(socket_path(home)).ok()
+pub fn try_connect(home: &Path) -> Option<LocalStream> {
+    LocalStream::connect(&socket_path(home)).ok()
 }
 
 /// Connects to the running daemon on `home`, spawning `tinyeditor --pty-daemon` when
 /// running from the real `tinyeditor` binary and no daemon is up yet.
 #[cold]
-pub fn connect_or_spawn(home: &Path) -> Result<UnixStream> {
+pub fn connect_or_spawn(home: &Path) -> Result<LocalStream> {
     let sock = socket_path(home);
-    if let Ok(stream) = UnixStream::connect(&sock) {
+    if let Ok(stream) = LocalStream::connect(&sock) {
         return Ok(stream);
     }
     let exe = std::env::current_exe()?;
@@ -114,15 +122,15 @@ pub fn connect_or_spawn(home: &Path) -> Result<UnixStream> {
 
     for wait_ms in [1u64, 2, 4, 8, 16, 32, 64, 120] {
         std::thread::sleep(Duration::from_millis(wait_ms));
-        if let Ok(stream) = UnixStream::connect(&sock) {
+        if let Ok(stream) = LocalStream::connect(&sock) {
             return Ok(stream);
         }
     }
-    UnixStream::connect(&sock).context("timed out waiting for pty-daemon socket")
+    LocalStream::connect(&sock).context("timed out waiting for pty-daemon socket")
 }
 
 /// The handle of a session the daemon answered `TAG_READY` for.
-fn attached(stream: UnixStream, body: &[u8], what: &'static str) -> Result<AttachedDaemonPty> {
+fn attached(stream: LocalStream, body: &[u8], what: &'static str) -> Result<AttachedDaemonPty> {
     let (id, shell_pid, fg_proc, exited, replay) = decode_ready(body).context(what)?;
     let reader = stream.try_clone()?;
     Ok(AttachedDaemonPty {
@@ -137,7 +145,7 @@ fn attached(stream: UnixStream, body: &[u8], what: &'static str) -> Result<Attac
 }
 
 #[cold]
-pub fn spawn_via_socket(mut stream: UnixStream, spec: &SpawnSpec) -> Result<AttachedDaemonPty> {
+pub fn spawn_via_socket(mut stream: LocalStream, spec: &SpawnSpec) -> Result<AttachedDaemonPty> {
     let mut payload = Vec::with_capacity(128);
     payload.extend_from_slice(&spec.cols.to_be_bytes());
     payload.extend_from_slice(&spec.lines.to_be_bytes());
@@ -168,7 +176,7 @@ pub fn spawn_via_socket(mut stream: UnixStream, spec: &SpawnSpec) -> Result<Atta
 
 #[cold]
 pub fn attach_via_socket(
-    mut stream: UnixStream,
+    mut stream: LocalStream,
     id: u64,
     cols: u16,
     lines: u16,
@@ -197,7 +205,7 @@ pub fn attach_via_socket(
 #[cold]
 pub fn kill_session(home: &Path, id: u64) {
     let sock = socket_path(home);
-    let Ok(mut stream) = UnixStream::connect(&sock) else {
+    let Ok(mut stream) = LocalStream::connect(&sock) else {
         return;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
@@ -209,7 +217,7 @@ pub fn kill_session(home: &Path, id: u64) {
 /// Lists all sessions currently hosted by `--pty-daemon` on `home`.
 pub fn list_sessions(home: &Path) -> Vec<DaemonSessionInfo> {
     let sock = socket_path(home);
-    let Ok(mut stream) = UnixStream::connect(&sock) else {
+    let Ok(mut stream) = LocalStream::connect(&sock) else {
         return Vec::new();
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));

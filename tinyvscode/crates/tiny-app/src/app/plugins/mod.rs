@@ -26,9 +26,7 @@ use std::sync::mpsc::{Sender, channel};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use tiny_plugin::manifest::PluginManifest;
 use tiny_plugin::sig::TrustTier;
-use tiny_plugin::{
-    Placement, PluginCommand, PluginMenu, PluginView, STATUS_CHANGED, ViewItem, ViewNode,
-};
+use tiny_plugin::{Placement, PluginCommand, PluginMenu, PluginView, ViewItem, ViewNode};
 
 use super::App;
 use super::msg::Msg;
@@ -108,11 +106,7 @@ impl LoadedPlugin {
                 placement: Placement::Side,
             })
             .collect();
-        let wants_status = disc
-            .manifest
-            .subscriptions
-            .iter()
-            .any(|sub| sub.event == STATUS_CHANGED || sub.event == "git:status-changed");
+        let wants_status = disc.manifest.wants_status_events();
         let data = data_summary(&disc.manifest);
         Self {
             id: disc.manifest.id.clone(),

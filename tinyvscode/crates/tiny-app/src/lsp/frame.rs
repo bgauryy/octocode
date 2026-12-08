@@ -44,8 +44,11 @@ impl State {
                 }
             }
             // The app opens it.
-            Answer::GoTo(_) | Answer::References(_) | Answer::Rename(_) | Answer::CodeAction(_) => {
-            }
+            Answer::GoTo(_)
+            | Answer::References(_)
+            | Answer::Rename(_)
+            | Answer::CodeAction(_)
+            | Answer::Format(_) => {}
             Answer::Completion(completions) => {
                 let Some(asked) = self.waiting.completion.take_if(|asked| asked.seq == seq) else {
                     return;
@@ -127,18 +130,7 @@ impl State {
             self.origin = Some(drawn.origin);
         }
         let prefs = crate::editor::prefs::EditorPrefs::current(ui);
-        let try_path = std::mem::take(&mut self.path_suggest_due)
-            || (drawn.changed && !drawn.typed.is_empty());
-        if try_path
-            && let Some(caret) = drawn.caret
-            && let Some((seg_start, partial, items)) =
-                super::path_complete::complete_relative_paths(drawn.path, drawn.text, caret)
-        {
-            let list = List::new(items, seg_start, caret, &partial);
-            if !list.shown.is_empty() {
-                self.list = Some(list);
-            }
-        }
+        self.suggest_paths(drawn);
         if self.server.is_none() {
             self.outbox.clear();
             if !self.diagnostics.is_empty() {
@@ -247,6 +239,26 @@ impl State {
         }
     }
 
+    /// Suggests files and folders while a relative path is typed in a string.
+    fn suggest_paths(&mut self, drawn: &Drawn<'_>) {
+        let try_path = std::mem::take(&mut self.path_suggest_due)
+            || (drawn.changed && !drawn.typed.is_empty());
+        if try_path
+            && let Some(caret) = drawn.caret
+            && let Some((seg_start, partial, items)) = super::path_complete::complete_relative_paths(
+                drawn.path,
+                drawn.text,
+                caret,
+                &mut self.path_dirs,
+            )
+        {
+            let list = List::new(items, seg_start, caret, &partial);
+            if !list.shown.is_empty() {
+                self.list = Some(list);
+            }
+        }
+    }
+
     /// Sends the suggestion request and the details request when they are due.
     pub(crate) fn send_due(&mut self, ctx: &Context, drawn: &Drawn<'_>, now: f64) {
         if self
@@ -255,8 +267,24 @@ impl State {
             .is_some_and(|s| s.capabilities.refactor.document_symbol)
             && self.doc_symbols_hash != Some(drawn.text_hash)
         {
-            self.doc_symbols_hash = Some(drawn.text_hash);
-            let _ = self.ask(Ask::DocumentSymbols, drawn.text);
+            // Asked once typing rests, not on every keystroke.
+            const REST: f64 = 0.3;
+            let due = match self.doc_symbols_due {
+                Some((hash, due)) if hash == drawn.text_hash => due,
+                _ => {
+                    let first = self.doc_symbols_hash.is_none();
+                    let due = if first { now } else { now + REST };
+                    self.doc_symbols_due = Some((drawn.text_hash, due));
+                    due
+                }
+            };
+            if now >= due {
+                self.doc_symbols_hash = Some(drawn.text_hash);
+                self.doc_symbols_due = None;
+                let _ = self.ask(Ask::DocumentSymbols, drawn.text);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+            }
         }
         if let Some(suggest) = &self.suggest {
             if now < suggest.due {

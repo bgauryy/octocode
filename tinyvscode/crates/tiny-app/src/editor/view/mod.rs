@@ -3,6 +3,7 @@
 mod bar;
 mod conflicts;
 mod decor;
+pub(crate) mod fold;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ const COLOR_WINDOW_CHUNK: usize = 64;
 const COLOR_WINDOW_MARGIN: usize = 160;
 
 type LineIndex = (u64, LanguageId, Vec<usize>, Vec<State>);
+type StickyCache = ((u64, usize), Arc<Vec<crate::editor::sticky::StickyHeader>>);
 
 #[derive(Default)]
 pub struct Cache {
@@ -47,16 +49,24 @@ pub struct Cache {
     line_index: Option<Box<LineIndex>>,
     conflicts: Option<(u64, usize)>,
     pub widget: Option<Id>,
+    /// Where the widget's text starts in the editor's text, in characters: `0`, or the first
+    /// character of the window a large file shows.
+    pub sel_offset: usize,
     text_hash: u64,
     layouts: u64,
     pub lsp: Box<crate::lsp::State>,
     pub last_scroll_y: f32,
     indents: decor::Indents,
     pub multi: MultiCursor,
+    /// Folded regions (files the widget holds whole, up to 2,000 lines).
+    pub folds: fold::Folds,
+    /// Sticky Scroll's headers for a revision and first visible line.
+    pub sticky: Option<StickyCache>,
     /// Per-file in-buffer Find & Replace state (`Cmd/Ctrl+F`, `Cmd/Ctrl+Alt+F`).
     pub find: Box<BufferFindState>,
     /// Lazy 256-line syntax lexer checkpoints for multi-megabyte windowed editors.
     pub sparse_checkpoints: windowed_edit::SparseCheckpoints,
+    pub window_galley: windowed_edit::WindowGalley,
 }
 
 impl std::fmt::Debug for Cache {
@@ -74,6 +84,7 @@ struct Key {
     language: LanguageId,
     bracket_colorization: bool,
     window_bucket: (usize, usize),
+    folds: u64,
 }
 
 #[derive(Clone)]
@@ -177,6 +188,7 @@ impl Cache {
             language: LanguageId(language.cloned()),
             bracket_colorization,
             window_bucket: window,
+            folds: self.folds.key(),
         };
         if let Some((known, galley)) = self.galley.as_deref()
             && *known == key
@@ -187,7 +199,7 @@ impl Cache {
         let mut job = LayoutJob::default();
         job.wrap.max_width = wrap;
         let plain_fmt = egui::TextFormat::simple(font.clone(), colors.plain);
-        let (win_start_byte, win_end_byte, mut state) = if line_starts_len <= FULL_COLOR_MAX_LINES {
+        let (win_start_byte, win_end_byte, state) = if line_starts_len <= FULL_COLOR_MAX_LINES {
             (0usize, text.len(), State::Code)
         } else {
             let (starts, states) = self
@@ -202,33 +214,36 @@ impl Cache {
                 states.get(window.0).copied().unwrap_or(State::Code),
             )
         };
-        if win_start_byte > 0 {
-            job.append(&text[..win_start_byte], 0.0, plain_fmt.clone());
-        }
-        for line in text[win_start_byte..win_end_byte].split_inclusive('\n') {
-            let (code, newline) = line.strip_suffix('\n').map_or((line, ""), |c| (c, "\n"));
-            state = highlight::append_line(
-                &mut job,
-                language.map(Arc::as_ref),
-                code,
-                state,
-                font,
-                &colors,
-            );
-            if !newline.is_empty() {
-                job.append(newline, 0.0, plain_fmt.clone());
-            }
-        }
-        if win_end_byte < text.len() {
-            job.append(&text[win_end_byte..], 0.0, plain_fmt);
-        }
+        let hidden = self.hidden_bytes(text.len());
+        fold::append_split(&mut job, text, 0..win_start_byte, &hidden, &plain_fmt, font);
+        fold::append_window(
+            &mut job,
+            text,
+            win_start_byte..win_end_byte,
+            &hidden,
+            state,
+            language.map(Arc::as_ref),
+            (font, &colors, &plain_fmt),
+        );
+        fold::append_split(
+            &mut job,
+            text,
+            win_end_byte..text.len(),
+            &hidden,
+            &plain_fmt,
+            font,
+        );
         let byte_window = win_start_byte..win_end_byte;
 
         if bracket_colorization {
             tint_brackets_in_range(&mut job, text, &colors, byte_window);
         }
         tint_conflicts(&mut job, text, &colors);
-        for section in &mut job.sections {
+        for section in job
+            .sections
+            .iter_mut()
+            .filter(|s| !fold::is_hidden(&s.format))
+        {
             section.format.line_height = Some(row);
             section.format.valign = egui::Align::Center;
         }
@@ -238,6 +253,16 @@ impl Cache {
         self.row_lines = row_lines(&galley);
         self.galley = Some(Box::new((key, Arc::clone(&galley))));
         galley
+    }
+
+    /// The byte ranges folded away, by the current line index.
+    fn hidden_bytes(&self, len: usize) -> Vec<std::ops::Range<usize>> {
+        match self.line_index.as_deref() {
+            Some((_, _, starts, _)) if !self.folds.is_empty() => {
+                self.folds.hidden_bytes(starts, len)
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The height of the text as last laid out.
@@ -296,6 +321,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     crate::editor::find::show_editor_find_bar(ui, editor);
     ui.add_space(design::UNIT);
 
+    fold::follow_editor(editor);
     let prefs = EditorPrefs::current(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let area = if prefs.word_wrap {
@@ -320,9 +346,9 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     if editor.view.widget.is_none() {
         trim_widget_undo(ui.ctx(), id);
     }
-    let rev_key = (editor.id << 32) ^ editor.revision.wrapping_add(1);
-    editor.view.find.refresh(&editor.text, rev_key);
-    if editor.buf.len_lines() > windowed_edit::LARGE_EDITOR_MIN_LINES {
+    let key = crate::editor::find::find_key(editor);
+    editor.view.find.refresh(&editor.text, key);
+    if windowed_edit::is_windowed(editor) {
         windowed_edit::show_windowed_editor(
             ui,
             editor,

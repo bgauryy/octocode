@@ -34,6 +34,7 @@ impl eframe::App for App {
         self.poll_editor_plugin_snapshots();
         // Timers and expiry of toasts; asks for a frame when the next one expires.
         self.notifications.tick(&ctx);
+        crate::look::design::motion::sync_style(&ctx);
         // An install's events wake a frame (its waker); this takes them.
         if self.lsp_offers.installing() {
             for effect in self.lsp_offers.poll() {

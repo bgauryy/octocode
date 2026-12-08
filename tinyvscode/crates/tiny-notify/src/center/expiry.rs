@@ -33,6 +33,15 @@ impl Center {
             .map(|shown_at| shown_at + expire_after)
             .min()
     }
+
+    /// Keeps the shown notifications from expiring while the user looks at them (the pointer
+    /// is over them): their timers start again at `now`.
+    pub fn hold(&mut self, now: Instant) {
+        let shown = self.active.len().min(self.limits.visible);
+        for entry in &mut self.active[..shown] {
+            entry.shown_at = Some(now);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -57,6 +66,24 @@ mod tests {
             .unwrap()));
         assert_eq!(center.visible().len(), 1);
         assert_eq!(center.tick(at(LIMITS.expire_after)), None);
+        assert_eq!(center.visible().len(), 0);
+    }
+
+    #[test]
+    fn a_held_notification_waits_again_from_the_hold() {
+        let at = clock();
+        let store = FakeStore::default();
+        let mut center = Center::new(LIMITS);
+        center.post(info("a"), &store);
+        center.tick(at(Duration::ZERO));
+        let late = LIMITS
+            .expire_after
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        center.hold(at(late));
+        center.tick(at(LIMITS.expire_after));
+        assert_eq!(center.visible().len(), 1, "the hold restarted its timer");
+        center.tick(at(late + LIMITS.expire_after));
         assert_eq!(center.visible().len(), 0);
         assert_eq!(center.history().len(), 1, "history keeps expired ones");
     }

@@ -24,11 +24,6 @@ pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// `tools/list` result with built-in tools only.
-pub fn list_result() -> Value {
-    list_result_with(&[])
-}
-
 /// `tools/list` result merging built-in [`TOOLS`] and dynamic `plugin__<id>__<tool>` entries.
 pub fn list_result_with(extra: &[DynamicToolSpec]) -> Value {
     let mut tools: Vec<Value> = TOOLS
@@ -105,19 +100,6 @@ pub fn call_cancellable(
         Ok(content) => json!({ "content": content, "isError": false }),
         Err(err) => error_result(&format!("{err:#}")),
     })
-}
-
-/// Checks a built-in `tools/call` against [`TOOLS`].
-pub fn check_call(
-    params: &Map<String, Value>,
-) -> Result<(&'static ToolSpec, Map<String, Value>), RpcError> {
-    match check_call_any(params, &[])? {
-        (CheckedTarget::Builtin(spec), args) => Ok((spec, args)),
-        (CheckedTarget::Plugin(d), _) => Err(RpcError::invalid_params(format!(
-            "unexpected plugin tool `{}`",
-            d.mcp_name()
-        ))),
-    }
 }
 
 /// Checks a `tools/call` against built-in [`TOOLS`] and dynamic `extra` plugin tools.

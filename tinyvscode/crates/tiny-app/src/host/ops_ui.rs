@@ -11,6 +11,7 @@ use tiny_lsp::{Diagnostic, Severity};
 
 use crate::agent::Ticket;
 use crate::app::{App, Msg, Tab};
+use crate::lsp::text::byte_at;
 
 const HOST_UI_WAIT: Duration = Duration::from_secs(3);
 
@@ -106,10 +107,7 @@ pub fn handle_host_ui(app: &mut App, req: HostUiRequest) {
         HostUiCall::ReadEditor { relative, reply } => {
             const MAX_EDITOR_READ_BYTES: usize = tiny_plugin::MAX_OUTPUT_BYTES - 1024;
             let full = app.root.join(&relative);
-            let snap = match app.tabs.iter().find_map(|tab| match tab {
-                Tab::Editor(ed) if ed.path == full => Some(ed),
-                _ => None,
-            }) {
+            let snap = match crate::app::editor_ref(&app.tabs, &full) {
                 Some(ed) if ed.text.len() > MAX_EDITOR_READ_BYTES => {
                     Err(("too_large", format!("{} exceeds 4 MiB", relative.display())))
                 }
@@ -152,11 +150,7 @@ fn apply_editor_edit(
     replacement: &str,
 ) -> Result<u64, (&'static str, String)> {
     let full = app.root.join(relative);
-    let Some(Tab::Editor(editor)) = app
-        .tabs
-        .iter_mut()
-        .find(|tab| matches!(tab, Tab::Editor(ed) if ed.path == full))
-    else {
+    let Some(editor) = crate::app::editor_mut(&mut app.tabs, &full) else {
         return Err((
             "not_open",
             format!("{} is not open in an editor tab", relative.display()),
@@ -199,8 +193,8 @@ fn apply_editor_edit(
                 format!("end_char ({end}) exceeds file length ({char_count})"),
             ));
         }
-        let start_byte = char_to_byte(&editor.text, start);
-        let end_byte = char_to_byte(&editor.text, end);
+        let start_byte = byte_at(&editor.text, start);
+        let end_byte = byte_at(&editor.text, end);
         editor.text.replace_range(start_byte..end_byte, replacement);
     } else {
         replacement.clone_into(&mut editor.text);
@@ -208,12 +202,6 @@ fn apply_editor_edit(
     editor.changed(Instant::now());
     app.ctx.request_repaint();
     Ok(editor.revision)
-}
-
-fn char_to_byte(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(byte_idx, _)| byte_idx)
 }
 
 const fn default_one() -> u32 {

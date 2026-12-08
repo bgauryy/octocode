@@ -86,5 +86,8 @@ fn the_readme_lists_every_shortcut() {
         .filter(|(_, label)| !readme_names(readme, label))
         .map(|(title, label)| format!("{label} ({title})"))
         .collect();
-    assert!(missing.is_empty(), "README.md has no key entry for: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "README.md has no key entry for: {missing:?}"
+    );
 }

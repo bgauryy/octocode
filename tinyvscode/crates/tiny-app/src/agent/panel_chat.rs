@@ -1,84 +1,65 @@
-//! `ACP` v1 conversation stream, permission cards, and prompt composer inside the Agent panel.
+//! `ACP` v1 conversation stream, permission cards, worktree slot tabs, and prompt composer inside
+//! the Agent panel.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
 use tiny_agent::acp::PermissionOption;
+use tiny_git::MAX_SANDBOXES_PER_REPO;
 
 use super::acp::{AcpPhase, ChatEntry};
 use super::panel::outcome_mark;
 use crate::app::App;
-use crate::look::design;
+use crate::look::{design, icons};
 use crate::markdown::view::fence_path;
 use crate::shell::smoke::publish_button;
 
 impl App {
     pub(crate) fn agent_chat_body(&mut self, ui: &mut Ui) {
-        let mut spawn_wt = false;
-        ui.horizontal(|ui| {
-            ui.add_space(f32::from(design::PAD));
-            let main_sel = self.agent.acp.active_slot == 0;
-            if ui.selectable_label(main_sel, "Main").clicked() {
-                self.agent.acp.active_slot = 0;
-            }
-            for (i, slot) in self.agent.acp.worktree_slots.iter().enumerate() {
-                let idx = i + 1;
-                let label = format!("WT#{idx} ({})", slot.sandbox.id);
-                if ui
-                    .selectable_label(self.agent.acp.active_slot == idx, label)
-                    .clicked()
-                {
-                    self.agent.acp.active_slot = idx;
-                }
-            }
-            if !self.restricted
-                && self.agent.acp.worktree_slots.len() < 4
-                && ui
-                    .small_button("+ Worktree")
-                    .on_hover_text("Spawn isolated CoW git-worktree ACP agent slot")
-                    .clicked()
-            {
-                spawn_wt = true;
-            }
-        });
-        if spawn_wt && let Err(err) = self.spawn_worktree_acp_slot() {
-            self.fail(err);
-        }
-        let composer_h = 68.0;
+        self.drain_worktree_acp_events();
+        self.draw_slot_bar(ui);
+
+        let active_slot = self.agent.acp.clamp_active_slot();
+        let composer_h = design::COMPOSER_HEIGHT;
         let stream_h = (ui.available_height() - composer_h - 4.0).max(60.0);
         let languages = Arc::clone(&self.languages);
         let language_of = |tag: &str| languages.shared(&fence_path(tag));
-        let (text_col, weak_col, added_col) =
-            (self.theme.text, self.theme.weak_text, self.theme.added);
+        let colors = (self.theme.text, self.theme.weak_text, self.theme.added);
 
         let mut clicked_target: Option<(String, Option<u32>, bool)> = None;
         let mut perm_choice: Option<(usize, u64, String, String)> = None;
 
         ui.allocate_ui(Vec2::new(ui.available_width(), stream_h), |ui| {
             ScrollArea::vertical()
-                .id_salt("agent-acp-scroll")
+                .id_salt(("agent-acp-scroll", active_slot))
                 .stick_to_bottom(true)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     design::padded(ui, |ui| {
-                        if self.agent.acp.entries.is_empty() {
-                            let hint = if matches!(
-                                self.agent.acp.phase,
-                                AcpPhase::Starting | AcpPhase::LoadingSaved
-                            ) {
-                                "Starting ACP agent…"
-                            } else {
-                                "Ask the ACP coding agent anything about this workspace."
-                            };
-                            ui.label(RichText::new(hint).size(design::SMALL).color(weak_col));
+                        let (entries, phase) = if active_slot == 0 {
+                            (&mut self.agent.acp.entries, self.agent.acp.phase)
+                        } else {
+                            let wt = &mut self.agent.acp.worktree_slots[active_slot - 1];
+                            (&mut wt.entries, wt.phase)
+                        };
+                        if entries.is_empty() {
+                            let hint =
+                                if matches!(phase, AcpPhase::Starting | AcpPhase::LoadingSaved) {
+                                    "Starting ACP agent…"
+                                } else if active_slot > 0 {
+                                    "Ask this isolated worktree agent anything about its sandbox."
+                                } else {
+                                    "Ask the ACP coding agent anything about this workspace."
+                                };
+                            ui.label(RichText::new(hint).size(design::SMALL).color(colors.1));
                         }
-                        for (idx, entry) in self.agent.acp.entries.iter_mut().enumerate() {
+                        for (idx, entry) in entries.iter_mut().enumerate() {
                             draw_chat_entry(
                                 ui,
                                 idx,
                                 entry,
                                 &language_of,
-                                (text_col, weak_col, added_col),
+                                colors,
                                 &mut clicked_target,
                                 &mut perm_choice,
                             );
@@ -89,17 +70,15 @@ impl App {
         });
 
         if let Some((entry_idx, req_id, opt_id, opt_label)) = perm_choice {
-            if let Some(ChatEntry::Permission { chosen, .. }) =
-                self.agent.acp.entries.get_mut(entry_idx)
-            {
-                *chosen = Some(opt_label);
-            }
-            if let Some(client) = &self.agent.acp.client {
-                let _ = client.answer_permission(req_id, Some(&opt_id));
-            }
+            self.answer_active_acp_permission(entry_idx, req_id, &opt_id, opt_label);
         }
         if let Some((path, line, prefer_diff)) = clicked_target {
-            self.open_agent_target(&path, line, prefer_diff);
+            if active_slot == 0 {
+                self.open_agent_target(&path, line, prefer_diff);
+            } else if let Some(slot) = self.agent.acp.worktree_slots.get(active_slot - 1) {
+                let full = slot.sandbox.worktree_path.join(&path);
+                self.open_file_at(&full, line, true);
+            }
         }
 
         ui.painter().hline(
@@ -110,18 +89,95 @@ impl App {
         self.draw_acp_composer(ui);
     }
 
+    fn draw_slot_bar(&mut self, ui: &mut Ui) {
+        let mut spawn_wt = false;
+        let mut close_wt: Option<usize> = None;
+        let active_slot = self.agent.acp.clamp_active_slot();
+        ui.horizontal(|ui| {
+            ui.add_space(f32::from(design::PAD));
+            let main_resp = design::tab(
+                ui,
+                design::TabKind::Panel,
+                "Main",
+                active_slot == 0,
+                false,
+                "The agent in this folder",
+            )
+            .response;
+            publish_button(ui.ctx(), "wt-slot:0", main_resp.rect);
+            if main_resp.clicked() {
+                self.agent.acp.active_slot = 0;
+            }
+            for (i, slot) in self.agent.acp.worktree_slots.iter().enumerate() {
+                let idx = i + 1;
+                let label = format!("WT#{idx} ({})", slot.sandbox.id);
+                let tab_resp = design::tab(
+                    ui,
+                    design::TabKind::Panel,
+                    &label,
+                    active_slot == idx,
+                    false,
+                    "An agent in its own worktree sandbox",
+                )
+                .response;
+                publish_button(ui.ctx(), &format!("wt-slot:{idx}"), tab_resp.rect);
+                if tab_resp.clicked() {
+                    self.agent.acp.active_slot = idx;
+                }
+                let close_resp = ui.add(design::IconButton::new(
+                    icons::CLOSE,
+                    "Close worktree agent and remove sandbox",
+                ));
+                publish_button(ui.ctx(), &format!("wt-close:{idx}"), close_resp.rect);
+                if close_resp.clicked() {
+                    close_wt = Some(i);
+                }
+            }
+            if !self.restricted
+                && self.agent.acp.worktree_slots.len() < MAX_SANDBOXES_PER_REPO
+                && ui
+                    .add(design::IconButton::new(
+                        icons::NEW,
+                        "New worktree agent: an isolated copy-on-write git worktree",
+                    ))
+                    .clicked()
+            {
+                spawn_wt = true;
+            }
+        });
+        if let Some(slot_idx) = close_wt {
+            self.close_worktree_acp_slot(slot_idx);
+        }
+        if spawn_wt && let Err(err) = self.spawn_worktree_acp_slot() {
+            self.fail(err);
+        }
+    }
+
     fn draw_acp_composer(&mut self, ui: &mut Ui) {
+        let active_slot = self.agent.acp.clamp_active_slot();
         let mut send_now = false;
         let mut cancel_now = false;
         design::padded(ui, |ui| {
             ui.add_space(design::UNIT);
-            let edit = TextEdit::multiline(&mut self.agent.acp.draft)
+            let focus_now = std::mem::take(&mut self.agent.acp.focus_input);
+            let (draft, phase) = if active_slot == 0 {
+                (&mut self.agent.acp.draft, self.agent.acp.phase)
+            } else {
+                let wt = &mut self.agent.acp.worktree_slots[active_slot - 1];
+                (&mut wt.draft, wt.phase)
+            };
+            let edit = TextEdit::multiline(draft)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY)
                 .hint_text("Ask agent… (Cmd/Ctrl+Enter to send)");
-            let resp = ui.add(edit);
+            // A long draft scrolls in its box, so Send and Stop stay in the panel.
+            let resp = ScrollArea::vertical()
+                .max_height(design::COMPOSER_TEXT_MAX)
+                .stick_to_bottom(true)
+                .show(ui, |ui| ui.add(edit))
+                .inner;
             publish_button(ui.ctx(), "acp-input", resp.rect);
-            if std::mem::take(&mut self.agent.acp.focus_input) {
+            if focus_now {
                 resp.request_focus();
             }
             let cmd_enter =
@@ -130,8 +186,8 @@ impl App {
                 send_now = true;
             }
             ui.horizontal(|ui| {
-                let busy = self.agent.acp.phase == AcpPhase::Busy;
-                let can_send = !busy && !self.agent.acp.draft.trim().is_empty();
+                let busy = phase == AcpPhase::Busy;
+                let can_send = !busy && !draft.trim().is_empty();
                 let send_btn = ui.add_enabled(can_send, egui::Button::new("Send"));
                 publish_button(ui.ctx(), "Send", send_btn.rect);
                 if send_btn.clicked() {
@@ -147,14 +203,15 @@ impl App {
             });
         });
         if send_now {
-            let text = std::mem::take(&mut self.agent.acp.draft);
+            let text = if active_slot == 0 {
+                std::mem::take(&mut self.agent.acp.draft)
+            } else {
+                std::mem::take(&mut self.agent.acp.worktree_slots[active_slot - 1].draft)
+            };
             self.send_acp_prompt(&text);
         }
-        if cancel_now
-            && let (Some(client), Some(sid)) = (&self.agent.acp.client, &self.agent.acp.session_id)
-        {
-            let _ = client.cancel(sid);
-            self.agent.acp.phase = AcpPhase::Idle;
+        if cancel_now {
+            self.cancel_active_acp();
         }
     }
 }

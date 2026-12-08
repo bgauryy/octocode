@@ -95,12 +95,9 @@ impl State {
         }
         let anchor = anchor(drawn, list.start);
         let rows = list.shown.len().min(design::SUGGEST_ROWS);
-        let has_docs = matches!(&list.docs, Some((_, Some(_))));
-        let desired_h = if has_docs {
-            rows_height(rows).max(design::POPUP_HEIGHT)
-        } else {
-            rows_height(rows)
-        };
+        // The side is picked for the tallest the list gets (with its docs), so moving through
+        // items with and without docs never flips it above or below the caret.
+        let desired_h = rows_height(rows).max(design::POPUP_HEIGHT);
         let slot = slot_for(drawn, anchor, true, desired_h);
         let list_h = rows_height(rows).min(slot.inner_max_height);
         let docs_h = slot.inner_max_height;

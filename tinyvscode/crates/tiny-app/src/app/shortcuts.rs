@@ -43,7 +43,8 @@ impl App {
                 && egui::text_edit::TextEditState::load(ui.ctx(), id).is_some()
         });
         let undo_elsewhere = self.terminal_focused || text_box || self.overlay.is_some();
-        for (command, keys) in crate::shell::commands::with_keys() {
+        let keymap = crate::shell::commands::Keymap::current(ui.ctx());
+        for (command, keys) in keymap.ordered() {
             if keys.shell_first && shell_has_keys {
                 continue;
             }
@@ -51,7 +52,12 @@ impl App {
             if undo_elsewhere
                 && matches!(
                     action,
-                    Action::Undo | Action::Redo | Action::AddNextOccurrence
+                    Action::Undo
+                        | Action::Redo
+                        | Action::AddNextOccurrence
+                        | Action::Edit(_)
+                        | Action::Format { .. }
+                        | Action::Fold(_)
                 )
             {
                 continue;

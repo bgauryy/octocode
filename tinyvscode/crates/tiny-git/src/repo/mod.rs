@@ -1,6 +1,6 @@
 //! The working tree handle: discovery, trust, and the one place a git command is built.
 
-mod blobs;
+mod blame;
 mod branches;
 mod history;
 pub(crate) mod process;
@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::status::{Status, parse_status};
 
+pub use blame::LineBlame;
 pub use branches::SyncVerb;
 pub use history::Commit;
 pub use staging::PatchAction;

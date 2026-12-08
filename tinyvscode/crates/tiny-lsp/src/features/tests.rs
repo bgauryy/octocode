@@ -39,3 +39,27 @@ fn capabilities_accept_booleans_and_option_objects() {
     assert_eq!(none, Capabilities::default());
     assert_eq!(capabilities_of(&Value::Null), Capabilities::default());
 }
+
+#[test]
+fn formatting_is_negotiated_and_its_edits_apply_in_order() {
+    let parsed = capabilities_of(&json!({ "capabilities": {
+        "documentFormattingProvider": true,
+        "documentRangeFormattingProvider": { "workDoneProgress": true }
+    }}));
+    assert!(parsed.refactor.formatting && parsed.refactor.range_formatting);
+    assert!(
+        !capabilities_of(&json!({ "capabilities": {} }))
+            .refactor
+            .formatting
+    );
+
+    let edits = text_edits_of(&json!([
+        { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 2 } },
+          "newText": "" },
+        { "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } },
+          "newText": "    " }
+    ]));
+    assert_eq!(edits.len(), 2);
+    assert_eq!(apply_text_edits("  a\nb\n", &edits), "a\n    b\n");
+    assert!(text_edits_of(&Value::Null).is_empty());
+}

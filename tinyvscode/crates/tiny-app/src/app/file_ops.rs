@@ -265,7 +265,7 @@ impl App {
             to: to.to_path_buf(),
         });
         self.tabs_follow(from, to);
-        let updated_imports = self.rewrite_imports_after_rename(from, to);
+        self.rewrite_imports_after_rename(from, to);
         let (rel_from, rel_to) = (self.rel_posix(from), self.rel_posix(to));
         self.symbol_index.rename_path(from, to, rel_to.as_deref());
         self.emit_plugin_event(
@@ -274,17 +274,7 @@ impl App {
             None,
             serde_json::json!({ "from": rel_from, "to": rel_to }),
         );
-        let msg = if updated_imports > 0 {
-            format!(
-                "Renamed {} to {} (updated imports in {updated_imports} file{})",
-                name(from),
-                name(to),
-                if updated_imports == 1 { "" } else { "s" }
-            )
-        } else {
-            format!("Renamed {} to {}", name(from), name(to))
-        };
-        self.notify(msg, false);
+        self.notify(format!("Renamed {} to {}", name(from), name(to)), false);
     }
 
     /// Reads the tree and the changes again after files were made, moved or removed here.

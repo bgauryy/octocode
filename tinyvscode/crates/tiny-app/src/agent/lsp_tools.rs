@@ -2,12 +2,13 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
-use tiny_agent::window::WasmEvalQuery;
+use tiny_agent::window::{DiagnosticsQuery, LspAction, LspQuery, WasmEvalQuery};
+use tiny_lsp::{Diagnostic, Location, Position, Server, Severity};
 
 use super::Call;
 use super::bridge::{Bridge, no_answer};
@@ -76,9 +77,15 @@ pub(crate) fn execute_lsp_plan(plan: LspPlan) -> Result<Value> {
             rx,
             timeout,
         } => {
-            let raw = rx
-                .recv_timeout(timeout)
-                .map_err(|_| anyhow::anyhow!("language server `{server_name}` timed out"))??;
+            let raw = match rx.recv_timeout(timeout) {
+                Ok(res) => res?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    bail!("language server `{server_name}` timed out")
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("language server `{server_name}` disconnected before answering")
+                }
+            };
             let normalized = normalize_paths(raw, &roots);
             Ok(json!({
                 "result": normalized,
@@ -242,4 +249,123 @@ fn b64_sextet(b: u8) -> Option<u8> {
         b'/' | b'_' => Some(63),
         _ => None,
     }
+}
+
+pub(crate) fn send_lsp_request(
+    server: &mut Server,
+    path: &Path,
+    query: &LspQuery,
+    tx: &Sender<Result<Value>>,
+) {
+    let pos = Position {
+        line: u32::try_from(query.line.unwrap_or(1))
+            .unwrap_or(u32::MAX)
+            .saturating_sub(1),
+        character: u32::try_from(query.column.unwrap_or(1))
+            .unwrap_or(u32::MAX)
+            .saturating_sub(1),
+    };
+    let (limit, reply) = (query.limit, tx.clone());
+    let sent = match query.action {
+        LspAction::Hover => server.hover(path, pos, move |res| {
+            let _ = reply.send(
+                res.map(|opt| opt.map_or(Value::Null, |h| json!({ "contents": h.markdown }))),
+            );
+        }),
+        LspAction::Definition => server.definition_with(path, pos, move |res| {
+            let _ = reply.send(res.map(|opt| opt.as_ref().map_or(Value::Null, loc_json)));
+        }),
+        LspAction::References => server.references(path, pos, move |res| {
+            let _ = reply.send(
+                res.map(|locs| json!(locs.iter().take(limit).map(loc_json).collect::<Vec<_>>())),
+            );
+        }),
+        LspAction::DocumentSymbols => server.document_symbols(path, move |res| {
+            let _ = reply.send(res.map(|syms| {
+                json!(
+                    syms.into_iter()
+                        .take(limit)
+                        .map(|s| json!({ "name": s.name, "kind": s.kind, "line": s.line }))
+                        .collect::<Vec<_>>()
+                )
+            }));
+        }),
+        LspAction::Symbols => unreachable!("handled before document dispatch"),
+    };
+    if let Err(err) = sent {
+        let _ = tx.send(Err(err));
+    }
+}
+
+pub(crate) fn send_workspace_symbols(
+    server: &mut Server,
+    query: &LspQuery,
+    tx: Sender<Result<Value>>,
+) -> Result<tiny_lsp::RequestId> {
+    let limit = query.limit;
+    server.workspace_symbols(query.query.as_deref().unwrap_or(""), move |res| {
+        let _ = tx.send(res.map(|items| {
+            let arr: Vec<Value> = items
+                .into_iter()
+                .take(limit)
+                .map(|s| {
+                    json!({
+                        "name": s.name, "kind": s.kind, "containerName": s.container_name,
+                        "path": s.path.to_string_lossy(), "line": s.line, "column": s.column,
+                    })
+                })
+                .collect();
+            json!(arr)
+        }));
+    })
+}
+
+pub(crate) fn format_diagnostics_page<'a>(
+    roots: &WorkspaceRoots,
+    entries: impl Iterator<Item = (&'a Path, Option<i32>, &'a [Diagnostic])>,
+    target: Option<&Path>,
+    query: &DiagnosticsQuery,
+    status: &str,
+    running: &[String],
+) -> Value {
+    let mut items = Vec::new();
+    for (path, version, list) in entries {
+        if target.is_some_and(|only| path != only) {
+            continue;
+        }
+        let Some(rel) = roots.relative_shown(path) else {
+            continue;
+        };
+        for diag in list {
+            let sev = match diag.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Information => "info",
+                Severity::Hint => "hint",
+            };
+            if query.severity.as_deref().is_some_and(|f| sev != f) {
+                continue;
+            }
+            items.push(json!({
+                "path": rel, "line": diag.line, "column": diag.column,
+                "endLine": diag.end_line, "endColumn": diag.end_column,
+                "severity": sev, "message": diag.message, "version": version,
+            }));
+        }
+    }
+    let total = items.len();
+    let start = query.offset.min(total);
+    let end = start.saturating_add(query.limit).min(total);
+    let page: Vec<Value> = items.into_iter().skip(start).take(end - start).collect();
+    let mut out = json!({
+        "diagnostics": page, "total": total, "serverStatus": status, "runningServers": running,
+    });
+    if end < total {
+        out["nextOffset"] = json!(end);
+    }
+    out
+}
+
+fn loc_json(loc: &Location) -> Value {
+    json!({ "path": loc.path.to_string_lossy(), "line": loc.line, "column": loc.column })
 }

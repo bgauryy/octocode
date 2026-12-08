@@ -44,10 +44,12 @@ fn cli_install_while_window_open_is_immediately_callable_over_mcp_without_restar
             }),
         },
     );
+    // The call waits for the rediscovery the install set off, never for a restart.
+    rig.apply_discovery();
     accepted_rx
         .recv()
         .unwrap()
-        .expect("reconciled plugin tool must be accepted immediately");
+        .expect("reconciled plugin tool must be accepted once the window rediscovered it");
 
     let mcp_out = rig
         .answer_of(&reply_rx)
@@ -65,7 +67,7 @@ fn cli_install_while_window_open_is_immediately_callable_over_mcp_without_restar
     )
     .unwrap();
 
-    // Synchronous MCP `Context` reconciliation retires the removed plugin immediately.
+    // `Context` waits for the rediscovery that retires the removed plugin.
     let (ctx_tx, ctx_rx) = channel();
     handle(
         &mut rig.app,
@@ -74,6 +76,7 @@ fn cli_install_while_window_open_is_immediately_callable_over_mcp_without_restar
             call: Call::Context { reply: ctx_tx },
         },
     );
+    rig.apply_discovery();
     let ctx_val = ctx_rx.recv().unwrap();
     assert_eq!(ctx_val["plugins"].as_array().map(Vec::len), Some(0));
     assert!(!tool_listed(&rig.home, "radar"));

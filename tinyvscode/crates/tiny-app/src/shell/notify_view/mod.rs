@@ -117,6 +117,13 @@ impl Notifications {
     /// one expires, so an idle window draws nothing in between.
     pub(crate) fn tick(&mut self, ctx: &Context) {
         let now = Instant::now();
+        // A toast under the pointer is being read: it waits.
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        if let (Some(rect), Some(pos)) = (self.last_toast_rect, pointer)
+            && rect.contains(pos)
+        {
+            self.center.hold(now);
+        }
         if let Some(next) = self.center.tick(now) {
             ctx.request_repaint_after(next.saturating_duration_since(now));
         }

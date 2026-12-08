@@ -167,7 +167,7 @@ impl App {
                 .layout(Layout::right_to_left(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = design::UNIT * 0.5;
-                let hide = with_shortcut("Hide panel", "View: Toggle Terminal");
+                let hide = with_shortcut(ui.ctx(), "Hide panel", "View: Toggle Terminal");
                 if ui.add(IconButton::new(icons::CLOSE, &hide)).clicked() {
                     self.actions.push(Action::ToggleTerminal);
                 }
@@ -189,11 +189,12 @@ impl App {
                 if terminal_tools {
                     self.terminal_more_menu(ui);
 
-                    let split_tip = with_shortcut("Split terminal", "Terminal: Split Terminal");
+                    let split_tip =
+                        with_shortcut(ui.ctx(), "Split terminal", "Terminal: Split Terminal");
                     if procedural_icon_button(ui, &split_tip, false, paint_split_glyph).clicked() {
                         self.actions.push(Action::SplitTerminal);
                     }
-                    let new = with_shortcut("New terminal", "Terminal: New Terminal");
+                    let new = with_shortcut(ui.ctx(), "New terminal", "Terminal: New Terminal");
                     if ui
                         .add(IconButton::new(icons::NEW, &new).size(design::TITLE))
                         .clicked()

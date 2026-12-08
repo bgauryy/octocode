@@ -1,123 +1,158 @@
 //! Single-window CLI handoff (`tinyeditor -r <path>` / `--reuse-window`): switches the most
-//! recently active `tinyeditor` window in place over a private mode-`0700` control socket.
-//! Falls back to `/tmp/tinyeditor-<uid>/window-<home_hash>-<pid>.ctl` when `<home>/run` exceeds
-//! `sockaddr_un.sun_path` (`103` bytes on macOS).
+//! recently active `tinyeditor` window in place over [`tiny_agent::LocalListener`] (private
+//! mode-`0600` Unix socket on macOS/Linux; authenticated `127.0.0.1` loopback token file on
+//! Windows). Falls back to `/tmp/tinyeditor-<uid>/<home_hash>-<pid>.ctl` on Unix when `<home>/run`
+//! exceeds `sockaddr_un.sun_path` (`103` bytes on macOS).
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::{Duration, SystemTime};
 
 use eframe::egui::{Context, ViewportCommand};
+use tiny_agent::{LocalListener, LocalStream};
 
 use crate::app::msg::Msg;
 
-/// Guard that unlinks the window's control socket when the window exits.
+/// Guard that stops the accept loop and unlinks the window's control endpoint on exit.
 pub(crate) struct HandoffListener {
     socket_path: Option<PathBuf>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Drop for HandoffListener {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Some(path) = self.socket_path.take() {
+            let _ = LocalStream::connect(&path);
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
 /// Starts listening for `tinyeditor -r <path>` requests on `<home>/run/window-<pid>.ctl` (or the
-/// private `/tmp/tinyeditor-<uid>` fallback when `home` is long).
+/// private `/tmp/tinyeditor-<uid>` fallback when a Unix `home` path is too long).
 pub(crate) fn start_listener(home: &Path, tx: Sender<Msg>, ctx: Context) -> HandoffListener {
-    #[cfg(unix)]
-    {
-        let fallback = Path::new(tiny_agent::socket::FALLBACK_BASE);
-        if let Some(path) = bind_unix_listener_in(home, fallback, std::process::id(), tx, ctx) {
-            return HandoffListener {
-                socket_path: Some(path),
-            };
-        }
+    let stop = Arc::new(AtomicBool::new(false));
+    let fallback = Path::new(tiny_agent::socket::FALLBACK_BASE);
+    if let Some(path) = bind_local_listener_in(
+        home,
+        fallback,
+        std::process::id(),
+        tx,
+        ctx,
+        Arc::clone(&stop),
+        false,
+    ) {
+        return HandoffListener {
+            socket_path: Some(path),
+            stop,
+        };
     }
-    #[cfg(not(unix))]
-    let _ = (home, tx, ctx);
-    HandoffListener { socket_path: None }
+    HandoffListener {
+        socket_path: None,
+        stop,
+    }
 }
 
-#[cfg(unix)]
 fn choose_handoff_socket_path(home: &Path, fallback_base: &Path, pid: u32) -> Option<PathBuf> {
     let run_dir = tiny_agent::socket::create_run_dir(home).ok()?;
     let direct = run_dir.join(format!("window-{pid}.ctl"));
-    if direct.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH {
+    #[cfg(not(unix))]
+    {
+        let _ = fallback_base;
         return Some(direct);
     }
-    let uid = tiny_agent::socket::owner(&std::fs::metadata(&run_dir).ok()?);
-    let canon_home = home.canonicalize().ok()?;
-    let home_hash = tiny_agent::socket::root_hash(&canon_home);
-    let dir = tiny_agent::socket::fallback_dir(fallback_base, uid);
-    tiny_agent::socket::create_private_dir(&dir, uid).ok()?;
-    let fallback = dir.join(format!("{home_hash}-{pid}.ctl"));
-    (fallback.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH)
-        .then_some(fallback)
+    #[cfg(unix)]
+    {
+        if direct.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH {
+            return Some(direct);
+        }
+        let uid = tiny_agent::socket::owner(&std::fs::metadata(&run_dir).ok()?);
+        let canon_home = home.canonicalize().ok()?;
+        let home_hash = tiny_agent::socket::root_hash(&canon_home);
+        let dir = tiny_agent::socket::fallback_dir(fallback_base, uid);
+        tiny_agent::socket::create_private_dir(&dir, uid).ok()?;
+        let fallback = dir.join(format!("{home_hash}-{pid}.ctl"));
+        (fallback.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH)
+            .then_some(fallback)
+    }
 }
 
-#[cfg(unix)]
-fn bind_unix_listener_in(
+fn bind_local_listener_in(
     home: &Path,
     fallback_base: &Path,
     pid: u32,
     tx: Sender<Msg>,
     ctx: Context,
+    stop: Arc<AtomicBool>,
+    force_loopback: bool,
 ) -> Option<PathBuf> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::FileTypeExt;
-    use std::os::unix::net::UnixListener;
-
     let sock_path = choose_handoff_socket_path(home, fallback_base, pid)?;
-    if let Ok(meta) = std::fs::symlink_metadata(&sock_path)
-        && meta.file_type().is_socket()
-    {
+    if std::fs::symlink_metadata(&sock_path).is_ok() {
         let _ = std::fs::remove_file(&sock_path);
     }
-    let listener = UnixListener::bind(&sock_path).ok()?;
+    let listener = if force_loopback {
+        LocalListener::bind_loopback_token(&sock_path).ok()?
+    } else {
+        LocalListener::bind(&sock_path).ok()?
+    };
     let _ = std::thread::Builder::new()
         .name("window-handoff".into())
         .spawn(move || {
-            for incoming in listener.incoming() {
-                let Ok(mut stream) = incoming else { continue };
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
-                let mut line = String::new();
-                {
-                    let mut reader = BufReader::new(&stream);
-                    if reader.read_line(&mut line).is_err() || line.len() > 8192 {
-                        continue;
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let Ok(mut stream) = listener.accept() else {
+                    if stop.load(Ordering::Acquire) {
+                        break;
                     }
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                };
+                if stop.load(Ordering::Acquire) {
+                    break;
                 }
-                let trimmed = line.trim_end_matches(['\r', '\n']);
-                if let Some(rest) = trimmed.strip_prefix("OPEN\t")
-                    && let Some((trust_flag, raw_path)) = rest.split_once('\t')
-                {
-                    let trust = trust_flag == "1";
-                    let target = if raw_path.is_empty() {
-                        None
-                    } else {
-                        Some(PathBuf::from(raw_path))
-                    };
-                    let _ = tx.send(Msg::HandoffOpen { target, trust });
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    ctx.request_repaint();
-                    let _ = stream.write_all(b"OK\n");
-                }
+                handle_handoff_stream(&mut stream, &tx, &ctx);
             }
         });
     Some(sock_path)
 }
 
-#[cfg(unix)]
-fn collect_ctl_candidates(
-    dir: &Path,
-    prefix: &str,
-    out: &mut Vec<(std::time::SystemTime, PathBuf)>,
-) {
-    use std::time::SystemTime;
+fn handle_handoff_stream(stream: &mut LocalStream, tx: &Sender<Msg>, ctx: &Context) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut line = String::new();
+    let mut reader = BufReader::new(read_half);
+    if reader.read_line(&mut line).is_err() || line.len() > 8192 {
+        return;
+    }
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if let Some(rest) = trimmed.strip_prefix("OPEN\t")
+        && let Some((trust_flag, raw_path)) = rest.split_once('\t')
+    {
+        let trust = trust_flag == "1";
+        let target = if raw_path.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(raw_path))
+        };
+        let _ = tx.send(Msg::HandoffOpen { target, trust });
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        ctx.request_repaint();
+        let _ = stream.write_all(b"OK\n");
+        let _ = stream.flush();
+    }
+}
+
+fn collect_ctl_candidates(dir: &Path, prefix: &str, out: &mut Vec<(SystemTime, PathBuf)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -148,31 +183,19 @@ fn collect_ctl_candidates(
 /// Sends an `OPEN` handoff to the newest live `tinyeditor` window in `home`.
 /// Returns `true` when an existing window accepted and switched to `target`.
 pub fn try_handoff_to_existing_window(home: &Path, target: Option<&Path>, trust: bool) -> bool {
-    #[cfg(unix)]
-    {
-        try_handoff_in(
-            home,
-            Path::new(tiny_agent::socket::FALLBACK_BASE),
-            target,
-            trust,
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (home, target, trust);
-        false
-    }
+    try_handoff_in(
+        home,
+        Path::new(tiny_agent::socket::FALLBACK_BASE),
+        target,
+        trust,
+    )
 }
 
-#[cfg(unix)]
 fn try_handoff_in(home: &Path, fallback_base: &Path, target: Option<&Path>, trust: bool) -> bool {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
     let run_dir = tiny_agent::socket::run_dir(home);
     let mut candidates = Vec::new();
     collect_ctl_candidates(&run_dir, "window-", &mut candidates);
+    #[cfg(unix)]
     if let (Ok(meta), Ok(canon_home)) = (std::fs::symlink_metadata(&run_dir), home.canonicalize())
         && meta.is_dir()
     {
@@ -183,19 +206,22 @@ fn try_handoff_in(home: &Path, fallback_base: &Path, target: Option<&Path>, trus
             collect_ctl_candidates(&dir, &prefix, &mut candidates);
         }
     }
+    #[cfg(not(unix))]
+    let _ = fallback_base;
+
     candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
     let payload_path = target
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let trust_str = if trust { "1" } else { "0" };
     for (_ts, sock_path) in candidates {
-        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        let Ok(mut stream) = LocalStream::connect(&sock_path) else {
             continue;
         };
         let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
         let msg = format!("OPEN\t{trust_str}\t{payload_path}\n");
-        if stream.write_all(msg.as_bytes()).is_err() {
+        if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
             continue;
         }
         let mut reply = String::new();
@@ -207,10 +233,11 @@ fn try_handoff_in(home: &Path, fallback_base: &Path, target: Option<&Path>, trus
     false
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn long_home_falls_back_to_short_private_socket_and_completes_handoff() {
         let base = tempfile::TempDir::new().unwrap();
@@ -220,10 +247,20 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = Context::default();
-        let sock = bind_unix_listener_in(&long_home, fallback_base.path(), 999_991, tx, ctx)
-            .expect("bind fallback socket for long home");
+        let stop = Arc::new(AtomicBool::new(false));
+        let sock = bind_local_listener_in(
+            &long_home,
+            fallback_base.path(),
+            999_991,
+            tx,
+            ctx,
+            Arc::clone(&stop),
+            false,
+        )
+        .expect("bind fallback socket for long home");
         let guard = HandoffListener {
             socket_path: Some(sock.clone()),
+            stop,
         };
         assert!(
             sock.starts_with(fallback_base.path()),
@@ -238,13 +275,67 @@ mod tests {
             Some(&target),
             true
         ));
-        match rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap() {
+        match rx.recv_timeout(Duration::from_secs(1)).unwrap() {
             Msg::HandoffOpen {
                 target: got,
                 trust: got_trust,
             } => {
                 assert_eq!(got, Some(target));
                 assert!(got_trust);
+            }
+            _ => panic!("expected Msg::HandoffOpen"),
+        }
+        drop(guard);
+    }
+
+    #[test]
+    fn loopback_token_handoff_switches_window_and_rejects_unauthenticated_peer() {
+        let base = tempfile::TempDir::new().unwrap();
+        let fallback_base = tempfile::TempDir::new().unwrap();
+        let home = base.path().join("home");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sock = bind_local_listener_in(
+            &home,
+            fallback_base.path(),
+            888_123,
+            tx,
+            ctx,
+            Arc::clone(&stop),
+            true,
+        )
+        .expect("bind loopback token handoff endpoint");
+        let guard = HandoffListener {
+            socket_path: Some(sock.clone()),
+            stop,
+        };
+        let descriptor = std::fs::read_to_string(&sock).unwrap();
+        let port: u16 = descriptor
+            .lines()
+            .find_map(|l| l.strip_prefix("port="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Ok(mut rogue) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            let _ = rogue.write_all(b"AUTH 0000\nOPEN\t1\t/rogue\n");
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        let target = base.path().join("win-folder");
+        assert!(try_handoff_in(
+            &home,
+            fallback_base.path(),
+            Some(&target),
+            false
+        ));
+        match rx.recv_timeout(Duration::from_secs(1)).unwrap() {
+            Msg::HandoffOpen {
+                target: got,
+                trust: got_trust,
+            } => {
+                assert_eq!(got, Some(target));
+                assert!(!got_trust);
             }
             _ => panic!("expected Msg::HandoffOpen"),
         }

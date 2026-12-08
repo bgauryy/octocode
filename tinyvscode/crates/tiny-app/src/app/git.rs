@@ -16,6 +16,13 @@ use super::tabs::{SideView, Tab};
 use super::{App, COMMITS_SHOWN, Selected};
 
 impl App {
+    pub(super) fn on_branches(&mut self, result: Result<Vec<String>>) {
+        match result {
+            Ok(branches) => self.branches = branches,
+            Err(err) => self.fail(err),
+        }
+    }
+
     /// Asks the watching thread to read the working tree now.
     pub(super) fn refresh_status(&self) {
         if let Some(poller) = &self.poller {

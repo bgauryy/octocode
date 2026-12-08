@@ -1,21 +1,21 @@
-//! One daemon session: its PTY, the replay ring a reattaching window gets, and its ordered
-//! outbound subscriber queue.
+//! One daemon session: its replay ring, ordered outbound subscriber queue, and platform-neutral
+//! lifecycle management. Platform PTY I/O lives in [`super::session_pty`].
 
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use alacritty_terminal::tty;
-use rustix::termios::Winsize;
+use anyhow::Result;
+use tiny_agent::LocalStream;
 
 use super::server::DaemonState;
-use super::subscriber::Subscriber;
+use super::session_pty::{PtyHandle, prepare_pty, spawn_pty_reader};
+use super::subscriber::{Subscriber, encode_wire_frame};
 use super::wire::{
-    TAG_DETACH, TAG_EXITED, TAG_FG_PROC, TAG_RAW_INPUT, TAG_RAW_OUTPUT, TAG_RESIZE, read_frame,
+    TAG_DETACH, TAG_EXITED, TAG_RAW_INPUT, TAG_RAW_OUTPUT, TAG_READY, TAG_RESIZE, encode_ready,
+    read_frame,
 };
 
 /// Maximum raw PTY output bytes buffered per daemon session for instant reattach (`512 KiB`).
@@ -32,8 +32,7 @@ pub(super) struct SessionOutput {
 
 pub(super) struct SessionShared {
     pub(super) shell_pid: u32,
-    pub(super) pty_writer: Mutex<File>,
-    pub(super) pty_ctrl: File,
+    pub(super) pty: PtyHandle,
     pub(super) output: Mutex<SessionOutput>,
     pub(super) attached_gen: Arc<AtomicU64>,
     pub(super) exited_state: AtomicI64,
@@ -78,6 +77,23 @@ impl SessionShared {
             sub.abort();
         }
     }
+
+    /// Writes user keystrokes / terminal replies into the backing PTY.
+    pub(super) fn write_pty_input(&self, bytes: &[u8]) {
+        self.pty.write_input(bytes);
+    }
+
+    /// Applies a new terminal grid & cell pixel size to the backing PTY.
+    pub(super) fn resize_pty(&self, cols: u16, lines: u16, cell_w: u16, cell_h: u16) {
+        self.pty.resize(cols, lines, cell_w, cell_h);
+    }
+
+    /// Terminates this session's subscriber and signals the underlying shell process tree.
+    pub(super) fn kill_session(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        self.abort_subscriber();
+        self.pty.kill(self.shell_pid);
+    }
 }
 
 /// Locks a daemon mutex. No daemon thread panics while it holds one, so none is poisoned.
@@ -87,23 +103,52 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub(super) fn apply_winsize(ctrl: &File, cols: u16, lines: u16, cell_w: u16, cell_h: u16) {
-    let cols = cols.max(2);
-    let lines = lines.max(2);
-    let ws = Winsize {
-        ws_row: lines,
-        ws_col: cols,
-        ws_xpixel: cols.saturating_mul(cell_w.max(1)),
-        ws_ypixel: lines.saturating_mul(cell_h.max(1)),
-    };
-    let _ = rustix::termios::tcsetwinsize(ctrl, ws);
+/// Registers a freshly spawned PTY session, enqueues `TAG_READY` as frame #0, and starts its
+/// background PTY reader thread.
+#[cold]
+pub(super) fn start_session(
+    id: u64,
+    pty: tty::Pty,
+    out_stream: LocalStream,
+    generation: u64,
+    state: &Arc<DaemonState>,
+) -> Result<Arc<SessionShared>> {
+    let (shell_pid, pty_handle, reader_state) = prepare_pty(&pty)?;
+    let attached_gen = Arc::new(AtomicU64::new(generation));
+    let sub = Subscriber::create(id, generation, out_stream, Arc::clone(&attached_gen))?;
+    let ready_frame = encode_wire_frame(TAG_READY, &encode_ready(id, shell_pid, None, None, &[]));
+    let _ = sub.enqueue_raw_frame(ready_frame);
+
+    let session = Arc::new(SessionShared {
+        shell_pid,
+        pty: pty_handle,
+        output: Mutex::new(SessionOutput {
+            replay: VecDeque::new(),
+            fg_proc: None,
+            exited: None,
+            subscriber: Some(sub),
+        }),
+        attached_gen,
+        exited_state: AtomicI64::new(EXITED_NONE),
+        killed: AtomicBool::new(false),
+    });
+
+    lock(&state.sessions).insert(id, Arc::clone(&session));
+    spawn_pty_reader(
+        id,
+        pty,
+        reader_state,
+        Arc::clone(&session),
+        Arc::clone(state),
+    );
+    Ok(session)
 }
 
 /// Forwards a window's input and resizes to the session until it detaches or disconnects, then
 /// releases this attachment generation atomically.
 #[cold]
 pub(super) fn pump_client_inputs(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     session: &SessionShared,
     generation: u64,
 ) {
@@ -114,18 +159,13 @@ pub(super) fn pump_client_inputs(
             break;
         }
         match tag {
-            TAG_RAW_INPUT => {
-                if let Ok(mut w) = session.pty_writer.lock() {
-                    let _ = w.write_all(&payload);
-                    let _ = w.flush();
-                }
-            }
+            TAG_RAW_INPUT => session.write_pty_input(&payload),
             TAG_RESIZE if payload.len() == 8 => {
                 let cols = u16::from_be_bytes([payload[0], payload[1]]);
                 let lines = u16::from_be_bytes([payload[2], payload[3]]);
                 let cw = u16::from_be_bytes([payload[4], payload[5]]);
                 let ch = u16::from_be_bytes([payload[6], payload[7]]);
-                apply_winsize(&session.pty_ctrl, cols, lines, cw, ch);
+                session.resize_pty(cols, lines, cw, ch);
             }
             TAG_DETACH => break,
             _ => {}
@@ -148,82 +188,37 @@ fn remember_output(ring: &mut VecDeque<u8>, chunk: &[u8]) {
     }
 }
 
-/// Reads the PTY until it closes or the session is killed: output goes atomically to the replay
-/// ring and active subscriber queue, and foreground changes follow in order.
-#[cold]
-pub(super) fn spawn_pty_reader(
-    id: u64,
-    pty: tty::Pty,
-    session: Arc<SessionShared>,
-    state: Arc<DaemonState>,
-) {
-    let _ = std::thread::Builder::new()
-        .name(format!("pty-daemon-session-{id}"))
-        .spawn(move || {
-            let Ok(mut reader) = pty.file().try_clone() else {
-                return;
-            };
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut last_fg_pid = session.shell_pid;
-            let session_fg = Arc::clone(&session);
-            let fg_resolver = super::ForegroundResolver::spawn(move |fg| {
-                let name_bytes = fg.as_deref().unwrap_or("").as_bytes().to_vec();
-                let mut out = lock(&session_fg.output);
-                out.fg_proc = fg;
-                if let Some(sub) = &out.subscriber {
-                    let _ = sub.enqueue(TAG_FG_PROC, &name_bytes);
-                }
-            });
-
-            loop {
-                if session.killed.load(Ordering::Relaxed) {
-                    break;
-                }
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let chunk = &buf[..n];
-                        let fg_change = super::poll_foreground_pid(
-                            &session.pty_ctrl,
-                            session.shell_pid,
-                            &mut last_fg_pid,
-                        );
-                        fg_resolver.notify_change(fg_change);
-
-                        let pace_sub = {
-                            let mut out = lock(&session.output);
-                            remember_output(&mut out.replay, chunk);
-                            let mut over_cap = false;
-                            if let Some(sub) = &out.subscriber {
-                                let (accepted, over) = sub.enqueue(TAG_RAW_OUTPUT, chunk);
-                                over_cap |= over;
-                                if !accepted {
-                                    out.subscriber = None;
-                                }
-                            }
-                            over_cap.then(|| out.subscriber.clone()).flatten()
-                        };
-
-                        if let Some(sub) = pace_sub {
-                            sub.wait_for_capacity();
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
+/// Records `chunk` into the replay ring, enqueues it on the active subscriber, and paces if full.
+pub(super) fn deliver_pty_chunk(session: &SessionShared, chunk: &[u8]) {
+    let pace_sub = {
+        let mut out = lock(&session.output);
+        remember_output(&mut out.replay, chunk);
+        let mut over_cap = false;
+        if let Some(sub) = &out.subscriber {
+            let (accepted, over) = sub.enqueue(TAG_RAW_OUTPUT, chunk);
+            over_cap |= over;
+            if !accepted {
+                out.subscriber = None;
             }
-            finish_session(id, pty, &session, &state);
-        });
+        }
+        over_cap.then(|| out.subscriber.clone()).flatten()
+    };
+    if let Some(sub) = pace_sub {
+        sub.wait_for_capacity();
+    }
 }
 
 /// Reaps the shell (unless killed), records its exit code, and enqueues `TAG_EXITED` after all
 /// pending output. Exited sessions with a live subscriber or explicit kill are forgotten.
-fn finish_session(id: u64, mut pty: tty::Pty, session: &SessionShared, state: &DaemonState) {
-    let mut code = None;
-    if !session.killed.load(Ordering::SeqCst) {
+pub(super) fn finish_session(
+    id: u64,
+    mut pty: tty::Pty,
+    known_exit: Option<i32>,
+    session: &SessionShared,
+    state: &DaemonState,
+) {
+    let mut code = known_exit;
+    if code.is_none() && !session.killed.load(Ordering::SeqCst) {
         for _ in 0..10 {
             if let Some(tty::ChildEvent::Exited(status)) =
                 tty::EventedPty::next_child_event(&mut pty)

@@ -24,10 +24,7 @@ impl App {
         let mut extras = Vec::with_capacity(specs.len().saturating_sub(1));
         for spec in specs.into_iter().skip(1) {
             let path = spec.path.canonicalize().unwrap_or(spec.path);
-            let trusted = self
-                .store
-                .as_ref()
-                .is_some_and(|s| s.is_trusted(&path).unwrap_or(false));
+            let trusted = super::trusted_in(self.store.as_deref(), &path);
             let repo = Repo::discover_as(&path, !trusted).ok();
             let name = spec.name.unwrap_or_else(|| {
                 path.file_name().map_or_else(

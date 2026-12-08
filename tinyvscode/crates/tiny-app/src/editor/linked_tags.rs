@@ -1,6 +1,8 @@
 //! Native Linked Editing & Auto-Close Tags (`linked_editing = true`) for HTML/JSX/TSX/XML/SVG/Vue/Svelte.
 //! Replaces Auto Rename Tag and Auto Close Tag extensions natively with single-step undo.
 
+use crate::editor::brackets::fnv1a64;
+use crate::lsp::text::byte_at;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::Path;
@@ -43,12 +45,6 @@ fn is_void_tag(name: &str) -> bool {
         .any(|void| void.eq_ignore_ascii_case(name))
 }
 
-fn char_to_byte(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(b, _)| b)
-}
-
 #[derive(Debug, Clone)]
 struct ParsedTag {
     name: String,
@@ -68,15 +64,6 @@ thread_local! {
     static TAG_PAIR_CACHE: RefCell<Option<CachedTagPairs>> = const { RefCell::new(None) };
     #[cfg(test)]
     static TAG_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 fn parse_tags(text: &str) -> (usize, Vec<ParsedTag>) {
@@ -234,7 +221,7 @@ pub fn auto_close_on_gt(text: &str, caret_char: usize) -> Option<String> {
     if caret_char == 0 {
         return None;
     }
-    let byte_pos = char_to_byte(text, caret_char);
+    let byte_pos = byte_at(text, caret_char);
     let before = &text[..byte_pos];
     let after = &text[byte_pos..];
     if !before.ends_with('>') || before.ends_with("/>") || before.ends_with("-->") {
@@ -280,7 +267,7 @@ pub fn apply_after_edit(
     if typed == ">"
         && let Some(closing) = auto_close_on_gt(text, caret_char)
     {
-        let byte_at = char_to_byte(text, caret_char);
+        let byte_at = byte_at(text, caret_char);
         text.insert_str(byte_at, &closing);
         return Some(caret_char);
     }
@@ -313,8 +300,8 @@ pub fn apply_after_edit(
     if partner_end > new_total || partner_start > partner_end {
         return None;
     }
-    let p_from = char_to_byte(text, partner_start);
-    let p_to = char_to_byte(text, partner_end);
+    let p_from = byte_at(text, partner_start);
+    let p_to = byte_at(text, partner_end);
     if text.get(p_from..p_to) == Some(new_name.as_str()) {
         return None;
     }

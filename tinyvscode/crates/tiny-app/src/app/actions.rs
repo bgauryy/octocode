@@ -272,6 +272,16 @@ pub enum Action {
     CloseParkedWorkspace(String),
     /// `Cmd+D` (`Selection: Add Next Occurrence`): select word or add next match for multi-cursor edit.
     AddNextOccurrence,
+    /// An editing operation on the focused editor's selected lines (comment, indent, move, copy,
+    /// delete).
+    Edit(crate::editor::edit_ops::Op),
+    /// Format the focused editor's file (`selection`: only the selected lines) through its
+    /// language server.
+    Format {
+        selection: bool,
+    },
+    /// Fold or unfold the focused editor's code.
+    Fold(FoldOp),
     /// Run a resolved task command directly in the integrated terminal.
     RunTaskCommand {
         name: String,
@@ -363,4 +373,13 @@ pub enum Action {
         paths: Vec<PathBuf>,
         target_terminal: Option<usize>,
     },
+}
+
+/// What a fold command does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldOp {
+    Fold,
+    Unfold,
+    FoldAll,
+    UnfoldAll,
 }

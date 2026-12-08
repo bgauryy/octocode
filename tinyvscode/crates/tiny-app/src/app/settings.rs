@@ -12,6 +12,7 @@ use crate::agent::Agent;
 use crate::look::theme::Themes;
 use crate::shell::notify_view::NeverChoices;
 
+use super::msg::Msg;
 use super::tabs::Tab;
 use super::{App, SIZE_CHOICE, THEME_CHOICE};
 
@@ -83,8 +84,11 @@ impl App {
         self.apply_agent();
         // A changed `[lsp]` command replaces the server its open files use.
         crate::editor::prefs::EditorPrefs::from_config(&self.config).publish(&self.ctx);
+        let (keymap, key_problems) = crate::shell::commands::Keymap::build(&self.config.keys);
+        keymap.publish(&self.ctx);
         self.reconcile_lsp();
-        notice
+        let problems: Vec<String> = notice.into_iter().chain(key_problems).collect();
+        (!problems.is_empty()).then(|| problems.join("\n"))
     }
 
     pub(crate) fn build_workspace_roots(&self) -> crate::agent::roots::WorkspaceRoots {
@@ -164,7 +168,7 @@ impl App {
             None
         };
         if let Some(store) = self.store.clone() {
-            self.spawn(move || super::Msg::Quiet(store.set_choice(SIZE_CHOICE, picked.as_deref())));
+            self.spawn(move || Msg::Quiet(store.set_choice(SIZE_CHOICE, picked.as_deref())));
         }
         crate::look::design::apply(&self.ctx, self.code_size());
     }
@@ -193,9 +197,7 @@ impl App {
                 None => super::ui_state::PickedChoice::Inherited,
             };
             if let Some(store) = self.store.clone() {
-                self.spawn(move || {
-                    super::Msg::Quiet(store.set_choice(THEME_CHOICE, pick.as_deref()))
-                });
+                self.spawn(move || Msg::Quiet(store.set_choice(THEME_CHOICE, pick.as_deref())));
             }
         }
         if let Some(problem) = self.apply_config() {
@@ -222,16 +224,40 @@ impl App {
         }
     }
 
-    /// Compares open files and the settings file with the disk.
+    /// Compares open files and the settings file with the disk. The open files are looked at
+    /// on a worker (a `stat` each, and a read of one that changed); one look at a time.
     pub(super) fn check_disk(&mut self) {
         self.disk_checked = Instant::now();
-        for tab in &mut self.tabs {
-            if let Tab::Editor(editor) = tab {
-                editor.reload_if_changed();
-            }
+        if !std::mem::replace(&mut self.ui_state.disk_looking, true) {
+            let checks: Vec<_> = self
+                .tabs
+                .iter()
+                .filter_map(|tab| match tab {
+                    Tab::Editor(editor) => Some(editor.disk_check()),
+                    _ => None,
+                })
+                .collect();
+            self.spawn(move || {
+                Msg::DiskSeen(
+                    checks
+                        .into_iter()
+                        .filter_map(crate::editor::files::DiskCheck::look)
+                        .collect(),
+                )
+            });
         }
         self.check_config();
         self.reconcile_plugins_if_changed();
+    }
+
+    /// Takes what the worker found on disk for the open files.
+    pub(super) fn on_disk_seen(&mut self, seen: Vec<crate::editor::files::DiskSeen>) {
+        self.ui_state.disk_looking = false;
+        for found in seen {
+            if let Some(editor) = super::tabs::editor_mut(&mut self.tabs, &found.path.clone()) {
+                editor.apply_disk(found);
+            }
+        }
     }
 
     pub(super) fn trust(&mut self, folder: &Path) {

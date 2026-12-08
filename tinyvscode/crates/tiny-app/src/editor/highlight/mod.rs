@@ -139,6 +139,30 @@ pub struct Language {
     keywords: Vec<String>,
 }
 
+impl Language {
+    /// The marker that comments out the rest of a line (`//`, `#`), if the language has one.
+    pub fn line_comment(&self) -> Option<&str> {
+        self.line_comments.first().map(String::as_str)
+    }
+
+    /// The quote characters of the language's one-line strings.
+    pub fn quotes(&self) -> &[char] {
+        &self.quotes
+    }
+
+    /// Whether a single quote can stand alone (a Rust lifetime), so it never closes itself.
+    pub fn lone_single_quote(&self) -> bool {
+        self.short_single_quote
+    }
+
+    /// The markers that open and close a block comment (`/*`, `*/`), if the language has them.
+    pub fn block_comment(&self) -> Option<(&str, &str)> {
+        self.block_comment
+            .as_ref()
+            .map(|(open, close)| (open.as_str(), close.as_str()))
+    }
+}
+
 /// The built-in language of a file, by its extension; `None` for one that is drawn plain.
 /// Views that also draw plugin languages ask a [`Registry`].
 pub fn language(path: &Path) -> Option<&'static Language> {

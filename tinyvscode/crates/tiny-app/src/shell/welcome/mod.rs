@@ -220,12 +220,12 @@ impl App {
                     "Show welcome page when opening an empty window",
                 )
                 .changed()
-                && let Some(store) = &self.store
+                && let Some(store) = self.store.clone()
             {
-                let _ = store.set_choice(
-                    STARTUP_WELCOME_CHOICE,
-                    Some(if show_on_startup { "1" } else { "0" }),
-                );
+                let value = if show_on_startup { "1" } else { "0" };
+                self.spawn(move || {
+                    crate::app::Msg::Quiet(store.set_choice(STARTUP_WELCOME_CHOICE, Some(value)))
+                });
             }
         });
     }

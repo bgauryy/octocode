@@ -12,11 +12,11 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use tiny_agent::LocalStream;
 
 use super::session::lock;
 
@@ -36,7 +36,7 @@ pub(super) struct Subscriber {
     pub(super) generation: u64,
     queue: Mutex<QueueState>,
     cv: Condvar,
-    shutdown_sock: UnixStream,
+    shutdown_sock: LocalStream,
     attached_gen: Arc<AtomicU64>,
 }
 
@@ -55,7 +55,7 @@ impl Subscriber {
     pub(super) fn create(
         session_id: u64,
         generation: u64,
-        writer_stream: UnixStream,
+        writer_stream: LocalStream,
         attached_gen: Arc<AtomicU64>,
     ) -> std::io::Result<Arc<Self>> {
         let shutdown_sock = writer_stream.try_clone()?;
@@ -142,10 +142,10 @@ impl Subscriber {
             Ordering::Relaxed,
         );
         self.cv.notify_all();
-        let _ = self.shutdown_sock.shutdown(Shutdown::Both);
+        let _ = self.shutdown_sock.shutdown();
     }
 
-    fn writer_loop(&self, mut stream: UnixStream) {
+    fn writer_loop(&self, mut stream: LocalStream) {
         loop {
             let next_frame = {
                 let mut q = lock(&self.queue);
@@ -184,6 +184,6 @@ impl Subscriber {
             Ordering::AcqRel,
             Ordering::Relaxed,
         );
-        let _ = stream.shutdown(Shutdown::Write);
+        let _ = stream.shutdown();
     }
 }

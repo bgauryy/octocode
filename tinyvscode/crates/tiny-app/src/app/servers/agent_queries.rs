@@ -190,10 +190,8 @@ impl WorkspaceDiagView<'_> {
             }));
         };
 
-        let open_text = self.tabs.iter().find_map(|tab| match tab {
-            Tab::Editor(ed) if ed.path == resolved.full => Some(ed.text.clone()),
-            _ => None,
-        });
+        let open_text =
+            super::super::tabs::editor_ref(self.tabs, &resolved.full).map(|ed| ed.text.clone());
         let (tx, rx) = channel();
         running
             .jobs
@@ -261,6 +259,12 @@ impl App {
                 crate::lsp::offer::auto_command_for_file(&catalog, &ctx, &resolved.full)
             });
             if let Some(command) = cmd {
+                if !self.config.lsp.contains_key(&key) {
+                    self.lsp
+                        .chosen
+                        .entry(key)
+                        .or_insert_with(|| command.clone());
+                }
                 let server_id = ServerId::of(&command);
                 if !self.lsp.running.contains_key(&server_id)
                     && !self.lsp.failed.contains(&server_id)
@@ -268,10 +272,8 @@ impl App {
                     if !self.lsp.starting.contains_key(&server_id) {
                         self.start_lsp(server_id.clone());
                     }
-                    let open_text = self.tabs.iter().find_map(|tab| match tab {
-                        Tab::Editor(ed) if ed.path == resolved.full => Some(ed.text.clone()),
-                        _ => None,
-                    });
+                    let open_text = super::super::tabs::editor_ref(&self.tabs, &resolved.full)
+                        .map(|ed| ed.text.clone());
                     let queue = self
                         .lsp
                         .pending_headless

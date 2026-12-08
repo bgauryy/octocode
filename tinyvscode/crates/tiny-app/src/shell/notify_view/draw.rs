@@ -137,7 +137,16 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
                 }
                 None => {
                     ui.horizontal(|ui| {
-                        ui.add(Spinner::new().size(design::ICON).color(theme.accent));
+                        // A spinner repaints every frame; reduced motion shows a still glyph.
+                        if design::motion::reduce_motion_enabled() {
+                            ui.label(
+                                RichText::new(icons::SYNC)
+                                    .size(design::ICON)
+                                    .color(theme.accent),
+                            );
+                        } else {
+                            ui.add(Spinner::new().size(design::ICON).color(theme.accent));
+                        }
                         ui.add(Label::new(line).truncate());
                     });
                 }

@@ -17,7 +17,9 @@ tiny-search = { path = "../tiny-search" }
 tiny-lsp = { path = "../tiny-lsp" }
 tiny-notify = { path = "../tiny-notify" }
 tiny-agent = { path = "../tiny-agent" }
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11"] }
+# `accesskit`: screen readers (VoiceOver, NVDA, Orca) read and edit egui's text widgets; it adds
+# about 120 KB to the release binary (measured 2026-12-08) and stays idle unless a reader asks.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 # The egui that eframe re-exports, named directly by a few modules. Neither `default_fonts`
 # (655 KiB) nor `monochrome_emoji_fonts` (726 KiB) is on: `src/look/typeface.rs` bundles 86 KiB of
 # subsets instead (`assets/fonts/README.md`).

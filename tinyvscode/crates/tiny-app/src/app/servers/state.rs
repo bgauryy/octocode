@@ -85,6 +85,8 @@ pub(crate) struct Servers {
     pub(crate) applied: HashMap<PathBuf, Applied>,
     /// Server generations that already emitted an `lsp_max_rss_mb` warning toast.
     pub(crate) rss_warned_generations: HashSet<u64>,
+    /// When the memory of the servers was last checked.
+    pub(crate) rss_checked: Option<std::time::Instant>,
     /// Headless `MCP` `lsp` queries waiting for a cold server auto-start (`<= 32` per server).
     pub(crate) pending_headless: HashMap<ServerId, Vec<LspJob>>,
     /// The last generation given out; each start takes the next.

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    Color32, FontId, Frame, Galley, Margin, Pos2, Rect, Response, Sense, TextFormat, TextStyle, Ui,
-    Vec2,
+    Color32, CornerRadius, FontId, Frame, Galley, Margin, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, TextFormat, TextStyle, Ui, Vec2,
 };
 
 use super::{PAD, ROW, UNIT};
@@ -83,7 +83,21 @@ fn list_row_sense(ui: &mut Ui, selected: bool, sense: Sense) -> (Rect, Response)
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, 0.0, fill);
     }
+    focus_ring(ui, &response);
     (rect, response)
+}
+
+/// The keyboard focus of a clickable control: a 1-point ring in the selection color, so Tab
+/// shows where it is.
+pub fn focus_ring(ui: &Ui, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.shrink(0.5),
+            CornerRadius::same(super::RADIUS),
+            Stroke::new(1.0, ui.visuals().selection.stroke.color),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 /// Draws `add` with the panel padding at its left and right: boxes, buttons and text in a
@@ -102,4 +116,16 @@ pub fn tight<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+/// The keyboard cursor of a list: a 1-point outline in the selection color around the rows
+/// between `ys`, across the list's width.
+pub fn focus_outline(ui: &Ui, ys: std::ops::RangeInclusive<f32>) {
+    let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), ys).shrink(0.5);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(super::RADIUS),
+        Stroke::new(1.0, ui.visuals().selection.stroke.color),
+        StrokeKind::Inside,
+    );
 }

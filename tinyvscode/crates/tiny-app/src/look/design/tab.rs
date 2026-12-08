@@ -74,6 +74,7 @@ pub fn tab(
         TabKind::Panel => Sense::click(),
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    super::focus_ring(ui, &response);
 
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     match kind {

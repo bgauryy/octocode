@@ -76,7 +76,7 @@ pub struct Completions {
     pub items: Vec<Completion>,
 }
 
-fn text_edit(value: &Value) -> Option<TextEdit> {
+pub(crate) fn text_edit(value: &Value) -> Option<TextEdit> {
     Some(TextEdit {
         range: range(value.get("range")?)?,
         new_text: value.get("newText")?.as_str()?.to_owned(),

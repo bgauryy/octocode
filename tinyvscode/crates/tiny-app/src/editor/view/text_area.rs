@@ -60,8 +60,25 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
     if focused {
         let _ = editor.view.multi.take_escape(ui);
     }
+    editor.view.sel_offset = 0;
+    let _ = crate::editor::edit_ops::keys::take_keys(ui, editor, id, 0);
     let prefs = EditorPrefs::current(ui);
-    let multi_snap = editor.view.multi.snapshot(ui.ctx(), id, &editor.text);
+    // The snapshot copies the text, so it is taken only on a frame whose input can edit it.
+    let editing = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Ime(_)
+                    | egui::Event::Key { pressed: true, .. }
+            )
+        })
+    });
+    let multi_snap = editing
+        .then(|| editor.view.multi.snapshot(ui.ctx(), id, &editor.text))
+        .flatten();
     let tag_anchor =
         (prefs.linked_editing && multi_snap.is_none() && supports_linked_tags(&editor.path))
             .then(|| LinkedAnchor::capture(&editor.text, editor.cursor))
@@ -90,6 +107,7 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
             soft_wrap_w.unwrap_or(wrap),
         )
     };
+    let before_click = sorted_range(ui, id);
     let mut output = egui::TextEdit::multiline(&mut editor.text)
         .id(id)
         .code_editor()
@@ -100,6 +118,12 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
         .show(ui);
     editor.view.widget = Some(id);
     keep_selection(ui, id, &mut output, text.selected_before, held);
+    if output.response.clicked()
+        && ui.input(|i| i.modifiers.alt)
+        && let (Some(before), Some(now)) = (before_click, sorted_range(ui, id))
+    {
+        editor.view.multi.add_at_click(before, now);
+    }
     if let Some(range) = output.cursor_range {
         editor.cursor = Some(range.primary.index.into());
     }
@@ -180,6 +204,17 @@ fn decorate(
         .view
         .multi
         .paint(ui, galley, origin, text.colors.ansi[3]);
+    if !editor.view.folds.is_empty() {
+        let dim = ui.visuals().weak_text_color();
+        crate::editor::view::fold::paint_markers(
+            ui,
+            galley,
+            origin,
+            &editor.view.row_lines,
+            &editor.view.folds,
+            (&text.font, dim),
+        );
+    }
 }
 
 fn apply_companion_edits(
@@ -207,6 +242,12 @@ fn apply_companion_edits(
         editor.cursor = Some(new_caret);
         select(ui.ctx(), id, new_caret, new_caret);
     }
+}
+
+/// The widget's selection, lowest end first.
+fn sorted_range(ui: &Ui, id: Id) -> Option<(usize, usize)> {
+    let range = TextEditState::load(ui.ctx(), id)?.cursor.char_range()?;
+    Some(sorted(range))
 }
 
 /// Puts back the selection the widget had when a press should not change it: a right-click

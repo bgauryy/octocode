@@ -1,6 +1,6 @@
 # Bundled themes
 
-Each file is one theme in the TOML format that `Theme::from_toml` reads (`../src/theme.rs`). The header comment
+Each file is one theme in the TOML format that `Theme::from_toml` reads (`../src/look/theme/toml_file.rs`). The header comment
 of each file names where its values come from.
 
 | File | Name | Kind | Source of the values | License of the source |

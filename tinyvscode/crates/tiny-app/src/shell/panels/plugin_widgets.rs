@@ -111,7 +111,7 @@ pub(super) fn render_view_nodes(
             ViewNode::Code { text, .. } => {
                 design::padded(ui, |ui| {
                     Frame::NONE
-                        .fill(mix(theme.panel, Color32::BLACK, 0.22))
+                        .fill(mix(theme.panel, theme.text, 0.08))
                         .stroke(Stroke::new(1.0, design::line_color(ui)))
                         .corner_radius(CornerRadius::same(design::RADIUS))
                         .inner_margin(Margin::same(design::PAD))
@@ -312,7 +312,7 @@ pub(super) fn draw_badge_pill(
     let fg = match tone {
         BadgeTone::Neutral => theme.weak_text,
         BadgeTone::Info => theme.accent,
-        BadgeTone::Ok => Color32::from_rgb(72, 199, 142),
+        BadgeTone::Ok => theme.added,
         BadgeTone::Warn => ui.visuals().warn_fg_color,
         BadgeTone::Error => ui.visuals().error_fg_color,
     };

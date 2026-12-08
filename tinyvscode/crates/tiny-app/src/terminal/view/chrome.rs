@@ -1,8 +1,7 @@
 //! The pane's chrome over the grid: the scrollback thumb and the jump-to-bottom pill.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui,
-    Vec2,
+    self, Align2, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2,
 };
 
 use super::show::Frame;
@@ -30,14 +29,14 @@ impl TermView {
             ui.visuals().panel_fill
         };
         let fg_col = if unread {
-            Color32::WHITE
+            crate::look::theme::readable_on(accent)
         } else {
             ui.visuals().text_color()
         };
-        outer_painter.rect_filled(pill_rect, CornerRadius::same(11), fill);
+        outer_painter.rect_filled(pill_rect, CornerRadius::same(design::PILL), fill);
         outer_painter.rect_stroke(
             pill_rect,
-            CornerRadius::same(11),
+            CornerRadius::same(design::PILL),
             Stroke::new(1.0, design::line_color(ui)),
             egui::StrokeKind::Inside,
         );

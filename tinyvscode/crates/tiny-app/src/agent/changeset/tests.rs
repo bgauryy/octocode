@@ -1,7 +1,9 @@
+use std::process::Command;
+
 use super::*;
 
 #[test]
-fn v6_large_snapshots_spill_to_git_blobs_with_zero_inline_heap() {
+fn v6_large_snapshots_spill_to_private_disk_with_zero_inline_heap_and_survive_git_gc() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let init = Command::new("git")
@@ -38,13 +40,34 @@ fn v6_large_snapshots_spill_to_git_blobs_with_zero_inline_heap() {
         );
     }
 
+    // Aggressive `git gc --prune=now` must never evict spilled snapshots.
+    let gc = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["gc", "--prune=now"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap();
+    assert!(gc.status.success(), "git gc --prune=now failed");
+
     assert_eq!(tracker.inline_heap_bytes(), 0);
     let cs = tracker.peek_client("claude-code").expect("tracked client");
     assert_eq!(cs.files.len(), 20);
-    assert!(matches!(
-        cs.files[0].before,
-        Some(SnapshotRef::GitBlob { .. })
-    ));
+    let spill_path = match cs.files[0].before.as_ref() {
+        Some(SnapshotRef::Spill(handle)) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(handle.path())
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "spilled snapshot must be 0600");
+            }
+            handle.path().to_path_buf()
+        }
+        other => panic!("expected SnapshotRef::Spill, got {other:?}"),
+    };
     assert_eq!(
         cs.files[0].read_before_text().as_deref(),
         Some(expected_first.as_str())
@@ -61,4 +84,9 @@ fn v6_large_snapshots_spill_to_git_blobs_with_zero_inline_heap() {
     let small_cs = tracker.take_client("codex").expect("small client");
     assert_eq!(small_cs.files[0].read_before_text().as_deref(), Some(small));
     assert_eq!(tracker.inline_heap_bytes(), 0);
+
+    // RAII Drop cleans up spilled files and their private snapshot directory.
+    drop(cs);
+    drop(tracker);
+    assert!(!spill_path.exists(), "spilled file must be removed on drop");
 }

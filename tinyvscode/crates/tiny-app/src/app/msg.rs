@@ -124,6 +124,8 @@ pub enum Msg {
         diagnostics: Vec<tiny_lsp::Diagnostic>,
     },
     Definition(Result<Option<tiny_lsp::Location>>),
+    /// Language servers above `lsp_max_rss_mb`: generation, name and MiB.
+    LspRss(Vec<(u64, String, u64)>),
     /// A language server missed an edit to this file: send it the whole text again.
     LspResync(PathBuf),
     /// An editor's question for its file's language server, or the server's answer.
@@ -139,6 +141,11 @@ pub enum Msg {
         activate: bool,
     },
     Branches(Result<Vec<String>>),
+    /// Who last changed the caret's line, for the status bar.
+    Blame {
+        key: super::blame::BlameKey,
+        blame: Option<tiny_git::LineBlame>,
+    },
     Files(Result<Vec<PathBuf>>),
     LastMessage(Result<String>),
     Plugins(Vec<DiscoveredPlugin>, Vec<(PathBuf, String)>),
@@ -158,6 +165,21 @@ pub enum Msg {
     Agent(crate::agent::Request),
     /// A streamed event from the running `ACP` v1 agent child process.
     Acp(tiny_agent::acp::AcpEvent),
+    /// Imports rewritten after a rename: files written on the worker, and new text for open tabs.
+    ImportsRewritten {
+        written: usize,
+        for_tabs: Vec<(PathBuf, String)>,
+    },
+    /// What a worker found on disk for the open files that changed or went away.
+    DiskSeen(Vec<crate::editor::files::DiskSeen>),
+    /// A language server's workspace edit landed in this many files.
+    EditsApplied(usize),
+    /// A save after a pause finished writing `revision` of `path`.
+    Saved {
+        path: PathBuf,
+        revision: u64,
+        result: Result<()>,
+    },
     /// A Replace All finished writing the files no tab has open.
     Replaced(super::dispatch::replace::ReplaceTally),
     /// A worker finished an agent changeset's Review or Revert.

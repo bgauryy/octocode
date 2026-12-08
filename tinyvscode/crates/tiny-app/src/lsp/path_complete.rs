@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::lsp::text::byte_at;
 use tiny_lsp::{Completion, Completions, Insert};
 
 const MAX_PATH_ITEMS: usize = 64;
@@ -39,20 +40,14 @@ pub fn supports_path_intellisense(ext: &str) -> bool {
     )
 }
 
-fn char_to_byte(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(b, _)| b)
-}
-
 /// Extracts `(segment_start_char, dir_prefix, partial_name)` when `caret_char` sits inside a
 /// relative `./` or `../` specifier on the current line (inside quotes or Markdown `](...)`).
 pub fn extract_relative_path_context(
     text: &str,
     caret_char: usize,
 ) -> Option<(usize, String, String)> {
-    let byte_at = char_to_byte(text, caret_char);
-    let before = &text[..byte_at];
+    let caret_byte = byte_at(text, caret_char);
+    let before = &text[..caret_byte];
     let line_start_byte = before.rfind('\n').map_or(0, |n| n + 1);
     let line_before = &before[line_start_byte..];
 
@@ -101,11 +96,43 @@ fn find_open_specifier(line_before: &str) -> Option<usize> {
     None
 }
 
+/// The last directory listed for a completion, so typing inside a path reads it once rather than
+/// on every key; read again after [`DirCache::FRESH`].
+#[derive(Debug, Default)]
+pub struct DirCache {
+    dir: std::path::PathBuf,
+    read_at: Option<std::time::Instant>,
+    /// Names, and whether each is a directory.
+    entries: Vec<(String, bool)>,
+}
+
+impl DirCache {
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn entries(&mut self, dir: &Path) -> Option<&[(String, bool)]> {
+        let fresh = self.dir == dir && self.read_at.is_some_and(|at| at.elapsed() < Self::FRESH);
+        if !fresh {
+            self.entries = std::fs::read_dir(dir)
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    Some((e.file_name().into_string().ok()?, is_dir))
+                })
+                .collect();
+            dir.clone_into(&mut self.dir);
+            self.read_at = Some(std::time::Instant::now());
+        }
+        Some(&self.entries)
+    }
+}
+
 /// Completes sibling files and subdirectories for a relative specifier relative to `file_path`.
 pub fn complete_relative_paths(
     file_path: &Path,
     text: &str,
     caret_char: usize,
+    cache: &mut DirCache,
 ) -> Option<(usize, String, Completions)> {
     let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !supports_path_intellisense(ext) {
@@ -113,7 +140,7 @@ pub fn complete_relative_paths(
     }
     let (seg_start, dir_prefix, partial) = extract_relative_path_context(text, caret_char)?;
     let base_dir = file_path.parent()?.join(&dir_prefix);
-    let entries = std::fs::read_dir(&base_dir).ok()?;
+    let entries = cache.entries(&base_dir)?;
     let self_name = (dir_prefix == "./")
         .then(|| file_path.file_name().and_then(|n| n.to_str()))
         .flatten();
@@ -123,17 +150,14 @@ pub fn complete_relative_paths(
     );
 
     let mut items: Vec<Completion> = Vec::new();
-    for entry in entries.flatten() {
+    for (name, is_dir) in entries {
+        let (name, is_dir) = (name.clone(), *is_dir);
         if items.len() >= MAX_PATH_ITEMS {
             break;
         }
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
         if name.starts_with('.') || Some(name.as_str()) == self_name {
             continue;
         }
-        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
         if is_dir && IGNORED_DIRS.contains(&name.as_str()) {
             continue;
         }
@@ -195,9 +219,13 @@ mod tests {
         std::fs::write(src.join("styles.css"), "body {}\n").unwrap();
 
         let ts_code = "import { x } from \"./u";
-        let (start, prefix, comps) =
-            complete_relative_paths(&src.join("index.ts"), ts_code, ts_code.chars().count())
-                .unwrap();
+        let (start, prefix, comps) = complete_relative_paths(
+            &src.join("index.ts"),
+            ts_code,
+            ts_code.chars().count(),
+            &mut DirCache::default(),
+        )
+        .unwrap();
         assert_eq!(prefix, "u");
         assert_eq!(start, ts_code.chars().count() - 1);
         let labels: Vec<&str> = comps.items.iter().map(|i| i.label.as_str()).collect();
@@ -208,8 +236,13 @@ mod tests {
         let md_code = "See [Architecture](./components/";
         let md_file = src.join("README.md");
         std::fs::write(src.join("components/Button.tsx"), "").unwrap();
-        let (_, md_prefix, md_comps) =
-            complete_relative_paths(&md_file, md_code, md_code.chars().count()).unwrap();
+        let (_, md_prefix, md_comps) = complete_relative_paths(
+            &md_file,
+            md_code,
+            md_code.chars().count(),
+            &mut DirCache::default(),
+        )
+        .unwrap();
         assert_eq!(md_prefix, "");
         assert_eq!(md_comps.items[0].label, "Button.tsx");
         assert_eq!(

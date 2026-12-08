@@ -178,6 +178,8 @@ pub struct Config {
     pub bracket_colorization: bool,
     pub bracket_guides: bool,
     pub linked_editing: bool,
+    /// Typing an opening bracket or quote adds its closer, and wraps a selection.
+    pub auto_closing_brackets: bool,
     pub sticky_scroll: bool,
     pub error_lens: bool,
     pub error_lens_max_problems: usize,
@@ -197,7 +199,7 @@ pub struct Config {
 impl Config {
     pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
     pub const MAX_WARM_LSP_SLOTS: usize = 8;
-    const KEYS: [&str; 25] = [
+    const KEYS: [&str; 26] = [
         "theme",
         "font_size",
         "shell",
@@ -212,6 +214,7 @@ impl Config {
         "bracket_colorization",
         "bracket_guides",
         "linked_editing",
+        "auto_closing_brackets",
         "sticky_scroll",
         "error_lens",
         "error_lens_max_problems",
@@ -268,6 +271,7 @@ impl Default for Config {
             bracket_colorization: true,
             bracket_guides: true,
             linked_editing: true,
+            auto_closing_brackets: true,
             sticky_scroll: true,
             error_lens: true,
             error_lens_max_problems: 25,

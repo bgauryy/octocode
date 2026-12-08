@@ -11,6 +11,12 @@ use super::tabs::Tab;
 use super::{ADD_HIGHLIGHTING, App, HIGHLIGHT_OFFER};
 
 impl App {
+    /// Shows a notification a plugin or worker sent, honoring "Don't ask again".
+    pub(super) fn post_notification(&mut self, notification: Notification) {
+        let never = NeverChoices(self.store.as_deref());
+        self.notifications.center.post(notification, &never);
+    }
+
     /// Offers to add highlighting for a file no language colors when `grammars.toml` has a
     /// grammar for it: once per key in a window, never again after "Don't ask again".
     pub(super) fn offer_highlighting(&mut self, path: &Path) {
@@ -92,6 +98,7 @@ impl App {
             || self.ask_terminal.is_some()
             || self.confirm_close_terminal.is_some()
             || self.pending_plugin_install.is_some()
+            || self.confirm_revert.is_some()
     }
 
     pub(super) fn on_recolored(&mut self, path: &Path, recolored: crate::editor::files::Recolored) {

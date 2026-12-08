@@ -188,15 +188,9 @@ impl PluginManifest {
             .collect()
     }
 
-    pub fn legacy_status(&self) -> Vec<PluginView> {
-        self.status
-            .iter()
-            .map(|s| PluginView {
-                id: s.id.clone(),
-                title: s.title.clone(),
-                placement: Placement::Side,
-            })
-            .collect()
+    /// Whether the plugin listens for Source Control status changes (either event name).
+    pub fn wants_status_events(&self) -> bool {
+        self.wants_event(crate::STATUS_CHANGED) || self.wants_event("git:status-changed")
     }
 
     pub fn wants_event(&self, event: &str) -> bool {

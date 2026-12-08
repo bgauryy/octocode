@@ -16,8 +16,8 @@ use tiny_notify::{Level, Notification, Source};
 use super::ParkedWorkspace;
 use crate::agent::roots::WorkspaceRoots;
 use crate::agent::{Call, Request};
+use crate::app::Tab;
 use crate::app::server_worker::LspJob;
-use crate::app::tabs::Tab;
 use crate::host::worker::ToolCall;
 use crate::shell::notify_view::{NeverChoices, Notifications};
 use crate::shell::watch::Poke;
@@ -192,10 +192,7 @@ fn parked_write_tab(
 }
 
 fn parked_editor_at(parked: &ParkedWorkspace, full: &Path) -> Option<usize> {
-    parked
-        .tabs
-        .iter()
-        .position(|tab| matches!(tab, Tab::Editor(ed) if ed.path == full))
+    crate::app::editor_index(&parked.tabs, full)
 }
 
 fn replace_and_save_parked(

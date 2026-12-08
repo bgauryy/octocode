@@ -5,10 +5,11 @@ use eframe::egui::{Key, Modifiers};
 use tiny_git::SyncVerb;
 
 use super::{
-    COMMAND, COMMAND_ALT, COMMAND_SHIFT, CTRL, CTRL_SHIFT, Command, command, keys, shell_first,
-    welcome,
+    ALT, COMMAND, COMMAND_ALT, COMMAND_SHIFT, CTRL, CTRL_SHIFT, Command, SHIFT_ALT, command, keys,
+    shell_first, welcome,
 };
-use crate::app::{Action, OnActive, SideView};
+use crate::app::{Action, FoldOp, OnActive, SideView};
+use crate::editor::edit_ops::Op;
 use crate::shell::overlay::{NameFor, OverlayKind};
 
 pub const COMMANDS: &[Command] = &[
@@ -53,6 +54,57 @@ pub const COMMANDS: &[Command] = &[
         shell_first(COMMAND, Key::D),
         || Action::AddNextOccurrence,
     ),
+    command(
+        "Edit: Toggle Line Comment",
+        keys(COMMAND, Key::Slash),
+        || Action::Edit(Op::ToggleLineComment),
+    ),
+    command(
+        "Edit: Toggle Block Comment",
+        keys(SHIFT_ALT, Key::A),
+        || Action::Edit(Op::ToggleBlockComment),
+    ),
+    command(
+        "Edit: Indent Line",
+        keys(COMMAND, Key::CloseBracket),
+        || Action::Edit(Op::Indent),
+    ),
+    command(
+        "Edit: Outdent Line",
+        keys(COMMAND, Key::OpenBracket),
+        || Action::Edit(Op::Outdent),
+    ),
+    command("Edit: Move Line Up", keys(ALT, Key::ArrowUp), || {
+        Action::Edit(Op::MoveLineUp)
+    }),
+    command("Edit: Move Line Down", keys(ALT, Key::ArrowDown), || {
+        Action::Edit(Op::MoveLineDown)
+    }),
+    command("Edit: Copy Line Up", keys(SHIFT_ALT, Key::ArrowUp), || {
+        Action::Edit(Op::CopyLineUp)
+    }),
+    command(
+        "Edit: Copy Line Down",
+        keys(SHIFT_ALT, Key::ArrowDown),
+        || Action::Edit(Op::CopyLineDown),
+    ),
+    command("Edit: Delete Line", keys(COMMAND_SHIFT, Key::K), || {
+        Action::Edit(Op::DeleteLine)
+    }),
+    command("Format Document", keys(SHIFT_ALT, Key::F), || {
+        Action::Format { selection: false }
+    }),
+    command("Format Selection", None, || Action::Format {
+        selection: true,
+    }),
+    command("Fold", keys(COMMAND_ALT, Key::OpenBracket), || {
+        Action::Fold(FoldOp::Fold)
+    }),
+    command("Unfold", keys(COMMAND_ALT, Key::CloseBracket), || {
+        Action::Fold(FoldOp::Unfold)
+    }),
+    command("Fold All", None, || Action::Fold(FoldOp::FoldAll)),
+    command("Unfold All", None, || Action::Fold(FoldOp::UnfoldAll)),
     command("File: New File…", shell_first(COMMAND, Key::N), || {
         Action::OnActive(OnActive::NewFile)
     }),

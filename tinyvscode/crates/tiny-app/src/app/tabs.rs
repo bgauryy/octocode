@@ -375,3 +375,26 @@ impl App {
         }
     }
 }
+
+/// The editor tab of `path` among `tabs`, if one is open. A free function, so the caller can
+/// keep using other fields of the window while it holds the editor.
+pub(crate) fn editor_mut<'a>(tabs: &'a mut [Tab], path: &Path) -> Option<&'a mut Editor> {
+    tabs.iter_mut().find_map(|tab| match tab {
+        Tab::Editor(editor) if editor.path == path => Some(editor),
+        _ => None,
+    })
+}
+
+/// The index of the editor tab of `path` among `tabs`.
+pub(crate) fn editor_index(tabs: &[Tab], path: &Path) -> Option<usize> {
+    tabs.iter()
+        .position(|tab| matches!(tab, Tab::Editor(editor) if editor.path == path))
+}
+
+/// [`editor_mut`], to read.
+pub(crate) fn editor_ref<'a>(tabs: &'a [Tab], path: &Path) -> Option<&'a Editor> {
+    tabs.iter().find_map(|tab| match tab {
+        Tab::Editor(editor) if editor.path == path => Some(editor),
+        _ => None,
+    })
+}

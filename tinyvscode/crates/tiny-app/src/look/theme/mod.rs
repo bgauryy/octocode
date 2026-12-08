@@ -62,17 +62,23 @@ fn rgb(color: Color32) -> Rgb {
     }
 }
 
+/// Text on `fill`: white when it reaches the text floor, else whichever of white and black
+/// contrasts more (one of the two is at least 4.58:1 on any color).
+pub fn readable_on(fill: Color32) -> Color32 {
+    let white = contrast(Color32::WHITE, fill);
+    if white >= legible::TEXT_CONTRAST || white >= contrast(Color32::BLACK, fill) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
 impl Theme {
     /// The color of text drawn on the accent (the commit button, a count badge): white when it
     /// reaches the text floor, as buttons usually have it; else whichever of white and black
     /// contrasts more, which always reaches it (one of the two is at least 4.58:1 on any color).
     pub fn on_accent(&self) -> Color32 {
-        let white = contrast(Color32::WHITE, self.accent);
-        if white >= legible::TEXT_CONTRAST || white >= contrast(Color32::BLACK, self.accent) {
-            Color32::WHITE
-        } else {
-            Color32::BLACK
-        }
+        readable_on(self.accent)
     }
 
     pub fn dark() -> Self {

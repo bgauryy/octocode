@@ -38,7 +38,13 @@ enum ScopeKind {
 fn leading_columns(line: &str) -> usize {
     line.bytes()
         .take_while(|b| matches!(b, b' ' | b'\t'))
-        .map(|b| if b == b'\t' { 4 } else { 1 })
+        .map(|b| {
+            if b == b'\t' {
+                usize::from(crate::editor::indent::TAB_COLUMNS)
+            } else {
+                1
+            }
+        })
         .sum()
 }
 
@@ -222,7 +228,16 @@ pub fn show_sticky_bar(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-    let headers = sticky_scopes(&editor.text, first_visible, is_md);
+    // The scan runs from the top of the file: once per edit or scroll, not every frame.
+    let key = (editor.revision, first_visible);
+    let headers = match &editor.view.sticky {
+        Some((known, headers)) if *known == key => Arc::clone(headers),
+        _ => {
+            let headers = Arc::new(sticky_scopes(&editor.text, first_visible, is_md));
+            editor.view.sticky = Some((key, Arc::clone(&headers)));
+            headers
+        }
+    };
     if headers.is_empty() {
         return;
     }

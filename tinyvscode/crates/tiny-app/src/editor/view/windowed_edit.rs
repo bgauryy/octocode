@@ -14,64 +14,70 @@ use crate::editor::highlight::{self, CodeColors, Language, State};
 
 /// Buffers above this line count use viewport-virtualized layout instead of whole-file `Galley`s.
 pub(super) const LARGE_EDITOR_MIN_LINES: usize = 2_000;
-const WINDOW_OVERSCAN_LINES: usize = 40;
-const CHECKPOINT_STRIDE: usize = 256;
+/// Buffers above this size use it too, whatever their line count: egui's text widget copies its
+/// whole text several times a frame, which a few long lines of minified code make slow.
+const LARGE_EDITOR_MIN_BYTES: usize = 1 << 20;
 
-/// Sparse `256`-line lexer checkpoint table for large editable buffers.
+/// Whether `editor` is drawn through the viewport window rather than one whole-text widget.
+pub(crate) fn is_windowed(editor: &Editor) -> bool {
+    editor.buf.len_lines() > LARGE_EDITOR_MIN_LINES || editor.text.len() > LARGE_EDITOR_MIN_BYTES
+}
+const WINDOW_OVERSCAN_LINES: usize = 40;
+
+#[path = "checkpoints.rs"]
+mod checkpoints;
+pub use checkpoints::SparseCheckpoints;
+
+/// The last window laid out, by what it depends on: a frame that changes none of it (the caret
+/// blinking, the pointer moving) reuses it instead of coloring the window's lines again.
 #[derive(Default)]
-pub struct SparseCheckpoints {
-    revision: u64,
-    lang_ptr: usize,
-    /// `states[k]` = lexer [`State`] at `0`-based line `k * CHECKPOINT_STRIDE`, computed lazily up
-    /// to the highest viewed checkpoint so opening/typing at line `50k` skips lines `50k..100k`.
-    states: Vec<State>,
+pub struct WindowGalley(Option<(WindowKey, Arc<egui::Galley>)>);
+
+#[derive(PartialEq)]
+struct WindowKey {
+    text: u64,
+    wrap: u32,
+    state: State,
+    font: FontId,
+    colors: CodeColors,
+    language: Option<usize>,
 }
 
-impl SparseCheckpoints {
-    pub fn state_at_line(
+impl WindowGalley {
+    fn get(
         &mut self,
-        buf: &crate::editor::buffer::PieceBuffer,
-        revision: u64,
-        target_line: usize,
-        language: Option<&Arc<Language>>,
-    ) -> State {
-        let Some(lang) = language else {
-            return State::Code;
+        ui: &Ui,
+        window_text: &str,
+        (start_state, language): (State, Option<&Arc<Language>>),
+        (font, colors): (&FontId, &CodeColors),
+        row_h: f32,
+        wrap_w: f32,
+    ) -> Arc<egui::Galley> {
+        let key = WindowKey {
+            text: super::hash_str(window_text),
+            wrap: wrap_w.to_bits(),
+            state: start_state,
+            font: font.clone(),
+            colors: *colors,
+            language: language.map(|l| Arc::as_ptr(l).addr()),
         };
-        let ptr = Arc::as_ptr(lang) as usize;
-        if self.revision != revision || self.lang_ptr != ptr {
-            self.revision = revision;
-            self.lang_ptr = ptr;
-            // Truncate from the earliest plausible dirty checkpoint rather than recomputing 0..target
-            // when unchanged prefix checkpoints already exist; full invalidate on first mismatch.
-            self.states.clear();
-            self.states.push(State::Code);
+        if let Some((known, galley)) = &self.0
+            && *known == key
+        {
+            return Arc::clone(galley);
         }
-        let target_cp = target_line / CHECKPOINT_STRIDE;
-        while self.states.len() <= target_cp {
-            let prev_cp = self.states.len() - 1;
-            let mut state = self.states[prev_cp];
-            let start_line = prev_cp * CHECKPOINT_STRIDE;
-            let end_line = ((prev_cp + 1) * CHECKPOINT_STRIDE).min(buf.len_lines());
-            let slice = buf.slice_lines(start_line..end_line);
-            for raw in slice.text.split('\n') {
-                state = lang.line(raw, state).1;
-            }
-            self.states.push(state);
-            if end_line >= buf.len_lines() {
-                break;
-            }
-        }
-        let cp = target_cp.min(self.states.len().saturating_sub(1));
-        let mut state = self.states[cp];
-        let cp_line = cp * CHECKPOINT_STRIDE;
-        if cp_line < target_line {
-            let rem = buf.slice_lines(cp_line..target_line);
-            for raw in rem.text.split('\n') {
-                state = lang.line(raw, state).1;
-            }
-        }
-        state
+        let galley = layout_viewport_window(
+            ui,
+            window_text,
+            start_state,
+            language,
+            font,
+            colors,
+            row_h,
+            wrap_w,
+        );
+        self.0 = Some((key, Arc::clone(&galley)));
+        galley
     }
 }
 
@@ -171,6 +177,26 @@ fn sync_window_cursor(
 }
 
 #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "scroll offset, viewport height, and row height are positive finite coordinates"
+)]
+fn viewport_line_window(
+    scroll_y: f32,
+    viewport_h: f32,
+    row: f32,
+    total_lines: usize,
+) -> (usize, usize) {
+    let top_line = (scroll_y.max(0.0) / row.max(1.0)) as usize;
+    let vis_rows = (viewport_h.max(400.0) / row.max(1.0)) as usize + 8;
+    let win_start = top_line
+        .saturating_sub(WINDOW_OVERSCAN_LINES)
+        .min(total_lines - 1);
+    let win_end = (top_line + vis_rows + WINDOW_OVERSCAN_LINES).clamp(win_start + 1, total_lines);
+    (win_start, win_end)
+}
+
+#[expect(
     clippy::too_many_arguments,
     clippy::cast_precision_loss,
     reason = "forwards pre-resolved theme/font/gutter/reveal parameters and f32 scroll offsets"
@@ -202,23 +228,12 @@ pub(super) fn show_windowed_editor(
     }
 
     let scrolled = area.show(ui, |ui| {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "scroll offset and row height are positive finite coordinates"
-        )]
-        let top_line = (editor.view.last_scroll_y.max(0.0) / row.max(1.0)) as usize;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "viewport height divided by row height fits in usize"
-        )]
-        let vis_rows = (ui.clip_rect().height().max(400.0) / row.max(1.0)) as usize + 8;
-        let win_start = top_line
-            .saturating_sub(WINDOW_OVERSCAN_LINES)
-            .min(total_lines - 1);
-        let win_end =
-            (top_line + vis_rows + WINDOW_OVERSCAN_LINES).clamp(win_start + 1, total_lines);
+        let (win_start, win_end) = viewport_line_window(
+            editor.view.last_scroll_y,
+            ui.clip_rect().height(),
+            row,
+            total_lines,
+        );
 
         let top_spacer_h = (win_start as f32) * row;
         let bot_spacer_h = (total_lines.saturating_sub(win_end) as f32) * row;
@@ -226,7 +241,22 @@ pub(super) fn show_windowed_editor(
             ui.allocate_space(egui::vec2(1.0, top_spacer_h));
         }
 
-        let slice = editor.buf.slice_lines(win_start..win_end);
+        let mut slice = editor.buf.slice_lines(win_start..win_end);
+        sync_window_cursor(
+            ui.ctx(),
+            id,
+            editor.cursor,
+            slice.start_char,
+            slice.text.chars().count(),
+        );
+        editor.view.sel_offset = slice.start_char;
+        if crate::editor::edit_ops::keys::take_keys(ui, editor, id, slice.start_char) {
+            // The edit is in the text and the line index; show the window as it is now.
+            slice = editor
+                .buf
+                .slice_lines(win_start..win_end.min(editor.buf.len_lines()));
+            editor.view.sel_offset = slice.start_char;
+        }
         let orig_slice = slice.text.clone();
         let mut win_text = slice.text;
         let win_chars = win_text.chars().count();
@@ -256,14 +286,13 @@ pub(super) fn show_windowed_editor(
                 &colors,
             );
 
+            let window_galley = &mut editor.view.window_galley;
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                layout_viewport_window(
+                window_galley.get(
                     ui,
                     buf.as_str(),
-                    start_state,
-                    language.as_ref(),
-                    font,
-                    &colors,
+                    (start_state, language.as_ref()),
+                    (font, &colors),
                     row,
                     if word_wrap { wrap_w } else { wrap },
                 )

@@ -1,9 +1,11 @@
 //! Ephemeral copy-on-write `AgentSandbox` (`git worktree` + `APFS` `cp -c` / Linux
-//! `cp --reflink=always` zero-copy clone of heavy dependency folders and `target/`, `PORT_BASE`,
-//! `TMPDIR`, and `CARGO_TARGET_DIR` isolation).
+//! `cp --reflink=always` zero-copy clone of heavy dependency folders and `target/`, Windows
+//! `.pnpm-store` NTFS junctions, `PORT_BASE`, `TMPDIR`, and `CARGO_TARGET_DIR` isolation).
 
 #[path = "sandbox_meta.rs"]
 mod meta;
+#[path = "sandbox_win.rs"]
+mod sandbox_win;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -142,6 +144,10 @@ impl AgentSandbox {
             for sb in meta::read_bucket(&bucket_entry.path()) {
                 if now.saturating_sub(sb.created_unix_secs) >= max_age.as_secs() {
                     let sb_dir = bucket_entry.path().join(&sb.id);
+                    // An agent's unsaved work is never swept: only clean, fully merged trees go.
+                    if holds_work(&sb_dir.join("tree"), &sb.cow_cloned) {
+                        continue;
+                    }
                     if detach_and_delete(&sb.repo_root, &sb_dir).is_ok() {
                         removed += 1;
                     }
@@ -181,6 +187,40 @@ fn git_worktree_add(repo_root: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the worktree at `tree` holds work only it has: uncommitted changes (besides the
+/// `cloned` dependency folders the sandbox copied in), or commits no branch, tag or remote
+/// contains. Anything git cannot answer counts as work.
+fn holds_work(tree: &Path, cloned: &[String]) -> bool {
+    if !tree.exists() {
+        return false;
+    }
+    let ask = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(tree).args(args);
+        run_command_bounded(cmd, None, LOCAL_GIT_TIMEOUT)
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| out.stdout)
+    };
+    let excluded: Vec<String> = cloned
+        .iter()
+        .map(|name| format!(":(exclude){name}"))
+        .collect();
+    let mut status = vec!["status", "--porcelain", "--", "."];
+    status.extend(excluded.iter().map(String::as_str));
+    let dirty = ask(&status).is_none_or(|out| !out.is_empty());
+    let unmerged = ask(&[
+        "rev-list",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--tags",
+        "--remotes",
+    ])
+    .is_none_or(|out| !out.is_empty());
+    dirty || unmerged
+}
+
 fn detach_and_delete(repo_root: &Path, sb_dir: &Path) -> Result<()> {
     let tree = sb_dir.join("tree");
     if tree.exists() && repo_root.exists() {
@@ -212,7 +252,7 @@ fn cow_clone_heavy_dirs(repo_root: &Path, worktree_path: &Path) -> Vec<String> {
         if !is_real_dir(&src) || dst.exists() {
             continue;
         }
-        if try_cow_clone_dir(&src, &dst) {
+        if materialize_heavy_dir(name, &src, &dst) {
             cloned.push((*name).to_owned());
         } else {
             let _ = std::fs::remove_dir_all(&dst);
@@ -221,10 +261,22 @@ fn cow_clone_heavy_dirs(repo_root: &Path, worktree_path: &Path) -> Vec<String> {
     cloned
 }
 
+fn materialize_heavy_dir(name: &str, src: &Path, dst: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sandbox_win::materialize_windows_dir(name, src, dst)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = name;
+        try_cow_clone_dir(src, dst)
+    }
+}
+
 /// Attempts a reflink-only `CoW` clone of `<repo_root>/target` into `cargo_target_dir`.
 ///
 /// On failure (non-`CoW` filesystem or absent `target/`), removes any partial destination and creates
-/// a fresh empty directory — never falling back to a byte-for-byte copy.
+/// a fresh empty directory — never falling back to a byte-for-byte copy or NTFS junction.
 fn prepare_cargo_target_dir(repo_root: &Path, cargo_target_dir: &Path) -> Result<bool> {
     prepare_cargo_target_dir_with(repo_root, cargo_target_dir, try_cow_clone_dir)
 }
@@ -275,38 +327,56 @@ const fn required_free_space_kib(has_target: bool) -> u64 {
     }
 }
 
-fn check_free_disk_space(home: &Path, has_target: bool) -> Result<()> {
+fn check_free_space_kib(avail_kib: u64, has_target: bool, probe: &Path) -> Result<()> {
     let required_kib = required_free_space_kib(has_target);
+    if avail_kib < required_kib {
+        bail!(
+            "refusing to create sandbox: only {} MiB free on {} (need >= {} MiB)",
+            avail_kib / 1024,
+            probe.display(),
+            required_kib / 1024,
+        );
+    }
+    Ok(())
+}
+
+fn query_free_space_kib(probe: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
-        let probe = if home.exists() {
-            home.to_path_buf()
-        } else {
-            home.parent()
-                .unwrap_or_else(|| Path::new("/"))
-                .to_path_buf()
-        };
         let mut cmd = Command::new("df");
-        cmd.arg("-Pk").arg(&probe);
-        if let Ok(out) = run_command_bounded(cmd, None, Duration::from_secs(5))
-            && out.status.success()
-            && let Some(avail_kib) = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .nth(1)
-                .and_then(|line| line.split_whitespace().nth(3))
-                .and_then(|tok| tok.parse::<u64>().ok())
-            && avail_kib < required_kib
-        {
-            bail!(
-                "refusing to create sandbox: only {} MiB free on {} (need >= {} MiB)",
-                avail_kib / 1024,
-                probe.display(),
-                required_kib / 1024,
-            );
+        cmd.arg("-Pk").arg(probe);
+        let out = run_command_bounded(cmd, None, Duration::from_secs(5)).ok()?;
+        if !out.status.success() {
+            return None;
         }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .nth(1)
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|tok| tok.parse::<u64>().ok())
     }
-    #[cfg(not(unix))]
-    let _ = (home, required_kib);
+    #[cfg(target_os = "windows")]
+    {
+        sandbox_win::query_windows_free_space_kib(probe)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = probe;
+        None
+    }
+}
+
+fn check_free_disk_space(home: &Path, has_target: bool) -> Result<()> {
+    let probe = if home.exists() {
+        home.to_path_buf()
+    } else {
+        home.parent()
+            .unwrap_or_else(|| Path::new("/"))
+            .to_path_buf()
+    };
+    if let Some(avail_kib) = query_free_space_kib(&probe) {
+        check_free_space_kib(avail_kib, has_target, &probe)?;
+    }
     Ok(())
 }
 

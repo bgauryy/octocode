@@ -89,6 +89,21 @@ Run `tinyeditor --keys` or press `Cmd/Ctrl+Shift+P` for the full Command Palette
 | Cmd/Ctrl+T | Go to symbol in workspace |
 | Cmd/Ctrl+Alt+P | Switch project or `.code-workspace` in this window |
 | Cmd/Ctrl+D | Select word or add next matching occurrence |
+| Tab / Shift+Tab | Indent / outdent the selected lines (one level at the caret with no selection) |
+| Cmd/Ctrl+] | Indent line |
+| Cmd/Ctrl+[ | Outdent line |
+| Cmd/Ctrl+/ | Toggle line comment |
+| Alt+Shift+A | Toggle block comment |
+| Alt+⏶ | Move line up |
+| Alt+⏷ | Move line down |
+| Alt+Shift+⏶ | Copy line up |
+| Alt+Shift+⏷ | Copy line down |
+| Cmd/Ctrl+Shift+K | Delete line |
+| Alt+Shift+F | Format document through the language server (**Format Selection** in the palette) |
+| Cmd/Ctrl+Alt+[ | Fold the region at the caret (**Fold All** in the palette) |
+| Cmd/Ctrl+Alt+] | Unfold the region at the caret (**Unfold All** in the palette) |
+| Alt+click | Add a cursor (click a cursor again to remove it) |
+| Shift+F10 | Open the context menu of the focused row, tab or editor |
 | Cmd/Ctrl+N | New file in the open folder |
 | Cmd/Ctrl+Shift+N | Open a new `tinyeditor` window |
 | Cmd/Ctrl+O | Open a file, folder, or `.code-workspace` |

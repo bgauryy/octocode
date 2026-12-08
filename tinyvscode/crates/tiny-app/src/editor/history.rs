@@ -142,9 +142,25 @@ impl History {
     }
 
     fn record(&mut self, text: &str, typing: bool) {
-        let Some(step) = diff(&self.seen, text) else {
-            return;
-        };
+        let _ = self.record_range(text, typing);
+    }
+
+    /// Records like [`History::typed`] (`typing`) or [`History::step`], and returns the change as
+    /// `(byte offset, bytes removed, bytes inserted)`, so the caller can apply the same change
+    /// elsewhere without diffing the text again. `None` when nothing changed.
+    pub fn record_range(&mut self, text: &str, typing: bool) -> Option<(usize, usize, usize)> {
+        let step = diff(&self.seen, text)?;
+        let range = (step.at, step.removed.len(), step.inserted.len());
+        self.keep(step, typing);
+        Some(range)
+    }
+
+    /// The length of the text as of the last change recorded; `None` while parked.
+    pub fn seen_len(&self) -> Option<usize> {
+        self.parked_fingerprint.is_none().then_some(self.seen.len())
+    }
+
+    fn keep(&mut self, step: Step, typing: bool) {
         self.seen.replace_range(
             step.at..step.at + step.removed.len(),
             step.inserted.as_str(),

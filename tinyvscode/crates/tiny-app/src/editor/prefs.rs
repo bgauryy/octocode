@@ -5,12 +5,13 @@ use eframe::egui::{Context, Id, Ui};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "five independent user settings from config.toml mirrored for editor rendering"
+    reason = "independent user settings from config.toml mirrored for the editor"
 )]
 pub struct EditorPrefs {
     pub bracket_colorization: bool,
     pub bracket_guides: bool,
     pub linked_editing: bool,
+    pub auto_closing_brackets: bool,
     pub sticky_scroll: bool,
     pub error_lens: bool,
     pub word_wrap: bool,
@@ -23,6 +24,7 @@ impl Default for EditorPrefs {
             bracket_colorization: true,
             bracket_guides: true,
             linked_editing: true,
+            auto_closing_brackets: true,
             sticky_scroll: true,
             error_lens: true,
             word_wrap: false,
@@ -37,6 +39,7 @@ impl EditorPrefs {
             bracket_colorization: cfg.bracket_colorization,
             bracket_guides: cfg.bracket_guides,
             linked_editing: cfg.linked_editing,
+            auto_closing_brackets: cfg.auto_closing_brackets,
             sticky_scroll: cfg.sticky_scroll,
             error_lens: cfg.error_lens,
             word_wrap: false,

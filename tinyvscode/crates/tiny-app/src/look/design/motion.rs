@@ -18,6 +18,18 @@ const EPSILON_VEL: f32 = 2.0;
 /// `0` = unprobed, `1` = full motion, `2` = reduced motion.
 static OS_REDUCE_MOTION: AtomicU8 = AtomicU8::new(0);
 
+/// Turns egui's own animations (collapsing headers, `scroll_to_me`, popups) off while reduced
+/// motion is on; cheap to call every frame, and it notices the OS setting once it is known.
+pub fn sync_style(ctx: &Context) {
+    if !reduce_motion_enabled() || ctx.global_style().animation_time == 0.0 {
+        return;
+    }
+    ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
+        style.scroll_animation = ScrollAnimation::none();
+    });
+}
+
 /// Returns `true` when motion animations should snap in 1 frame (`TINYEDITOR_REDUCE_MOTION=1`,
 /// OS Accessibility Reduce Motion, or scripted `SMOKE` runs).
 pub fn reduce_motion_enabled() -> bool {

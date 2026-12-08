@@ -68,7 +68,7 @@ sequenceDiagram
 | Mechanism | Bound / Behavior | Why it stays lean |
 |---|---|---|
 | Event-driven repaint | `0 Hz` idle (`<= 50 ms` CPU in `6 s`) | No polling render loop; filesystem watcher pauses when unfocused, and PTY/worker bursts coalesce wakeups. |
-| Tiered file buffers | `<= 512 KiB` editable · `<= 64 MiB` sparse viewer · streaming MCP `read` | Large logs open in a virtualized line-indexed viewer; closed-file MCP `read` streams `64 KiB` chunks without loading whole files into RAM. |
+| Tiered file buffers | `<= 16 MiB` editable (`PieceBuffer`, windowed above `2,000` lines) · `<= 64 MiB` sparse viewer · streaming MCP `read` | Large logs open in a virtualized line-indexed viewer; closed-file MCP `read` streams `64 KiB` chunks without loading whole files into RAM. |
 | Streamed package hashing | `64 KiB` buffer (`PACKAGE_SIG_V1`) | Verifying large plugin assets keeps verifier RSS flat regardless of asset size. |
 | Bounded caches | `4 MiB` `redb` · `32 MiB` terminal images · `256` emoji glyphs · `4 MiB` undo/file | Prevents unbounded heap growth across long-lived multi-tab sessions. |
 | Language-server memory guard | `lsp_max_rss_mb` (`4,096 MiB` default) + idle warm eviction | Reclaims runaway or idle background language servers automatically. |

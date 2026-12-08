@@ -45,15 +45,20 @@ pub fn any_open(ctx: &Context) -> bool {
 }
 
 /// Gives the widget behind `response` a menu. `key` names the widget across frames;
-/// `target` is called only on the right-click that opens the menu. Returns whether this
-/// widget's menu is open, so a row can stay highlighted meanwhile.
+/// `target` is called only on the right-click (or Shift+F10 while it has the keyboard) that
+/// opens the menu. Returns whether this widget's menu is open, so a row can stay highlighted
+/// meanwhile.
 pub fn attach(ui: &Ui, response: &Response, key: Id, target: impl FnOnce() -> Target) -> bool {
     let shared = shared(ui.ctx());
     let scripted = shared.scripted == Some(key);
-    if scripted || response.secondary_clicked() {
+    let keyed = response.has_focus()
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if scripted || keyed || response.secondary_clicked() {
         let pos = response
             .interact_pointer_pos()
-            .filter(|_| !scripted)
+            .filter(|_| !scripted && !keyed)
             // A scripted run has no pointer: the middle of what is on show.
             .unwrap_or_else(|| response.rect.intersect(ui.clip_rect()).center());
         let request = Request {
@@ -155,8 +160,7 @@ fn entry(ui: &mut Ui, item: &Item) -> Option<Action> {
     let keys = item
         .command
         .and_then(crate::shell::commands::find)
-        .and_then(|command| command.keys)
-        .map(crate::shell::commands::Keys::label)
+        .map(|command| crate::shell::commands::Keymap::label_in(ui.ctx(), command))
         .unwrap_or_default();
     let button = egui::Button::new(item.title.as_str()).shortcut_text(keys);
     let response = ui.add_enabled(item.disabled.is_none(), button);

@@ -1,6 +1,7 @@
 //! Carrying out the [`Action`]s of a frame, after the UI is drawn.
 
 pub(in crate::app) mod dnd_actions;
+mod format;
 pub(in crate::app) mod lean_actions;
 pub(in crate::app) mod replace;
 pub(in crate::app) mod ux_actions;

@@ -240,7 +240,13 @@ impl ExecGovernor {
         drop(map);
 
         let spec = ExecSpec {
-            env: self.inner.base_env.iter().cloned().chain(spec.env).collect(),
+            env: self
+                .inner
+                .base_env
+                .iter()
+                .cloned()
+                .chain(spec.env)
+                .collect(),
             ..spec
         };
         let inner = Arc::clone(&self.inner);

@@ -66,13 +66,15 @@ impl App {
                 self.notifications.center.update_progress(&key, progress);
             }
             Effect::Use { keys, command, .. } => {
-                // An explicit one-off choice: a store write on the UI thread. Never [lsp].
+                // An explicit one-off choice, written on a worker. Never [lsp].
                 if let Some(store) = self.store.clone() {
-                    for key in &keys {
-                        if let Err(err) = store.set_server_choice(key, &command) {
-                            self.fail(err);
-                        }
-                    }
+                    let (keys, command) = (keys.clone(), command.clone());
+                    self.spawn(move || {
+                        Msg::Quiet(
+                            keys.iter()
+                                .try_for_each(|key| store.set_server_choice(key, &command)),
+                        )
+                    });
                 }
                 for key in keys {
                     self.lsp.unserved.remove(&key);

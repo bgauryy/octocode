@@ -217,15 +217,15 @@ impl App {
             |ui| {
                 if acp_mode {
                     let sel = showing_agent && self.agent.tab == AgentTab::Chat;
-                    let fg = if sel {
-                        self.theme.text
-                    } else {
-                        self.theme.weak_text
-                    };
-                    let resp = ui.selectable_label(
+                    let resp = design::tab(
+                        ui,
+                        design::TabKind::Panel,
+                        "Agent",
                         sel,
-                        RichText::new("Agent").size(design::SMALL).color(fg),
-                    );
+                        false,
+                        "Chat with the coding agent",
+                    )
+                    .response;
                     publish_button(ui.ctx(), "Agent tab", resp.rect);
                     if resp.clicked() {
                         self.show_agent_panel = true;
@@ -234,20 +234,20 @@ impl App {
                     }
                 }
                 let act_sel = showing_agent && self.agent.tab == AgentTab::Activity;
-                let act_fg = if act_sel {
-                    self.theme.text
-                } else {
-                    self.theme.weak_text
-                };
                 let act_label = if self.agent.activity.is_empty() {
                     "Activity".to_owned()
                 } else {
                     format!("Activity ({})", self.agent.activity.len())
                 };
-                let act_resp = ui.selectable_label(
+                let act_resp = design::tab(
+                    ui,
+                    design::TabKind::Panel,
+                    &act_label,
                     act_sel,
-                    RichText::new(act_label).size(design::SMALL).color(act_fg),
-                );
+                    false,
+                    "Tool calls of every connected agent",
+                )
+                .response;
                 publish_button(ui.ctx(), "Activity tab", act_resp.rect);
                 if act_resp.clicked() {
                     self.show_agent_panel = true;

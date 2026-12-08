@@ -85,7 +85,7 @@ impl App {
             ui,
             &format!("{} {branch}", icons::BRANCH),
             text,
-            &with_shortcut("Switch or create branch", "Git: Switch Branch…"),
+            &with_shortcut(ui.ctx(), "Switch or create branch", "Git: Switch Branch…"),
         )
         .clicked()
         {
@@ -141,7 +141,7 @@ impl App {
             ui,
             "Agent",
             text,
-            &with_shortcut("Open the coding agent", "Agent: Open"),
+            &with_shortcut(ui.ctx(), "Open the coding agent", "Agent: Open"),
         )
         .clicked()
         {
@@ -151,7 +151,11 @@ impl App {
             ui,
             "Terminal",
             text,
-            &with_shortcut("Show or hide the terminal", "View: Toggle Terminal"),
+            &with_shortcut(
+                ui.ctx(),
+                "Show or hide the terminal",
+                "View: Toggle Terminal",
+            ),
         )
         .clicked()
         {
@@ -161,7 +165,7 @@ impl App {
             ui,
             "Commands",
             text,
-            &with_shortcut("Show all commands", "Show All Commands"),
+            &with_shortcut(ui.ctx(), "Show all commands", "Show All Commands"),
         )
         .clicked()
         {
@@ -191,12 +195,17 @@ impl App {
     /// What VS Code shows of the focused editor, right to left: its language & LSP status,
     /// line endings, encoding and the caret's line and column (click to go to a line).
     fn editor_items(&mut self, ui: &mut Ui, text: Color32) {
+        let mut blame_of = None;
         let (path, language, caret) = match self.tabs.get(self.focused_tab_index()) {
-            Some(Tab::Editor(editor)) => (
-                editor.path.clone(),
-                facts::language(ui.ctx(), &editor.path),
-                Some(facts::caret(ui.ctx(), editor)),
-            ),
+            Some(Tab::Editor(editor)) => {
+                let line = editor.buf.char_to_line(editor.cursor.unwrap_or(0));
+                blame_of = Some((line, editor.revision, editor.dirty));
+                (
+                    editor.path.clone(),
+                    facts::language(ui.ctx(), &editor.path),
+                    Some(facts::caret(ui.ctx(), editor)),
+                )
+            }
             Some(Tab::Viewer(viewer)) => (
                 viewer.path.clone(),
                 facts::language(ui.ctx(), &viewer.path),
@@ -212,9 +221,14 @@ impl App {
         };
         status_item(ui, caret.eol, text, "How the file ends its lines");
         status_item(ui, "UTF-8", text, "Edited files are UTF-8");
-        let tip = with_shortcut("Go to Line/Column", "Go to Line…");
+        let tip = with_shortcut(ui.ctx(), "Go to Line/Column", "Go to Line…");
         if status_item(ui, &caret.position, text, &tip).clicked() {
             self.actions.push(Action::Open(OverlayKind::GotoLine));
+        }
+        if let Some((line, revision, dirty)) = blame_of
+            && let Some((who, commit)) = self.blame_status(path, line, revision, dirty)
+        {
+            status_item(ui, &who, text, &commit);
         }
     }
 

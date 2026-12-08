@@ -8,8 +8,21 @@ use serde_json::{Value, json};
 use super::{Location, REQUEST_TIMEOUT, RequestId, Server, path_of, uri};
 use crate::features::{
     self, CodeActionItem, Completion, Completions, DocumentSymbolItem, Hover, Position, Range,
-    Signatures, WorkspaceEdit, WorkspaceSymbolInfo,
+    Signatures, TextEdit, WorkspaceEdit, WorkspaceSymbolInfo,
 };
+
+/// How the editor indents, for a formatter (`FormattingOptions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatOptions {
+    pub tab_size: u32,
+    pub insert_spaces: bool,
+}
+
+impl FormatOptions {
+    fn json(self) -> Value {
+        json!({ "tabSize": self.tab_size, "insertSpaces": self.insert_spaces })
+    }
+}
 
 /// `TextDocumentPositionParams` for a file and a position.
 pub(super) fn at_params(path: &Path, at: Position) -> Value {
@@ -196,6 +209,44 @@ impl Server {
         self.call("textDocument/codeAction", params, move |answer| {
             on(answer
                 .map(|value| features::code_actions_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    /// The edits that format the whole file (`textDocument/formatting`).
+    pub fn formatting(
+        &mut self,
+        path: &Path,
+        options: FormatOptions,
+        on: impl FnOnce(Result<Vec<TextEdit>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let params = json!({ "textDocument": { "uri": uri(path) }, "options": options.json() });
+        self.call("textDocument/formatting", params, move |answer| {
+            on(answer
+                .map(|value| features::text_edits_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    /// The edits that format `range` (`textDocument/rangeFormatting`).
+    pub fn range_formatting(
+        &mut self,
+        path: &Path,
+        range: Range,
+        options: FormatOptions,
+        on: impl FnOnce(Result<Vec<TextEdit>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let params = json!({
+            "textDocument": { "uri": uri(path) },
+            "range": {
+                "start": { "line": range.start.line, "character": range.start.character },
+                "end": { "line": range.end.line, "character": range.end.character }
+            },
+            "options": options.json()
+        });
+        self.call("textDocument/rangeFormatting", params, move |answer| {
+            on(answer
+                .map(|value| features::text_edits_of(&value))
                 .map_err(|message| anyhow!(message)));
         })
     }

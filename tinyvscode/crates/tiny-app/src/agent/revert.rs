@@ -1,4 +1,4 @@
-//! An agent changeset's **Review** and **Revert**. Snapshot reads (`git cat-file`), disk
+//! An agent changeset's **Review** and **Revert**. Snapshot reads (inline or spilled), disk
 //! reads and writes run on a worker; the UI thread only opens the review tab, reloads clean
 //! tabs and reports what was kept.
 //!
@@ -23,6 +23,11 @@ const KEPT_WRITE_FAILED: &str = "it could not be written";
 pub(crate) enum ChangesetWork {
     /// The files to show before and after, side by side.
     Review {
+        client: String,
+        entries: Vec<ReviewFileEntry>,
+    },
+    /// The same, for the review inside the Agent panel.
+    InlineReview {
         client: String,
         entries: Vec<ReviewFileEntry>,
     },
@@ -60,6 +65,15 @@ impl App {
         let Some(cs) = self.agent.changesets.take_client(client) else {
             return;
         };
+        if self
+            .agent
+            .acp
+            .inline_review
+            .as_ref()
+            .is_some_and(|r| r.client == client)
+        {
+            self.agent.acp.inline_review = None;
+        }
         let unsaved: Vec<PathBuf> = self
             .tabs
             .iter()
@@ -78,9 +92,12 @@ impl App {
     /// Takes a worker's Review or Revert result.
     pub(crate) fn on_changeset_work(&mut self, work: ChangesetWork) {
         match work {
-            ChangesetWork::Review { client, entries } => self.open_tab(Tab::MultiReview(
-                Box::new(MultiBufferReview::new(client, entries)),
-            )),
+            ChangesetWork::Review { client, entries } => self.open_tab(Tab::MultiReview(Box::new(
+                MultiBufferReview::new(client, entries),
+            ))),
+            ChangesetWork::InlineReview { client, entries } => {
+                self.agent.acp.inline_review = Some(MultiBufferReview::new(client, entries));
+            }
             ChangesetWork::Reverted { client, outcome } => self.on_reverted(&client, outcome),
         }
     }
@@ -90,11 +107,7 @@ impl App {
             if *removed {
                 self.tabs
                     .retain(|t| !matches!(t, Tab::Editor(ed) if ed.path == *full && !ed.dirty));
-            } else if let Some(Tab::Editor(ed)) = self
-                .tabs
-                .iter_mut()
-                .find(|t| matches!(t, Tab::Editor(ed) if ed.path == *full))
-            {
+            } else if let Some(ed) = crate::app::editor_mut(&mut self.tabs, full) {
                 ed.reload_if_changed();
             }
         }
@@ -113,7 +126,10 @@ impl App {
         );
         self.files_changed();
         if kept.is_empty() {
-            self.notify(format!("Reverted {restored} file(s) touched by {client}"), false);
+            self.notify(
+                format!("Reverted {restored} file(s) touched by {client}"),
+                false,
+            );
         } else {
             self.notify(
                 format!(
@@ -127,7 +143,7 @@ impl App {
 }
 
 /// One file's text before the agent's first edit and as it is now.
-fn review_entry(file: OriginalFile) -> ReviewFileEntry {
+pub(super) fn review_entry(file: OriginalFile) -> ReviewFileEntry {
     let before_text = file.read_before_text().unwrap_or_default();
     let after_text = std::fs::read_to_string(&file.full).unwrap_or_default();
     ReviewFileEntry {

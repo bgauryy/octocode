@@ -16,11 +16,11 @@ pub mod motion;
 mod paint;
 mod tab;
 
-pub use controls::{IconButton, button, pill, primary_button, title_bar};
+pub use controls::{IconButton, button, danger_button, pill, primary_button, title_bar};
 pub use motion::Spring;
 pub use paint::{
-    hover_fill, label_galley, line_color, list_row, list_row_draggable, one_line, padded,
-    paint_left, row_text, selected_fill, tight,
+    focus_outline, focus_ring, hover_fill, label_galley, line_color, list_row, list_row_draggable,
+    one_line, padded, paint_left, row_text, selected_fill, tight,
 };
 pub use tab::{TabKind, tab};
 
@@ -93,6 +93,12 @@ pub const PLUGIN_PANEL_WIDTH_RANGE: std::ops::RangeInclusive<f32> = 180.0..=640.
 /// The bottom panel of plugin views: its first height and the heights it may be dragged to.
 pub const PLUGIN_PANEL_HEIGHT: f32 = 180.0;
 pub const PLUGIN_PANEL_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 80.0..=600.0;
+/// The divider between two editor panes, and the narrowest a pane gets.
+pub const SPLIT_DIVIDER: f32 = 6.0;
+pub const SPLIT_MIN_PANE: f32 = 120.0;
+/// The agent chat's prompt box: its height, and how tall its text gets before it scrolls.
+pub const COMPOSER_HEIGHT: f32 = 68.0;
+pub const COMPOSER_TEXT_MAX: f32 = COMPOSER_HEIGHT - BUTTON - UNIT;
 /// The width of the list of commands on the welcome screen.
 pub const WELCOME_WIDTH: f32 = 360.0;
 

@@ -49,14 +49,16 @@ pub(super) fn caret(ctx: &Context, editor: &Editor) -> Caret {
         symbols.len(),
     );
     memo(ctx, Id::unique(("caret", editor.id)), key, || {
-        let (line, column) = line_column(&editor.text, editor.cursor.unwrap_or(0));
+        // The line index answers in `O(groups)`, not by counting the text up to the caret.
+        let (line, column) = line_column(&editor.buf, editor.cursor.unwrap_or(0));
+        // A file's line ending is the first line's.
+        let crlf = editor
+            .text
+            .find('\n')
+            .is_some_and(|end| editor.text[..end].ends_with('\r'));
         Caret {
             position: format!("Ln {line}, Col {column}").into(),
-            eol: if editor.text.contains("\r\n") {
-                "CRLF"
-            } else {
-                "LF"
-            },
+            eol: if crlf { "CRLF" } else { "LF" },
             symbol: editor
                 .cursor
                 .and_then(|_| symbol_at(editor, line))
@@ -65,14 +67,19 @@ pub(super) fn caret(ctx: &Context, editor: &Editor) -> Caret {
     })
 }
 
-/// The 1-based line and column of the character `at` characters from the start of `text`.
-pub(super) fn line_column(text: &str, at: usize) -> (usize, usize) {
-    text.chars()
-        .take(at)
-        .fold((1, 1), |(line, column), c| match c {
-            '\n' => (line + 1, 1),
-            _ => (line, column + 1),
-        })
+/// The 1-based line and column of the character `at`, from the line index in `O(groups)`; a
+/// position past the end is at the end of the last line.
+pub(super) fn line_column(buf: &crate::editor::buffer::PieceBuffer, at: usize) -> (usize, usize) {
+    let line = usize::try_from(buf.char_to_line(at)).unwrap_or(1);
+    let (_, start) = buf.line_start_offsets(line - 1);
+    let (_, next) = buf.line_start_offsets(line);
+    // The next line's start is past this line's newline; the last line has none.
+    let end = if line < buf.len_lines() {
+        next - 1
+    } else {
+        next
+    };
+    (line, at.min(end).saturating_sub(start) + 1)
 }
 
 /// The symbol whose definition is the last at or above `line`: from the language server
@@ -139,13 +146,16 @@ pub(super) fn crumbs(ctx: &Context, path: &Path) -> Arc<[Arc<str>]> {
 }
 
 impl App {
-    /// What the status bar and the breadcrumbs show of the focused editor depends on: which
-    /// tab it is, its text and its caret. When the editor changes it after they were drawn,
-    /// the frame is drawn once more so they do not lag a step behind.
-    pub(super) fn caret_key(&self) -> (usize, Option<(u64, u64, Option<usize>)>) {
+    /// What the breadcrumbs above the editor show depends on: the tab and the caret's line.
+    /// They are drawn before the editor moves its caret, so a frame whose caret changed line
+    /// asks for one more; a keystroke on the same line does not.
+    pub(super) fn breadcrumb_key(&self) -> (usize, Option<(u64, u32)>) {
         let at = self.focused_tab_index();
         let editor = match self.tabs.get(at) {
-            Some(Tab::Editor(editor)) => Some((editor.id, editor.revision, editor.cursor)),
+            Some(Tab::Editor(editor)) => Some((
+                editor.id,
+                editor.buf.char_to_line(editor.cursor.unwrap_or(0)),
+            )),
             _ => None,
         };
         (at, editor)
@@ -231,17 +241,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::line_column;
+    use crate::editor::buffer::PieceBuffer;
 
     #[test]
     fn line_and_column_count_from_one() {
-        let text = "ab\ncdé\n\nx";
-        assert_eq!(line_column(text, 0), (1, 1));
-        assert_eq!(line_column(text, 2), (1, 3));
-        assert_eq!(line_column(text, 3), (2, 1));
+        let buf = PieceBuffer::from_text("ab\ncdé\n\nx");
+        assert_eq!(line_column(&buf, 0), (1, 1));
+        assert_eq!(line_column(&buf, 2), (1, 3));
+        assert_eq!(line_column(&buf, 3), (2, 1));
         // A character, not a byte: the column after `é` is 4.
-        assert_eq!(line_column(text, 6), (2, 4));
-        assert_eq!(line_column(text, 8), (4, 1));
+        assert_eq!(line_column(&buf, 6), (2, 4));
+        assert_eq!(line_column(&buf, 8), (4, 1));
         // Past the end stays at the end.
-        assert_eq!(line_column(text, 100), (4, 2));
+        assert_eq!(line_column(&buf, 100), (4, 2));
     }
 }

@@ -53,16 +53,8 @@ pub struct NetResponse {
     pub body_base64: Option<String>,
 }
 
-/// Executes an outbound `HTTP`/`HTTPS` call gated by `host_permissions` and restricted-folder policy.
-pub fn fetch_checked(
-    req: &NetRequest,
-    host_permissions: &[String],
-    block_exfiltration: bool,
-) -> Result<NetResponse> {
-    fetch_checked_in(req, host_permissions, block_exfiltration, None, None)
-}
-
-/// Executes an outbound `HTTP`/`HTTPS` call using `scratch_dir` (`0700` mode) for any temporary
+/// Executes an outbound `HTTP`/`HTTPS` call gated by `host_permissions` and restricted-folder
+/// policy, using `scratch_dir` (`0700` mode) for any temporary
 /// request body and aborting the `curl` process group when `cancel` becomes `true`.
 pub fn fetch_checked_in(
     req: &NetRequest,

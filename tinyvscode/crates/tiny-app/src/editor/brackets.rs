@@ -20,7 +20,8 @@ thread_local! {
     static BRACKET_SCANS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
+/// FNV-1a over `bytes`: a fast, non-cryptographic text key for the editor's caches.
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &b in bytes {
         hash ^= u64::from(b);

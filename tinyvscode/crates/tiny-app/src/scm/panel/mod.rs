@@ -121,7 +121,15 @@ impl App {
                 design::ROW,
                 rows.len(),
                 |ui, range| {
-                    for row in &rows[range] {
+                    let cursor = self.ui_state.scm_cursor;
+                    if self.ui_state.scm_keyboard.take() == Some(true) {
+                        // A key moved the cursor this frame: keep its row in view.
+                        design::motion::reveal_row(ui, range.start, cursor, design::ROW, false);
+                        self.ui_state.scm_keyboard = Some(false);
+                    }
+                    let shown = self.ui_state.scm_keyboard.is_some();
+                    for (index, row) in rows[range.clone()].iter().enumerate() {
+                        let top = ui.cursor().top();
                         match *row {
                             ScmRow::Header(group, count) => {
                                 self.group_header(ui, group, count, &mut actions);
@@ -133,6 +141,9 @@ impl App {
                             }
                             ScmRow::Commit(index) => self.commit_row(ui, index, &mut actions),
                         }
+                        if shown && range.start + index == cursor {
+                            design::focus_outline(ui, top..=ui.cursor().top());
+                        }
                     }
                 },
             );
@@ -142,15 +153,25 @@ impl App {
     }
 
     fn handle_scm_keys(&mut self, ui: &Ui, rows: &[ScmRow], actions: &mut Vec<crate::app::Action>) {
-        if rows.is_empty() || !ui.ui_contains_pointer() || ui.ctx().egui_wants_keyboard_input() {
+        if rows.is_empty()
+            || !crate::shell::list_nav::panel_has_keys(ui, "scm")
+            || ui.ctx().egui_wants_keyboard_input()
+        {
             return;
         }
         self.ui_state.scm_cursor = self.ui_state.scm_cursor.min(rows.len() - 1);
-        if let Some(step) = crate::shell::list_nav::consume_vertical_nav(
+        let step = crate::shell::list_nav::consume_vertical_nav(
             ui.ctx(),
             rows.len(),
             &mut self.ui_state.scm_cursor,
-        ) && step.activated
+        );
+        if step.as_ref().is_some_and(|s| s.moved) {
+            self.ui_state.scm_keyboard = Some(true);
+        } else if ui.input(|i| i.pointer.any_click()) {
+            self.ui_state.scm_keyboard = None;
+        }
+        if let Some(step) = step
+            && step.activated
         {
             match rows[self.ui_state.scm_cursor] {
                 ScmRow::Header(group, _) => {

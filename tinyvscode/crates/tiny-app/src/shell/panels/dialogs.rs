@@ -8,10 +8,14 @@ use crate::app::{Action, App, Tab, Unsaved};
 use crate::look::design;
 use crate::scm::diff::DiffAction;
 
+/// Answers that destroy work: drawn as danger buttons, and the dialog starts on Cancel.
+const DESTRUCTIVE: [&str; 4] = ["Discard", "Delete", "Revert", "Kill and close"];
+
 /// A question in a dialog over the window: a title, whatever `body` draws, and one button per
 /// label, at the bottom right. The first label is the answer the question is about and is
-/// drawn as the primary button; the last changes nothing, and Escape presses it. Returns the
-/// index of the button pressed.
+/// drawn as the primary button (a danger button when it destroys work); the last changes
+/// nothing, and Escape presses it. The keyboard starts on the first button, or on the last for
+/// a destructive question, so Enter never destroys by surprise. Returns the index pressed.
 pub(super) fn ask(
     ctx: &Context,
     theme: &crate::look::theme::Theme,
@@ -20,6 +24,15 @@ pub(super) fn ask(
     body: impl FnOnce(&mut Ui),
 ) -> Option<usize> {
     let mut pressed = None;
+    let danger = buttons
+        .first()
+        .is_some_and(|first| DESTRUCTIVE.contains(first));
+    let focus_at = if danger {
+        buttons.len().saturating_sub(1)
+    } else {
+        0
+    };
+    let focused_once = egui::Id::unique(("dialog-focus", title));
     egui::Modal::new(egui::Id::unique(title)).show(ctx, |ui| {
         ui.set_width(design::DIALOG_WIDTH);
         ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
@@ -35,11 +48,15 @@ pub(super) fn ask(
             ui.spacing_mut().item_spacing.x = 2.0 * design::UNIT;
             // Right to left, so the first label ends up leftmost of the group.
             for (index, label) in buttons.iter().enumerate().rev() {
-                let response = if index == 0 {
-                    design::primary_button(ui, label, theme.on_accent(), 0.0)
-                } else {
-                    design::button(ui, label)
+                let response = match index {
+                    0 if danger => design::danger_button(ui, label, 0.0),
+                    0 => design::primary_button(ui, label, theme.on_accent(), 0.0),
+                    _ => design::button(ui, label),
                 };
+                if index == focus_at && !ui.data(|d| d.get_temp::<bool>(focused_once).is_some()) {
+                    response.request_focus();
+                    ui.data_mut(|d| d.insert_temp(focused_once, true));
+                }
                 crate::shell::smoke::publish_button(ctx, label, response.rect);
                 if response.clicked() {
                     pressed = Some(index);
@@ -50,6 +67,10 @@ pub(super) fn ask(
             pressed = buttons.len().checked_sub(1);
         }
     });
+    if pressed.is_some() {
+        // The next time this question opens, it takes the keyboard again.
+        ctx.data_mut(|d| d.remove::<bool>(focused_once));
+    }
     pressed
 }
 
@@ -63,6 +84,27 @@ impl App {
         self.plugin_terminal_dialog(ctx);
         self.plugin_consent_dialog(ctx);
         self.close_terminal_dialog(ctx);
+        self.revert_dialog(ctx);
+    }
+
+    /// An agent's Revert restores many files at once, so it asks first.
+    fn revert_dialog(&mut self, ctx: &Context) {
+        let Some((client, files)) = &self.confirm_revert else {
+            return;
+        };
+        let title = format!("Revert {files} file(s) changed by {client}?");
+        let answer = ask(ctx, &self.theme, &title, &["Revert", "Cancel"], |ui| {
+            ui.label(
+                "Each file goes back to how it was before the agent's first edit. Files with \
+                 unsaved edits, or changed after the agent's edit, are kept as they are.",
+            );
+        });
+        if let Some(button) = answer
+            && let Some((client, _)) = self.confirm_revert.take()
+            && button == 0
+        {
+            self.revert_agent_changeset(&client);
+        }
     }
 
     fn discard_dialog(&mut self, ctx: &Context) {
@@ -266,10 +308,7 @@ impl App {
         // The tab is found by its file each frame: tabs can close while the question is open.
         let asked_tab = match &unsaved {
             Unsaved::Tab(path) => {
-                let found = self
-                    .tabs
-                    .iter()
-                    .position(|tab| matches!(tab, Tab::Editor(editor) if editor.path == *path));
+                let found = crate::app::editor_index(&self.tabs, path);
                 if found.is_none() {
                     self.unsaved = None;
                     return;

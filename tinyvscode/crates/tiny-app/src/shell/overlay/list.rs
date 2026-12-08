@@ -191,13 +191,14 @@ impl Overlay {
             .collect();
         // What each row shows besides its text, made here once per ranking.
         let commands = self.kind == OverlayKind::Commands;
+        let keymap = crate::shell::commands::Keymap::current(&app.ctx);
         self.details = self
             .rows
             .iter()
             .map(|row| {
                 find(row)
                     .filter(|_| commands)
-                    .and_then(|command| command.keys)
+                    .and_then(|command| keymap.keys(command))
                     .map(crate::shell::commands::Keys::label)
             })
             .collect();
