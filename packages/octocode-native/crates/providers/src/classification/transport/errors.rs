@@ -317,6 +317,7 @@ pub(super) fn with_request_id(
         error
             .message
             .push_str(&format!(" Provider request id: {id}."));
+        error.set_request_id(Some(id.to_owned()));
     }
     error
 }

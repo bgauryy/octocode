@@ -1,18 +1,36 @@
 # Local code on disk: per-question baselines (`20.3.2`)
 
-Recorded per-question metrics on the [local-core questions](../../questions/local-core/README.md) over pinned clones ([local/README.md](../../local/README.md)) on **Claude Code `2.1.339`** (`claude-sonnet-5-5` 1-by-1 isolated runners, `jobs: 1`, `warmup: true`, `2026-12-08`). Full analysis: **[COMPARISON.md](../rounds/20.3.2-2026-12-08/COMPARISON.md)**.
+Recorded per-question metrics and blind `claude-opus-5-5` quality scores (`first` + `swap`) across all [30 local-core questions](../../questions/local-core/README.md) over pinned clones ([local/README.md](../../local/README.md)) on **Claude Code `2.1.339`** (`claude-sonnet-5-5` 1-by-1 isolated runners, `jobs: 1`, `warmup: true`, `2026-12-08`). Full analysis: **[COMPARISON.md](../rounds/20.3.2-2026-12-08/COMPARISON.md)**.
 
-| Question | `v20.3.2` (12) calls (fail) | `v20.3.2` (12) tool / wall | `v20.3.2` (12) chars | `v20.3.2` (12) cost | `v19.1.0` (8) calls (fail) | `v19.1.0` (8) tool / wall | `v19.1.0` (8) chars | `v19.1.0` (8) cost |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [Tokio's free spawn_blocking function](../../questions/local-core/Q1.md) | **`2 (0)`** | **`0.12s / 10.8s`** | **`2,003`** | **`$0.0274`** | `4 (1)` | `0.33s / 16.1s` | `6,888` | `$0.0493` |
-| [Lodash chunk body](../../questions/local-core/Q2.md) | **`2 (0)`** | **`0.17s / 12.6s`** | **`1,598`** | **`$0.0273`** | `3 (0)` | `2.35s / 23.2s` | `3,754` | `$0.0361` |
-| [Prometheus chunk encoding directory](../../questions/local-core/Q3.md) | **`2 (0)`** | **`0.09s / 7.6s`** | **`1,060`** | **`$0.0246`** | `3 (1)` | `1.00s / 16.4s` | `2,828` | `$0.0383` |
-| [Redis listpack encoding constant](../../questions/local-core/Q4.md) | **`2 (0)`** | **`0.23s / 14.7s`** | **`1,599`** | **`$0.0261`** | `4 (2)` | `0.39s / 19.6s` | `3,642` | `$0.0392` |
-| [Cats Functor type class](../../questions/local-core/Q5.md) | **`4 (0)`** | **`0.18s / 15.0s`** | **`2,030`** | **`$0.0340`** | `4 (1)` | `2.73s / 19.4s` | `4,508` | `$0.0434` |
-| [Django get_random_string](../../questions/local-core/Q6.md) | **`2 (0)`** | **`0.43s / 9.7s`** | **`3,970`** | **`$0.0297`** | `4 (2)` | `0.56s / 12.3s` | `5,021` | `$0.0413` |
-| [Excalidraw isTextBindableContainer call sites](../../questions/local-core/Q7.md) | **`1 (0)`** | **`0.18s / 9.1s`** | **`1,586`** | **`$0.0260`** | `4 (2)` | `1.18s / 20.7s` | `11,620` | `$0.0680` |
-| [Prometheus NewRangeQuery callers](../../questions/local-core/Q8.md) | **`1 (0)`** | **`0.14s / 12.5s`** | **`1,493`** | **`$0.0257`** | `7 (3)` | `3.52s / 41.1s` | `24,047` | `$0.1255` |
-| [Tokio fs functions that skip asyncify](../../questions/local-core/Q9.md) | **`6 (0)`** | **`0.30s / 29.8s`** | **`20,931`** | **`$0.1013`** | `6 (3)` | `0.92s / 28.0s` | `28,834` | `$0.1161` |
-| [Django SuspiciousOperation subclasses](../../questions/local-core/Q10.md) | **`2 (0)`** | **`0.47s / 11.8s`** | **`6,133`** | **`$0.0378`** | `4 (3)` | `0.41s / 17.7s` | `4,643` | `$0.0470` |
-| [Django query.py outline](../../questions/local-core/Q11.md) | **`2 (0)`** | **`0.13s / 12.0s`** | **`3,869`** | **`$0.0355`** | `3 (1)` | `0.39s / 13.7s` | `20,207` | `$0.0713` |
-| [Excalidraw package dependency sections](../../questions/local-core/Q12.md) | **`5 (0)`** | **`0.07s / 9.0s`** | **`2,333`** | **`$0.0319`** | `7 (2)` | `1.01s / 19.4s` | `14,017` | `$0.0812` |
+| Question | `v20.3.2` (12) blind score | `v20.3.2` (12) calls (fail) | `v20.3.2` (12) tool / wall | `v20.3.2` (12) chars | `v20.3.2` (12) cost | `v19.1.0` (8) blind score | `v19.1.0` (8) calls (fail) | `v19.1.0` (8) tool / wall | `v19.1.0` (8) chars | `v19.1.0` (8) cost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Tokio's free spawn_blocking function](../../questions/local-core/Q1.md) | **`9/10`** | **`2 (0)`** | **`0.12s / 10.8s`** | **`2,003`** | **`$0.0274`** | `10/10` | `4 (1)` | `0.33s / 16.1s` | `6,888` | `$0.0493` |
+| [Lodash chunk body](../../questions/local-core/Q2.md) | **`10/10`** | **`2 (0)`** | **`0.17s / 12.6s`** | **`1,598`** | **`$0.0273`** | `10/10` | `3 (0)` | `2.35s / 23.2s` | `3,754` | `$0.0361` |
+| [Prometheus chunk encoding directory](../../questions/local-core/Q3.md) | **`10/10`** | **`2 (0)`** | **`0.09s / 7.6s`** | **`1,060`** | **`$0.0246`** | `10/10` | `3 (1)` | `1.00s / 16.4s` | `2,828` | `$0.0383` |
+| [Redis listpack encoding constant](../../questions/local-core/Q4.md) | **`10/10`** | **`2 (0)`** | **`0.23s / 14.7s`** | **`1,599`** | **`$0.0261`** | `10/10` | `4 (2)` | `0.39s / 19.6s` | `3,642` | `$0.0392` |
+| [Cats Functor type class](../../questions/local-core/Q5.md) | **`10/10`** | **`4 (0)`** | **`0.18s / 15.0s`** | **`2,030`** | **`$0.0340`** | `5/10` | `4 (1)` | `2.73s / 19.4s` | `4,508` | `$0.0434` |
+| [Django get_random_string](../../questions/local-core/Q6.md) | **`10/10`** | **`2 (0)`** | **`0.43s / 9.7s`** | **`3,970`** | **`$0.0297`** | `10/10` | `4 (2)` | `0.56s / 12.3s` | `5,021` | `$0.0413` |
+| [Excalidraw isTextBindableContainer call sites](../../questions/local-core/Q7.md) | **`10/10`** | **`1 (0)`** | **`0.18s / 9.1s`** | **`1,586`** | **`$0.0260`** | `10/10` | `4 (2)` | `1.18s / 20.7s` | `11,620` | `$0.0680` |
+| [Prometheus NewRangeQuery callers](../../questions/local-core/Q8.md) | **`10/10`** | **`1 (0)`** | **`0.14s / 12.5s`** | **`1,493`** | **`$0.0257`** | `6/10` | `7 (3)` | `3.52s / 41.1s` | `24,047` | `$0.1255` |
+| [Tokio fs functions that skip asyncify](../../questions/local-core/Q9.md) | **`10/10`** | **`6 (0)`** | **`0.30s / 29.8s`** | **`20,931`** | **`$0.1013`** | `9/10` | `6 (3)` | `0.92s / 28.0s` | `28,834` | `$0.1161` |
+| [Django SuspiciousOperation subclasses](../../questions/local-core/Q10.md) | **`10/10`** | **`2 (0)`** | **`0.47s / 11.8s`** | **`6,133`** | **`$0.0378`** | `10/10` | `4 (3)` | `0.41s / 17.7s` | `4,643` | `$0.0470` |
+| [Django query.py outline](../../questions/local-core/Q11.md) | **`10/10`** | **`2 (0)`** | **`0.13s / 12.0s`** | **`3,869`** | **`$0.0355`** | `10/10` | `3 (1)` | `0.39s / 13.7s` | `20,207` | `$0.0713` |
+| [Excalidraw package dependency sections](../../questions/local-core/Q12.md) | **`10/10`** | **`5 (0)`** | **`0.07s / 9.0s`** | **`2,333`** | **`$0.0319`** | `10/10` | `7 (2)` | `1.01s / 19.4s` | `14,017` | `$0.0812` |
+| [Tokio backtrace dependency](../../questions/local-core/Q13.md) | **`10/10`** | **`2 (0)`** | **`0.07s / 7.0s`** | **`4,584`** | **`$0.0311`** | `10/10` | `4 (0)` | `2.51s / 16.5s` | `10,476` | `$0.0499` |
+| [Guava ForwardingCollection subclasses](../../questions/local-core/Q14.md) | **`10/10`** | **`2 (0)`** | **`0.16s / 11.6s`** | **`2,580`** | **`$0.0334`** | `10/10` | `4 (3)` | `0.51s / 17.8s` | `8,423` | `$0.0584` |
+| [Redis setGenericCommand callers](../../questions/local-core/Q15.md) | **`10/10`** | **`1 (0)`** | **`0.23s / 9.6s`** | **`1,860`** | **`$0.0251`** | `10/10` | `5 (1)` | `4.12s / 19.8s` | `9,635` | `$0.0603` |
+| [Newtonsoft license headers behind a BOM](../../questions/local-core/Q16.md) | **`10/10`** | **`4 (0)`** | **`0.13s / 12.4s`** | **`4,127`** | **`$0.0421`** | `8/10` | `6 (2)` | `1.24s / 22.3s` | `10,986` | `$0.0774` |
+| [Checker declarations in an 8 MB fixture](../../questions/local-core/Q17.md) | **`10/10`** | **`2 (1)`** | **`0.33s / 7.3s`** | **`1,307`** | **`$0.0242`** | `10/10` | `4 (1)` | `11.58s / 22.9s` | `4,370` | `$0.0409` |
+| [LangChain v1 langgraph pin and lock](../../questions/local-core/Q18.md) | **`10/10`** | **`2 (0)`** | **`0.11s / 7.4s`** | **`810`** | **`$0.0231`** | `4/10` | `4 (1)` | `1.99s / 15.1s` | `6,548` | `$0.0489` |
+| [TypeScript assignability diagnostic codes](../../questions/local-core/Q19.md) | **`10/10`** | **`2 (0)`** | **`0.29s / 8.4s`** | **`3,894`** | **`$0.0317`** | `10/10` | `7 (3)` | `5.47s / 30.5s` | `9,778` | `$0.0861` |
+| [Histogram in Rust versus Go](../../questions/local-core/Q20.md) | **`10/10`** | **`3 (0)`** | **`0.39s / 11.0s`** | **`3,542`** | **`$0.0348`** | `10/10` | `3 (1)` | `0.95s / 15.7s` | `7,704` | `$0.0529` |
+| [Django non-ASCII static file](../../questions/local-core/Q21.md) | **`10/10`** | **`5 (0)`** | **`0.24s / 12.7s`** | **`4,779`** | **`$0.0447`** | `10/10` | `3 (1)` | `0.56s / 13.0s` | `15,674` | `$0.0635` |
+| [pkg/errors in Prometheus](../../questions/local-core/Q22.md) | **`10/10`** | **`2 (0)`** | **`0.33s / 11.9s`** | **`2,150`** | **`$0.0327`** | `10/10` | `5 (2)` | `0.76s / 19.7s` | `12,306` | `$0.0775` |
+| [Prometheus target relabeling function](../../questions/local-core/Q23.md) | **`10/10`** | **`3 (0)`** | **`0.27s / 10.5s`** | **`3,477`** | **`$0.0341`** | `10/10` | `5 (2)` | `0.58s / 18.8s` | `14,854` | `$0.0798` |
+| [TypeScript compiler pins across three repos](../../questions/local-core/Q24.md) | **`10/10`** | **`1 (0)`** | **`0.09s / 11.1s`** | **`3,148`** | **`$0.0318`** | `10/10` | `8 (4)` | `1.09s / 35.2s` | `20,765` | `$0.1260` |
+| [Kubelet eviction decisions](../../questions/local-core/Q25.md) | **`10/10`** | **`3 (0)`** | **`0.14s / 15.1s`** | **`7,065`** | **`$0.0476`** | `10/10` | `4 (1)` | `3.04s / 17.0s` | `10,520` | `$0.0593` |
+| [Sorted-set add option conflicts](../../questions/local-core/Q26.md) | **`10/10`** | **`2 (0)`** | **`0.25s / 9.4s`** | **`3,705`** | **`$0.0316`** | `10/10` | `4 (2)` | `1.46s / 14.7s` | `7,167` | `$0.0473` |
+| [Tokio work-stealing search](../../questions/local-core/Q27.md) | **`10/10`** | **`2 (0)`** | **`0.26s / 14.0s`** | **`7,135`** | **`$0.0437`** | `10/10` | `4 (1)` | `0.48s / 20.0s` | `24,361` | `$0.0877` |
+| [Django CSRF checks on HTTPS](../../questions/local-core/Q28.md) | **`10/10`** | **`3 (0)`** | **`0.12s / 13.3s`** | **`8,759`** | **`$0.0455`** | `10/10` | `3 (0)` | `1.09s / 14.6s` | `10,865` | `$0.0494` |
+| [Guava cache weight eviction](../../questions/local-core/Q29.md) | **`10/10`** | **`2 (0)`** | **`0.12s / 13.2s`** | **`4,140`** | **`$0.0383`** | `10/10` | `3 (0)` | `2.90s / 17.5s` | `9,432` | `$0.0530` |
+| [JSON lexer surrogate pairs](../../questions/local-core/Q30.md) | **`10/10`** | **`2 (0)`** | **`0.06s / 12.6s`** | **`5,865`** | **`$0.0359`** | `10/10` | `6 (2)` | `0.91s / 19.7s` | `12,020` | `$0.0643` |

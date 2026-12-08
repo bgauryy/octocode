@@ -48,7 +48,7 @@ impl Blocks {
 /// A Markdown file's sections ([`super::sections::sections`], the ranges a
 /// search hit names its section by) as the declarations a block read
 /// widens to.
-fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
+pub(super) fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
     let sections = super::sections::sections(content, path)?
         .into_iter()
         .map(|section| Declared {

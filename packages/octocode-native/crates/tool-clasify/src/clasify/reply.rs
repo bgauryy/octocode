@@ -41,6 +41,7 @@ pub(super) fn answered(
             judged.output_tokens,
             judged.provider_calls,
             refused,
+            &judged.request_ids,
         ),
     });
     if let Some(notice) = usage.long_context_notice() {
@@ -74,16 +75,21 @@ pub(super) fn failed(
         "errorCode": error.code,
         "error": error.message,
     });
+    if let Some(id) = error.request_id() {
+        failure["requestId"] = json!(id);
+    }
     octocode_runtime_base::response::result::add_hints(&mut failure, error.hints.clone());
     // Every request sent counts, a refused one included: whether the provider
     // bills it is not documented, and its source left this machine.
     if error.provider_calls > 0 {
         let usage = error.usage();
+        let ids: Vec<String> = error.request_id().map(str::to_owned).into_iter().collect();
         failure["usage"] = evaluation_usage(
             usage.input_tokens,
             usage.output_tokens,
             error.provider_calls,
             0,
+            &ids,
         );
     }
     octocode_runtime_base::response::result::attach_calls(
@@ -104,6 +110,7 @@ pub(super) fn evaluation_usage(
     output_tokens: u64,
     calls: u64,
     refused: u64,
+    request_ids: &[String],
 ) -> Value {
     let count = |value| saturating_i64(value);
     serde_json::to_value(octocode_contract_types::ClasifyEvaluationUsage {
@@ -111,6 +118,10 @@ pub(super) fn evaluation_usage(
         output_tokens: Some(count(output_tokens)),
         calls: Some(count(calls)),
         refused: std::num::NonZeroU64::new(refused),
+        request_ids: request_ids
+            .iter()
+            .filter_map(|id| octocode_contract_types::TextMin1::try_from(id.as_str()).ok())
+            .collect(),
         requests_planned: None,
         requests_ceiling: None,
         input_tokens_at_most: None,
@@ -177,6 +188,7 @@ fn price_fields(price: Price, tokens: Option<u64>) -> Map<String, Value> {
         output_tokens: None,
         calls: None,
         refused: None,
+        request_ids: Vec::new(),
         requests_planned: Some(count(price.planned)),
         requests_ceiling: price.ceiling.map(count),
         input_tokens_at_most: tokens.map(count),

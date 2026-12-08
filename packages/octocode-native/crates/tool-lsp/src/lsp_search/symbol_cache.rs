@@ -41,7 +41,7 @@
 use super::*;
 use octocode_engine::search::walk::GlobalIgnore;
 use octocode_lsp::types::LspLanguageServerConfig;
-use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, CompressedCodec, Store};
+use octocode_runtime_base::cache::{CacheClass, CacheKey, CompressedCodec, Directory, Store};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,10 +83,11 @@ impl SavedSymbols {
     /// The store in `dir`; `None` keeps nothing (memory storage).
     #[must_use]
     pub fn new(dir: Option<PathBuf>) -> Self {
+        let budget = Directory::LspSymbols.budget();
         Self {
             store: dir
                 .clone()
-                .map(|dir| Arc::new(Store::new(CacheConfig::derived(), Some(dir)))),
+                .map(|dir| Arc::new(Store::new(budget, Some(dir)))),
             dir,
         }
     }

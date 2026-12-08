@@ -283,7 +283,7 @@ impl ToolRuntime {
         let page_replays = Arc::new(PageReplayMemo::new(&config, &input.cwd));
         let cursors = Arc::new(
             super::cursors::Registry::scoped(
-                octocode_runtime_base::cache::CacheConfig::derived(),
+                octocode_runtime_base::cache::Directory::Continuations.budget(),
                 saves_local.then(|| {
                     octocode_runtime_base::cache::Directory::Continuations.path(&config.home)
                 }),
@@ -294,14 +294,14 @@ impl ToolRuntime {
             })),
         );
         let section_sessions = Arc::new(octocode_tool_clasify::clasify::sections::Sessions::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::SectionAssessments.budget(),
             saves_local.then(|| {
                 octocode_runtime_base::cache::Directory::SectionAssessments.path(&config.home)
             }),
             page_replays.policy.clone(),
         ));
         let lsp_answers = Arc::new(octocode_tool_lsp::lsp_search::ContinuationAnswers::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::LspAnswers.budget(),
             saves_local
                 .then(|| octocode_runtime_base::cache::Directory::LspAnswers.path(&config.home)),
             page_replays.policy.clone(),
@@ -310,7 +310,7 @@ impl ToolRuntime {
             page_replays.policy.clone(),
         ));
         let graph_rows = Arc::new(octocode_tool_graph::ast_graph::store::SavedRows::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::GraphRows.budget(),
             persistent
                 .then(|| octocode_runtime_base::cache::Directory::GraphRows.path(&config.home)),
             page_replays.policy.clone(),

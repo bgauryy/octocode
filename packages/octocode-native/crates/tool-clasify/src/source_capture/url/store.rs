@@ -56,8 +56,8 @@ impl<'a> Store<'a> {
             // `expiresAt`; the daily cache sweep removes captures older.
             dispatcher.limits().capture_ttl,
             dispatcher.paths(),
-            // One store's disk budget, as every cache store has.
-            octocode_runtime_base::cache::CacheConfig::derived().disk_bytes,
+            // URL captures' share of the total persistent disk budget.
+            octocode_runtime_base::cache::CacheConfig::url_captures().disk_bytes,
         )
     }
 

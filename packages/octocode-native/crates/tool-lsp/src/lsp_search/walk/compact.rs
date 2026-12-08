@@ -248,7 +248,10 @@ fn compact_call_sizes(items: &[Value], paths: &PathPolicy) -> (Vec<usize>, usize
             largest = largest.max(entry);
             let opens = previous.as_ref() != Some(&group);
             previous = Some(group);
-            octocode_engine::json_size::utf16_units(&call).unwrap_or(0)
+            let shown = octocode_runtime_base::response::symbol_outline::hit_text(&call)
+                .map(Value::String)
+                .unwrap_or(call);
+            octocode_engine::json_size::utf16_units(&shown).unwrap_or(0)
                 + 1
                 + if opens { entry } else { 0 }
         })

@@ -164,7 +164,7 @@ pub struct SearchFile {
     #[serde(
         rename = "matchKeys",
         skip_serializing_if = "Vec::is_empty",
-        serialize_with = "octocode_tools_shared::match_keys::serialize_rows"
+        serialize_with = "octocode_tools_shared::match_keys::serialize_map"
     )]
     pub match_keys: Vec<(usize, String)>,
     /// The declarations around the shown hits and the ones they declare,

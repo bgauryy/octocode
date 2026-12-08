@@ -8,8 +8,7 @@ Before development work, load the [octocode-dev skill](skills-dev/octocode-dev/S
 runner and the developer docs ([development](skills-dev/octocode-dev/docs/DEVELOPMENT.md),
 [tool quality](skills-dev/octocode-dev/docs/TOOL_QUALITY.md),
 [config changes](skills-dev/octocode-dev/docs/ADDING_CONFIG.md),
-[scraping scripts](skills-dev/octocode-dev/docs/SCRAPING_MAINTENANCE.md),
-[open follow-ups](skills-dev/octocode-dev/docs/FOLLOW_UP.md)). Load any other local skill that fits
+[scraping scripts](skills-dev/octocode-dev/docs/SCRAPING_MAINTENANCE.md)). Load any other local skill that fits
 (e.g. `rust-best-practices`). Each package's `README.md`, `ARCHITECTURE.md` and `docs/` own its details;
 [docs/README.md](docs/README.md) indexes the user docs. Edit sources, never build copies or generated files.
 
@@ -45,7 +44,6 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 | `packages/octocode-agents-communication` | `@octocodeai/octocode-agents-communication` | MCP server + CLI for cross-agent messages, identity and path leases |
 | `packages/octocode-browser-tools` | `@octocodeai/octocode-browser-tools` | Chrome DevTools MCP server + CLI for live-browser work; owns its skill in `packages/octocode-browser-tools/skills/` (self-contained, staged with the public skills by `stage-skills.mjs`) |
 | `packages/mcp-to-cli` | `@octocodeai/mcp-to-cli` (private) | Library mapping MCP tools and instructions to a Zod CLI and back |
-| `packages/octocode-agentic-simulator` | `@octocodeai/octocode-agentic-simulator` (private) | Offline JavaScript/HTML lab for context, tool, cache, orchestration and recovery experiments; see its README and RFC. |
 | `packages/octocode-benchmark` | none (docs) | Checks and benchmarks as behavioral docs: tool, security and skill checks, comparisons, scorecards |
 
 Other folders: `skills/` public Agent Skills (a skill that reads API keys is a private workspace whose built `scripts/keys.mjs` carries `getKey` from `@octocodeai/config`: process → home `.env` → workspace `.env`); `skills-dev/` skills for this repo (`.agents/skills/` symlinks to

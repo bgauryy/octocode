@@ -412,7 +412,11 @@ pub(super) fn page_window(
 pub(super) fn plain_sizes(items: &[Value]) -> Vec<usize> {
     items
         .iter()
-        .map(|item| octocode_engine::json_size::utf16_units(item).unwrap_or(0) + 1)
+        .map(|item| {
+            let shown =
+                octocode_runtime_base::response::symbol_outline::hit_text(item).map(Value::String);
+            octocode_engine::json_size::utf16_units(shown.as_ref().unwrap_or(item)).unwrap_or(0) + 1
+        })
         .collect()
 }
 

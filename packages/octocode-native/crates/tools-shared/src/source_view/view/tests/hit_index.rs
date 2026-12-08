@@ -1,12 +1,13 @@
-//! A `matchString` read whose windows do not fit its first page, and are
-//! wider than its hit lines (`contextLines`, `block`), leads with every hit
-//! line's number, each run of hits inside one declaration as a span row
-//! with the hits as its tag (`S-E:name (hits a, b)`, a run outside any
-//! declaration `F:(hits a, b)`), under the `[hits]` marker line, when that
-//! block takes at most half the page: no line text twice. The windows then
-//! page as before, so the walk still reads every window once; a read of
-//! several patterns states the hits of each. A read with no context and no
-//! block leads with nothing: its windows are its hit lines.
+//! A `matchString` read leads with every hit line's number, each run of hits
+//! inside one multi-line declaration or Markdown section as a span row with
+//! the hits as its tag (`S-E:name (hits a, b)`, a run outside any declaration
+//! `F:(hits a, b)`), under the `[hits]` marker line, when that block takes at
+//! most half the page: no line text twice. On a one-page read (without
+//! `block:true`) it leads when at least one hit's declaration or section
+//! extends outside the returned windows and adding the block still fits on one
+//! page; on an overflowing read the windows then page as before, so the walk
+//! still reads every window once. A read of several patterns states the hits
+//! of each.
 use super::*;
 
 fn source() -> String {
@@ -110,7 +111,7 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
     // The windows still walk once, as a read that fits one page shows them
     // (a page cut at a gap leaves out the marker at its edge).
     let whole = read(&matching(&patterns), 1_000_000);
-    assert!(whole.outline.is_none(), "{whole:?}");
+    assert_eq!(whole.outline.as_deref(), Some(index), "{whole:?}");
     let rows = |text: &str| {
         text.split_inclusive('\n')
             .filter(|record| !octocode_runtime_base::response::numbered::is_separator(record))
@@ -128,22 +129,64 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
     assert!(first.warnings.contains(&stated), "{:?}", first.warnings);
 }
 
-/// A match read that fits its page leads with nothing; one of a single
-/// pattern states no counts; one with no context and no block leads with
-/// nothing (its windows are its hit lines, listed once); one whose hit list
-/// would take more than half its page leads with nothing.
+/// A one-page match read leads with `[hits]` only when at least one hit's
+/// enclosing declaration or Markdown section extends outside the returned
+/// windows and the block keeps the read on one page; an unenclosed hit or a
+/// wholly shown declaration leads with nothing; a crowded page leads with
+/// nothing.
 #[test]
-fn a_match_read_that_fits_or_has_no_context_leads_with_nothing() {
-    let fits = read(&matching(&["value + 7"]), 1_000_000);
-    assert!(fits.outline.is_none() && fits.next.is_none(), "{fits:?}");
-    let one = read(&matching(&["return a"]), 6_000);
-    assert!(one.outline.is_some(), "{one:?}");
+fn a_one_page_match_read_leads_with_enclosing_spans_without_splitting_the_page() {
+    // Unenclosed one-line declaration (`const top = value + 7;`): no span to add.
+    let unenclosed = read(&matching(&["const top = value + 7;"]), 1_000_000);
     assert!(
-        !one.warnings
+        unenclosed.outline.is_none() && unenclosed.next.is_none(),
+        "{unenclosed:?}"
+    );
+    // One hit inside `f0` (`lines 3-7`), whose 1-line context (`4-6`) stops short
+    // of `f0`'s head (`3`) and closing brace (`7`): leads with `3-7:f0 (hits 5)`.
+    let one_hit = read(&matching(&["value + 0;"]), 1_000_000);
+    assert!(one_hit.next.is_none(), "{one_hit:?}");
+    assert_eq!(
+        one_hit.outline.as_deref(),
+        Some("[hits]\n3-7:f0 (hits 4)\n"),
+        "{one_hit:?}"
+    );
+    assert!(
+        !one_hit
+            .warnings
             .iter()
             .any(|warning| warning.starts_with("Hit lines per")),
         "{:?}",
-        one.warnings
+        one_hit.warnings
+    );
+    // When context already covers the entire declaration (`3-7`), no `[hits]` repeats it.
+    let wholly_shown = read(
+        &query(json!({"matchString": ["value + 0;"], "contextLines": {"before": 3, "after": 3}})),
+        1_000_000,
+    );
+    assert!(
+        wholly_shown.outline.is_none() && wholly_shown.next.is_none(),
+        "{wholly_shown:?}"
+    );
+    // Markdown sections (`readHits` follow-up reads without context): states the enclosing section.
+    let markdown = "# Guide\n\nIntro hit here.\n\n## Install\n\nRun yarn.\n\nMore steps.\n";
+    let md_read = process_fetched_content(
+        &query(
+            json!({"path": "docs/GUIDE.md", "matchString": ["Intro hit"], "ranges": [{"startLine": 1, "endLine": 4}]}),
+        ),
+        markdown.as_bytes(),
+        Path::new("/fixture/docs/GUIDE.md"),
+        &SourceFacts {
+            window: Some(6_000),
+            ..SourceFacts::default()
+        },
+        &ContentSecurity::new(),
+        &NeverCancel,
+    );
+    assert_eq!(
+        md_read.outline.as_deref(),
+        Some("[hits]\n1-9:Guide (hits 3)\n"),
+        "{md_read:?}"
     );
     let bare = query(json!({"matchString": ["return a"]}));
     let (first, joined) = walk_pages(bare, 1_000);

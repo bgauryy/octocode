@@ -2,15 +2,15 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 #[test]
-fn rows_keep_line_order_with_numeric_lines() {
+fn map_keeps_line_order() {
     let keys = vec![(12, "a.b".to_owned()), (100, "c".to_owned())];
     assert_eq!(
-        serde_json::to_value(MatchKeyRows(&keys)).expect("serializable"),
+        serde_json::to_value(MatchKeys(&keys)).expect("serializable"),
         json_fixture(
-            r#"[
-                {"line": 12, "keyPath": "a.b"},
-                {"line": 100, "keyPath": "c"}
-            ]"#
+            r#"{
+                "12": "a.b",
+                "100": "c"
+            }"#
         )
     );
 }

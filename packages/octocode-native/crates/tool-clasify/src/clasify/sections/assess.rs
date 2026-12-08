@@ -375,6 +375,12 @@ pub(super) fn judge_units(
                 .map(|spend| spend.calls)
                 .fold(0_u64, u64::saturating_add),
             long_context_retry: None,
+            request_ids: answered
+                .spends
+                .iter()
+                .filter(|spend| spend.calls > 0)
+                .flat_map(|spend| spend.request_ids.iter().cloned())
+                .collect(),
         };
         let models = answered
             .model

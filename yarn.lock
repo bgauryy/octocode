@@ -420,12 +420,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-core@npm:^21.6.0":
+"@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
   version: 21.6.0
-  resolution: "@octocodeai/octocode-core@npm:21.6.0"
+  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=994096&locator=octocode-monorepo%40workspace%3A."
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/74e68e32be0fdfc65b83aec995c5fda54ae35e34568b96099d1d2621442b75ca6996e04f477759e58146b97b29fc1a33ebbaaa2209dbe68e16b70e202904da5f
+  checksum: 10c0/9e42aac31c5995fd69e5fd1a6ec9e77e6e47f08d56f97bb470e4766b780b57d8325406c435f944e374570364881f1a55233088fb867cc32e454001f509497cfe
   languageName: node
   linkType: hard
 

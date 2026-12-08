@@ -258,10 +258,13 @@ impl LocalIndexStore {
         self.initial_cache_epoch
     }
 
-    /// Default byte budget (`min(disk_budget / 4, 128 MiB)`, floored at `1 MiB`).
+    /// Default byte budget: [`Directory::LocalIndex`]'s share of
+    /// [`super::TOTAL_DISK_BYTES`], clamped between `1 MiB` and `128 MiB`.
     #[must_use]
     pub fn default_max_bytes() -> u64 {
-        (super::CacheConfig::derived().disk_bytes / 4)
+        super::Directory::LocalIndex
+            .budget()
+            .disk_bytes
             .clamp(LOCAL_INDEX_MIN_BYTES_FLOOR, LOCAL_INDEX_MAX_BYTES_CEILING)
     }
 

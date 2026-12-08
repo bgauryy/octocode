@@ -37,7 +37,7 @@ fn spacing_ms(waits: &ClientWaits) -> u64 {
     waits
         .summed()
         .iter()
-        .filter(|wait| wait.kind == octocode_contract_base::ClientWaitKind::Spacing)
+        .filter(|wait| wait.kind == ClientWaitKind::Spacing)
         .map(|wait| wait.ms.unsigned_abs())
         .sum()
 }

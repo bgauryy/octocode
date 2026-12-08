@@ -25,7 +25,7 @@ async fn error_body(
 }
 
 enum Attempt {
-    Done(Result<Value, ClassificationError>),
+    Done(Result<(Value, Option<String>), ClassificationError>),
     /// The open circuit refused the request: a consequence of the failures
     /// before it, which the caller reports instead when it saw one.
     Refused(ClassificationError),
@@ -193,6 +193,8 @@ async fn read_body(
     budget: &RequestBudget,
     attempt: u32,
 ) -> Attempt {
+    let id = request_id(response.headers());
+    let named = |error: ClassificationError| with_request_id(error, id.as_deref());
     let body = match octocode_io::retry::read_bounded(response, budget, budget.max_body_bytes).await
     {
         Ok(body) => body,
@@ -203,29 +205,35 @@ async fn read_body(
             permit.failed();
             return Attempt::Retry {
                 delay: BACKOFF.next_delay(attempt),
-                error: transport_error(),
+                error: named(transport_error()),
                 throttle: None,
             };
         }
         Err(octocode_io::retry::BodyError::Decode) => {
             drop(permit);
-            return Attempt::Done(Err(ClassificationError::invalid_response(
+            return Attempt::Done(Err(named(ClassificationError::invalid_response(
                 "Classification provider response does not decode as its Content-Encoding says.",
-            )));
+            ))));
         }
         Err(octocode_io::retry::BodyError::TooLarge) => {
             drop(permit);
-            return Attempt::Done(Err(ClassificationError::new(
+            return Attempt::Done(Err(named(ClassificationError::new(
                 ErrorCode::InvalidClassificationResponse,
                 "Classification provider response exceeded the 4 MiB limit.",
                 "Reduce the supplied state or question count.",
-            )));
+            ))));
         }
     };
     permit.success();
-    Attempt::Done(serde_json::from_slice(&body).map_err(|_| {
-        ClassificationError::invalid_response("Classification provider returned invalid JSON.")
-    }))
+    Attempt::Done(
+        serde_json::from_slice(&body)
+            .map(|parsed| (parsed, id.clone()))
+            .map_err(|_| {
+                named(ClassificationError::invalid_response(
+                    "Classification provider returned invalid JSON.",
+                ))
+            }),
+    )
 }
 
 pub(super) struct Request {
@@ -240,7 +248,7 @@ pub(super) async fn request(
     budget: &RequestBudget,
     retries: u32,
     gate: &GateLease,
-) -> Result<(Value, u64), ClassificationError> {
+) -> Result<(Value, u64, Option<String>), ClassificationError> {
     let client = shared_client(&endpoint)?;
     let mut attempt_index = 0;
     let mut provider_calls = 0;
@@ -294,7 +302,7 @@ pub(super) async fn request(
     result
         // The shared response gate screens replies and records redaction.
         // Pre-screening here loses that provenance and repeats the JSON walk.
-        .map(|body| (body, provider_calls))
+        .map(|(body, id)| (body, provider_calls, id))
         .map_err(|mut error| {
             error.provider_calls = provider_calls;
             error.message = octocode_runtime_base::security::scrub_error_text(&error.message);

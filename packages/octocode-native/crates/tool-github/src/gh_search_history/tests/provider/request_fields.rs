@@ -386,11 +386,11 @@ async fn since_until_reach_the_request_of_every_operation() {
     }
 }
 
-/// `fields` takes any key a search row of any operation carries: a key the
-/// operation's rows lack is a query that runs and is named afterwards; a key
-/// no search row has (`mergedBy`, which a ghGetHistoryItem read carries) is no query.
+/// `fields` is scoped per operation: each operation takes its own row keys
+/// (and its body/merge keys) and refuses keys that belong to another operation
+/// or to `ghGetHistoryItem`.
 #[test]
-fn a_fields_pick_takes_any_history_row_key_and_refuses_the_rest() {
+fn a_fields_pick_is_scoped_per_operation_and_refuses_foreign_keys() {
     let query = |operation: &str, field: &str| {
         serde_json::from_value::<octocode_contract_types::GhSearchHistoryQuery>(json!({
             "operation": operation, "owner": "o", "repo": "r", "fields": [field]
@@ -403,8 +403,8 @@ fn a_fields_pick_takes_any_history_row_key_and_refuses_the_rest() {
     ] {
         assert!(query(operation, own).is_ok(), "{operation} takes {own}");
         assert!(
-            query(operation, foreign).is_ok(),
-            "{operation} takes {foreign}"
+            query(operation, foreign).is_err(),
+            "{operation} refuses {foreign}"
         );
     }
     for operation in ["pullRequest", "issue", "commit"] {

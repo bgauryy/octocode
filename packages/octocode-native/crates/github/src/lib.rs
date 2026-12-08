@@ -36,7 +36,9 @@ pub const MAX_PER_PAGE: usize = 100;
 
 pub use actions::{ActionsPage, AlertKind, AlertRequest, LogRange, NextPage, WorkflowRunRequest};
 
-pub use budget::{AuthAdmission, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey};
+pub use budget::{
+    AuthAdmission, ClientWait, ClientWaitKind, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey,
+};
 pub use content::{
     ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, GitHubProvider, Submodule,
     decode_content, is_full_sha,

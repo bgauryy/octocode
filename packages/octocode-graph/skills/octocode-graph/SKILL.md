@@ -1,6 +1,6 @@
 ---
 name: octocode-graph
-description: "Load this skill first for repository graphs: callers, dependency paths, cycles, change impact, snapshot or PR comparisons, startup dependencies and CI dependency rules. Builds, queries and checks graph evidence."
+description: "Load this skill first for repository graphs: dependency paths, cycles, change impact, snapshot or PR comparisons, startup dependencies and CI dependency rules. Builds, queries and checks graph evidence."
 ---
 
 # Octocode Graph

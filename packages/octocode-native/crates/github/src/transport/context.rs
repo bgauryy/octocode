@@ -93,9 +93,9 @@ impl RequestContext {
     /// cooldown, a `retry-after`): latency the provider did not cause. Routine
     /// spacing between starts is how every request is sent, not news to the
     /// caller: it is left out. Empty when no limit held it.
-    pub fn client_waits(&self) -> Vec<octocode_contract_base::ClientWait> {
+    pub fn client_waits(&self) -> Vec<crate::ClientWait> {
         let mut waits = self.waits.summed();
-        waits.retain(|wait| wait.kind != octocode_contract_base::ClientWaitKind::Spacing);
+        waits.retain(|wait| wait.kind != crate::ClientWaitKind::Spacing);
         waits
     }
 

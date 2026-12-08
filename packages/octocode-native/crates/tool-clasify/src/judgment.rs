@@ -149,6 +149,9 @@ pub struct Judged {
     /// ([`stats::ClassificationUsage::long_context_notice`]).
     #[serde(skip)]
     pub long_context_retry: Option<LongContextRetry>,
+    /// Provider request identifiers received across the evaluation's HTTP responses.
+    #[serde(skip)]
+    pub request_ids: Vec<String>,
 }
 
 /// A long-context retry of a refused evaluation.
@@ -523,12 +526,20 @@ impl Evaluator {
             gate,
         )
         .await;
-        let (response, calls) = result?;
-        self.provider
-            .models(&response)
-            .map_err(|error| ClassificationError {
+        let (response, calls, id) = result?;
+        self.provider.models(&response).map_err(|error| {
+            let mut err = ClassificationError {
                 provider_calls: calls,
                 ..ClassificationError::invalid_response(error.message)
-            })
+            };
+            if let Some(id) = id {
+                err.message
+                    .push_str(&format!(" Provider request id: {id}."));
+                err.reported_usage
+                    .get_or_insert_with(Default::default)
+                    .request_id = Some(id);
+            }
+            err
+        })
     }
 }

@@ -1,6 +1,6 @@
 # Choose a browser tool
 
-Use `run` for multi-step interactions, `wait` for timers or in-browser conditions, `flow` for parametrized templates, and `check` for DevTools captures. [Capture recipes](cdp-checks.md) · [Unified 15-tool surface](../README.md#unified-15-tool-surface)
+Use `run` for multi-step interactions, `wait` for timers or in-browser conditions, `flow` for parametrized templates, and `check` for DevTools captures. [Capture recipes](cdp-checks.md) · [Tools and capabilities](../README.md#tools-and-capabilities)
 
 ## Task routing
 

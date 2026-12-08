@@ -455,6 +455,10 @@ pub(super) fn judge(
                 (code, message)
             };
             let mut error = ClassificationError::new(code, message, "");
+            let request_id = judged
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.request_id().map(str::to_owned));
             error.hints = judged
                 .failure
                 .filter(|failure| failure.code == code)
@@ -474,6 +478,7 @@ pub(super) fn judge(
                         .map(|spend| spend.output_tokens)
                         .fold(0, u64::saturating_add),
                     known_usage_calls: calls,
+                    request_id,
                 },
             ));
             return RowOutcome::Judgment {
@@ -717,6 +722,7 @@ fn judge_units(
                     input_tokens: spend.input_tokens,
                     output_tokens: spend.output_tokens,
                     calls: spend.calls,
+                    request_ids: spend.request_ids,
                 }),
         );
         // Splitting a refusal never sends past the row's ceiling: what it

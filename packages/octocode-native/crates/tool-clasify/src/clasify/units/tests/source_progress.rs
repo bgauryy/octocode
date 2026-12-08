@@ -228,6 +228,7 @@ fn a_walk_reports_the_same_requests_its_cursor_carries_after_a_twin_transfer() {
             input_tokens: 0,
             output_tokens: 0,
             calls,
+            request_ids: Vec::new(),
         });
         judged.price.ceiling = Some(calls.max(1));
         let spend = walk_spend(&judged, before);

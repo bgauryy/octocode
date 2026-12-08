@@ -155,36 +155,12 @@ impl Serialize for MatchKeys<'_> {
     }
 }
 
-/// localSearch's `matchKeys` on the wire: `[{"line": <line>, "keyPath": "<key path>"}]` in line order.
-pub(crate) struct MatchKeyRows<'a>(pub(crate) &'a [(usize, String)]);
-
-impl Serialize for MatchKeyRows<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut rows = serializer.serialize_seq(Some(self.0.len()))?;
-        for (line, key) in self.0 {
-            rows.serialize_element(&MatchKeyRow {
-                line: *line,
-                key_path: key,
-            })?;
-        }
-        rows.end()
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MatchKeyRow<'a> {
-    line: usize,
-    key_path: &'a str,
-}
-
-/// `serialize_with` form of [`MatchKeyRows`].
-pub fn serialize_rows<S: serde::Serializer>(
+/// `serialize_with` form of [`MatchKeys`].
+pub fn serialize_map<S: serde::Serializer>(
     keys: &[(usize, String)],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    MatchKeyRows(keys).serialize(serializer)
+    MatchKeys(keys).serialize(serializer)
 }
 
 #[cfg(test)]

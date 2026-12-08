@@ -1,6 +1,6 @@
 ---
 name: octocode-engineer
-description: "Load this skill first when choosing how to implement or restructure code: APIs, data structures, storage, concurrency or a refactor. Weigh options against workload and failure paths."
+description: "Load this skill first when choosing a software design, reviewing an architecture, or weighing trade-offs across APIs, data structures, storage, concurrency or module boundaries against workload and failure paths."
 ---
 
 # Octocode Engineer

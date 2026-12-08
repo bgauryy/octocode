@@ -15,7 +15,7 @@
 //! Persistent storage only: the runtime gives a store only where local
 //! results are saved and caching is on.
 use super::{At, Declaration, Outline};
-use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, CompressedCodec, Store};
+use octocode_runtime_base::cache::{CacheClass, CacheKey, CompressedCodec, Directory, Store};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -72,9 +72,10 @@ impl SavedOutlines {
     /// made by `build`.
     #[must_use]
     pub fn new(dir: PathBuf, build: &'static str) -> Self {
+        let budget = Directory::StructuralOutlines.budget();
         Self {
-            store: Store::new(CacheConfig::derived(), Some(dir.clone())),
-            counts: Store::new(CacheConfig::derived(), Some(dir)),
+            store: Store::new(budget.clone(), Some(dir.clone())),
+            counts: Store::new(budget, Some(dir)),
             build,
         }
     }

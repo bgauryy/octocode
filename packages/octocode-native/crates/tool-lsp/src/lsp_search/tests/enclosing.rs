@@ -152,7 +152,13 @@ fn published(row: &serde_json::Value, root: &std::path::Path) -> usize {
             .unwrap_or_else(|_| path.to_owned());
         file["path"] = serde_json::json!(shown);
     }
-    octocode_engine::json_size::utf16_units(&files).expect("size")
+    let mut stated = serde_json::Map::new();
+    stated.insert("files".into(), files);
+    octocode_runtime_base::response::hoist::apply_on(
+        octocode_runtime_base::id::ToolId::LspSearch,
+        &mut stated,
+    );
+    octocode_engine::json_size::utf16_units(&stated["files"]).expect("size")
 }
 
 /// A page is priced as it publishes: its path once per file group, so many

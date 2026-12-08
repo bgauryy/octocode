@@ -271,7 +271,7 @@ impl GitHubTransport {
                     if context
                         .waits
                         .timed(
-                            octocode_contract_base::ClientWaitKind::RetryAfter,
+                            crate::budget::ClientWaitKind::RetryAfter,
                             pause(delay, context.budget.deadline, &context.budget.cancellation),
                         )
                         .await

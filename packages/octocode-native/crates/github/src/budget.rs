@@ -30,6 +30,7 @@ pub use key_state::AuthAdmission;
 pub(crate) use key_state::{Admission, KeyState};
 pub(crate) use slots::WaitLimit;
 pub(crate) use waits::ClientWaits;
+pub use waits::{ClientWait, ClientWaitKind};
 
 /// Admission of clone subprocesses (network `git`) under the shared
 /// host/token cooldown, circuit and `git` permits of one budget: the API
@@ -129,7 +130,7 @@ async fn acquire(
     deadline: Instant,
     cancellation: &Cancellation,
     waits: &ClientWaits,
-    kind: octocode_contract_base::ClientWaitKind,
+    kind: ClientWaitKind,
 ) -> Result<OwnedSemaphorePermit, ProviderError> {
     if let Ok(permit) = semaphore.clone().try_acquire_owned() {
         return Ok(permit);

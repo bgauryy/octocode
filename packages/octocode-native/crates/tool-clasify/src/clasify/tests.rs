@@ -127,6 +127,7 @@ fn each_resource_is_judged_whole_and_a_failure_stays_with_it() {
                 provider_calls: 1,
                 known_usage_calls: 1,
                 long_context_retry: None,
+                request_ids: Vec::new(),
             }),
             captured: None,
             assets: None,
@@ -217,6 +218,7 @@ fn answered_by(model: &str, noul: f64) -> RowOutcome {
             provider_calls: 1,
             known_usage_calls: 1,
             long_context_retry: None,
+            request_ids: Vec::new(),
         }),
         captured: None,
         assets: None,
@@ -416,7 +418,7 @@ fn an_unexpanded_glob_offers_no_read_of_its_pattern() {
 /// tool's usage does.
 #[test]
 fn evaluate_usage_spells_tokens_like_selection_usage() {
-    let evaluate = super::reply::evaluation_usage(1, 1, 1, 0);
+    let evaluate = super::reply::evaluation_usage(1, 1, 1, 0, &[]);
     let sections =
         serde_json::to_value(crate::judgment::stats::ClassificationUsage::default().output())
             .expect("usage");
@@ -768,4 +770,57 @@ fn a_refusal_priced_at_whole_windows_says_why() {
     assert!(whole.contains("64000"), "{whole}");
     let priced = refused(13 * 2_000 + window);
     assert!(!priced.contains("whole window"), "{priced}");
+}
+
+#[test]
+fn provider_request_ids_appear_on_failures_and_in_details_usage_only() {
+    let row = resources_row(json!({"one": local("one.md")}));
+    let answered = reply::answered(
+        &row,
+        crate::judgment::Judged {
+            answers: vec![json!({"type": "noul", "noul": 0.9})],
+            model: "jev-1.13.0".into(),
+            input_tokens: 40,
+            output_tokens: 7,
+            provider_calls: 1,
+            known_usage_calls: 1,
+            long_context_retry: None,
+            request_ids: vec!["req_ok_1".into()],
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        answered["usage"]["requestIds"],
+        json!(["req_ok_1"]),
+        "{answered}"
+    );
+    let mut summary = answered.clone();
+    super::view::summarize(&mut summary, false, false);
+    assert!(
+        summary["usage"].get("requestIds").is_none(),
+        "summary trims requestIds: {summary}"
+    );
+
+    let mut error = crate::judgment::ClassificationError::new(
+        octocode_contract_types::ErrorCode::InvalidClassificationRequest,
+        "Classification provider returned HTTP 400; response body omitted.",
+        "Check state.",
+    );
+    error.provider_calls = 1;
+    error.reported_usage = Some(Box::new(
+        octocode_providers::classification::transport::ReportedUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            known_usage_calls: 0,
+            request_id: Some("req_err_42".into()),
+        },
+    ));
+    let failed = reply::failed(&row, &error, None, false);
+    assert_eq!(failed["requestId"], "req_err_42", "{failed}");
+    assert_eq!(
+        failed["usage"]["requestIds"],
+        json!(["req_err_42"]),
+        "{failed}"
+    );
 }

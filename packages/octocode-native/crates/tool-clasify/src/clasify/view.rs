@@ -160,6 +160,7 @@ fn usage(fields: &mut Map<String, Value>) {
     let Some(usage) = fields.get_mut("usage").and_then(Value::as_object_mut) else {
         return;
     };
+    usage.shift_remove("requestIds");
     // The plan that came true is the request count itself.
     if usage.get("requestsPlanned").is_some() && usage.get("requestsPlanned") == usage.get("calls")
     {

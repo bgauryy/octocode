@@ -115,7 +115,7 @@ impl PageReplayMemo {
         let shared = shared_policy(config, BUILD_IDENTITY);
         Self {
             store: octocode_runtime_base::cache::Store::new(
-                octocode_runtime_base::cache::CacheConfig::derived(),
+                octocode_runtime_base::cache::Directory::ResponsePages.budget(),
                 persistent.then(|| {
                     octocode_runtime_base::cache::Directory::ResponsePages.path(&config.home)
                 }),

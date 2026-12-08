@@ -282,9 +282,6 @@ fn caller_pages_fill_the_budget_with_compact_rows() {
     for call in 0.. {
         assert!(call < 100, "the walk must end");
         let row = with_next(&q, call_items_payload(&q, &items, None, budget, &paths));
-        let chars = octocode_engine::json_size::utf16_units(&row["files"]).unwrap_or(0);
-        assert!(chars <= budget, "page {call} is {chars} chars");
-        fills.push(chars);
         seen.extend(
             row["files"]
                 .as_array()
@@ -293,6 +290,14 @@ fn caller_pages_fill_the_budget_with_compact_rows() {
                 .flat_map(|file| file["matches"].as_array().into_iter().flatten())
                 .map(|call| call["symbolName"].as_str().expect("name").to_owned()),
         );
+        let mut stated = row.as_object().expect("row object").clone();
+        octocode_runtime_base::response::hoist::apply_on(
+            octocode_runtime_base::id::ToolId::LspSearch,
+            &mut stated,
+        );
+        let chars = octocode_engine::json_size::utf16_units(&stated["files"]).unwrap_or(0);
+        assert!(chars <= budget, "page {call} is {chars} chars");
+        fills.push(chars);
         let Some(next) = row.pointer("/next/nextPage/input/queries/0") else {
             break;
         };

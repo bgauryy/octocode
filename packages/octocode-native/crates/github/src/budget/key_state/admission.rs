@@ -2,9 +2,10 @@
 //! releasing a reservation.
 use super::{Admission, KeyFacts, KeyState};
 use crate::budget::slots::{Fit, PlannedStart, Queued, Reserved, ReservedSlot, SlotPlan, Subject};
-use crate::budget::{ClientWaits, ExecutorConfig, Group, WaitLimit, acquire, now_ms, waits};
+use crate::budget::{
+    ClientWaitKind, ClientWaits, ExecutorConfig, Group, WaitLimit, acquire, now_ms, waits,
+};
 use crate::{ProviderError, ProviderErrorKind};
-use octocode_contract_base::ClientWaitKind;
 use octocode_io::budget::pause_reporting;
 use octocode_io::cancellation::Cancellation;
 use std::{sync::Arc, time::Duration};

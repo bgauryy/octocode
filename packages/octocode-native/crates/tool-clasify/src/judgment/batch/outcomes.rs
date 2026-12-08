@@ -14,6 +14,7 @@ pub(super) struct Response {
     pub(super) model: String,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
+    pub(super) request_id: Option<String>,
 }
 
 pub(super) fn fold_singles(
@@ -51,15 +52,19 @@ pub(super) fn fold_singles(
         }
     }
     let complete = match failure {
-        Some(error) => Err(ClassificationError {
-            provider_calls: calls,
-            reported_usage: Some(Box::new(ReportedUsage {
-                input_tokens,
-                output_tokens,
-                known_usage_calls,
-            })),
-            ..error
-        }),
+        Some(error) => {
+            let request_id = error.request_id().map(str::to_owned);
+            Err(ClassificationError {
+                provider_calls: calls,
+                reported_usage: Some(Box::new(ReportedUsage {
+                    input_tokens,
+                    output_tokens,
+                    known_usage_calls,
+                    request_id,
+                })),
+                ..error
+            })
+        }
         None => judged(parts),
     };
     if complete
@@ -84,6 +89,7 @@ pub(super) fn grouped_outcomes(
     request: &Value,
     response: &Value,
     calls: u64,
+    request_id: Option<String>,
     provider: &ClassificationProvider,
     companions: usize,
 ) -> Result<QuestionOutcomes, ClassificationError> {
@@ -92,7 +98,8 @@ pub(super) fn grouped_outcomes(
         model,
         usage,
     } = provider.read(request, response);
-    let mut parts = answers.map_err(|error| response_error(error, usage, calls))?;
+    let mut parts =
+        answers.map_err(|error| response_error(error, usage, calls, request_id.clone()))?;
     let riders: Vec<Value> = parts
         .split_off(parts.len().saturating_sub(companions))
         .into_iter()
@@ -106,7 +113,7 @@ pub(super) fn grouped_outcomes(
         .into_iter()
         .collect();
     let complete = match failure {
-        Some(error) => Err(response_error(error, usage, calls)),
+        Some(error) => Err(response_error(error, usage, calls, request_id.clone())),
         None => judged(vec![(
             parse(
                 model,
@@ -116,6 +123,7 @@ pub(super) fn grouped_outcomes(
                     .filter_map(|part| part.as_ref().ok().cloned())
                     .chain(riders)
                     .collect(),
+                request_id.clone(),
             ),
             calls,
         )]),
@@ -123,7 +131,9 @@ pub(super) fn grouped_outcomes(
     Ok(QuestionOutcomes {
         answers: parts
             .into_iter()
-            .map(|part| part.map_err(|error| response_error(error, usage, calls)))
+            .map(|part| {
+                part.map_err(|error| response_error(error, usage, calls, request_id.clone()))
+            })
             .collect(),
         complete,
         models,
@@ -141,17 +151,25 @@ pub(super) fn response_error(
     error: ProviderContractError,
     usage: Option<ProviderUsage>,
     calls: u64,
+    request_id: Option<String>,
 ) -> ClassificationError {
     let reported = usage.unwrap_or_default();
+    let code = error.code();
+    let mut err = ClassificationError::invalid_response(error.message);
+    if let Some(id) = &request_id {
+        err.message
+            .push_str(&format!(" Provider request id: {id}."));
+    }
     ClassificationError {
-        code: error.code(),
+        code,
         provider_calls: calls,
         reported_usage: Some(Box::new(ReportedUsage {
             input_tokens: reported.input_tokens,
             output_tokens: reported.output_tokens,
             known_usage_calls: u64::from(usage.is_some()),
+            request_id,
         })),
-        ..ClassificationError::invalid_response(error.message)
+        ..err
     }
 }
 
@@ -159,6 +177,7 @@ pub(super) fn parse(
     model: Option<String>,
     usage: Option<ProviderUsage>,
     answers: Vec<Value>,
+    request_id: Option<String>,
 ) -> Response {
     let usage = usage.unwrap_or_default();
     Response {
@@ -166,6 +185,7 @@ pub(super) fn parse(
         model: model.unwrap_or_default(),
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
+        request_id,
     }
 }
 
@@ -178,6 +198,7 @@ pub(super) fn judged(parts: Vec<(Response, u64)>) -> Result<Judged, Classificati
         provider_calls: 0,
         known_usage_calls: 0,
         long_context_retry: None,
+        request_ids: Vec::new(),
     };
     let mut model_mismatch = false;
     for (part, calls) in parts {
@@ -191,6 +212,11 @@ pub(super) fn judged(parts: Vec<(Response, u64)>) -> Result<Judged, Classificati
         judged.output_tokens = judged.output_tokens.saturating_add(part.output_tokens);
         judged.provider_calls = judged.provider_calls.saturating_add(calls);
         judged.known_usage_calls = judged.known_usage_calls.saturating_add(1);
+        if let Some(id) = part.request_id
+            && !judged.request_ids.contains(&id)
+        {
+            judged.request_ids.push(id);
+        }
     }
     if model_mismatch {
         Err(ClassificationError {
@@ -199,6 +225,7 @@ pub(super) fn judged(parts: Vec<(Response, u64)>) -> Result<Judged, Classificati
                 input_tokens: judged.input_tokens,
                 output_tokens: judged.output_tokens,
                 known_usage_calls: judged.known_usage_calls,
+                request_id: judged.request_ids.into_iter().next(),
             })),
             ..ClassificationError::invalid_response(
                 "Classification provider resolved one evaluation to different models across requests.",

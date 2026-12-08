@@ -1,10 +1,9 @@
 use serde_json::{Map, Value};
 
 /// Row `data` fields that differ on every execution of the same request:
-/// provider rate-limit state (`rateLimit`), the waits the client spent
-/// before its sends (`clientWaits`), and when a reused saved answer was
+/// provider rate-limit state (`rateLimit`) and when a reused saved answer was
 /// observed (`observedAt`).
-const VOLATILE_DATA_FIELDS: &[&str] = &["rateLimit", "clientWaits", "observedAt"];
+const VOLATILE_DATA_FIELDS: &[&str] = &["rateLimit", "observedAt"];
 
 /// Whether a row's `data` field rides outside the evidence measure.
 pub(super) fn is_volatile_data_field(field: &str) -> bool {

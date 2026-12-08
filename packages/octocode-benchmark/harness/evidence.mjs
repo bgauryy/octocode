@@ -3,7 +3,7 @@
 import { isRecord } from './lib.mjs';
 
 /** Reply fields that carry no evidence: continuations, advice, paging bookkeeping and values that differ per run. */
-export const ENVELOPE_KEYS = ['next', 'hints', 'related', 'rowPart', 'pagination', 'index', 'reused', 'clonedAt', 'expiresAt', 'replayed'];
+export const ENVELOPE_KEYS = ['next', 'hints', 'related', 'rowPart', 'pagination', 'index', 'reused', 'clonedAt', 'expiresAt', 'replayed', 'clientWaits'];
 
 /**
  * A numbered row in either form a build writes: the tab gutter of earlier builds (`12\ttext`) or the `grep -n -C`
@@ -192,6 +192,8 @@ function stringHits(value) {
       if (folded) return { [`${folded.folder}/`]: folded.entries.map(entry => summaryString(entry, 'name') ?? entry) };
       return summaryString(file, 'path') ?? file;
     });
+  if (Array.isArray(value.matchKeys) && value.matchKeys.every(entry => isRecord(entry) && Number.isSafeInteger(entry.line) && typeof entry.keyPath === 'string'))
+    out.matchKeys = Object.fromEntries(value.matchKeys.map(entry => [String(entry.line), entry.keyPath]));
   if (Array.isArray(value.declarations) && value.declarations.some(isRecord))
     out.declarations = value.declarations.map(entry => (isRecord(entry) && typeof entry.symbolName === 'string' && Number.isSafeInteger(entry.line) ? declarationString(entry) : entry));
   if (Array.isArray(value.matches) && value.matches.some(isRecord)) out.matches = value.matches.map(match => hitString(match) ?? match);
@@ -1010,15 +1012,30 @@ export function evidenceOf(rows, { queries = [], replace = {}, ignore = ENVELOPE
  * state it, under query `index` of the call that offered it: each numbered row a `match` with its text, and each hit
  * line a `hit`.
  */
-export function readHitsEvidence(rows, index, { replace = {} } = {}) {
+export function readHitsEvidence(rows, index, { replace = {}, queries: asked = [] } = {}) {
   const items = new Map();
-  // Each row is a match read's: its `:` rows are hits.
-  const queries = Array.from({ length: Math.max(0, ...rows.map(row => (Number.isSafeInteger(row?.index) ? row.index : 0))) + 1 }, () => ({ matchString: [] }));
+  // Each row is a match read's: its `:` rows are hits, and a Markdown `[hits]` span states the section holding them.
+  const maxIndex = Math.max(0, ...rows.map(row => (Number.isSafeInteger(row?.index) ? row.index : 0)));
+  const queries = Array.from({ length: maxIndex + 1 }, (_, at) => ({
+    matchString: [],
+    ...(typeof asked[at]?.path === 'string' ? { path: asked[at].path } : {}),
+  }));
+  const markdown = file => /\.(?:md|mdx|markdown)$/i.test(file);
   for (const [item, texts] of evidenceOf(rows, { queries, replace })) {
     const line = / line (.+:\d+)\t(.*)$/s.exec(item);
     const hit = / hit (.+:\d+)$/.exec(item);
+    const lead = / lead (.+):\d+$/.exec(item);
     if (line) items.set(`q${index} match ${line[1]}`, [...(items.get(`q${index} match ${line[1]}`) ?? []), line[2]]);
     else if (hit) items.set(`q${index} hit ${hit[1]}`, texts);
+    else if (lead && markdown(lead[1])) {
+      for (const text of texts) {
+        const span = /^(\d+)-(\d+) (.+)$/s.exec(text);
+        if (!span || Number(span[2]) <= Number(span[1])) continue;
+        const key = `q${index} decl ${lead[1]}:${span[1]} section (end ${span[2]})`;
+        const current = items.get(key) ?? [];
+        if (!current.includes(span[3])) items.set(key, [...current, span[3]]);
+      }
+    }
   }
   return items;
 }

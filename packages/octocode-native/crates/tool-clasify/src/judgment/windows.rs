@@ -20,9 +20,7 @@
 //!
 //! [`Directory::JudgmentWindows`]: octocode_runtime_base::cache::Directory::JudgmentWindows
 use octocode_engine::stamp::{Link, settle_clock};
-use octocode_runtime_base::cache::{
-    CacheClass, CacheConfig, CacheKey, CompressedCodec, Directory, Store,
-};
+use octocode_runtime_base::cache::{CacheClass, CacheKey, CompressedCodec, Directory, Store};
 use octocode_tools_shared::page_memo::{PageMemo, Proven, Watch};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -108,7 +106,7 @@ fn disk_memo_key(dir: &Path, hash: &str) -> String {
 }
 
 fn disk_store(dir: &Path) -> Store<Bounds, CompressedCodec> {
-    Store::new(CacheConfig::derived(), Some(dir.to_path_buf()))
+    Store::new(Directory::JudgmentWindows.budget(), Some(dir.to_path_buf()))
 }
 
 fn capture_entry_watch(

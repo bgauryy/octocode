@@ -656,3 +656,88 @@ test('artifactSearch states a release commit as commitSha, the same evidence as 
   delete dropped[0].data.artifacts[0].commitSha;
   sameEvidence(old, now, queries, dropped);
 });
+
+test('a Markdown hit moved to a readHits follow-up read keeps its outer section via the [hits] lead', () => {
+  const queries = [{ owner: 'o', repo: 'r', keywords: ['token'] }];
+  const whole = [
+    {
+      index: 0,
+      data: {
+        files: [
+          {
+            path: 'docs/GUIDE.md',
+            declarations: ['1-40:section Guide', '10-40:section Install'],
+            matches: ['5:outer token', '20:inner token'],
+          },
+        ],
+      },
+    },
+  ];
+  const cut = [
+    {
+      index: 0,
+      data: {
+        files: [
+          {
+            path: 'docs/GUIDE.md',
+            matchCount: 2,
+            matchedLines: [5, 20],
+            declarations: ['10-40:section Install'],
+            matches: ['20:inner token'],
+            readHits: 'readHits',
+          },
+        ],
+        next: { readHits: { tool: 'ghGetFileContent', input: { cursor: 'c1' } } },
+      },
+    },
+  ];
+  const followUp = [
+    {
+      index: 0,
+      data: {
+        path: 'docs/GUIDE.md',
+        content: '[hits]\n1-40:Guide (hits 5)\n--\n5:outer token\n',
+      },
+    },
+  ];
+  const base = evidenceOf(whole, { queries });
+  const cand = new Map(evidenceOf(cut, { queries }));
+  for (const [item, texts] of readHitsEvidence(followUp, 0)) cand.set(item, [...(cand.get(item) ?? []), ...texts]);
+  assert.deepEqual(missingFrom(base, cand), []);
+});
+
+test('localSearch matchKeys map and removed clientWaits state the same evidence as earlier rows', () => {
+  const queries = [{ path: '.', matchString: ['vite'] }];
+  const old = [
+    {
+      index: 0,
+      data: {
+        clientWaits: [{ kind: 'quotaPacing', ms: 42 }],
+        files: [
+          {
+            path: 'package.json',
+            matches: ['221:"vite": "^7.0.0"'],
+            matchKeys: [{ line: 221, keyPath: 'devDependencies.vite' }],
+          },
+        ],
+      },
+    },
+  ];
+  const now = [
+    {
+      index: 0,
+      data: {
+        files: [
+          {
+            path: 'package.json',
+            matches: ['221:"vite": "^7.0.0"'],
+            matchKeys: { '221': 'devDependencies.vite' },
+          },
+        ],
+      },
+    },
+  ];
+  const dropped = structuredClone(now);
+  delete dropped[0].data.files[0].matchKeys;
+  sameEvidence(old, now, queries, dropped);
+});

@@ -301,10 +301,10 @@ fn run_if_due_at(home: &Path, capture_ttl: Duration, now: SystemTime) -> bool {
     // recapture of the same text, so their age is their last capture.
     let captures = octocode_tool_clasify::source_capture::url::capture_root(home);
     sweep_dir(&captures, capture_ttl, now);
-    // And their byte budget, one store's: the oldest captures go first.
+    // And their byte budget, URL captures' share of the total disk budget: the oldest go first.
     octocode_runtime_base::cache::cap_entries(
         &captures,
-        octocode_runtime_base::cache::CacheConfig::derived().disk_bytes,
+        octocode_runtime_base::cache::CacheConfig::url_captures().disk_bytes,
         None,
     );
     let epoch = now

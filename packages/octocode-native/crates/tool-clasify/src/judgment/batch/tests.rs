@@ -27,6 +27,7 @@ fn partial_failure_keeps_successful_question_and_all_attempt_usage() {
                     model: "jev-1.13.0".into(),
                     input_tokens: 10,
                     output_tokens: 2,
+                    request_id: None,
                 },
                 1,
             )),
@@ -79,8 +80,8 @@ fn grouped_partial_answers_preserve_siblings_and_count_the_post_once() {
         } else {
             response["answers"]["answer_1"]["noul"] = json!(2);
         }
-        let outcomes =
-            grouped_outcomes(&request, &response, 3, jev(), 0).expect("valid global response");
+        let outcomes = grouped_outcomes(&request, &response, 3, None, jev(), 0)
+            .expect("valid global response");
         assert_eq!(outcomes.answers.len(), 12);
         assert!(outcomes.answers[1].is_err());
         for (index, answer) in outcomes
@@ -113,10 +114,10 @@ fn grouped_partial_answers_preserve_siblings_and_count_the_post_once() {
     }
     let mut unexpected = complete.clone();
     unexpected["answers"]["other"] = json_fixture(r#"{"type": "noul", "noul": 0.2}"#);
-    assert!(grouped_outcomes(&request, &unexpected, 1, jev(), 0).is_err());
+    assert!(grouped_outcomes(&request, &unexpected, 1, None, jev(), 0).is_err());
     let mut invalid_model = complete;
     invalid_model["model"] = json!("");
-    assert!(grouped_outcomes(&request, &invalid_model, 1, jev(), 0).is_err());
+    assert!(grouped_outcomes(&request, &invalid_model, 1, None, jev(), 0).is_err());
 }
 
 #[test]
@@ -191,6 +192,7 @@ fn a_split_evaluation_sums_usage_and_keeps_question_order() {
                 model: "jev-1.13.0".into(),
                 input_tokens: tokens,
                 output_tokens: 1,
+                request_id: None,
             },
             1,
         )
@@ -220,6 +222,7 @@ fn different_resolved_models_do_not_get_labeled_as_one_model() {
                     model: model.into(),
                     input_tokens: 3,
                     output_tokens: 1,
+                    request_id: None,
                 },
                 1,
             )

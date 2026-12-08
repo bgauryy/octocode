@@ -90,3 +90,22 @@ fn a_store_opened_on_an_inventory_directory_takes_its_defaults() {
         (TierPolicy::StampValidated, None)
     );
 }
+
+#[test]
+fn persistent_store_budgets_sum_to_the_one_total_disk_budget() {
+    let directories_sum: u64 = Directory::ALL
+        .into_iter()
+        .map(|directory| {
+            let bytes = directory.budget().disk_bytes;
+            assert!(bytes > 0, "{directory:?}");
+            bytes
+        })
+        .sum();
+    let captures = CacheConfig::url_captures().disk_bytes;
+    assert!(captures > 0);
+    assert_eq!(directories_sum + captures, super::TOTAL_DISK_BYTES);
+    assert_eq!(
+        super::LocalIndexStore::default_max_bytes(),
+        Directory::LocalIndex.budget().disk_bytes
+    );
+}

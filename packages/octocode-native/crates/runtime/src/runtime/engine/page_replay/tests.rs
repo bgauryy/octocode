@@ -346,7 +346,9 @@ fn page_replay_insert_distinguishes_write_failure_from_oversized_refusal() {
     assert!(kept);
 
     // 2. Oversized entry (> disk_bytes) returns `Ok((_, false))` (`NotStored::Refused`).
-    let store_limit = octocode_runtime_base::cache::CacheConfig::derived().disk_bytes as usize;
+    let store_limit = octocode_runtime_base::cache::Directory::ResponsePages
+        .budget()
+        .disk_bytes as usize;
     let (_, oversized_kept) = memo
         .insert(
             "localSearch",

@@ -18,7 +18,7 @@
 use octocode_engine::num::saturating_i64;
 use octocode_github::{AnswerBody, ProviderAnswer, SavedAnswer, SavedAnswers};
 use octocode_runtime_base::cache::{
-    CacheClass, CacheConfig, CacheKey, CompressedCodec, DiskCodec, Store, TierPolicy,
+    CacheClass, CacheConfig, CacheKey, CompressedCodec, Directory, DiskCodec, Store, TierPolicy,
 };
 use octocode_runtime_base::security::{ContentSecurity, sanitize_json};
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ type BodyLayout = CompressedCodec<BodyCodec>;
 /// [`Store::read_link`] returns. `None` when they are no body this store
 /// wrote.
 pub fn linked_body(bytes: &[u8]) -> Option<AnswerBody> {
-    BodyLayout::decode(bytes, CacheConfig::derived().disk_bytes)
+    BodyLayout::decode(bytes, Directory::ProviderAnswers.budget().disk_bytes)
 }
 
 /// The content address of a body.
@@ -143,29 +143,30 @@ impl KeptAnswers {
     /// `disk: None` keeps everything in this runtime (`storage.mode` memory).
     pub fn new(disk: Option<PathBuf>) -> Self {
         let retention_floor = UNUSED_RETENTION.ttl();
+        let disk_budget = Directory::ProviderAnswers.budget();
         Self {
             on_disk: disk.is_some(),
             sealed: Store::new_with_tier(
-                CacheConfig::derived(),
+                disk_budget.clone(),
                 disk.clone(),
                 TierPolicy::StampValidated,
             )
             .with_min_ttl(retention_floor),
             bodies: Store::new_with_tier(
-                CacheConfig::derived(),
+                disk_budget.clone(),
                 disk.clone(),
                 TierPolicy::ContentAddressed,
             )
             .with_min_ttl(retention_floor),
             references: Store::new_with_tier(
-                CacheConfig::derived(),
+                disk_budget.clone(),
                 disk.clone(),
                 TierPolicy::AuthoritativeDisk,
             )
             .with_min_ttl(retention_floor),
             listing: std::array::from_fn(|_| Mutex::new(())),
             held: Store::new(CacheConfig::derived(), None),
-            epochs: Store::new_with_tier(CacheConfig::derived(), disk, TierPolicy::StampValidated)
+            epochs: Store::new_with_tier(disk_budget, disk, TierPolicy::StampValidated)
                 .with_min_ttl(retention_floor),
             security: ContentSecurity::new(),
             verified: Mutex::default(),

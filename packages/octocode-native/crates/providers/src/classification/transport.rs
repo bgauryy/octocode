@@ -119,16 +119,31 @@ pub struct ClassificationError {
 
 const _: () = assert!(std::mem::size_of::<ClassificationError>() <= 96);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReportedUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub known_usage_calls: u64,
+    pub request_id: Option<String>,
 }
 
 impl ClassificationError {
     pub fn usage(&self) -> ReportedUsage {
-        self.reported_usage.as_deref().copied().unwrap_or_default()
+        self.reported_usage.as_deref().cloned().unwrap_or_default()
+    }
+
+    pub fn request_id(&self) -> Option<&str> {
+        self.reported_usage
+            .as_deref()
+            .and_then(|usage| usage.request_id.as_deref())
+    }
+
+    pub(crate) fn set_request_id(&mut self, id: Option<String>) {
+        if let Some(id) = id {
+            self.reported_usage
+                .get_or_insert_with(Default::default)
+                .request_id = Some(id);
+        }
     }
 
     #[cold]
@@ -307,7 +322,7 @@ pub async fn post(
     budget: &RequestBudget,
     retries: u32,
     gate: &GateLease,
-) -> Result<(Value, u64), ClassificationError> {
+) -> Result<(Value, u64, Option<String>), ClassificationError> {
     let (body, headers) = compressed(body, headers, &endpoint);
     request(
         Request {
@@ -329,7 +344,7 @@ pub async fn get(
     budget: &RequestBudget,
     retries: u32,
     gate: &GateLease,
-) -> Result<(Value, u64), ClassificationError> {
+) -> Result<(Value, u64, Option<String>), ClassificationError> {
     request(
         Request {
             body: None,

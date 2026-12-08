@@ -9,7 +9,9 @@ use octocode_runtime_base::{
     security::ContentSecurity,
 };
 use octocode_tool_github::gh_git::SystemGit;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 mod access;
@@ -182,14 +184,6 @@ impl GitHubServices {
                 .filter(|&observed| access.predates(observed))
             {
                 octocode_providers::saved_answers::disclose_reuse(&mut result.data, observed);
-            }
-            // The row's own waits before its sends, by kind: latency the
-            // provider did not cause. A row that waited for nothing says nothing.
-            let waits = request.client_waits();
-            if let Some(data) = result.data.as_object_mut()
-                && !waits.is_empty()
-            {
-                data.insert("clientWaits".into(), json!(waits));
             }
         }
         if octocode_runtime_base::id::error_code_of(&result.data)

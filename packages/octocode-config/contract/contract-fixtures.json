@@ -3844,39 +3844,6 @@
     }
   },
   {
-    "id": "relaxed.history.fields-any-operation",
-    "tool": "ghSearchHistory",
-    "accepted": true,
-    "input": {
-      "queries": [
-        {
-          "operation": "issue",
-          "owner": "o",
-          "repo": "r",
-          "fields": [
-            "mergedAt",
-            "messageHeadline"
-          ]
-        }
-      ]
-    },
-    "normalized": {
-      "queries": [
-        {
-          "operation": "issue",
-          "limit": 50,
-          "page": 1,
-          "fields": [
-            "mergedAt",
-            "messageHeadline"
-          ],
-          "owner": "o",
-          "repo": "r"
-        }
-      ]
-    }
-  },
-  {
     "id": "relaxed.repo.sort-order-only",
     "tool": "ghSearchRepo",
     "accepted": true,
@@ -4564,6 +4531,56 @@
               ]
             }
           }
+        }
+      ]
+    }
+  },
+  {
+    "id": "history-search.pr-fields",
+    "tool": "ghSearchHistory",
+    "accepted": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "pullRequest",
+          "owner": "o",
+          "repo": "r",
+          "fields": [
+            "mergedAt",
+            "mergeCommitSha"
+          ]
+        }
+      ]
+    },
+    "normalized": {
+      "queries": [
+        {
+          "operation": "pullRequest",
+          "limit": 50,
+          "page": 1,
+          "fields": [
+            "mergedAt",
+            "mergeCommitSha"
+          ],
+          "owner": "o",
+          "repo": "r"
+        }
+      ]
+    }
+  },
+  {
+    "id": "history-search.foreign-operation-field",
+    "tool": "ghSearchHistory",
+    "accepted": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "issue",
+          "owner": "o",
+          "repo": "r",
+          "fields": [
+            "mergedAt"
+          ]
         }
       ]
     }

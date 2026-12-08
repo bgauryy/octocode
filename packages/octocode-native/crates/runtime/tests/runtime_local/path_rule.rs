@@ -328,15 +328,31 @@ async fn an_lsp_note_names_a_file_as_rows_do() {
     assert!(named.starts_with("crate/src/lib.rs"), "{query}: {text}");
 }
 
-/// Outside the workspace a listing names every entry from its row's `root`:
-/// each entry, a folder group's folder + name included, joined to that root
-/// names an existing file or directory, from the listed tree's top, a
-/// subdirectory and a nested one; a flat (ranked) listing's rows are paths
-/// from the root alike.
+/// Outside the workspace every local tool and view (`localSearch`,
+/// `structureSearch`, `astSearch`, `lspSearch`) names every path from its
+/// row's `root`: each stated path, a folder group's folder + name included,
+/// joined to that root names an existing file or directory and is accepted by
+/// `localFetch` or `structureSearch`, from the tree's top, a subdirectory and
+/// a nested one.
 #[tokio::test]
 async fn every_listed_entry_outside_the_workspace_is_its_folder_and_name_from_the_root() {
     let workspace = fixture();
     let outside = fixture();
+    outside.write("Cargo.toml", "[package]\nname = \"outside\"\n");
+    if node_available() {
+        fake_server(
+            &workspace,
+            &outside.workspace,
+            (".rs", "rust"),
+            &[
+                ("src/core/lib.rs", 4, 7),
+                ("src/core/lib.rs", 1, 4),
+                ("src/core/util.rs", 1, 4),
+                ("src/main.rs", 1, 12),
+            ],
+            ("src/core/lib.rs", 4, 7),
+        );
+    }
     let runtime = workspace.runtime(&[(
         "ALLOWED_PATHS",
         format!(
@@ -346,33 +362,61 @@ async fn every_listed_entry_outside_the_workspace_is_its_folder_and_name_from_th
         ),
     )]);
     octocode_engine::stamp::settle_written_so_far();
+    let mut outside_calls = calls()
+        .into_iter()
+        .map(|(tool, mut query)| {
+            let sub = match query["path"].as_str().unwrap_or(".") {
+                "." => "",
+                other => other,
+            };
+            query["path"] = json!(outside.workspace.join(sub));
+            (tool, query)
+        })
+        .collect::<Vec<_>>();
+    if node_available() {
+        let lib = outside.workspace.join("src/core/lib.rs");
+        for view in ["content", "files"] {
+            outside_calls.push((
+                "lspSearch",
+                json!({
+                    "operation": "references",
+                    "path": lib,
+                    "symbolName": "beta",
+                    "line": 5,
+                    "view": view
+                }),
+            ));
+        }
+    }
+    let mut failures = Vec::new();
     let mut checked = 0;
-    for sub in ["", "src", "src/core"] {
-        let listed = outside.workspace.join(sub);
-        for query in [
-            json!({"operation": "tree", "path": listed, "maxDepth": 3}),
-            json!({"operation": "files", "path": listed}),
-            json!({"operation": "files", "path": listed, "view": "details"}),
-            json!({"operation": "files", "path": listed, "sort": {"by": "bytes"}}),
-        ] {
-            let row = run(&runtime, "structureSearch", query.clone()).await;
-            assert_ne!(row.status(), "error", "{query}: {}", row.data());
-            let root = row.data()["root"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{query}: a row outside names its root: {}", row.data()));
-            let mut paths = BTreeSet::new();
-            stated(row.data(), &mut paths);
-            assert!(!paths.is_empty(), "{query}: {}", row.data());
-            for path in paths {
-                checked += 1;
-                assert!(
-                    std::path::Path::new(root).join(&path).exists(),
-                    "{query} stated `{path}` under `{root}`: {}",
-                    row.data()
-                );
-            }
+    for (tool, query) in outside_calls {
+        let row = run(&runtime, tool, query.clone()).await;
+        assert_ne!(row.status(), "error", "{tool} {query}: {}", row.data());
+        let root = row.data()["root"].as_str().unwrap_or_else(|| {
+            panic!(
+                "{tool} {query}: a row outside names its root: {}",
+                row.data()
+            )
+        });
+        let mut paths = BTreeSet::new();
+        stated(row.data(), &mut paths);
+        assert!(!paths.is_empty(), "{tool} {query}: {}", row.data());
+        for path in paths {
+            checked += 1;
+            assert!(
+                !std::path::Path::new(&path).is_absolute(),
+                "{tool} {query} stated absolute `{path}` beside `{root}`: {}",
+                row.data()
+            );
+            let joined = std::path::Path::new(root)
+                .join(&path)
+                .to_string_lossy()
+                .into_owned();
+            failures.extend(accepted(&runtime, &outside, tool, &query, &joined).await);
         }
     }
     runtime.close().await;
-    assert!(checked > 20, "{checked} stated paths");
+    assert!(checked > 100, "{checked} stated paths");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

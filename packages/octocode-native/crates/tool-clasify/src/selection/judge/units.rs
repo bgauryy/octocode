@@ -62,6 +62,7 @@ pub struct Spend {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub calls: u64,
+    pub request_ids: Vec<String>,
 }
 
 /// What a call's requests answered, unit by unit.
@@ -487,6 +488,7 @@ impl Evaluator {
                             input_tokens: answered.input_tokens,
                             output_tokens: answered.output_tokens,
                             calls: answered.provider_calls,
+                            request_ids: answered.request_ids,
                         });
                         answered.answers.into_iter().map(Ok).collect()
                     }
@@ -497,6 +499,11 @@ impl Evaluator {
                             input_tokens: usage.input_tokens,
                             output_tokens: usage.output_tokens,
                             calls: error.provider_calls,
+                            request_ids: error
+                                .request_id()
+                                .map(str::to_owned)
+                                .into_iter()
+                                .collect(),
                         });
                         (0..count).map(|_| Err(error.clone())).collect()
                     }
@@ -507,30 +514,34 @@ impl Evaluator {
                 Vec::new()
             }
             (Work::Packed { request, .. }, Sent::Packed(outcomes, identity)) => {
-                let (input_tokens, output_tokens, calls, refused) = match &outcomes.complete {
-                    Ok(answered) => (
-                        answered.input_tokens,
-                        answered.output_tokens,
-                        answered.provider_calls,
-                        None,
-                    ),
-                    Err(error) => {
-                        let usage = error.usage();
-                        let refused = (error.code == ErrorCode::ClassificationStateTooLarge)
-                            .then_some(error.provider_calls);
-                        (
-                            usage.input_tokens,
-                            usage.output_tokens,
-                            error.provider_calls,
-                            refused,
-                        )
-                    }
-                };
+                let (input_tokens, output_tokens, calls, refused, request_ids) =
+                    match &outcomes.complete {
+                        Ok(answered) => (
+                            answered.input_tokens,
+                            answered.output_tokens,
+                            answered.provider_calls,
+                            None,
+                            answered.request_ids.clone(),
+                        ),
+                        Err(error) => {
+                            let usage = error.usage();
+                            let refused = (error.code == ErrorCode::ClassificationStateTooLarge)
+                                .then_some(error.provider_calls);
+                            (
+                                usage.input_tokens,
+                                usage.output_tokens,
+                                error.provider_calls,
+                                refused,
+                                error.request_id().map(str::to_owned).into_iter().collect(),
+                            )
+                        }
+                    };
                 judged.spends.push(Spend {
                     identity,
                     input_tokens,
                     output_tokens,
                     calls,
+                    request_ids,
                 });
                 if judged.model.is_none() {
                     judged.model = outcomes.models.iter().next().cloned();

@@ -64,11 +64,23 @@ impl Combined {
                 .fold(0_u64, |sum, spend| sum.saturating_add(count(spend)))
         };
         let calls = sum(|spend| spend.calls);
+        let mut request_ids = Vec::new();
+        for id in spent
+            .spends
+            .iter()
+            .filter(|spend| spend.calls > 0)
+            .flat_map(|spend| spend.request_ids.iter())
+        {
+            if !request_ids.contains(id) {
+                request_ids.push(id.clone());
+            }
+        }
         output["usage"] = reply::evaluation_usage(
             sum(|spend| spend.input_tokens),
             sum(|spend| spend.output_tokens),
             calls,
             spent.refused.min(calls),
+            &request_ids,
         );
         reply::priced(&mut output, spent.price);
         output

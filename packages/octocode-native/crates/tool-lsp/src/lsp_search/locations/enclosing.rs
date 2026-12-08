@@ -346,22 +346,37 @@ pub(super) fn published_sizes(entries: &[Value], policy: &PathPolicy) -> Vec<usi
             let mut public = public_location(entry.clone());
             if let Some(fields) = public.as_object_mut() {
                 fields.shift_remove("path");
+                let hit_line = fields.get("line").and_then(Value::as_u64);
                 for (internal, field) in INDEXED {
                     let Some(named) = fields.shift_remove(internal) else {
                         continue;
                     };
+                    let declared_line = named.get("line").and_then(Value::as_u64);
                     let index = match listed.iter().position(|known| **known == named) {
                         Some(index) => index,
                         None => {
-                            size += units(&named);
+                            let shown_decl =
+                                octocode_runtime_base::response::symbol_outline::outline_lines(
+                                    std::slice::from_ref(&named),
+                                )
+                                .into_iter()
+                                .next()
+                                .map(Value::String);
+                            size += units(shown_decl.as_ref().unwrap_or(&named));
                             listed.push(entry.get(internal).unwrap_or(&Value::Null));
                             listed.len() - 1
                         }
                     };
-                    fields.insert(field.into(), json!(index));
+                    if !(field == "declaration" && hit_line.is_some() && declared_line == hit_line)
+                    {
+                        fields.insert(field.into(), json!(index));
+                    }
                 }
             }
-            size + units(&public)
+            let shown = octocode_runtime_base::response::symbol_outline::hit_text(&public)
+                .map(Value::String)
+                .unwrap_or(public);
+            size + units(&shown)
         })
         .collect()
 }

@@ -56,7 +56,7 @@ async fn post_to(server: &str, budget: &RequestBudget) -> Result<Value, Classifi
         &fresh_gate(4),
     )
     .await
-    .map(|(body, _)| body)
+    .map(|(body, _, _)| body)
 }
 
 /// The request ends once, at the stall bound, as a provider that could not

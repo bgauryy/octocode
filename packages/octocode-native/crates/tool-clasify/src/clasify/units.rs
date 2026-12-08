@@ -966,12 +966,14 @@ fn learn_prompt_first(
             input_tokens: judged.input_tokens,
             output_tokens: judged.output_tokens,
             calls: judged.provider_calls,
+            request_ids: judged.request_ids,
         },
         Err(error) => UnitSpend {
             identity: None,
             input_tokens: 0,
             output_tokens: 0,
             calls: error.provider_calls,
+            request_ids: error.request_id().map(str::to_owned).into_iter().collect(),
         },
     })
 }
@@ -1132,6 +1134,7 @@ pub struct UnitSpend {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub calls: u64,
+    pub request_ids: Vec<String>,
 }
 
 /// A units row: its data (the spend is stated by [`UnitsOutcome::finish`]),
@@ -1264,11 +1267,23 @@ impl UnitsOutcome {
                 .fold(0_u64, |sum, spend| sum.saturating_add(count(spend)))
         };
         let calls = sum(|spend| spend.calls);
+        let mut request_ids = Vec::new();
+        for id in self
+            .spends
+            .iter()
+            .filter(|spend| spend.calls > 0)
+            .flat_map(|spend| spend.request_ids.iter())
+        {
+            if !request_ids.contains(id) {
+                request_ids.push(id.clone());
+            }
+        }
         output["usage"] = reply::evaluation_usage(
             sum(|spend| spend.input_tokens),
             sum(|spend| spend.output_tokens),
             calls,
             self.refused.min(calls),
+            &request_ids,
         );
         let sent = self.walk_spend.map_or(calls, |spend| spend.page);
         reply::priced_with_sends(&mut output, Some(self.price), sent);
@@ -1409,6 +1424,7 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
             input_tokens: spend.input_tokens,
             output_tokens: spend.output_tokens,
             calls: spend.calls,
+            request_ids: spend.request_ids,
         })
         .collect();
     UnitsOutcome {

@@ -1,6 +1,6 @@
 # MCP and CLI reference
 
-Run `@octocodeai/octocode-browser-tools` from the workspace where captures belong. Bare invocation starts the stdio MCP server (`--mcp`), exposing all 15 unified tools (`open`, `tabs`, `wait`, `run`, `flow`, `check`, `cdp`, `protocol`, `schema`, `query`, `session`, `proxy`, `script`, `helper`, `cleanup`) identically on MCP and `/cli` (`/raw` is reserved for internal engine subcommands). [Quick start](../README.md#quick-start) · [Unified 15-tool surface](../README.md#unified-15-tool-surface)
+Run `@octocodeai/octocode-browser-tools` from the workspace where captures belong. Bare invocation starts the stdio MCP server (`--mcp`), exposing all 15 unified tools (`open`, `tabs`, `wait`, `run`, `flow`, `check`, `cdp`, `protocol`, `schema`, `query`, `session`, `proxy`, `script`, `helper`, `cleanup`) identically on MCP and `/cli` (`/raw` is reserved for internal engine subcommands). [Quick start](../README.md#quick-start) · [Tools and capabilities](../README.md#tools-and-capabilities)
 
 ## Pick the command
 

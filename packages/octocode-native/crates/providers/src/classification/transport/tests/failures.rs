@@ -344,6 +344,7 @@ async fn every_refusal_is_classed_by_what_the_caller_must_do() {
             "{status}: {error:?}"
         );
         assert!(error.message.contains("req_7f3a"), "{status}: {error:?}");
+        assert_eq!(error.request_id(), Some("req_7f3a"), "{status}: {error:?}");
         assert_eq!(error.provider_calls, 1, "{status}: never retried");
     }
 }
@@ -365,5 +366,6 @@ async fn a_throttle_keeps_its_request_id() {
         .await
         .unwrap_err();
     assert!(error.message.contains("req_busy"), "{error:?}");
+    assert_eq!(error.request_id(), Some("req_busy"), "{error:?}");
     assert_eq!(error.provider_calls, 2);
 }

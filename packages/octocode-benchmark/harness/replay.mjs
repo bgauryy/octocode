@@ -124,7 +124,7 @@ function readHitsOf(rows, { run, schemaOf, maxPages, replace }) {
       if (error instanceof HarnessError || error.code === undefined) throw error;
       continue;
     }
-    for (const [item, texts] of readHitsEvidence(walked.results, index, { replace })) items.set(item, [...(items.get(item) ?? []), ...texts]);
+    for (const [item, texts] of readHitsEvidence(walked.results, index, { replace, queries: Array.isArray(call.input?.queries) ? call.input.queries : [] })) items.set(item, [...(items.get(item) ?? []), ...texts]);
   }
   return items;
 }

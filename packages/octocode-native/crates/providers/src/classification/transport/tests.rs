@@ -48,7 +48,7 @@ async fn send(
         lease,
     )
     .await
-    .map(|(body, _)| body)
+    .map(|(body, _, _)| body)
 }
 
 /// One successful provider answer, expected exactly once.

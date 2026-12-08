@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use octocode_contract_base::ClientWaitKind;
+use crate::budget::ClientWaitKind;
 use octocode_io::budget::pause;
 
 use super::response::{authorize, parse_next, read_bounded, read_error_body};

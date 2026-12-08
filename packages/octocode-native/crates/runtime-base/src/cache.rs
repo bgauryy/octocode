@@ -42,8 +42,14 @@ pub const UNUSED_ANSWER_RETENTION: CacheClass = CacheClass::Idle {
     ttl: Duration::from_secs(7 * 24 * 60 * 60),
 };
 
+/// Total disk bytes every persistent store under an Octocode home holds
+/// together (`Directory::ALL` plus URL captures): partitioned across the
+/// stores so their disk caps sum to this one constant.
+pub const TOTAL_DISK_BYTES: u64 = octocode_engine::memory::MAX_MEMORY_BUDGET as u64;
+const TOTAL_BUDGET_SHARES: u64 = 64;
+const URL_CAPTURE_SHARES: u64 = 2;
 /// Persistent store directories: construction and maintenance share this inventory.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Directory {
     ResponsePages,
     Continuations,
@@ -110,6 +116,29 @@ impl Directory {
             | Self::JudgmentWindows
             | Self::StructuralOutlines => UNUSED_ANSWER_RETENTION.ttl(),
             Self::LocalIndex => None,
+        }
+    }
+
+    const fn shares(self) -> u64 {
+        match self {
+            Self::ProviderAnswers => 18,
+            Self::Continuations => 10,
+            Self::ResponsePages => 8,
+            Self::StructuralOutlines => 6,
+            Self::LspSymbols => 6,
+            Self::GraphRows => 4,
+            Self::LocalIndex => 4,
+            Self::LspAnswers => 3,
+            Self::SectionAssessments => 2,
+            Self::JudgmentWindows => 1,
+        }
+    }
+
+    /// This directory's share of [`TOTAL_DISK_BYTES`].
+    #[must_use]
+    pub const fn budget(self) -> CacheConfig {
+        CacheConfig {
+            disk_bytes: (TOTAL_DISK_BYTES / TOTAL_BUDGET_SHARES) * self.shares(),
         }
     }
 
@@ -224,11 +253,20 @@ pub struct CacheConfig {
 }
 
 impl CacheConfig {
-    /// The policy every retained-state store runs under: its disk budget is
-    /// the memory budget ([`octocode_engine::memory::MEMORY`]), so an entry that fits in memory also
-    /// fits on disk and a larger host retains larger work.
+    /// The policy an unpartitioned or memory-only store runs under: its disk
+    /// budget is the memory budget ([`octocode_engine::memory::MEMORY`]).
+    /// Production persistent stores take their directory's share of
+    /// [`TOTAL_DISK_BYTES`] ([`Directory::budget`], [`Self::url_captures`]).
     pub fn derived() -> Self {
         Self::for_memory(octocode_engine::memory::MEMORY.limit())
+    }
+
+    /// URL capture storage's share of [`TOTAL_DISK_BYTES`].
+    #[must_use]
+    pub const fn url_captures() -> Self {
+        Self {
+            disk_bytes: (TOTAL_DISK_BYTES / TOTAL_BUDGET_SHARES) * URL_CAPTURE_SHARES,
+        }
     }
 
     fn for_memory(memory_bytes: usize) -> Self {

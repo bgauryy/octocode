@@ -214,7 +214,7 @@ fn render(
         let counted = cut.counted;
         let mut result = page_result(cut, source, ext, view, source_path, facts);
         if lead.is_none() && overflows(&result) {
-            lead = Some(Lead::of(q, view, ext, source, facts));
+            lead = Some(Lead::of(q, view, ext, source, facts, true));
         }
         if let Some(Some(lead)) = &lead {
             lead.lead(&mut result);
@@ -224,7 +224,23 @@ fn render(
             .and_then(|share| refit(&result, counted, share))
         {
             Some(less) => fill = Some(less),
-            None => return result,
+            None => {
+                if lead.is_none()
+                    && result.status == ReadStatus::Success
+                    && result
+                        .pagination
+                        .as_ref()
+                        .is_none_or(|page| page.offset == 0 && !page.has_more)
+                    && let Some(one_page) = Lead::of(q, view, ext, source, facts, false)
+                {
+                    let mut with_lead = result.clone();
+                    one_page.lead(&mut with_lead);
+                    if fits_share(&with_lead, facts.window) {
+                        return with_lead;
+                    }
+                }
+                return result;
+            }
         }
     }
 }
@@ -287,6 +303,7 @@ impl Lead {
         ext: &super::extraction::Extraction,
         source: &Source<'_>,
         facts: &SourceFacts,
+        overflowing: bool,
     ) -> Option<Self> {
         if local_fetch_query::read_progress(q).is_some()
             || view.mode.is_some()
@@ -297,11 +314,13 @@ impl Lead {
         }
         let room = octocode_runtime_base::response::page_windows::row_window(facts.window) / 2;
         match q {
-            LocalFetchQuery::Content0(asked) if asked.view.is_none() && asked.limit.is_none() => {
+            LocalFetchQuery::Content0(asked)
+                if overflowing && asked.view.is_none() && asked.limit.is_none() =>
+            {
                 Self::overview(q, &view.text, room)
             }
             LocalFetchQuery::ContentMatchString(_) if ext.match_windows.is_empty() => {
-                Self::hits(q, ext, source, room)
+                Self::hits(q, ext, source, room, overflowing)
             }
             _ => None,
         }
@@ -357,24 +376,28 @@ impl Lead {
         })
     }
 
-    /// Every hit line number of a match read whose windows are wider than
-    /// its hit lines, each run of hits inside one declaration behind its
-    /// span and name (`S-E name: a, b`), when the block fits `room`, and,
-    /// for several patterns, the hit lines of each. A read with no context
-    /// and no block has none: its windows are its hit lines.
+    /// Every hit line number of a match read, each run of hits inside one
+    /// multi-line declaration or Markdown section behind its span and name
+    /// (`S-E:name (hits a, b)`), when the block fits `room`, and, for several
+    /// patterns, the hit lines of each. On a one-page read (not `block:true`)
+    /// it leads when at least one hit's enclosing declaration or section
+    /// extends outside the returned windows; on an overflowing read it leads
+    /// when windows are wider than hit lines or a hit sits in a multi-line
+    /// declaration or section.
     fn hits(
         q: &LocalFetchQuery,
         ext: &super::extraction::Extraction,
         source: &Source<'_>,
         room: usize,
+        overflowing: bool,
     ) -> Option<Self> {
         let hits = &ext.matched_lines;
-        let context = local_fetch_query::context_lines(q);
-        if hits.is_empty()
-            || (context.before == 0 && context.after == 0 && !local_fetch_query::block(q))
-        {
+        let block = local_fetch_query::block(q);
+        if hits.is_empty() || (!overflowing && block) {
             return None;
         }
+        let context = local_fetch_query::context_lines(q);
+        let has_window = context.before > 0 || context.after > 0 || block;
         let path = local_fetch_query::path(q);
         let text: &str = &source.text;
         // A source whose parse is estimated past the memory budget is not
@@ -384,7 +407,10 @@ impl Lead {
             && octocode_syntax::structural::parse_cost(text.as_bytes())
                 <= octocode_syntax::structural::parse_budget();
         let declared = parsable
-            .then(|| crate::declarations::all_declarations(text, path))
+            .then(|| {
+                crate::declarations::all_declarations(text, path)
+                    .or_else(|| super::block::sections(text, path))
+            })
             .flatten()
             .unwrap_or_default();
         // Each run of hits inside one declaration is a span row with its
@@ -393,7 +419,9 @@ impl Lead {
         let mut runs: Vec<HitRun<'_>> = Vec::new();
         for &hit in hits {
             let span = crate::declarations::innermost(&declared, hit)
-                .filter(|declaration| declaration.end > declaration.line)
+                .filter(|declaration| {
+                    declaration.end > declaration.line && !declaration.name.is_empty()
+                })
                 .map(|declaration| (declaration.line, declaration.end, declaration.name.as_str()));
             match runs.last_mut() {
                 Some((open, lines))
@@ -404,6 +432,23 @@ impl Lead {
                 }
                 _ => runs.push((span, vec![hit])),
             }
+        }
+        let sectioned = super::sections::sectioned(path);
+        let extends_beyond_windows = runs.iter().any(|(span, _)| {
+            span.is_some_and(|(line, end, _)| {
+                !ext.match_ranges.iter().any(|window| {
+                    window.start <= line
+                        && if sectioned && end < source.total_lines {
+                            end < window.end
+                        } else {
+                            end <= window.end
+                        }
+                })
+            })
+        });
+        let has_span = runs.iter().any(|(span, _)| span.is_some());
+        if (!overflowing && !extends_beyond_windows) || (overflowing && !has_window && !has_span) {
+            return None;
         }
         let mut index = String::from(HITS_MARKER);
         index.push('\n');
@@ -430,7 +475,11 @@ impl Lead {
         }
         (octocode_engine::json_size::string_body_units(&index) <= room).then(|| Self {
             text: index,
-            notes: Self::per_pattern(q, ext, source).into_iter().collect(),
+            notes: (overflowing || local_fetch_query::match_strings(q).len() >= 2)
+                .then(|| Self::per_pattern(q, ext, source))
+                .flatten()
+                .into_iter()
+                .collect(),
             symbols: None,
         })
     }
@@ -591,6 +640,15 @@ fn top_level_outline(text: &str, path: &str) -> Option<String> {
 /// splits the row without loss). `None` when the row fits, or no smaller fill
 /// than the `counted` chars its cut gave its lines sheds a line. Each refit
 /// takes fewer lines than the cut before it.
+fn fits_share(result: &LocalFetchResult, share: Option<usize>) -> bool {
+    let Some(share) = share else {
+        return true;
+    };
+    serde_json::to_value(result).ok().is_some_and(|row| {
+        octocode_runtime_base::response::read_share::published_chars(&row).row <= share
+    })
+}
+
 fn refit(result: &LocalFetchResult, counted: usize, share: usize) -> Option<usize> {
     let text = result.content.as_deref()?;
     if result.status != ReadStatus::Success

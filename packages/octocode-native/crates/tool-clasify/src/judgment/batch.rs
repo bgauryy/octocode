@@ -67,12 +67,12 @@ pub(crate) async fn answer_questions(
         Ok(outcomes) => outcomes,
         Err(error) => QuestionOutcomes::from_complete(Err(error), input.asked().len()),
     };
-    let refused = match &outcomes.complete {
+    let (refused, refused_id) = match &outcomes.complete {
         Err(error)
             if input.long_context == LongContext::OnRefusal
                 && error.code == ErrorCode::ClassificationStateTooLarge =>
         {
-            error.provider_calls
+            (error.provider_calls, error.request_id().map(str::to_owned))
         }
         _ => return outcomes,
     };
@@ -100,6 +100,11 @@ pub(crate) async fn answer_questions(
                 .saturating_sub(judged.known_usage_calls),
             refused_calls: refused,
         });
+        if let Some(id) = refused_id
+            && !judged.request_ids.contains(&id)
+        {
+            judged.request_ids.insert(0, id);
+        }
     }
     add_refused(&mut outcomes, refused);
     outcomes
@@ -132,12 +137,13 @@ pub(crate) async fn answer_group(
                 "Split the units into smaller requests.",
             ));
         };
-        let (response, calls) =
+        let (response, calls, id) =
             send(body, &request, input, model, connection, budget, gate).await?;
         grouped_outcomes(
             &request,
             &response,
             calls,
+            id,
             connection.provider,
             input.companions,
         )
@@ -242,8 +248,15 @@ async fn answer_inner(
         && let Some((request, body)) = grouped(input, model, provider)
     {
         match send(body, &request, input, model, connection, budget, gate).await {
-            Ok((response, calls)) => {
-                return grouped_outcomes(&request, &response, calls, provider, input.companions);
+            Ok((response, calls, id)) => {
+                return grouped_outcomes(
+                    &request,
+                    &response,
+                    calls,
+                    id,
+                    provider,
+                    input.companions,
+                );
             }
             // The provider's window, not a byte count, decides whether a
             // group fits: its refusal tries the long window, then splits the
@@ -295,15 +308,15 @@ async fn answer_inner(
                     "Split the source with ranges or resources, send fewer images, or shorten the questions.",
                 ));
             }
-            let (response, calls) =
+            let (response, calls, id) =
                 send(body.into(), &request, single, model, connection, budget, gate).await?;
             let read = provider.read(&request, &response);
             let answer = read
                 .answers
                 .and_then(|answers| answers.into_iter().next().ok_or_else(missing_answer))
                 .and_then(|answer| answer)
-                .map_err(|error| response_error(error, read.usage, calls))?;
-            Ok::<_, ClassificationError>((parse(read.model, read.usage, vec![answer]), calls))
+                .map_err(|error| response_error(error, read.usage, calls, id.clone()))?;
+            Ok::<_, ClassificationError>((parse(read.model, read.usage, vec![answer], id), calls))
         })
         .buffered(
             asked.len().min(
@@ -451,7 +464,7 @@ async fn send(
     connection: &Connection<'_>,
     budget: &RequestBudget,
     gate: &GateLease,
-) -> Result<(Value, u64), ClassificationError> {
+) -> Result<(Value, u64, Option<String>), ClassificationError> {
     let (bytes, long) = (body.len(), input.long_context == LongContext::Always);
     // A capped row's send takes its room first, and its retries only the
     // room past the row's ceiling ([`super::cap`]).
@@ -467,7 +480,7 @@ async fn send(
     let mut sent = post_once(body, input, model, connection, retries, budget, gate).await;
     if let (Some(cap), Some(grant)) = (input.cap, grant) {
         let attempts = match &sent {
-            Ok((_, calls)) => *calls,
+            Ok((_, calls, _)) => *calls,
             Err(error) => error.provider_calls,
         };
         cap.settle(grant, attempts);
@@ -486,7 +499,7 @@ async fn send(
     }
     if input.assets.is_none() {
         match &sent {
-            Ok((response, _)) => {
+            Ok((response, _, _)) => {
                 let tokens = connection
                     .provider
                     .read(request, response)
@@ -525,7 +538,7 @@ async fn post_once(
     retries: u32,
     budget: &RequestBudget,
     gate: &GateLease,
-) -> Result<(Value, u64), ClassificationError> {
+) -> Result<(Value, u64, Option<String>), ClassificationError> {
     post(
         body,
         connection

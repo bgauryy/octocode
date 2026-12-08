@@ -23,7 +23,7 @@ fn a_key_path_and_context_are_derived_from_the_same_redacted_source_as_the_hit()
             .expect("hit")
             .contains("[REDACTED-")
     );
-    let path = file["matchKeys"][0]["keyPath"].as_str().expect("key path");
+    let path = file["matchKeys"]["3"].as_str().expect("key path");
     assert!(
         path.ends_with(".label") && path.contains("[REDACTED-"),
         "{path}"

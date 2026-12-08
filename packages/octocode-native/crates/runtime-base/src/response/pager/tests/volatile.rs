@@ -1,4 +1,4 @@
-//! B101: per-call provider facts (`rateLimit`, `clientWaits`, `observedAt`)
+//! B101: per-call provider facts (`rateLimit`, `observedAt`)
 //! differ between
 //! executions of one request, present on one run and absent on the next. A
 //! pinned page re-executed after its saved replay is gone must cut where the
@@ -30,7 +30,7 @@ fn run(field: &str, facts: Option<Value>) -> Value {
 
 /// Each volatile field, and a provider resource name longer than any the
 /// contract bounds: metadata is never measured against the page target.
-fn variants() -> [(&'static str, Value); 4] {
+fn variants() -> [(&'static str, Value); 3] {
     [
         (
             "rateLimit",
@@ -45,15 +45,6 @@ fn variants() -> [(&'static str, Value); 4] {
         (
             "rateLimit",
             json!({"resource": "r".repeat(240), "retryAfterSeconds": 60}),
-        ),
-        (
-            "clientWaits",
-            json_fixture(
-                r#"[
-                    {"kind": "quotaPacing", "ms": 1307},
-                    {"kind": "spacing", "ms": 4}
-                ]"#,
-            ),
         ),
         ("observedAt", json!("1970-01-02T00:00:00Z")),
     ]
@@ -245,7 +236,6 @@ fn facts_mid_row_keep_the_key_order_and_the_snapshot() {
 #[test]
 fn volatile_chars_is_the_exact_rendered_size_of_the_facts() {
     let facts = json_fixture(r#"{"remaining": 0, "resource": "core"}"#);
-    let waits = json_fixture(r#"[{"kind": "spacing", "ms": 4}]"#);
     let moment = json!("1970-01-02T00:00:00Z");
     for (data, bare) in [
         (json!({}), json!({})),
@@ -254,11 +244,10 @@ fn volatile_chars_is_the_exact_rendered_size_of_the_facts() {
             json_fixture(r#"{"files": []}"#),
         ),
         (
-            json!({"files": [], "rateLimit": facts, "clientWaits": waits}),
+            json!({"files": [], "rateLimit": facts}),
             json_fixture(r#"{"files": []}"#),
         ),
         (json!({"rateLimit": facts}), json!({})),
-        (json!({"rateLimit": facts, "clientWaits": waits}), json!({})),
         (json!({"observedAt": moment}), json!({})),
         (
             json!({"files": [], "hints": ["kept 界"], "observedAt": moment}),
@@ -268,10 +257,7 @@ fn volatile_chars_is_the_exact_rendered_size_of_the_facts() {
             json!({"observedAt": moment, "files": ["界"], "rateLimit": facts}),
             json_fixture(r#"{"files": ["界"]}"#),
         ),
-        (
-            json!({"clientWaits": waits, "observedAt": moment, "rateLimit": facts}),
-            json!({}),
-        ),
+        (json!({"observedAt": moment, "rateLimit": facts}), json!({})),
     ] {
         let with = json!({"results": [{"index": 0, "data": data}, {"index": 1}]});
         let without = json!({"results": [{"index": 0, "data": bare}, {"index": 1}]});
