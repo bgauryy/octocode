@@ -9,8 +9,8 @@ impl Theme {
     /// A VS Code color theme file. Only its `colors` map is used; keys with no counterpart
     /// here are ignored.
     pub fn from_vscode(text: &str, fallback_name: &str) -> Result<Self> {
-        let json: serde_json::Value =
-            serde_json::from_str(&strip_jsonc(text)).map_err(|err| anyhow::anyhow!("{err}"))?;
+        let json: serde_json::Value = serde_json::from_str(&tiny_config::strip_jsonc(text))
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
         let colors = json
             .get("colors")
             .and_then(|colors| colors.as_object())
@@ -108,56 +108,3 @@ const VSCODE_ANSI: [&str; 16] = [
     "BrightCyan",
     "BrightWhite",
 ];
-
-/// Makes "JSON with comments" plain JSON: removes `//` and `/* */` comments and the commas
-/// before a closing bracket, leaving strings untouched.
-pub fn strip_jsonc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            match c {
-                '\\' => out.extend(chars.next()),
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
-                out.push(c);
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                for skipped in chars.by_ref() {
-                    if skipped == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut previous = ' ';
-                for skipped in chars.by_ref() {
-                    if previous == '*' && skipped == '/' {
-                        break;
-                    }
-                    previous = skipped;
-                }
-            }
-            '}' | ']' => {
-                // Drop a comma that only white space separates from this bracket.
-                let kept = out.trim_end().len();
-                if out[..kept].ends_with(',') {
-                    out.replace_range(kept - 1..kept, "");
-                }
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}

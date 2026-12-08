@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use super::show::Frame;
-use super::{TermView, color, lines_f32};
+use super::{TermView, color};
 use crate::look::design;
 use crate::terminal::session::{Snapshot, Terminal};
 
@@ -75,12 +75,13 @@ pub(super) fn paint_scroll_thumb(
         return;
     }
     let outer = frame.outer;
-    let total = lines_f32((snapshot.history_size + usize::from(terminal.size().lines)).max(1));
+    let total = design::points((snapshot.history_size + usize::from(terminal.size().lines)).max(1));
     let track_top = outer.top() + 3.0;
     let track_h = (outer.height() - 6.0).max(12.0);
     let thumb_h = ((f32::from(terminal.size().lines) / total) * track_h).clamp(18.0, track_h);
     let frac = 1.0
-        - (lines_f32(snapshot.display_offset) / lines_f32(snapshot.history_size)).clamp(0.0, 1.0);
+        - (design::points(snapshot.display_offset) / design::points(snapshot.history_size))
+            .clamp(0.0, 1.0);
     let thumb_y = track_top + (track_h - thumb_h) * frac;
     let thumb_rect = Rect::from_min_size(
         Pos2::new(outer.right() - 6.0, thumb_y),

@@ -38,12 +38,12 @@ flowchart LR
 |---|---|
 | [`crates/tiny-app`](crates/tiny-app) | `tinyeditor` binary: `egui` panels, split/persistent terminals (`alacritty_terminal`, Unicode/CJK/RTL/Emoji/IME, procedural box/Braille/Powerline, Kitty + iTerm2 inline images, `OSC 7/8/133`), editor & merge-conflict controls, Markdown preview, `wry` web tabs, themes, and worker orchestration |
 | [`crates/tiny-config`](crates/tiny-config) | Home folder loader (`config.toml`) and `redb` store (`state.redb`: trust, sessions, terminal snapshots, theme/font overrides, LSP choices, `PLUGIN_GRANTS`, scoped `PLUGIN_KV`, automatic corruption recovery). No UI |
-| [`crates/tiny-git`](crates/tiny-git) | Subprocess `git` runner: status, unified/split diffs, hunk and single-line patch staging/discarding, branches, stash, sync, and restricted-mode flags. No UI |
+| [`crates/tiny-git`](crates/tiny-git) | Subprocess `git` runner & `AgentSandbox`: process-group bounded commands (`30 s` local / `120 s` remote), status, unified/split diffs, hunk and single-line patch staging/discarding, branches, stash, sync, restricted-mode flags, and CoW (`cp -c` / `--reflink=always`) ephemeral worktrees. No UI |
 | [`crates/tiny-search`](crates/tiny-search) | In-process text search and file walk on `ripgrep` crates (`grep-regex`, `grep-searcher`, `grep-matcher`, `ignore`) plus `search_text` for unsaved open buffers; streaming batches, cancellation, `5,000`-match cap. No UI |
-| [`crates/tiny-lsp`](crates/tiny-lsp) | Stdio JSON-RPC LSP client & catalog installer: diagnostics, go-to-definition, `textDocument/hover`, completion/resolve, signature help, contained archive extraction, and process-group cleanup on drop. No UI |
-| [`crates/tiny-plugin`](crates/tiny-plugin) | `wasmi` WebAssembly plugin host (`manifest_version = 1` + legacy `api = 2..4`), Ed25519 `PACKAGE_SIG_V1` signatures, capability & `host_permissions` SSRF validation, `ViewNode` UI tree, and package installer. No UI |
+| [`crates/tiny-lsp`](crates/tiny-lsp) | Stdio JSON-RPC LSP client & catalog installer: multi-root `workspaceFolders`, diagnostics, go-to-definition, `textDocument/hover`, completion/resolve, signature help, contained archive extraction, and process-group cleanup on drop. No UI |
+| [`crates/tiny-plugin`](crates/tiny-plugin) | `wasmi` WebAssembly plugin host (`manifest_version = 1` + legacy `api = 2..4`), Ed25519 `PACKAGE_SIG_V1` signatures, capability & DNS-pinned (`--connect-to`) `host_permissions` SSRF validation, `ViewNode` UI tree, and package installer. No UI |
 | [`crates/tiny-notify`](crates/tiny-notify) | Zero-dependency notification state machine: key replacement, visible toast cap (max 3), progress tracking, bounded waiting queue, history, and `"Don't ask again"`. No UI |
-| [`crates/tiny-agent`](crates/tiny-agent) | Coding-agent MCP server & socket discovery: JSON-RPC framing (`16 MiB` line bound), 7 core window tools (`read`, `search`, `edit`, `write`, `context`, `open`, `notify`), and dynamic plugin tools. No UI |
+| [`crates/tiny-agent`](crates/tiny-agent) | Coding-agent MCP & ACP client: JSON-RPC framing (`16 MiB` line bound), 9 core window tools (`read`, `search`, `edit`, `write`, `context`, `diagnostics`, `lsp`, `open`, `notify`), `FileRevision` CAS, non-PTY `ExecGovernor` (`ACP` `terminal/*`), and dynamic plugin tools. No UI |
 | [`skills/create-plugin`](skills/create-plugin) | Agent skill & CLI (`scripts/plugin-tool.mjs`) for plugin scaffolding, Zod v4 schema validation, and Ed25519 signing |
 | [`skills/agents-working-together`](skills/agents-working-together) | Agent skill & CLI (`scripts/workboard.mjs`) for single-file multi-agent claims, resource slots, inbox messages, peer reflections, and verified lessons (`WORKBOARD.md`) |
 | [`examples/`](examples) | Standalone WASM plugin workspaces: [`plugin-todo`](examples/plugin-todo), [`plugin-panel`](examples/plugin-panel), and [`plugin-summary`](examples/plugin-summary) |
@@ -245,11 +245,31 @@ rustfmt --edition 2024 --check <touched-files.rs>
 6. **Dependencies**: Keep `Cargo.toml` minimal. Prefer crates already in `Cargo.lock`, justify every addition against the `10.5 MiB` binary ceiling, and verify with `scripts/budget.sh`.
 7. **Shared tree, git & scratch hygiene**: Format only files you edited (`rustfmt --edition 2024 <file>`); never run `cargo fmt --all`, `cargo clean`, or private `CARGO_TARGET_DIR`. Never run git write commands (`commit`, `add`, `push`, `stash`, `checkout`). Write all temporary files under `../.octocode/tmp/<task>/` and stop spawned processes (`--pty-daemon`, test binaries) by exact PID before finishing.
 
+### Working with other agents in this tree
+
+Lessons from fixing all 14 findings of [docs/LSP_PLUGIN_REVIEW.md](docs/LSP_PLUGIN_REVIEW.md) with four parallel lanes while Codex and Cursor sessions edited the same tree. Board protocol: [skills/agents-working-together](skills/agents-working-together/SKILL.md).
+
+| Practice | How it helped | Verdict |
+|---|---|---|
+| **One lane per disjoint file set**, claimed on the board before editing (`lsp-core` = `tiny-lsp`, `lsp-app` = app LSP worker, `plugin-life` = plugin lifecycle, `plugin-pkg` = package/CLI/examples) | Four lanes ran at once; no edit was lost or overwritten; workspace tests went from 317 to 373 with 0 failures | Good: keep it |
+| **Name cross-lane contracts before work starts** (`OnDiagnostics` gains a version, `Server::on_exit`, `StagedInstall::commit` keeps its signature) | The producer landed each API first; the consumer built against it without waiting or guessing | Good: keep it |
+| **Shared hot files** (`app/msg.rs`, `app/receive.rs`) take additive edits only, one at a time, each logged | Three lanes changed them with no conflict | Good: keep it |
+| **A compile error in another lane's file means wait and retry**, never "fix" it | Mid-edit breakage cleared by itself; nobody reverted someone else's half-done work | Good: keep it |
+| **A lane edited a file another lane owned** (`servers.rs`, `lifecycle.rs`) before the owner answered | Worked, but the owner learned of it late | Risky: ask first, or hand over the file in one message |
+| **A lane's own "green" report** | Final gates on the combined tree still found a rustfmt miss in a shared file and over-limit files from another session | Not enough: one owner reruns every gate on the combined tree at the end |
+| **Gate on counted results**, not the exit code: one `test result` line per test binary (17 today) | Catches a test binary that ends early yet exits `0` | Do it |
+
+**Signing keys must outlive the session.** The original key for `examples/plugin-radar` was lost, so the
+rebuilt plugin is signed with a new publisher key (`author:5a4854c7fa594e99`; private key
+`~/.tinyeditor/keys/radar-example.key`, mode 0600, never in the repository). An install that pinned the old
+key (`author:781dd7fc9d83bbb3`) refuses the update until the plugin is reinstalled. Keep publisher keys in
+`~/.tinyeditor/keys/`, never under `.octocode/tmp/`.
+
 ---
 
 ## Limitations and non-goals
 
-- **Editor & viewer size tiers**: Editable UTF-8 text buffers cap at `512 KiB`; larger (`512 KiB – 64 MiB`) or binary files open in the read-only virtualized viewer (no text selection there yet); files above `64 MiB` are refused.
+- **Editor & viewer size tiers**: Editable UTF-8 text buffers cap at `512 KiB`; larger (`512 KiB – 64 MiB`) or non-UTF-8 files open in the read-only virtualized viewer (line-range selection and `1 MiB`-capped copy); files above `64 MiB` are refused.
 - **Syntax coloring**: Uses a fast table-driven lexical scanner (~30 built-in + data-plugin languages: comments, strings, numbers, keywords), not Tree-sitter grammars or semantic LSP tokens.
 - **Git & restricted mode**: `git pull` is fast-forward only (`--ff-only`). Staging, unstaging, or discarding individual lines of untracked/newly-added or deleted files is refused by `git` (stage/discard the whole file). Untrusted repositories that configure git content `filter` drivers are not read until trusted because `git` has no flag to disable filters per invocation.
 - **Undo & trash retention**: Per-file undo history (`<= 4 MiB` per file) lives in memory only and is intentionally cleared on exit so deleted secrets are never written to disk. Workspace file trash (`~/.tinyeditor/trash/`) retains items for `7` days up to `1 GiB`.

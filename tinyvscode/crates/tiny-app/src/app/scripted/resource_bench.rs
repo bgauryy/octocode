@@ -63,6 +63,7 @@ impl App {
             big_file,
             reaped_total: reaped0,
         }));
+        super::bench::SCRIPTED_BENCH_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
         self.ctx.data_mut(|d| d.insert_temp(resource_id(), bench));
         set_bench_busy(&self.ctx, true);
     }

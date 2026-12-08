@@ -243,6 +243,9 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
             root: dir.path().to_owned(),
             proxy_exe: Some(PathBuf::from("/usr/local/bin/tinyeditor")),
             socket: Some(dir.path().join("win.sock")),
+            allow_terminal: true,
+            max_concurrent_builds: 2,
+            exec_idle_timeout: Duration::from_secs(30),
         },
         Box::new(MemoryFs {
             files: Arc::clone(&files),
@@ -324,4 +327,64 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
         cancelled.last(),
         Some(AcpEvent::TurnFinished { stop_reason, .. }) if stop_reason == "cancelled"
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn acp_drop_kills_process_group_grandchildren() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-agent-tests");
+    let _ = std::fs::create_dir_all(&base);
+    let dir = tempfile::TempDir::new_in(base).expect("tempdir");
+    let pid_file = dir.path().join("bg.pid");
+    let script = dir.path().join("spawn_bg_acp.py");
+    let py = format!(
+        r#"import json, subprocess, sys
+bg = subprocess.Popen(["sleep", "60"])
+open({:?}, "w").write(str(bg.pid))
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if msg.get("method") == "initialize":
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":{{"protocolVersion":1,"agentInfo":{{"name":"bg-acp","version":"0.1"}}}}}}) + "\n")
+        sys.stdout.flush()
+"#,
+        pid_file.display().to_string()
+    );
+    std::fs::write(&script, py).expect("write script");
+
+    let (tx, rx) = channel();
+    let client = AcpClient::spawn(
+        SpawnOptions::new(
+            format!("python3 \"{}\"", script.display()),
+            dir.path().to_owned(),
+            false,
+        ),
+        Box::new(MemoryFs {
+            files: Arc::new(Mutex::new(BTreeMap::new())),
+        }),
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    )
+    .expect("spawn acp");
+    assert!(client.pid() > 1);
+    recv_until(&rx, |ev| matches!(ev, AcpEvent::Initialized(_)));
+
+    let grandchild_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("read bg pid")
+        .trim()
+        .parse()
+        .expect("parse pid");
+    assert!(crate::proc_group::is_pid_alive(grandchild_pid));
+
+    drop(client);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        if !crate::proc_group::is_pid_alive(grandchild_pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("ACP grandchild PID {grandchild_pid} leaked after drop(client)");
 }

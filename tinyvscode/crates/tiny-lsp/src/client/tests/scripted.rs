@@ -144,6 +144,7 @@ fn the_client_advertises_what_it_handles_and_reads_the_capabilities() {
             }),
             // The server names no `textDocumentSync`: the client keeps its defaults.
             text_sync: TextSync::default(),
+            ..Capabilities::default()
         }
     );
     // What the client advertised, echoed back as the hover text.

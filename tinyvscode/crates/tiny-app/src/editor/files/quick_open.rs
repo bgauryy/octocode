@@ -55,6 +55,26 @@ pub fn split_line(typed: &str) -> (&str, Option<u32>) {
     }
 }
 
+/// Parses a leading `:line` or `:line:column` Quick Open jump (`Ctrl+G` or `:42:8`).
+pub fn parse_goto_line(typed: &str) -> Option<(u32, Option<u32>)> {
+    let rest = typed.trim().strip_prefix(':')?;
+    if rest.is_empty() {
+        return Some((1, None));
+    }
+    match rest.split_once(':') {
+        Some((line_s, col_s)) => {
+            let line = line_s.trim().parse::<u32>().ok()?.max(1);
+            let col = if col_s.trim().is_empty() {
+                None
+            } else {
+                Some(col_s.trim().parse::<u32>().ok()?.max(1))
+            };
+            Some((line, col))
+        }
+        None => Some((rest.trim().parse::<u32>().ok()?.max(1), None)),
+    }
+}
+
 /// The best `limit` matches for `query`, best first. A query of several words matches a
 /// candidate when every word does, in any order. An empty query keeps the given order.
 pub fn best_matches<'a>(
@@ -125,5 +145,10 @@ mod tests {
         assert_eq!(split_line("C:name"), ("C:name", None));
         assert_eq!(split_line(":12"), (":12", None));
         assert_eq!(best_matches("", files.iter().copied(), 2), files[..2]);
+        assert_eq!(parse_goto_line(":42"), Some((42, None)));
+        assert_eq!(parse_goto_line(":42:9"), Some((42, Some(9))));
+        assert_eq!(parse_goto_line(":"), Some((1, None)));
+        assert_eq!(parse_goto_line(":abc"), None);
+        assert_eq!(parse_goto_line("app.rs:12"), None);
     }
 }

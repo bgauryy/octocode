@@ -47,6 +47,7 @@ impl fmt::Display for ServerId {
 /// closes the queue, which ends the worker and shuts the server down.
 pub(crate) struct Running {
     pub(crate) generation: u64,
+    pub(crate) pid: Option<u32>,
     pub(crate) jobs: Jobs,
     pub(crate) capabilities: Arc<tiny_lsp::Capabilities>,
 }
@@ -82,6 +83,8 @@ pub(crate) struct Servers {
     pub(crate) documents: HashMap<PathBuf, ServerId>,
     /// The source of the problems shown for each file.
     pub(crate) applied: HashMap<PathBuf, Applied>,
+    /// Server generations that already emitted an `lsp_max_rss_mb` warning toast.
+    pub(crate) rss_warned_generations: HashSet<u64>,
     /// The last generation given out; each start takes the next.
     pub(crate) serial: u64,
 }

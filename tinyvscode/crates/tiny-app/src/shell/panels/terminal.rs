@@ -84,10 +84,6 @@ impl App {
     }
 
     /// Renders all terminals belonging to the active split group side by side inside `rect`.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "pane counts are a handful, far inside the integers f32 holds exactly"
-    )]
     fn terminal_split_viewport(&mut self, ui: &mut Ui, rect: Rect) {
         let Some(active_group) = self.terminals.get(self.active_terminal).map(|t| t.group_id)
         else {
@@ -107,12 +103,12 @@ impl App {
 
         let grab = std::mem::take(&mut self.focus_terminal) && self.renaming.is_none();
         let pane_count = pane_indices.len();
-        let pane_w = rect.width() / (pane_count as f32);
+        let pane_w = rect.width() / design::points(pane_count);
         let mut any_focused = false;
         let mut newly_focused_idx = None;
 
         for (slot, &term_idx) in pane_indices.iter().enumerate() {
-            let left = rect.left() + (slot as f32) * pane_w;
+            let left = rect.left() + design::points(slot) * pane_w;
             let right = if slot + 1 == pane_count {
                 rect.right()
             } else {

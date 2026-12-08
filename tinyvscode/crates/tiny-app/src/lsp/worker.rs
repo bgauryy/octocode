@@ -17,6 +17,10 @@ pub enum Kind {
     Completion,
     Resolve,
     Signature,
+    References,
+    Rename,
+    CodeAction,
+    DocumentSymbols,
 }
 
 /// Asks the server `request` on the worker thread of `path`'s server, whose text the caller
@@ -38,6 +42,10 @@ pub fn serve(
         Ask::Completion { .. } => Kind::Completion,
         Ask::Resolve(_) => Kind::Resolve,
         Ask::Signature { .. } => Kind::Signature,
+        Ask::References { .. } => Kind::References,
+        Ask::Rename { .. } => Kind::Rename,
+        Ask::CodeAction { .. } => Kind::CodeAction,
+        Ask::DocumentSymbols => Kind::DocumentSymbols,
     };
     if let Some(older) = outstanding.remove(&kind) {
         server.cancel(older)?;
@@ -82,6 +90,26 @@ pub fn serve(
                 reply(seq, Answer::Signature(answer.ok().flatten()));
             })?
         }
+        Ask::References { at } => server.references(path, position(at), move |answer| {
+            reply(seq, Answer::References(answer.unwrap_or_default()));
+        })?,
+        Ask::Rename { at, new_name } => {
+            server.rename(path, position(at), &new_name, move |answer| {
+                reply(seq, Answer::Rename(answer));
+            })?
+        }
+        Ask::CodeAction { start, end } => {
+            let range = tiny_lsp::Range {
+                start: position(start),
+                end: position(end),
+            };
+            server.code_actions(path, range, move |answer| {
+                reply(seq, Answer::CodeAction(answer.unwrap_or_default()));
+            })?
+        }
+        Ask::DocumentSymbols => server.document_symbols(path, move |answer| {
+            reply(seq, Answer::DocumentSymbols(answer.unwrap_or_default()));
+        })?,
     };
     outstanding.insert(kind, id);
     Ok(())

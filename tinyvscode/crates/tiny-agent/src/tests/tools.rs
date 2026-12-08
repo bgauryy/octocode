@@ -230,3 +230,81 @@ fn edit_write_open_notify_and_overlapping_occurrences_behave() {
     );
     assert_eq!(reserved["result"]["isError"], true);
 }
+
+#[test]
+fn revision_cas_dirty_tab_guard_and_lsp_diagnostics_schemas_behave() {
+    let mut session = Session::default();
+    let mut dirty_win = FakeWindow::with_files(&[("dirty.rs", "let x = 1;\n", true)]);
+    let read_dirty = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "read", "arguments": { "path": "dirty.rs" } }),
+    );
+    let dirty_head: Value = serde_json::from_str(&result_texts(&read_dirty)[0]).unwrap();
+    let rev = dirty_head["revision"].as_str().unwrap().to_owned();
+
+    let clobber = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "write", "arguments": { "path": "dirty.rs", "content": "clobbered\n" } }),
+    );
+    assert_eq!(clobber["result"]["isError"], true);
+    assert_eq!(dirty_win.files["dirty.rs"].0, "let x = 1;\n");
+
+    let stale = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({
+            "name": "edit",
+            "arguments": {
+                "path": "dirty.rs",
+                "oldText": "let x = 1;",
+                "newText": "let x = 2;",
+                "expectedRevision": "0:0000000000000000"
+            }
+        }),
+    );
+    assert_eq!(stale["result"]["isError"], true);
+
+    let cas_ok = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({
+            "name": "write",
+            "arguments": {
+                "path": "dirty.rs",
+                "content": "let x = 2;\n",
+                "expectedRevision": rev
+            }
+        }),
+    );
+    assert_eq!(cas_ok["result"]["isError"], false);
+
+    let diag = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "diagnostics", "arguments": { "severity": "error" } }),
+    );
+    assert_eq!(diag["result"]["isError"], false);
+
+    let bad_sev = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "diagnostics", "arguments": { "severity": "fatal" } }),
+    );
+    assert_eq!(bad_sev["error"]["code"], INVALID_PARAMS);
+
+    let lsp_missing_pos = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "lsp", "arguments": { "action": "hover", "path": "dirty.rs" } }),
+    );
+    assert_eq!(lsp_missing_pos["result"]["isError"], true);
+
+    let lsp_sym = call_tool(
+        &mut session,
+        &mut dirty_win,
+        json!({ "name": "lsp", "arguments": { "action": "symbols", "query": "main" } }),
+    );
+    assert_eq!(lsp_sym["result"]["isError"], false);
+}

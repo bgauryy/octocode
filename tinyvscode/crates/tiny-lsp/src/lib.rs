@@ -38,7 +38,8 @@ pub use client::{
     Severity, join_command, path_of, quote_word, split_command, uri,
 };
 pub use features::{
-    Capabilities, ChangeKind, Completion, CompletionOptions, Completions, Hover, Insert, Position,
-    Range, SaveOptions, Signature, SignatureOptions, Signatures, TextEdit, TextSync, char_index_of,
-    position_of, utf16_column,
+    Capabilities, ChangeKind, CodeActionItem, Completion, CompletionOptions, Completions,
+    DocumentSymbolItem, Hover, Insert, Position, Range, RefactorCapabilities, SaveOptions,
+    Signature, SignatureOptions, Signatures, TextEdit, TextSync, WorkspaceEdit, apply_text_edits,
+    char_index_of, position_of, utf16_column,
 };

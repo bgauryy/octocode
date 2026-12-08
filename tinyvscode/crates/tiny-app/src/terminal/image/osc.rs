@@ -7,46 +7,15 @@ use super::ScannerCommand;
 /// The directory of an `OSC 7` `file://host/path` URI.
 pub(super) fn parse_osc7_cwd(raw: &[u8]) -> Option<PathBuf> {
     let uri = std::str::from_utf8(raw).ok()?.trim();
+    if let Some(local) = tiny_lsp::path_of(uri) {
+        return Some(local);
+    }
+    // Shells commonly emit a local machine hostname (`file://MacBook.local/path`);
+    // accept it only when the decoded path exists as a directory on this machine.
     let rest = uri.strip_prefix("file://")?;
     let slash = rest.find('/')?;
-    // Ignore remote hostnames unless empty or `localhost` (or matching local host).
-    let host = &rest[..slash];
-    let path_encoded = &rest[slash..];
-    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
-        // Still allow if the path actually exists locally (shells commonly put `MacBook.local`).
-        let decoded = percent_decode(path_encoded)?;
-        let candidate = PathBuf::from(decoded);
-        return candidate.is_dir().then_some(candidate);
-    }
-    let decoded = percent_decode(path_encoded)?;
-    Some(PathBuf::from(decoded))
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = hex_nibble(bytes[i + 1])?;
-            let lo = hex_nibble(bytes[i + 2])?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    let candidate = tiny_lsp::path_of(&format!("file://{}", &rest[slash..]))?;
+    candidate.is_dir().then_some(candidate)
 }
 
 /// Reads the body after `133;`: `A` starts a prompt, `D[;exit_code]` finishes a command.

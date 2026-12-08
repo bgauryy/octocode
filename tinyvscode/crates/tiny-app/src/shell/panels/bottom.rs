@@ -10,7 +10,7 @@ use super::glyphs::{
     paint_chevron_glyph, paint_split_glyph, procedural_icon_button, terminal_row_tooltip,
 };
 use super::terminal::RenameEnd;
-use super::{menu_command, note, with_shortcut};
+use super::{menu_command, with_shortcut};
 use crate::app::{Action, App, BottomView, TerminalDo};
 use crate::look::design::{self, IconButton, TabKind};
 use crate::look::icons;
@@ -335,63 +335,5 @@ impl App {
                 });
         });
         self.apply_terminal_tab_edits(select, close, rename);
-    }
-
-    /// Interactive LSP diagnostics inside the bottom panel (`Problems` pill tab).
-    pub(super) fn problems_panel_view(&mut self, ui: &mut Ui) {
-        self.terminal_focused = false;
-        let total: usize = self.diagnostics.values().map(Vec::len).sum();
-        if total == 0 {
-            ui.add_space(4.0 * design::UNIT);
-            ui.vertical_centered(|ui| {
-                let msg = if self.has_running_lsp() {
-                    "No problems have been detected in the workspace."
-                } else {
-                    "No language server is running. Configure one under [lsp] in settings."
-                };
-                note(ui, msg);
-            });
-            return;
-        }
-
-        let mut open_at = None;
-        ScrollArea::vertical()
-            .id_salt("bottom-problems")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.add_space(design::UNIT);
-                for (path, list) in &self.diagnostics {
-                    let rel = path.strip_prefix(&self.root).unwrap_or(path);
-                    for item in list {
-                        let (rect, resp) = design::list_row(ui, false);
-                        let dot_col = match item.severity {
-                            tiny_lsp::Severity::Error => ui.visuals().error_fg_color,
-                            tiny_lsp::Severity::Warning => ui.visuals().warn_fg_color,
-                            tiny_lsp::Severity::Information | tiny_lsp::Severity::Hint => {
-                                self.theme.accent
-                            }
-                        };
-                        let dot_center =
-                            Pos2::new(rect.left() + 3.0 * design::UNIT, rect.center().y);
-                        ui.painter().circle_filled(dot_center, 3.2, dot_col);
-                        let loc = format!("{}:{}:{}", rel.display(), item.line, item.column);
-                        let clean_msg = item.message.replace('\n', " ");
-                        let job = design::row_text(
-                            ui,
-                            &[(&clean_msg, self.theme.text), (&loc, self.theme.weak_text)],
-                        );
-                        let x = rect.left() + 5.5 * design::UNIT;
-                        let galley = design::one_line(ui, job, (rect.right() - x - 8.0).max(20.0));
-                        design::paint_left(ui, rect, x, galley);
-                        if resp.on_hover_text(&clean_msg).clicked() {
-                            open_at = Some((path.clone(), item.line));
-                        }
-                    }
-                }
-                ui.add_space(design::UNIT);
-            });
-        if let Some((path, line)) = open_at {
-            self.actions.push(Action::OpenFileAt(path, line));
-        }
     }
 }

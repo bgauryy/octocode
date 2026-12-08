@@ -232,6 +232,7 @@ impl App {
             Ok(status) => self.apply_status(status),
             Err(err) => self.fail(err),
         }
+        self.note_workspace_ready_if_due();
     }
 
     /// A diff for the change still selected; an unchanged diff keeps its line selection and

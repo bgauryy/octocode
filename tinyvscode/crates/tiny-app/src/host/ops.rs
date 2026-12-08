@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use tiny_git::DiffKind;
 
 use super::ops_ext::{
     op_config_get, op_net_fetch, op_storage, op_terminal_propose, op_ui_open_form,
@@ -316,6 +315,5 @@ fn op_git_diff(host: &mut AppHost, req: &Value) -> String {
     };
     let staged = req.get("staged").and_then(Value::as_bool).unwrap_or(false);
     let diff_patch = tiny_plugin::Host::diff(host, path, staged);
-    let _ = DiffKind::Staged;
     ok_data(json!({ "path": path, "staged": staged, "patch": diff_patch }))
 }

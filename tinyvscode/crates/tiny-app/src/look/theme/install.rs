@@ -10,7 +10,7 @@ use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
 
-use crate::look::theme::{Theme, strip_jsonc};
+use crate::look::theme::Theme;
 
 /// The largest file taken from an extension.
 const MAX_FILE_BYTES: u64 = 4 << 20;
@@ -126,7 +126,7 @@ pub fn install(source: &Path, themes_dir: &Path) -> Result<Vec<String>> {
             .with_context(|| format!("{path} is not a color theme this app can read"))?;
         // The copy is named after the label, the name the settings file uses, and states
         // its kind, which VS Code keeps in package.json (`uiTheme`) and not in the file.
-        let mut json: serde_json::Value = serde_json::from_str(&strip_jsonc(&text))?;
+        let mut json: serde_json::Value = serde_json::from_str(&tiny_config::strip_jsonc(&text))?;
         if let Some(object) = json.as_object_mut() {
             object.insert("name".to_owned(), label.into());
             let dark = match entry.get("uiTheme").and_then(|kind| kind.as_str()) {

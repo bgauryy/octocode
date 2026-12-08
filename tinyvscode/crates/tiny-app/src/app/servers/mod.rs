@@ -1,6 +1,7 @@
 //! Language servers for the open files: which one serves a file, starting it, keeping it in
 //! step, what it reports, and the offers for files that have none.
 
+mod agent_queries;
 mod route;
 mod state;
 #[cfg(test)]
@@ -167,7 +168,7 @@ impl App {
         let count = |wanted: tiny_lsp::Severity| {
             self.diagnostics
                 .values()
-                .flatten()
+                .flat_map(|v| v.iter())
                 .filter(|problem| problem.severity == wanted)
                 .count()
         };

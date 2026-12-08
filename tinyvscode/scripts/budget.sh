@@ -44,8 +44,18 @@ before=$(cpu_ms "$pid")
 sleep 6
 after=$(cpu_ms "$pid")
 rss=$(ps -o rss= -p "$pid" | tr -d ' ')
-kill "$pid" 2>/dev/null || true
-wait "$pid" 2>/dev/null || true
+children_table=$(ps -eo pid=,ppid=,args= | awk -v p="$pid" '$2 == p { print $0 }')
+non_daemon_children=$(printf '%s\n' "$children_table" | awk 'NF > 0 && $0 !~ /--pty-daemon/ { print $1 }')
+daemon_children=$(printf '%s\n' "$children_table" | awk 'NF > 0 && $0 ~ /--pty-daemon/ { print $1 }')
+kill "$pid" 2>/dev/null || :
+wait "$pid" 2>/dev/null || :
+sleep 1
+leaked=0
+for c in $non_daemon_children; do
+    if kill -0 "$c" 2>/dev/null; then
+        leaked=$((leaked + 1))
+    fi
+done
 
 binary=$(wc -c <"$BIN" | tr -d ' ')
 first_frame=$(sed -n 's/.*first frame after \([0-9]*\) ms.*/\1/p' "$work/log" | head -1)
@@ -65,4 +75,11 @@ check "binary" "$binary" "$MAX_BINARY_BYTES" bytes
 check "first frame" "$first_frame" "$MAX_FIRST_FRAME_MS" ms
 check "idle CPU in 6 s" "$idle" "$MAX_IDLE_CPU_MS" ms
 check "memory with a shell" "$rss" "$MAX_RSS_KB" KiB
+check "leaked child procs" "$leaked" 0 procs
+# Clean up the isolated scratch pty-daemon started inside $work/home
+for c in $daemon_children; do
+    if kill -0 "$c" 2>/dev/null; then
+        kill "$c" 2>/dev/null || :
+    fi
+done
 exit "$failed"

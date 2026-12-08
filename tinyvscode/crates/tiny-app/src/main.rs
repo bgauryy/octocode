@@ -35,6 +35,8 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
                        file) into the themes folder, then exit. Nothing in it is run.
   --plugin CMD ...     Manage plugins: list, install [--dev] [--yes] <src>, uninstall
                        [--purge-data] <id>, keygen [dir], sign <dir> <key>, check <dir>
+  --sandbox CMD ...    Manage isolated agent worktrees: create [--name ID] [FOLDER],
+                       list [FOLDER], remove <ID> [FOLDER]
   --keys               Print the keyboard shortcuts, then exit
   -h, --help           Show this help
   -V, --version        Show the version
@@ -133,6 +135,13 @@ fn parse_cli() -> Option<CliFlags> {
             Some("--plugin") => {
                 let home = tiny_config::home();
                 if let Err(err) = host::cli::run_plugin_cli(&home, args) {
+                    fail(format!("{err:#}"));
+                }
+                return None;
+            }
+            Some("--sandbox") => {
+                let home = tiny_config::home();
+                if let Err(err) = scm::sandbox_cli::run_sandbox_cli(&home, args) {
                     fail(format!("{err:#}"));
                 }
                 return None;

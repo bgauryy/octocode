@@ -29,7 +29,7 @@ impl eframe::App for App {
             self.theme = active.clone();
             crate::editor::highlight::CodeColors::of(&self.theme).publish(&ctx);
         }
-        self.receive_bounded();
+        self.receive_scheduled(&ctx);
         self.drain_plugin_form_submissions();
         self.poll_editor_plugin_snapshots();
         // Timers and expiry of toasts; asks for a frame when the next one expires.
@@ -45,6 +45,7 @@ impl eframe::App for App {
         if self.session_checked.elapsed() >= SESSION_CHECK_EVERY {
             self.save_session(false);
             self.enforce_warm_budgets();
+            self.check_lsp_rss_budget();
         }
         self.pump_terminals();
         self.shortcuts(ui);
@@ -79,8 +80,10 @@ impl eframe::App for App {
         self.run_actions();
         self.place_web_views();
         self.tick_scripted_benches(&ctx);
+        self.finish_ui_pass_milestones(&ctx);
+        let logic_took = std::mem::take(&mut self.pending_logic_elapsed);
         if let Some(stats) = &mut self.frames {
-            stats.record(frame_started.elapsed());
+            stats.record(logic_took + frame_started.elapsed());
             if stats.since.elapsed() >= Duration::from_secs(5) {
                 stats.print();
             }
@@ -90,9 +93,11 @@ impl eframe::App for App {
     /// Runs on every frame, also on those eframe does not draw because the window is
     /// minimized or covered: a close asked for then must still wait for the unsaved edits.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        // Background results, agent calls among them, are taken also while the window is
-        // hidden or covered: an agent's call must not wait for the window to be on show.
-        self.receive();
+        // Fair budgeted drain across active and warm workspaces; schedules a repaint when capped
+        // so background and agent requests complete while hidden without starving UI frames.
+        let logic_started = Instant::now();
+        self.receive_scheduled(ctx);
+        self.pending_logic_elapsed += logic_started.elapsed();
         // A scripted run closes its window once the picture is saved, without asking.
         if self.smoke.as_ref().is_some_and(Smoke::finished) {
             self.quitting = true;
@@ -166,6 +171,14 @@ impl eframe::App for App {
             }
         }
         self.save_session(true);
+        self.agent.stop_socket();
+        self.parked_workspaces.clear();
+        self.plugins.clear();
+        if let Some(store_arc) = &mut self.store
+            && let Some(store) = Arc::get_mut(store_arc)
+        {
+            let _ = store.compact_if_over(&self.home, tiny_config::COMPACT_THRESHOLD_BYTES);
+        }
         if let Some(stats) = &mut self.frames {
             stats.print();
         }
@@ -179,26 +192,123 @@ impl App {
         clippy::print_stderr,
         reason = "startup and frame timings are printed only when TINYEDITOR_TIMING asks for them"
     )]
-    fn first_frame(&mut self, ctx: &Context) {
-        if let Some(timing) = &mut self.timing
-            && !std::mem::replace(&mut timing.first_frame, true)
-        {
-            eprintln!(
-                "tinyeditor: first frame after {} ms",
-                timing.started.elapsed().as_millis()
-            );
+    pub(crate) fn first_frame(&mut self, ctx: &Context) {
+        if let Some(timing) = &mut self.timing {
+            if !std::mem::replace(&mut timing.first_frame, true) {
+                eprintln!(
+                    "tinyeditor: first frame after {} ms",
+                    timing.started.elapsed().as_millis()
+                );
+            } else if timing.first_ui_pass
+                && !std::mem::replace(&mut timing.first_presentation, true)
+            {
+                eprintln!(
+                    "tinyeditor: first presentation after {} ms",
+                    timing.started.elapsed().as_millis()
+                );
+            }
         }
         if !std::mem::replace(&mut self.post_first_frame_done, true) {
             ctx.add_font_provider(Arc::new(crate::look::fonts::OsFontProvider::new()));
-            if self.persist_trust_on_start
+            if self.explorer_visible()
+                && !self.workspace_spec.is_empty()
                 && !self.root.as_os_str().is_empty()
-                && let Some(store) = self.store.clone()
             {
                 let root = self.root.clone();
-                self.spawn(move || Msg::Quiet(store.trust(&root)));
+                self.spawn(move || Msg::RootTreeLoaded {
+                    tree: crate::editor::files::Node::root(&root),
+                    root,
+                });
+            }
+            if !self.workspace_spec.is_empty()
+                && let Some(store) = self.store.clone()
+            {
+                let spec = self.workspace_spec.clone();
+                let trust_root = (self.persist_trust_on_start && !self.root.as_os_str().is_empty())
+                    .then(|| self.root.clone());
+                self.spawn(move || {
+                    let _ = store.record_recent(&spec);
+                    if let Some(root) = trust_root {
+                        Msg::Quiet(store.trust(&root))
+                    } else {
+                        Msg::Quiet(Ok(()))
+                    }
+                });
+            }
+            if !self.workspace_spec.is_empty() {
+                super::start::spawn_trash_clean(self.trash_dir());
+                crate::terminal::daemon::spawn_session_reconcile(
+                    self.home.clone(),
+                    self.store.clone(),
+                    self.frames.is_some(),
+                );
             }
             self.activate_startup_plugins();
         }
+    }
+
+    pub(crate) fn explorer_visible(&self) -> bool {
+        self.show_sidebar
+            && self.active_rail_plugin.is_none()
+            && self.side_view == super::tabs::SideView::Files
+    }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "startup timings are printed only when TINYEDITOR_TIMING asks for them"
+    )]
+    pub(crate) fn note_explorer_loaded(&mut self) {
+        if self.workspace_spec.is_empty() || !self.tree.is_loaded() {
+            return;
+        }
+        if let Some(timing) = &mut self.timing
+            && !std::mem::replace(&mut timing.first_explorer, true)
+        {
+            eprintln!(
+                "tinyeditor: first explorer load after {} ms",
+                timing.started.elapsed().as_millis()
+            );
+        }
+    }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "startup timings are printed only when TINYEDITOR_TIMING asks for them"
+    )]
+    pub(crate) fn note_workspace_ready_if_due(&mut self) {
+        let ready_state = self.workspace_spec.is_empty()
+            || (self.opening == 0 && (self.repo.is_none() || self.status_seen));
+        if !ready_state {
+            return;
+        }
+        if let Some(timing) = &mut self.timing
+            && timing.first_presentation
+            && !std::mem::replace(&mut timing.workspace_ready, true)
+        {
+            eprintln!(
+                "tinyeditor: workspace ready after {} ms",
+                timing.started.elapsed().as_millis()
+            );
+        }
+    }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "startup timings are printed only when TINYEDITOR_TIMING asks for them"
+    )]
+    fn finish_ui_pass_milestones(&mut self, ctx: &Context) {
+        if let Some(timing) = &mut self.timing
+            && !std::mem::replace(&mut timing.first_ui_pass, true)
+        {
+            eprintln!(
+                "tinyeditor: first ui pass after {} ms",
+                timing.started.elapsed().as_millis()
+            );
+            // Schedule a single follow-up frame so Frame 2 observes post-presentation completion.
+            ctx.request_repaint();
+        }
+        self.note_explorer_loaded();
+        self.note_workspace_ready_if_due();
     }
 
     /// Back from another program, the files may have changed; off to one, edits are saved
@@ -224,7 +334,7 @@ impl App {
         let covered = self.overlay.is_some()
             || self.menu.is_some()
             || self.question_open()
-            || self.notifications.covers_editor();
+            || self.notifications.covers_rect(self.web_rect);
         for (index, tab) in self.tabs.iter().enumerate() {
             if let Tab::Web(web) = tab {
                 let shown = index == self.active_tab && !covered;

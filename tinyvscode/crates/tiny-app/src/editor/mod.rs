@@ -5,6 +5,7 @@ pub(crate) mod brackets;
 pub(crate) mod conflict;
 pub(crate) mod fileops;
 pub(crate) mod files;
+pub(crate) mod find;
 pub(crate) mod highlight;
 pub(crate) mod history;
 pub(crate) mod imports;

@@ -15,8 +15,34 @@ pub(super) enum Input {
     CloseRequest,
 }
 
+/// Returns whether scripted smoke button coordinates should be recorded on this session.
+pub fn is_active() -> bool {
+    #[cfg(test)]
+    {
+        TEST_INACTIVE.with(|cell| !cell.get())
+    }
+    #[cfg(not(test))]
+    {
+        static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ACTIVE.get_or_init(|| crate::env("SMOKE").is_some())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_INACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn set_active_for_test(active: bool) {
+    TEST_INACTIVE.with(|cell| cell.set(!active));
+}
+
 /// Where the button of a question with this label was drawn, for `click:<label>`.
 pub fn publish_button(ctx: &Context, label: &str, rect: Rect) {
+    if !is_active() {
+        return;
+    }
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| data.insert_temp(button_id(label), (rect, frame)));
 }

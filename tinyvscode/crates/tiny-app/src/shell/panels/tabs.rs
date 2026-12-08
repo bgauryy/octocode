@@ -1,6 +1,6 @@
-//! The row of editor tabs: each tab's title, tooltip and unsaved mark, its menu, and the
-//! scrolling that keeps the active tab in view.
+//! The row of editor tabs: disambiguated titles, italic preview tabs, MRU tracking, and menus.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use eframe::egui::{self, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -11,13 +11,29 @@ use crate::look::design::{self, TabKind};
 use crate::shell::menu::{self, TabShows};
 
 impl App {
-    /// The title of a tab, the tooltip that names it in full, and whether it has unsaved
-    /// edits.
-    fn tab_label(&self, tab: &Tab) -> (String, String, bool) {
+    fn tab_label(
+        &self,
+        tab: &Tab,
+        duplicate_names: &HashMap<String, usize>,
+    ) -> (String, String, bool) {
         let name = |path: &Path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
+        };
+        let disambiguated = |path: &Path| {
+            let base = name(path);
+            if duplicate_names.get(&base).copied().unwrap_or(0) > 1
+                && let Some(parent) = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|p| p.to_string_lossy())
+                && !parent.is_empty()
+            {
+                format!("{parent}/{base}")
+            } else {
+                base
+            }
         };
         match tab {
             Tab::Diff => match &self.selected {
@@ -37,8 +53,7 @@ impl App {
                 None => ("Diff".to_owned(), String::new(), false),
             },
             Tab::Editor(editor) => (
-                // The tab draws the unsaved dot itself, in place of its close button.
-                name(&editor.path),
+                disambiguated(&editor.path),
                 if editor.deleted {
                     format!("{} · Deleted on disk", editor.path.display())
                 } else {
@@ -46,7 +61,15 @@ impl App {
                 },
                 editor.dirty,
             ),
-            Tab::Viewer(viewer) => (viewer.title(), viewer.path.display().to_string(), false),
+            Tab::Viewer(viewer) => {
+                let base = name(&viewer.path);
+                let title = if duplicate_names.get(&base).copied().unwrap_or(0) > 1 {
+                    disambiguated(&viewer.path)
+                } else {
+                    viewer.title()
+                };
+                (title, viewer.path.display().to_string(), false)
+            }
             Tab::Web(web) => (web.title().to_owned(), web.url().to_owned(), false),
             Tab::Output { title, .. } => (title.clone(), title.clone(), false),
             Tab::Commit(view) => (view.title(), view.title(), false),
@@ -54,8 +77,6 @@ impl App {
         }
     }
 
-    /// The row of editor tabs. It scrolls sideways when the tabs do not fit, and brings the
-    /// active tab into view when it changes.
     pub(super) fn tab_strip(&mut self, ui: &mut Ui) {
         let size = Vec2::new(ui.available_width(), design::TAB);
         let (strip, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -65,13 +86,22 @@ impl App {
             strip.bottom() - 0.5,
             Stroke::new(1.0, design::line_color(ui)),
         );
-        let labels: Vec<_> = self.tabs.iter().map(|tab| self.tab_label(tab)).collect();
+        let dup_counts = count_duplicate_names(&self.tabs);
+        let labels: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| self.tab_label(tab, &dup_counts))
+            .collect();
         let shown_id = egui::Id::unique("editor-tabs-shown");
         let key = (self.active_tab, self.tabs.len());
         let changed = ui.data(|data| data.get_temp::<(usize, usize)>(shown_id)) != Some(key);
         ui.data_mut(|data| data.insert_temp(shown_id, key));
         let active_fill = self.theme.background;
+        let preview_idx = self.ui_state.preview_tab;
+        let split_idx = self.ui_state.split_tab;
         let mut close = None;
+        let mut clicked_tab = None;
+        let mut pinned_tab = None;
         ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
             ScrollArea::horizontal()
                 .id_salt("editor-tabs")
@@ -80,7 +110,10 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for (index, (title, tooltip, dirty)) in labels.iter().enumerate() {
-                            let active = index == self.active_tab;
+                            if *dirty && preview_idx == Some(index) {
+                                pinned_tab = Some(index);
+                            }
+                            let active = index == self.active_tab || split_idx == Some(index);
                             let tab = design::tab(
                                 ui,
                                 TabKind::Editor {
@@ -89,13 +122,14 @@ impl App {
                                         &self.tabs[index],
                                         Tab::Editor(editor) if editor.deleted
                                     ),
+                                    preview: preview_idx == Some(index) && !*dirty,
                                 },
                                 title,
                                 active,
                                 *dirty,
                                 tooltip,
                             );
-                            if active && changed {
+                            if index == self.active_tab && changed {
                                 tab.response.scroll_to_me(None);
                             }
                             let all_tabs = &self.tabs;
@@ -115,15 +149,48 @@ impl App {
                             });
                             if tab.close {
                                 close = Some(index);
+                            } else if tab.response.double_clicked() {
+                                pinned_tab = Some(index);
+                                clicked_tab = Some(index);
                             } else if tab.response.clicked() {
-                                self.active_tab = index;
+                                clicked_tab = Some(index);
                             }
                         }
                     });
                 });
         });
+        if let Some(index) = pinned_tab {
+            self.ui_state.pin_if_preview(index);
+        }
+        if let Some(index) = clicked_tab {
+            self.activate_clicked_tab(index);
+        }
         if let Some(index) = close {
             self.ask_close_tab(index);
         }
     }
+
+    fn activate_clicked_tab(&mut self, index: usize) {
+        if self.ui_state.split_tab == Some(index) {
+            self.ui_state.focused_pane = 1;
+        } else {
+            self.active_tab = index;
+            self.ui_state.focused_pane = 0;
+        }
+        self.ui_state.record_active(index, self.tabs.len());
+    }
+}
+
+fn count_duplicate_names(tabs: &[Tab]) -> HashMap<String, usize> {
+    let mut dup_counts: HashMap<String, usize> = HashMap::new();
+    for tab in tabs {
+        if let Some(file_name) = tab
+            .path()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+        {
+            *dup_counts.entry(file_name).or_insert(0) += 1;
+        }
+    }
+    dup_counts
 }

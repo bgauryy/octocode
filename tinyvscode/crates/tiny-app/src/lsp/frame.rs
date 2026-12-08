@@ -44,7 +44,8 @@ impl State {
                 }
             }
             // The app opens it.
-            Answer::GoTo(_) => {}
+            Answer::GoTo(_) | Answer::References(_) | Answer::Rename(_) | Answer::CodeAction(_) => {
+            }
             Answer::Completion(completions) => {
                 let Some(asked) = self.waiting.completion.take_if(|asked| asked.seq == seq) else {
                     return;
@@ -80,6 +81,16 @@ impl State {
                 self.signature = help
                     .filter(|help| !help.signatures.is_empty())
                     .map(|help| SignatureBox { seq, help });
+            }
+            Answer::DocumentSymbols(items) => {
+                self.doc_symbols = items
+                    .into_iter()
+                    .map(|s| super::DocSymbol {
+                        name: s.name,
+                        kind: s.kind.to_owned(),
+                        line: s.line,
+                    })
+                    .collect();
             }
         }
     }
@@ -238,6 +249,15 @@ impl State {
 
     /// Sends the suggestion request and the details request when they are due.
     pub(crate) fn send_due(&mut self, ctx: &Context, drawn: &Drawn<'_>, now: f64) {
+        if self
+            .server
+            .as_ref()
+            .is_some_and(|s| s.capabilities.refactor.document_symbol)
+            && self.doc_symbols_hash != Some(drawn.text_hash)
+        {
+            self.doc_symbols_hash = Some(drawn.text_hash);
+            let _ = self.ask(Ask::DocumentSymbols, drawn.text);
+        }
         if let Some(suggest) = &self.suggest {
             if now < suggest.due {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(suggest.due - now));

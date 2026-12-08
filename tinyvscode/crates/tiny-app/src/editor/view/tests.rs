@@ -139,3 +139,58 @@ fn a_conflict_tints_its_sides_and_dims_its_markers() {
     assert_eq!(of("<<<<<<< HEAD"), (clear, colors.comment));
     assert_eq!(of("======="), (clear, colors.comment));
 }
+
+#[test]
+fn viewport_windowed_galley_covers_large_450k_buffer_and_reuses_cache_under_frame_budget() {
+    let mut big = String::with_capacity(460_000);
+    big.push_str("/* header block comment\n   spanning lines */\n");
+    for idx in 0..10_500 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            big,
+            "pub fn compute_item_{idx:05}(x: usize) -> usize {{ x + {idx} }}"
+        );
+    }
+    assert!(big.len() >= 450_000);
+
+    let ctx = Context::default();
+    let colors = CodeColors::of(&Theme::dark());
+    let font = FontId::monospace(13.0);
+    let lang = highlight::builtin_shared(std::path::Path::new("large.rs"));
+    let mut cache = Cache {
+        last_scroll_y: 80_000.0,
+        ..Cache::default()
+    };
+
+    let mut cold_galley = None;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        cold_galley = Some(cache.galley(ui, &big, lang.as_ref(), &font, colors, f32::INFINITY));
+    });
+    out.textures_delta.clear();
+    assert_eq!(cache.layouts, 1);
+    let expected_lines = big.split('\n').count();
+    assert_eq!(
+        cache.row_lines.iter().flatten().count(),
+        expected_lines,
+        "viewport-windowed layout must preserve exact line count across 450 KiB buffer"
+    );
+
+    // Warm frame at same scroll bucket reuses cached Arc<Galley> well within 4.0 ms active budget.
+    let mut warm_samples = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let t0 = Instant::now();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = cache.galley(ui, &big, lang.as_ref(), &font, colors, f32::INFINITY);
+            assert!(Arc::ptr_eq(&g, cold_galley.as_ref().unwrap()));
+        });
+        out.textures_delta.clear();
+        warm_samples.push(t0.elapsed());
+    }
+    assert_eq!(cache.layouts, 1);
+    warm_samples.sort_unstable();
+    assert!(
+        warm_samples[14].as_secs_f64() * 1000.0 < 4.0,
+        "warm 450 KiB editor frame exceeded 4.0 ms budget: {:?}",
+        warm_samples[14]
+    );
+}

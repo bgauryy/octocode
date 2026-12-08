@@ -64,6 +64,8 @@ pub struct LoadedPlugin {
     pub(crate) generation: u64,
     /// Retired for a reload or an update: it starts no activation until rediscovery replaces it.
     pub(crate) reload_requested: bool,
+    /// Cancelled when this runtime instance is retired or dropped, aborting in-flight `net.fetch`.
+    pub(crate) cancel: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) worker: Option<PluginWorker>,
     /// Work waiting for the activation in flight.
     pub(crate) pending: PendingWork,
@@ -126,6 +128,7 @@ impl LoadedPlugin {
             activating: false,
             generation: next_generation(),
             reload_requested: false,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             worker: None,
             pending: PendingWork::default(),
             rejected: 0,
@@ -150,6 +153,8 @@ impl LoadedPlugin {
     pub(crate) fn retire(&mut self) -> PendingWork {
         self.generation = next_generation();
         self.activating = false;
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Some(worker) = self.worker.take() {
             worker.stop();
         }
@@ -235,6 +240,15 @@ impl LoadedPlugin {
     }
 }
 
+impl Drop for LoadedPlugin {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.stop();
+        }
+    }
+}
+
 /// Whether a running state and a rediscovered one agree: both enabled (a fault seen in this
 /// window stays), or the same disabled/approval state.
 fn same_standing(running: &PluginRuntimeState, discovered: &PluginRuntimeState) -> bool {
@@ -284,11 +298,14 @@ impl App {
         generation: u64,
         dir: PathBuf,
         manifest: &PluginManifest,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
     ) -> AppHost {
         AppHost {
             plugin: plugin_id.to_owned(),
             dir: Some(dir),
             root: self.root.clone(),
+            scratch_dir: self.home.join("run").join("net"),
+            cancel,
             restricted: self.restricted,
             permissions: manifest.permissions.clone(),
             host_permissions: manifest.host_permissions.clone(),

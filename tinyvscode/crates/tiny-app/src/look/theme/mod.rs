@@ -24,7 +24,6 @@ use crate::terminal::session::Palette;
 pub use color::{contrast, mix};
 use color::{is_dark, parse_color};
 pub use themes::Themes;
-pub use vscode::strip_jsonc;
 
 /// The picker's entry that forgets the picked theme.
 pub const FOLLOW_SETTINGS: &str = "Follow the settings file";

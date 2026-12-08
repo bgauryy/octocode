@@ -2,6 +2,7 @@ mod buffers;
 mod examples;
 mod legacy_core;
 mod legacy_v4;
+mod net;
 mod v1;
 
 use std::sync::{Arc, Mutex};

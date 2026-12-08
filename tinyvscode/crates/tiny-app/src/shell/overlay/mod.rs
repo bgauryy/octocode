@@ -7,6 +7,7 @@ use eframe::egui::{self, Context};
 
 use crate::app::{Action, App};
 
+mod file_nav;
 mod lean_overlays;
 mod list;
 mod open_path;
@@ -38,6 +39,14 @@ pub enum OverlayKind {
     OpenPath(crate::app::workspace::PathPurpose),
     /// `Cmd/Ctrl+T` (`Go to Symbol in Workspace…`).
     Symbols,
+    /// `Cmd/Ctrl+Shift+O` or `@` in Quick Open (`Go to Symbol in Editor…`).
+    FileSymbols,
+    /// `Ctrl+G` or `:line[:col]` in Quick Open (`Go to Line…`).
+    GotoLine,
+    /// `Shift+F12` LSP references picker.
+    References(Vec<tiny_lsp::Location>),
+    /// `Cmd/Ctrl+.` LSP quick fixes / code actions picker.
+    CodeActions(Vec<tiny_lsp::CodeActionItem>),
     /// `Cmd/Ctrl+Shift+B` (`Tasks: Run Task…`).
     Tasks,
     /// `View: Show File Timeline` (Git commits + local file-save snapshots).
@@ -73,6 +82,14 @@ fn dim_behind(ctx: &Context, app: &App) {
     );
 }
 
+#[derive(Default)]
+pub(super) enum LoadState<T> {
+    #[default]
+    Idle,
+    Loading,
+    Ready(T),
+}
+
 pub struct Overlay {
     kind: OverlayKind,
     query: String,
@@ -92,6 +109,11 @@ pub struct Overlay {
     error: Option<String>,
     /// The prompt's name was sent and its result has not come back yet.
     waiting: bool,
+    tasks_cache: LoadState<Vec<crate::app::tasks_runner::TaskEntry>>,
+    timeline_cache: Option<(
+        std::path::PathBuf,
+        LoadState<Vec<crate::editor::timeline::TimelineEntry>>,
+    )>,
 }
 
 /// How a `[tasks]` entry of the settings is listed.
@@ -116,7 +138,33 @@ impl Overlay {
             previewed: None,
             error: None,
             waiting: false,
+            tasks_cache: LoadState::Idle,
+            timeline_cache: None,
         }
+    }
+
+    pub fn set_tasks_loaded(&mut self, tasks: Vec<crate::app::tasks_runner::TaskEntry>) {
+        self.tasks_cache = LoadState::Ready(tasks);
+        self.rows_for = None;
+    }
+
+    pub fn set_timeline_loaded(
+        &mut self,
+        path: std::path::PathBuf,
+        entries: Vec<crate::editor::timeline::TimelineEntry>,
+    ) {
+        if self
+            .timeline_cache
+            .as_ref()
+            .is_none_or(|(wanted, _)| wanted == &path)
+        {
+            self.timeline_cache = Some((path, LoadState::Ready(entries)));
+            self.rows_for = None;
+        }
+    }
+
+    pub fn invalidate_candidates(&mut self) {
+        self.rows_for = None;
     }
 
     /// What the overlay lists, for a scripted run's report.
@@ -167,6 +215,16 @@ impl Overlay {
             }
             OverlayKind::Recent => self.show_recent(ctx, app),
             OverlayKind::Symbols => self.show_symbols(ctx, app),
+            OverlayKind::FileSymbols => self.show_file_symbols(ctx, app),
+            OverlayKind::GotoLine => self.show_goto_line(ctx, app),
+            OverlayKind::References(locs) => {
+                let locs = locs.clone();
+                self.show_references(ctx, app, &locs)
+            }
+            OverlayKind::CodeActions(items) => {
+                let items = items.clone();
+                self.show_code_actions(ctx, app, &items)
+            }
             OverlayKind::Tasks => self.show_tasks(ctx, app),
             OverlayKind::Timeline => self.show_timeline(ctx, app),
             OverlayKind::Profiles => self.show_profiles(ctx, app),

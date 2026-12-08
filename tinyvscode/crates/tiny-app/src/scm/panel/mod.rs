@@ -3,7 +3,7 @@
 mod commit_box;
 mod list;
 
-use eframe::egui::{RichText, ScrollArea, Ui};
+use eframe::egui::{Key, Modifiers, RichText, ScrollArea, Ui};
 use tiny_git::{Change, DiffKind, Status};
 
 use crate::app::App;
@@ -114,6 +114,7 @@ impl App {
         // changed files scrolls like one with ten.
         let rows = std::mem::take(&mut self.scm_rows);
         let mut actions = Vec::new();
+        self.handle_scm_keys(ui, &rows, &mut actions);
         design::tight(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show_rows(
                 ui,
@@ -138,6 +139,60 @@ impl App {
         });
         self.scm_rows = rows;
         self.actions.extend(actions);
+    }
+
+    fn handle_scm_keys(&mut self, ui: &Ui, rows: &[ScmRow], actions: &mut Vec<crate::app::Action>) {
+        if rows.is_empty() || !ui.ui_contains_pointer() || ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        self.ui_state.scm_cursor = self.ui_state.scm_cursor.min(rows.len() - 1);
+        if let Some(step) = crate::shell::list_nav::consume_vertical_nav(
+            ui.ctx(),
+            rows.len(),
+            &mut self.ui_state.scm_cursor,
+        ) && step.activated
+        {
+            match rows[self.ui_state.scm_cursor] {
+                ScmRow::Header(group, _) => {
+                    actions.push(crate::app::Action::ToggleGroup(group));
+                }
+                ScmRow::Change(kind, idx) => {
+                    if let Some(change) = self.status.changes.get(idx).cloned() {
+                        actions.push(crate::app::Action::Select(crate::app::Selected {
+                            change,
+                            kind,
+                        }));
+                    }
+                }
+                ScmRow::Commit(idx) => {
+                    if let Some(commit) = self.commits.get(idx) {
+                        actions.push(crate::app::Action::ShowCommit {
+                            hash: commit.hash.clone(),
+                            subject: commit.subject.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        ui.ctx().input_mut(|input| {
+            if let Some(ScmRow::Change(kind, idx)) = rows.get(self.ui_state.scm_cursor).copied()
+                && let Some(change) = self.status.changes.get(idx)
+            {
+                let paths = || {
+                    change
+                        .orig_path
+                        .iter()
+                        .cloned()
+                        .chain([change.path.clone()])
+                        .collect()
+                };
+                if input.consume_key(Modifiers::NONE, Key::S) && kind == DiffKind::Unstaged {
+                    actions.push(crate::app::Action::Stage(paths()));
+                } else if input.consume_key(Modifiers::NONE, Key::U) && kind == DiffKind::Staged {
+                    actions.push(crate::app::Action::Unstage(paths()));
+                }
+            }
+        });
     }
 }
 

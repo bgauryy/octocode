@@ -147,6 +147,7 @@ impl App {
     }
 
     fn agent_activity_body(&mut self, ui: &mut Ui) {
+        self.draw_changeset_bar(ui);
         if self.agent.activity.is_empty() {
             design::padded(ui, |ui| {
                 ui.add_space(design::UNIT * 2.0);
@@ -258,6 +259,84 @@ impl App {
             None => Action::OpenFile(rel_path.to_owned()),
         };
         self.actions.push(action);
+    }
+
+    fn draw_changeset_bar(&mut self, ui: &mut Ui) {
+        let summaries = self.agent.changesets.summaries();
+        if summaries.is_empty() {
+            return;
+        }
+        let mut revert_client: Option<String> = None;
+        design::padded(ui, |ui| {
+            for (client, count) in summaries {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{client}: {count} file(s)"))
+                            .size(design::SMALL)
+                            .color(self.theme.text),
+                    );
+                    if ui
+                        .small_button(RichText::new("Revert").size(design::SMALL))
+                        .on_hover_text("Restore pre-edit snapshots for this agent changeset")
+                        .clicked()
+                    {
+                        revert_client = Some(client);
+                    }
+                });
+            }
+        });
+        ui.separator();
+        if let Some(client) = revert_client {
+            self.revert_agent_changeset(&client);
+        }
+    }
+
+    pub(crate) fn revert_agent_changeset(&mut self, client: &str) {
+        let Some(cs) = self.agent.changesets.take_client(client) else {
+            return;
+        };
+        let mut restored = 0usize;
+        for entry in cs.files.into_iter().rev() {
+            match entry.before {
+                Some(original) => {
+                    if crate::editor::fileops::write_file(
+                        &entry.root,
+                        &entry.root_rel,
+                        original.as_bytes(),
+                    )
+                    .is_ok()
+                    {
+                        if let Some(idx) = self.tabs.iter().position(
+                            |t| matches!(t, crate::app::Tab::Editor(ed) if ed.path == entry.full),
+                        ) && let crate::app::Tab::Editor(ed) = &mut self.tabs[idx]
+                        {
+                            ed.text = original;
+                            ed.changed(std::time::Instant::now());
+                            let _ = self.save_tab(idx, false);
+                        }
+                        restored += 1;
+                    }
+                }
+                None => {
+                    if let Ok(full) = crate::editor::fileops::confined(&entry.root, &entry.root_rel)
+                        && std::fs::remove_file(full).is_ok()
+                    {
+                        self.tabs.retain(
+                            |t| !matches!(t, crate::app::Tab::Editor(ed) if ed.path == entry.full && !ed.dirty),
+                        );
+                        if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
+                            self.active_tab = self.tabs.len() - 1;
+                        }
+                        restored += 1;
+                    }
+                }
+            }
+        }
+        self.files_changed();
+        self.notify(
+            format!("Reverted {restored} file(s) touched by {client}"),
+            false,
+        );
     }
 }
 

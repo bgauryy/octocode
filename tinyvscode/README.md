@@ -19,11 +19,23 @@ and build status. [December 7 comparison](docs/PERFORMANCE_RUNS.md#idle-workspac
 ## Run
 
 ```bash
-cargo build --release
+./start.sh                                       # build (if needed) and open current folder
+./start.sh --welcome                             # open the Welcome screen
+./start.sh --trust /path/to/project              # open and trust a folder or .code-workspace
+./start.sh -r /path/to/file.rs                   # open in the active tinyeditor window
+./start.sh -d /path/to/project                   # launch detached in the background
+```
+
+Or invoke the binary directly after `cargo build --release`:
+
+```bash
 target/release/tinyeditor [--trust] [FOLDER]     # default: the current folder
+target/release/tinyeditor --welcome              # Welcome screen with Recent & Start cards
+target/release/tinyeditor -r [PATH]              # reuse existing window
 target/release/tinyeditor --mcp [FOLDER]         # MCP server for a coding agent (see below)
 target/release/tinyeditor --pty-daemon           # background PTY host keeping shells alive across restarts
 target/release/tinyeditor --plugin <subcommand>  # list | install | uninstall | keygen | sign | check
+target/release/tinyeditor --sandbox <subcommand> # create [--name ID] | list | remove <ID>
 ```
 
 Needs Rust 1.95 or newer and `git` on the `PATH`.
@@ -38,14 +50,14 @@ Needs Rust 1.95 or newer and `git` on the `PATH`.
 | Terminals | Any number of shells in tabs, each in a PTY: 256 and true color, bold/italic/underline/strikethrough, Unicode scripts (Hebrew, Arabic, CJK, Cyrillic, Devanagari, Thai), color emojis, IME composition, pixel-exact box-drawing/block/Braille/Powerline glyphs, inline images (Kitty `ESC _ G` direct `t=d` and iTerm2 `OSC 1337`), `OSC 8` clickable links, scrollback, mouse selection, bracketed paste, `?1004` focus events, Kitty keyboard disambiguation, full-screen programs, and Shift-drag mouse override. Tabs show the active foreground process or `OSC 0/2` title (double-click or run “Terminal: Rename Terminal…” to pin a custom name; clear to restore automatic naming), ask before killing a running process on close, and survive window restarts via `--pty-daemon` plus `state.redb` scrollback snapshots. |
 | Search | As you type, across the folder, with ripgrep's engine built in (nothing to install): its ignore rules (`.gitignore` in a repository, `.ignore`, `.rgignore`), hidden files included, `.git`, binary files and symbolic links skipped. Smart case, whole word, regular expression; the match is highlighted. Results stream in grouped by file and open at their line; the first 5,000 are kept. Quick open lists git's files inside a repository, so tracked files that match an ignore rule stay reachable, and walks the folder with the same rules elsewhere. |
 | Editor | Syntax colors for about 30 file types (comments, strings, numbers, keywords); a bar that resolves merge conflicts one click at a time (current, incoming or both); Markdown preview |
-| Files | File tree with an icon per kind of file and quick open (both fine with tens of thousands of entries, also outside git); a plain text editor up to 512 KiB that follows the file on disk; a read-only viewer up to 64 MiB for larger and non-UTF-8 files |
+| Files | File tree with an icon per kind of file and quick open (both fine with tens of thousands of entries, also outside git); a plain text editor up to 512 KiB that follows the file on disk; a read-only viewer up to 64 MiB for larger and non-UTF-8 files with line-range selection and bounded `Cmd/Ctrl+C` copy |
 | Web tabs | Images, SVG, PDF and HTML files open as previews, and "Browser: New Tab" opens a web page, in the system's own web view (macOS and Windows) |
 | Tasks | Command lines from the settings, run from the command palette in a terminal tab of their own |
 | Themes | Dark, light, 13 bundled palettes, your own, or any VS Code color theme file; a picker previews them live |
 | Plugins | Chrome-Extension-style WebAssembly plugins (`manifest_version = 1`, plus legacy `api = 2..4`): Ed25519-signed packages (`plugin.sig`), explicit permission & `host_permissions` consent, Extension Manager (`Cmd/Ctrl+Shift+X`) and `--plugin` CLI (`https://github.com/bgauryy/tiny-editor/plugins`, `github:owner/repo`, local folders, `.tinyplugin` archives), activity-rail/side/right/bottom `ViewNode` panels, clickable status-bar items, CSP-locked HTML forms, conflict-safe shortcuts, editor edits/diagnostics, outbound `net.fetch`, and `plugin__<id>__<tool>` MCP tools |
 | Sessions | A folder reopens with its tabs, terminals, view and panel sizes |
 | Notifications | Toasts above the status bar with buttons and progress (at most three at once, the rest wait); errors and questions stay until dismissed; a bell in the status bar counts the unread ones and opens the history |
-| Coding agents | `Cmd/Ctrl+L` (“Agent: Open”) starts or focuses `[agent] command` — in a terminal tab wired to `TINYEDITOR_SOCKET` (`protocol = "terminal"`) or in a native right-hand Agent Client Protocol v1 panel (`protocol = "acp"`, streamed Markdown, clickable tool calls, sessions, permission prompts) — alongside an **Activity** view listing every agent tool step. `tinyeditor --mcp` serves `read`, `search`, `edit`, `write`, `context`, `open`, `notify`, and enabled `plugin__<id>__<tool>` tools. |
+| Coding agents | `Cmd/Ctrl+L` (“Agent: Open”) starts or focuses `[agent] command` — in a terminal tab wired to `TINYEDITOR_SOCKET` (`protocol = "terminal"`) or in a native right-hand Agent Client Protocol v1 panel (`protocol = "acp"`, streamed Markdown, clickable tool calls, sessions, permission prompts, and non-PTY `terminal/*` execution via `ExecGovernor`) — alongside an **Activity** view with per-client changeset **Revert** and soft path leases. `tinyeditor --mcp` serves `read`, `search`, `edit`, `write`, `context`, `diagnostics`, `lsp`, `open`, `notify`, and enabled `plugin__<id>__<tool>` tools across both active and warm background workspaces. |
 
 A dot marks a changed file whose change did not come from this window (a command in a terminal, a coding agent,
 another program) until you open its diff.
@@ -60,7 +72,7 @@ Edits are saved by themselves, and an open file follows the file on disk; see [S
 
 Press `Cmd/Ctrl+L` (“Agent: Open”) to open or focus `[agent] command` (default `claude`):
 - With `protocol = "terminal"` (default), the agent starts in a PTY tab with `TINYEDITOR_SOCKET` set and opens the right-hand **Activity** view listing every `MCP` tool call; clicking a row opens its file or diff.
-- With `protocol = "acp"`, the agent speaks the Agent Client Protocol v1 (`initialize`, `session/new`, `session/list`, `session/load`, `session/prompt`, `session/cancel`, `fs/read_text_file`, `fs/write_text_file`, `session/request_permission`) to a native right-hand **Agent** panel with streamed Markdown, clickable tool calls, session resume, and inline permission buttons, while also wiring `tinyeditor --mcp` in `mcpServers`.
+- With `protocol = "acp"`, the agent speaks the Agent Client Protocol v1 (`initialize`, `session/new`, `session/list`, `session/load`, `session/prompt`, `session/cancel`, `fs/read_text_file`, `fs/write_text_file`, `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release`, `session/request_permission`) to a native right-hand **Agent** panel with streamed Markdown, clickable tool calls, session resume, non-PTY build-slot execution (`ExecGovernor`), and inline permission buttons, while also wiring `tinyeditor --mcp` in `mcpServers`.
 
 Add `tinyeditor --mcp` to any agent as a stdio MCP server, started in the project folder (for example
 `claude mcp add tinyeditor -- tinyeditor --mcp`). It answers the handshake and the tool list itself and sends each
@@ -70,11 +82,13 @@ reaches it from any folder. `[agent] mcp = false` closes the socket.
 
 | Tool | What it does |
 |---|---|
-| `read` | A file as the editor holds it, unsaved text included, paged by line |
-| `search` | The folder or one file with ripgrep's engine, paged; open tabs with unsaved edits are searched as the editor holds them |
-| `edit` | Replaces one exact occurrence through the editor: unsaved edits in that tab survive, the tab is saved, and a notice says so |
-| `write` | Creates or replaces a file inside the folder (never in `.git` or through a link) |
-| `context` | The folder, open tabs, the tab on show, the selected change and restricted mode |
+| `read` | A file as the editor holds it, unsaved text included, paged by line, with an 8-byte hex `revision` token |
+| `search` | Single-folder or multi-root search with ripgrep's engine, honoring `exclude_globs`; open tabs with unsaved edits are searched as the editor holds them |
+| `edit` | Replaces exact occurrences through the editor or serialized disk lock, verifying optional `expectedRevision` and recording Timeline + changeset snapshots |
+| `write` | Creates or replaces a file inside the workspace (refusing to clobber dirty user tabs without matching `expectedRevision`) |
+| `context` | Workspace root(s), open tabs, the active tab, the selected git change, enabled agent plugins, and restricted mode |
+| `diagnostics` | Live `tiny-lsp` diagnostics (`error` / `warning` / `info` / `hint`) already held by the window, without spawning a duplicate compiler |
+| `lsp` | Read-only `symbols` (fast workspace/file index), `definition`, and `hover` routed through the window's live language servers |
 | `open` | Shows a file as text, or its diff, without taking the keyboard: in a background tab while you type |
 | `notify` | Asks you with a notification and returns the button you chose |
 
@@ -115,6 +129,11 @@ lifts this for the folder; "Trust everything in <parent>" covers its sibling fol
 | Cmd/Ctrl+O | Open a file, folder or `.code-workspace` |
 | Cmd/Ctrl+Alt+O | Open a folder in this window |
 | Cmd/Ctrl+Shift+F | Search in files |
+| Cmd/Ctrl+Shift+H | Replace in files |
+| Cmd/Ctrl+F | Find in the active editor (or in the terminal while focused) |
+| Cmd/Ctrl+Alt+F | Find and replace in the active editor |
+| Cmd/Ctrl+Shift+O | Go to symbol in the active editor (`@` in Quick Open) |
+| Ctrl+G | Go to `:line` or `:line:column` in the active editor |
 | Cmd/Ctrl+Shift+B | Run task (`[tasks]`, `.vscode/tasks.json`, or auto-detected Cargo/npm/pytest/Go CLI tasks) |
 | Cmd/Ctrl+Shift+T | Run active file or workspace tests in the integrated terminal |
 | Cmd/Ctrl+Shift+V | Preview the Markdown, HTML or SVG file being edited (auto-reloads on save) |
@@ -133,6 +152,10 @@ lifts this for the folder; "Trust everything in <parent>" covers its sibling fol
 | F7 | Next change |
 | Shift+F7 | Previous change |
 | F12 | Go to the definition of the symbol at the text cursor (needs a language server) |
+| Shift+F12 | Find all references to the symbol at the text cursor |
+| Cmd/Ctrl+. | Show quick fixes and code actions from the language server |
+| Alt+Z | Toggle soft word wrap in the editor |
+| Cmd/Ctrl+Alt+\ | Split the active editor side by side |
 | Ctrl+Space | Show the language server's suggestions at the text cursor; Up/Down choose, Enter or Tab accept, Escape closes |
 | Cmd/Ctrl+Enter | Commit (in the message box) |
 | Ctrl+Shift+G | Show Source Control |

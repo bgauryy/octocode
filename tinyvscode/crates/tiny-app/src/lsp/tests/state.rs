@@ -31,6 +31,7 @@ fn rust_like() -> Capabilities {
             retrigger_characters: Vec::new(),
         }),
         text_sync: tiny_lsp::TextSync::default(),
+        ..Capabilities::default()
     }
 }
 

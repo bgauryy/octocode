@@ -38,6 +38,8 @@ const SERVER_PREFIX: &str = "lsp.server.";
 pub const PLUGIN_STORAGE_BYTES: usize = 1 << 20;
 pub const TERMINAL_SNAPSHOT_BYTES: usize = 256 << 10;
 pub const MAX_TERMINAL_SNAPSHOTS: usize = 64;
+/// Minimum `state.redb` file size (`8 MiB`) before exit-time compaction runs.
+pub const COMPACT_THRESHOLD_BYTES: u64 = 8 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -300,5 +302,14 @@ impl Store {
             ) => Ok(false),
             Err(err) => Err(failed(err)),
         }
+    }
+
+    /// Runs `compact()` only when `<home>/state.redb` has grown to at least `min_bytes`.
+    pub fn compact_if_over(&mut self, home: &Path, min_bytes: u64) -> Result<bool> {
+        let len = std::fs::metadata(home.join("state.redb")).map_or(0, |m| m.len());
+        if len < min_bytes {
+            return Ok(false);
+        }
+        self.compact()
     }
 }

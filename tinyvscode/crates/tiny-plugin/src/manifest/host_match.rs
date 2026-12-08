@@ -1,4 +1,6 @@
-//! Chrome-Extension-style `host_permissions` matching and `SSRF` origin blocking.
+//! Chrome-Extension-style `host_permissions` matching and `SSRF` origin + IP blocking.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use anyhow::{Result, bail};
 
@@ -23,7 +25,7 @@ pub fn validate_host_pattern(pattern: &str) -> Result<()> {
         bail!("empty host in `host_permissions` pattern `{pattern}`");
     }
     let host = split_host_port(host_port).0;
-    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    let is_loopback = is_explicit_loopback_host(host);
     if scheme == "http" && !is_loopback {
         bail!("plain `http://` in `host_permissions` is restricted to loopback (`{pattern}`)");
     }
@@ -33,6 +35,13 @@ pub fn validate_host_pattern(pattern: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub fn is_explicit_loopback_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "[::1]"
+    )
 }
 
 pub fn split_host_port(host_port: &str) -> (&str, Option<u16>) {
@@ -51,30 +60,67 @@ pub fn split_host_port(host_port: &str) -> (&str, Option<u16>) {
     (host_port, None)
 }
 
+/// Returns `true` if `ip` is loopback, unspecified, private (`RFC1918` / `ULA`), link-local
+/// (`169.254.0.0/16` `IMDS` / `fe80::/10`), `CGNAT`, multicast, reserved, or `IPv4`-mapped private.
+pub fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => is_blocked_v4(v4),
+        IpAddr::V6(v6) => is_blocked_v6(v6),
+    }
+}
+
+fn is_blocked_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_unspecified()
+        || o[0] == 0
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        || (o[0] & 0xf0) == 240
+}
+
+fn is_blocked_v6(v6: Ipv6Addr) -> bool {
+    let seg = v6.segments();
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xfe00) == 0xfc00
+        || seg[..6] == [0; 6]
+        || (seg[0] == 0x0064 && seg[1] == 0xff9b)
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+}
+
 /// Returns `true` if `host` is a private `LAN`, link-local, cloud-metadata, or unspecified `IPv4`/`IPv6` address.
 pub fn is_blocked_ssrf_host(host: &str) -> bool {
     let h = host
         .trim_matches(|c| c == '[' || c == ']')
         .to_ascii_lowercase();
-    if h == "0.0.0.0" || h == "::" || h == "metadata.google.internal" {
+    if h.is_empty()
+        || h == "metadata.google.internal"
+        || h == "metadata"
+        || h == "localhost"
+        || h.ends_with(".localhost")
+    {
         return true;
     }
-    if h.starts_with("fe80:") || h.starts_with("fc") || h.starts_with("fd") {
-        return true;
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return is_blocked_ssrf_ip(ip);
     }
-    let octets: Vec<u8> = h.split('.').filter_map(|p| p.parse::<u8>().ok()).collect();
-    if octets.len() == 4 {
-        let (a, b) = (octets[0], octets[1]);
-        if a == 0
-            || a == 10
-            || a == 127
-            || (a == 169 && b == 254)
-            || (a == 172 && (16..=31).contains(&b))
-            || (a == 192 && b == 168)
-            || (a == 100 && (64..=127).contains(&b))
-        {
-            return true;
-        }
+    // Reject non-standard integer / hex / octal IPv4 forms (e.g. `0x7f000001`, `2130706433`).
+    if h.split('.').all(|part| {
+        !part.is_empty()
+            && (part.bytes().all(|b| b.is_ascii_digit())
+                || part.strip_prefix("0x").is_some_and(|hex| {
+                    !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                }))
+    }) {
+        return true;
     }
     false
 }
@@ -94,7 +140,7 @@ pub fn url_matches_host_permissions(url: &str, patterns: &[String]) -> Result<()
         bail!("invalid authority in URL `{url}`");
     }
     let (host, port) = split_host_port(host_port);
-    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    let is_loopback = is_explicit_loopback_host(host);
 
     if scheme == "http" && !is_loopback {
         bail!("plain HTTP request to `{host}` is forbidden; use HTTPS");

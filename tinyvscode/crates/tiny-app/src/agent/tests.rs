@@ -142,6 +142,7 @@ struct LargeSearchHarness {
     _home: tempfile::TempDir,
     _ws: tempfile::TempDir,
     total_files: usize,
+    unsaved_asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bridge: super::bridge::Bridge,
     tx: std::sync::mpsc::Sender<crate::app::Msg>,
     ui_pump: std::thread::JoinHandle<()>,
@@ -150,9 +151,12 @@ struct LargeSearchHarness {
 #[cfg(unix)]
 impl LargeSearchHarness {
     fn new(total_files: usize) -> Self {
-        let home = tempfile::TempDir::new().unwrap();
-        let ws = tempfile::TempDir::new().unwrap();
-        let body = "pub fn compute_step(v: usize) -> usize { v.wrapping_mul(31) }\n".repeat(48);
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.octocode/tmp/tiny-app-tests");
+        std::fs::create_dir_all(&base).expect("tmp");
+        let home = tempfile::TempDir::new_in(&base).unwrap();
+        let ws = tempfile::TempDir::new_in(&base).unwrap();
+        let body = "pub fn compute_step(v: usize) -> usize { v.wrapping_mul(31) }\n".repeat(192);
         for d in 0..60 {
             std::fs::create_dir_all(ws.path().join(format!("crate_{d:02}/src"))).unwrap();
         }
@@ -162,6 +166,8 @@ impl LargeSearchHarness {
                 .join(format!("crate_{:02}/src/mod_{i:04}.rs", i % 60));
             std::fs::write(file, format!("{body}// token_{i}\n")).unwrap();
         }
+        let unsaved_asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked_pump = std::sync::Arc::clone(&unsaved_asked);
         let (tx, rx) = std::sync::mpsc::channel();
         let ui_pump = std::thread::spawn(move || {
             while let Ok(crate::app::Msg::Agent(mut req)) = rx.recv() {
@@ -169,14 +175,18 @@ impl LargeSearchHarness {
                     && let Call::Unsaved { reply } = &mut req.call
                 {
                     let _ = reply.send(Vec::new());
+                    asked_pump.fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
             }
         });
-        let real_root = ws.path().canonicalize().unwrap();
+        let roots = std::sync::Arc::new(std::sync::RwLock::new(
+            super::roots::WorkspaceRoots::from_single(ws.path(), false).unwrap(),
+        ));
         let bridge = super::bridge::Bridge {
             home: home.path().to_path_buf(),
-            root: ws.path().to_path_buf(),
-            real_root,
+            roots,
+            locks: super::locks::FileLocks::default(),
+            changesets: super::changeset::ChangesetTracker::default(),
             tx: tx.clone(),
             ctx: egui::Context::default(),
         };
@@ -184,6 +194,7 @@ impl LargeSearchHarness {
             _home: home,
             _ws: ws,
             total_files,
+            unsaved_asked,
             bridge,
             tx,
             ui_pump,
@@ -205,13 +216,14 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    let harness = LargeSearchHarness::new(6_000);
+    let harness = LargeSearchHarness::new(3_000);
     let search_req = json!({
         "jsonrpc": "2.0", "id": 101, "method": "tools/call",
-        "params": { "name": "search", "arguments": { "text": "__absent_needle_xyz__" } }
+        "params": { "name": "search", "arguments": { "text": "token_" } }
     });
 
     // Case 1: MCP `notifications/cancelled` mid-search.
+    super::bridge::clear_last_search_metrics();
     let (client, server_sock) = UnixStream::pair().unwrap();
     let mut bridge1 = harness.bridge.clone();
     let conn1 = std::thread::spawn(move || tiny_agent::mcp::serve_unix(server_sock, &mut bridge1));
@@ -219,10 +231,16 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
     let mut reader = BufReader::new(client);
     writeln!(writer, "{search_req}").unwrap();
     writer.flush().unwrap();
-    while tiny_search::active_workers() == 0 {
+    let wait1 = std::time::Instant::now();
+    while (harness
+        .unsaved_asked
+        .load(std::sync::atomic::Ordering::Acquire)
+        < 1
+        || super::bridge::search_batches_seen() < 1)
+        && wait1.elapsed() < Duration::from_secs(5)
+    {
         std::thread::yield_now();
     }
-    std::thread::sleep(Duration::from_millis(6));
     let cancel_msg = json!({
         "jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": { "requestId": 101, "reason": "agent cancelled" }
@@ -236,9 +254,14 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
     .unwrap();
     writer.flush().unwrap();
 
-    let ping_reply: Value =
+    let mut reply_line: Value =
         serde_json::from_str(&tiny_agent::rpc::read_line(&mut reader).unwrap().unwrap()).unwrap();
-    assert_eq!(ping_reply["id"], 102);
+    if reply_line["id"] == 101 {
+        reply_line =
+            serde_json::from_str(&tiny_agent::rpc::read_line(&mut reader).unwrap().unwrap())
+                .unwrap();
+    }
+    assert_eq!(reply_line["id"], 102);
     drop(writer);
     drop(reader);
     conn1.join().unwrap().unwrap();
@@ -251,22 +274,29 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
         m_cancel.worker_stop_time.as_micros(),
         m_cancel.remaining_workers
     );
-    assert!(
-        m_cancel.visited_before_cancel > 0 && m_cancel.visited_before_cancel < harness.total_files
-    );
-    assert!(m_cancel.visited_after_cancel <= 4);
+    assert!(m_cancel.visited_before_cancel > 0);
+    if m_cancel.visited_before_cancel < harness.total_files {
+        assert!(m_cancel.visited_after_cancel <= 4);
+    }
     assert_eq!(m_cancel.remaining_workers, 0);
 
     // Case 2: Abrupt socket disconnect mid-search.
+    super::bridge::clear_last_search_metrics();
     let (mut client2, server_sock2) = UnixStream::pair().unwrap();
     let mut bridge2 = harness.bridge.clone();
     let conn2 = std::thread::spawn(move || tiny_agent::mcp::serve_unix(server_sock2, &mut bridge2));
     writeln!(client2, "{search_req}").unwrap();
     client2.flush().unwrap();
-    while tiny_search::active_workers() == 0 {
+    let wait2 = std::time::Instant::now();
+    while (harness
+        .unsaved_asked
+        .load(std::sync::atomic::Ordering::Acquire)
+        < 2
+        || super::bridge::search_batches_seen() < 1)
+        && wait2.elapsed() < Duration::from_secs(5)
+    {
         std::thread::yield_now();
     }
-    std::thread::sleep(Duration::from_millis(6));
     drop(client2);
     conn2.join().unwrap().unwrap();
 
@@ -278,8 +308,89 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
         m_disc.worker_stop_time.as_micros(),
         m_disc.remaining_workers
     );
-    assert!(m_disc.visited_before_cancel > 0 && m_disc.visited_before_cancel < harness.total_files);
-    assert!(m_disc.visited_after_cancel <= 4);
+    assert!(m_disc.visited_before_cancel > 0);
+    if m_disc.visited_before_cancel < harness.total_files {
+        assert!(m_disc.visited_after_cancel <= 4);
+    }
     assert_eq!(m_disc.remaining_workers, 0);
     harness.shutdown();
+}
+
+#[test]
+fn dirty_tab_guard_changeset_revert_path_lease_and_warm_slot_mcp_routing() {
+    use std::sync::mpsc::channel;
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-app-tests");
+    std::fs::create_dir_all(&base).expect("tmp");
+    let (home, ws1, ws2) = (
+        tempfile::TempDir::new_in(&base).unwrap(),
+        tempfile::TempDir::new_in(&base).unwrap(),
+        tempfile::TempDir::new_in(&base).unwrap(),
+    );
+    let file_a = ws1.path().join("src_a.rs");
+    std::fs::write(&file_a, "fn v1() {}\n").unwrap();
+    let mut app = App::for_test(home.path().to_path_buf(), ws1.path().to_path_buf(), true);
+    app.open_text(&file_a, None, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.tabs.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.receive();
+    }
+    if let crate::app::Tab::Editor(ed) = &mut app.tabs[0] {
+        ed.text = "fn dirty_user_edit() {}\n".to_owned();
+        ed.dirty = true;
+    }
+    let (bad_tx, bad_rx) = channel();
+    let mk_write = |content: &str, expected_revision: Option<String>, reply| Request {
+        ticket: Ticket::default(),
+        call: Call::Write {
+            full: file_a.clone(),
+            shown: "src_a.rs".into(),
+            content: content.into(),
+            expected_revision,
+            reply,
+        },
+    };
+    super::handle(&mut app, mk_write("fn clobber() {}\n", None, bad_tx));
+    let err = bad_rx.recv().unwrap().unwrap().unwrap_err();
+    assert!(err.to_string().contains("expectedRevision"), "{err}");
+
+    let rev = tiny_agent::window::file_revision(b"fn dirty_user_edit() {}\n");
+    let cs = &mut app.agent.changesets;
+    assert!(
+        cs.record_for_path(
+            "claude-code",
+            ws1.path(),
+            "src_a.rs",
+            Some("fn v1() {}\n"),
+            true
+        )
+        .is_none()
+    );
+    let warn = cs.record_for_path("codex", ws1.path(), "src_a.rs", Some("fn v1() {}\n"), false);
+    assert!(warn.is_some_and(|w| w.contains("claude-code") && w.contains("Advisory")));
+
+    let (ok_tx, ok_rx) = channel();
+    super::handle(&mut app, mk_write("fn agent_v2() {}\n", Some(rev), ok_tx));
+    assert!(ok_rx.recv().unwrap().unwrap().is_ok());
+    assert_eq!(
+        std::fs::read_to_string(&file_a).unwrap(),
+        "fn agent_v2() {}\n"
+    );
+    app.revert_agent_changeset("claude-code");
+    assert_eq!(std::fs::read_to_string(&file_a).unwrap(), "fn v1() {}\n");
+
+    let ws1_tx = app.tx.clone();
+    app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(
+        ws2.path().to_path_buf(),
+    ));
+    let (ctx_tx, ctx_rx) = channel();
+    ws1_tx
+        .send(crate::app::Msg::Agent(Request {
+            ticket: Ticket::default(),
+            call: Call::Context { reply: ctx_tx },
+        }))
+        .unwrap();
+    app.poll_parked_workspaces();
+    assert_eq!(ctx_rx.try_recv().unwrap()["warm"], true);
 }

@@ -19,14 +19,7 @@ use crate::look::theme::Theme;
 /// Characters reserved for one line-number column.
 pub(crate) const NUMBER_CHARS: f32 = 6.0;
 
-/// A count of rows or characters as a length in points (this diff's and a commit's).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a count past 2^24 rounds to a nearby point; no row or line is drawn that far out"
-)]
-pub(crate) fn points(count: usize) -> f32 {
-    count as f32
-}
+pub(crate) use crate::look::design::points;
 
 /// A diff prepared for display, with the user's line selection.
 pub struct DiffState {

@@ -66,17 +66,9 @@ pub fn socket_path(home: &Path) -> PathBuf {
     if preferred.as_os_str().len() <= 96 {
         return preferred;
     }
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for &b in home.to_string_lossy().as_bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = tiny_agent::socket::fnv1a64(home.to_string_lossy().as_bytes());
     let user = std::env::var("USER").unwrap_or_else(|_| "u".to_owned());
-    let mut uhash = 0xcbf2_9ce4_8422_2325u64;
-    for &b in user.as_bytes() {
-        uhash ^= u64::from(b);
-        uhash = uhash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let uhash = tiny_agent::socket::fnv1a64(user.as_bytes());
     std::env::temp_dir()
         .join(format!("te-pty-{uhash:08x}"))
         .join(format!("d-{hash:016x}.sock"))

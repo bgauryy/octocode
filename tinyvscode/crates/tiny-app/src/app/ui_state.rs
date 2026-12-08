@@ -1,0 +1,84 @@
+//! Per-window runtime UI state for instant non-blocking settings mirrors, motion springs,
+//! 2-pane editor splits, preview/MRU tabs, soft wrap, and keyboard list navigation.
+
+/// Three-state mirror of a `Store` choice (`Unloaded` reads once from `Store`; `Inherited` and
+/// `Picked(T)` reflect live UI choices immediately while `Store::set_choice` runs off-thread).
+#[derive(Debug, Clone, Default)]
+pub(crate) enum PickedChoice<T> {
+    #[default]
+    Unloaded,
+    Inherited,
+    Picked(T),
+}
+
+#[derive(Debug)]
+pub(crate) struct UiState {
+    pub(crate) picked_code_size: PickedChoice<f32>,
+    pub(crate) picked_theme: PickedChoice<String>,
+    pub(crate) sidebar_spring: crate::look::design::Spring,
+    pub(crate) terminal_spring: crate::look::design::Spring,
+    pub(crate) split_tab: Option<usize>,
+    pub(crate) split_ratio: f32,
+    pub(crate) focused_pane: u8,
+    pub(crate) preview_tab: Option<usize>,
+    pub(crate) tab_mru: Vec<usize>,
+    pub(crate) word_wrap: bool,
+    pub(crate) scm_cursor: usize,
+    pub(crate) problems_cursor: usize,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            picked_code_size: PickedChoice::Unloaded,
+            picked_theme: PickedChoice::Unloaded,
+            sidebar_spring: crate::look::design::Spring::default(),
+            terminal_spring: crate::look::design::Spring::default(),
+            split_tab: None,
+            split_ratio: 0.5,
+            focused_pane: 0,
+            preview_tab: None,
+            tab_mru: Vec::new(),
+            word_wrap: false,
+            scm_cursor: 0,
+            problems_cursor: 0,
+        }
+    }
+}
+
+impl UiState {
+    pub(crate) fn record_active(&mut self, index: usize, tab_len: usize) {
+        self.tab_mru.retain(|&i| i < tab_len && i != index);
+        self.tab_mru.push(index);
+    }
+
+    pub(crate) fn pin_if_preview(&mut self, index: usize) {
+        if self.preview_tab == Some(index) {
+            self.preview_tab = None;
+        }
+    }
+
+    pub(crate) fn on_tab_closed(&mut self, removed: usize) -> Option<usize> {
+        let remap = |slot: &mut Option<usize>| {
+            if let Some(cur) = *slot {
+                if cur == removed {
+                    *slot = None;
+                } else if cur > removed {
+                    *slot = Some(cur - 1);
+                }
+            }
+        };
+        remap(&mut self.split_tab);
+        remap(&mut self.preview_tab);
+        if self.split_tab.is_none() {
+            self.focused_pane = 0;
+        }
+        self.tab_mru.retain(|&i| i != removed);
+        for item in &mut self.tab_mru {
+            if *item > removed {
+                *item -= 1;
+            }
+        }
+        self.tab_mru.last().copied()
+    }
+}

@@ -14,6 +14,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
+/// Computes a compact compare-and-swap revision token (`<hex_len>:<fnv1a64>`) for `bytes`.
+pub fn file_revision(bytes: &[u8]) -> String {
+    format!("{:x}:{:016x}", bytes.len(), crate::socket::fnv1a64(bytes))
+}
+
+/// Verifies an optional `expected` revision token against `actual` (`file_revision` of current bytes).
+pub fn check_revision(actual: &str, expected: Option<&str>, path: &str) -> Result<()> {
+    if let Some(exp) = expected
+        && exp != actual
+    {
+        bail!(
+            "revision mismatch on `{path}`: expected `{exp}`, current is `{actual}`. Read `{path}` again before editing"
+        );
+    }
+    Ok(())
+}
+
 /// Cooperative cancellation token shared between the MCP transport and an in-flight tool call.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
@@ -116,6 +133,34 @@ impl CallContext {
     }
 }
 
+/// Query arguments for the read-only `diagnostics` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsQuery {
+    pub path: Option<String>,
+    pub severity: Option<String>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+/// Sub-operation of the read-only `lsp` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LspAction {
+    Symbols,
+    Definition,
+    Hover,
+}
+
+/// Query arguments for the read-only `lsp` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspQuery {
+    pub action: LspAction,
+    pub query: Option<String>,
+    pub path: Option<String>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub limit: usize,
+}
+
 /// What the app does for each tool. Calls come from a connection thread; an implementer that
 /// needs the UI thread sends the request there with a reply channel and fails closed when no
 /// answer comes.
@@ -137,12 +182,18 @@ pub trait Window {
     fn search(&mut self, call: &CallContext, query: &SearchQuery) -> Result<SearchResult>;
 
     /// Applies `edit` with [`Edit::apply`] to the file's current text (the open tab's, else the
-    /// disk's) and saves, in one step on the owner of that text. Returns a short note for the
-    /// agent, for example that the tab's unsaved edits were saved with it.
+    /// disk's) and saves, in one step on the owner of that text.
     fn edit(&mut self, call: &CallContext, path: &str, edit: &Edit) -> Result<String>;
 
     /// Creates or replaces the whole file, creating missing parent folders inside the root.
-    fn write(&mut self, call: &CallContext, path: &str, content: &str) -> Result<String>;
+    /// Refuses to overwrite an open tab with unsaved user edits unless `expected_revision` matches.
+    fn write(
+        &mut self,
+        call: &CallContext,
+        path: &str,
+        content: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<String>;
 
     /// Root, open tabs, the tab on show, the selected change and restricted mode, as JSON.
     fn context(&mut self, call: &CallContext) -> Result<Value>;
@@ -158,6 +209,16 @@ pub trait Window {
 
     /// Posts a notification and waits for the user: `Some(button id)` or `None` when dismissed.
     fn notify(&mut self, call: &CallContext, notice: &Notice) -> Result<Option<String>>;
+
+    /// Current language-server and plugin diagnostics in this workspace, paged.
+    fn diagnostics(&mut self, _call: &CallContext, _query: &DiagnosticsQuery) -> Result<Value> {
+        Ok(json!({ "diagnostics": [], "total": 0, "serverStatus": "none" }))
+    }
+
+    /// Read-only workspace symbols or headless LSP `definition` / `hover` without stealing focus.
+    fn lsp(&mut self, _call: &CallContext, _query: &LspQuery) -> Result<Value> {
+        Ok(json!({ "items": [], "serverStatus": "none" }))
+    }
 
     /// Dynamic `MCP` tools contributed by enabled plugins (`plugin__<id>__<tool>`).
     fn plugin_tools(&self) -> Vec<crate::plugin_tools::DynamicToolSpec> {
@@ -184,9 +245,10 @@ pub struct ReadResult {
     /// Lines in the whole file.
     pub total_lines: usize,
     /// `Some(true)` when the text comes from a tab with unsaved edits, `Some(false)` when it is
-    /// the saved text, `None` when the editor state is unknown (the UI did not answer in time and
-    /// the text came from disk).
+    /// the saved text, `None` when the editor state is unknown.
     pub unsaved: Option<bool>,
+    /// Compare-and-swap revision token of the full file text (`<hex_len>:<fnv1a64>`).
+    pub revision: String,
 }
 
 impl ReadResult {
@@ -198,6 +260,7 @@ impl ReadResult {
         limit: Option<usize>,
         unsaved: Option<bool>,
     ) -> Self {
+        let revision = file_revision(full.as_bytes());
         let start = line.unwrap_or(1).saturating_sub(1);
         let end = limit.map(|n| start.saturating_add(n));
         let mut text = String::new();
@@ -212,6 +275,7 @@ impl ReadResult {
             text,
             total_lines,
             unsaved,
+            revision,
         }
     }
 }
@@ -254,6 +318,8 @@ pub struct Edit {
     /// Never empty.
     pub old_text: String,
     pub new_text: String,
+    /// Optional compare-and-swap revision token returned by `read`.
+    pub expected_revision: Option<String>,
 }
 
 impl Edit {

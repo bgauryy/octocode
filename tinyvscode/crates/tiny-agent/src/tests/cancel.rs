@@ -61,7 +61,13 @@ impl Window for BlockingSearchWindow {
         bail!("unused")
     }
 
-    fn write(&mut self, _call: &CallContext, _path: &str, _content: &str) -> Result<String> {
+    fn write(
+        &mut self,
+        _call: &CallContext,
+        _path: &str,
+        _content: &str,
+        _expected_revision: Option<&str>,
+    ) -> Result<String> {
         bail!("unused")
     }
 

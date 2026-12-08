@@ -6,20 +6,37 @@
 mod queue;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use anyhow::Result;
 use eframe::egui::Context;
+use serde_json::{Value, json};
 use tiny_lsp::catalog::Catalog;
 
 use super::msg::Msg;
-pub(super) use queue::Jobs;
+pub(crate) use queue::Jobs;
+
+/// Reply channel for a headless `MCP` `lsp` query (`definition` / `hover`).
+pub(crate) struct HeadlessReply(pub Sender<Result<Value>>);
+
+impl fmt::Debug for HeadlessReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeadlessReply")
+    }
+}
+
+impl PartialEq for HeadlessReply {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
+}
 
 /// Work for one language server's background thread, run in the order the editor produced it.
 #[derive(Debug, PartialEq)]
-pub(super) enum LspJob {
+pub(crate) enum LspJob {
     Sync {
         path: PathBuf,
         text: String,
@@ -32,12 +49,24 @@ pub(super) enum LspJob {
         path: PathBuf,
         request: crate::lsp::Request,
     },
+    /// Headless `MCP` `definition` or `hover` query: never opens popups or steals focus.
+    Headless {
+        path: PathBuf,
+        text: Option<String>,
+        line: u32,
+        column: u32,
+        hover: bool,
+        reply: HeadlessReply,
+    },
 }
 
 impl LspJob {
     fn path(&self) -> &Path {
         match self {
-            Self::Sync { path, .. } | Self::Close(path) | Self::Ask { path, .. } => path,
+            Self::Sync { path, .. }
+            | Self::Close(path)
+            | Self::Ask { path, .. }
+            | Self::Headless { path, .. } => path,
         }
     }
 
@@ -47,6 +76,7 @@ impl LspJob {
         match self {
             Self::Sync { text, .. } => text.len(),
             Self::Ask { request, .. } => request.text.len(),
+            Self::Headless { text, .. } => text.as_ref().map_or(0, String::len),
             Self::Close(_) => 0,
         }
     }
@@ -100,6 +130,17 @@ pub(super) fn spawn_lsp_worker(
                             reply,
                         )
                     }),
+                LspJob::Headless {
+                    path,
+                    text,
+                    line,
+                    column,
+                    hover,
+                    reply,
+                } => {
+                    worker.serve_headless(&path, text.as_deref(), line, column, hover, &reply);
+                    Ok(())
+                }
             };
             worker.report(result);
         }
@@ -166,6 +207,59 @@ impl Worker {
             let _ = tx.send(msg);
             ctx.request_repaint();
         })
+    }
+
+    fn serve_headless(
+        &mut self,
+        path: &Path,
+        text: Option<&str>,
+        line: u32,
+        column: u32,
+        hover: bool,
+        reply: &HeadlessReply,
+    ) {
+        let sync_res = if let Some(t) = text {
+            self.sync(path, t)
+        } else if !self.server.is_open(path) {
+            match std::fs::read_to_string(path) {
+                Ok(disk) => self.sync(path, &disk),
+                Err(err) => Err(err.into()),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(err) = sync_res {
+            let _ = reply.0.send(Err(err));
+            return;
+        }
+        let pos = tiny_lsp::Position {
+            line: line.saturating_sub(1),
+            character: column.saturating_sub(1),
+        };
+        let sent = if hover {
+            let tx = reply.0.clone();
+            self.server.hover(path, pos, move |res| {
+                let _ = tx.send(res.map(|opt| match opt {
+                    Some(h) => json!({ "contents": h.markdown }),
+                    None => Value::Null,
+                }));
+            })
+        } else {
+            let tx = reply.0.clone();
+            self.server.definition_with(path, pos, move |res| {
+                let _ = tx.send(res.map(|opt| match opt {
+                    Some(loc) => json!({
+                        "path": loc.path.to_string_lossy(),
+                        "line": loc.line,
+                        "column": loc.column,
+                    }),
+                    None => Value::Null,
+                }));
+            })
+        };
+        if let Err(err) = sent {
+            let _ = reply.0.send(Err(err));
+        }
     }
 }
 

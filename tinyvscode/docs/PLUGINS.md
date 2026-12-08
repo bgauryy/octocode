@@ -159,7 +159,9 @@ sequenceDiagram
 - Declared in `plugin.toml` via `permissions = ["net:http"]` and `host_permissions = ["https://api.github.com/*"]`.
 - Invoked via `tiny.call("net.fetch", {"url":"...","method":"GET","headers":{...},"body":"...","timeout_ms":10000})`.
 - Executed on `PluginWorker` via OS `curl --proto '=https,http' --max-redirs 0 --max-filesize 4194304 --connect-timeout 5 --config -`:
-  - Passing URL and headers via `stdin` (`--config -`) keeps API tokens invisible to `ps`.
+  - Passing URL and headers via `stdin` (`--config -`) keeps API tokens invisible to `ps`; request bodies stream from `0600` files inside `<home>/run/net` (`0700`) and are removed by an RAII guard on every exit path.
+  - Every hop resolves DNS in Rust, rejects loopback/private/link-local/CGNAT/ULA/IPv4-mapped SSRF addresses (`is_blocked_ssrf_ip`), and pins `curl` to the verified IP via `connect-to = "<host>:<port>:<ip>:<port>"` so DNS rebinding between check and connect cannot escape `host_permissions`.
+  - `curl` runs in a dedicated process group (`own_group`); timeouts, plugin retirement, or uninstall terminate the entire group immediately.
   - Every `3xx` redirect (`<= 5` hops) is re-checked in Rust against `host_permissions` and SSRF IP denylists before following.
   - In **restricted** (untrusted) workspace folders, `net.fetch` is blocked for plugins that also hold `read:workspace`.
 

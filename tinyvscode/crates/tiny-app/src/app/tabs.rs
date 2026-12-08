@@ -86,6 +86,8 @@ impl App {
     pub(crate) fn open_tab(&mut self, tab: Tab) {
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.ui_state
+            .record_active(self.active_tab, self.tabs.len());
     }
 
     /// Shows a file in a tab: as a preview when the system's web view can show it (images,
@@ -142,6 +144,7 @@ impl App {
             }
             if activate {
                 self.active_tab = index;
+                self.ui_state.record_active(index, self.tabs.len());
             }
             return;
         }
@@ -313,13 +316,17 @@ impl App {
                 serde_json::json!({ "path": rel }),
             );
         }
-        if self.active_tab >= index {
+        let was_active = self.active_tab == index;
+        let mru_fallback = self.ui_state.on_tab_closed(index);
+        if was_active && let Some(prev) = mru_fallback.filter(|&i| i < self.tabs.len()) {
+            self.active_tab = prev;
+        } else if self.active_tab >= index {
             self.active_tab = self.active_tab.saturating_sub(1);
         }
     }
 
     /// Shows a side-bar view; choosing the one on show hides the side bar.
-    pub(super) fn show_view(&mut self, view: SideView) {
+    pub(crate) fn show_view(&mut self, view: SideView) {
         if self.show_sidebar && self.active_rail_plugin.is_none() && self.side_view == view {
             if view == SideView::Search {
                 self.search.cancel_running();
@@ -330,10 +337,14 @@ impl App {
         self.active_rail_plugin = None;
         self.show_sidebar = true;
         self.side_view = view;
-        if view == SideView::Files && std::mem::take(&mut self.tree_stale) {
-            self.tree.refresh();
-            for extra in &mut self.extra_roots {
-                extra.tree.refresh();
+        if view == SideView::Files {
+            if !self.tree.is_loaded() {
+                self.tree_stale = false;
+            } else if std::mem::take(&mut self.tree_stale) {
+                self.tree.refresh();
+                for extra in &mut self.extra_roots {
+                    extra.tree.refresh();
+                }
             }
         }
         if view == SideView::Plugins {

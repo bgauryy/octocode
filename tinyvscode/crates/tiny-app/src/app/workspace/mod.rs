@@ -3,6 +3,7 @@
 
 pub(crate) mod handoff;
 mod multi_root;
+mod parked_agent;
 mod pool;
 mod switch;
 #[cfg(test)]
@@ -151,7 +152,7 @@ pub(in crate::app) struct ParkedWorkspace {
     pub(in crate::app) files: Vec<String>,
     pub(in crate::app) branches: Vec<String>,
     pub(in crate::app) lsp: super::servers::Servers,
-    pub(in crate::app) diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
+    pub(in crate::app) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_lsp::Diagnostic>>>,
     pub(in crate::app) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
     pub(in crate::app) plugin_diagnostics: BTreeMap<(String, PathBuf), Vec<tiny_lsp::Diagnostic>>,
     pub(in crate::app) terminals: Vec<TermTab>,

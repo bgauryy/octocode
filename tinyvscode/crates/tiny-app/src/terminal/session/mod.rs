@@ -23,13 +23,14 @@ mod screen;
 mod search;
 mod snapshot;
 mod spawn;
+mod sync_gate;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -64,6 +65,7 @@ struct Listener {
     visible: Arc<AtomicBool>,
     output_seq: Arc<AtomicU64>,
     unread_woke: Arc<AtomicBool>,
+    sync_gate: Arc<sync_gate::SyncGate>,
 }
 
 impl EventListener for Listener {
@@ -71,6 +73,9 @@ impl EventListener for Listener {
         match event {
             Event::Wakeup => {
                 self.output_seq.fetch_add(1, Ordering::Relaxed);
+                if self.sync_gate.should_defer_wakeup() {
+                    return;
+                }
                 if self.visible.load(Ordering::Relaxed)
                     || !self.unread_woke.swap(true, Ordering::Relaxed)
                 {
@@ -112,6 +117,7 @@ struct Shared {
     events: Sender<InternalEvent>,
     visible: Arc<AtomicBool>,
     output_seq: Arc<AtomicU64>,
+    sync_gate: Arc<sync_gate::SyncGate>,
     wake: Waker,
 }
 
@@ -127,6 +133,8 @@ pub struct Terminal {
     visible: Arc<AtomicBool>,
     output_seq: Arc<AtomicU64>,
     layout_epoch: AtomicU64,
+    selection_epoch: AtomicU64,
+    sync_gate: Arc<sync_gate::SyncGate>,
     unread_woke: Arc<AtomicBool>,
     seen_output_seq: u64,
     bell: bool,
@@ -135,12 +143,14 @@ pub struct Terminal {
     foreground_process: Option<String>,
     cwd: PathBuf,
     daemon_id: Arc<AtomicU64>,
+    shell_pid: Arc<AtomicU32>,
     daemon_home: Option<PathBuf>,
     kill_on_drop: bool,
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.sync_gate.shutdown();
         if self.kill_on_drop {
             let id = self.daemon_id.load(Ordering::Acquire);
             if let Some(home) = &self.daemon_home

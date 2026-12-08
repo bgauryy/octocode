@@ -1,6 +1,4 @@
-//! The lists: quick open, commands, branches, themes and deleted items. Each frame ranks
-//! the candidates (when the query or their count changed), reads the keys, draws the box
-//! and the rows, and turns a chosen row into an action.
+//! Quick open, commands, branches, themes and deleted items.
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -135,13 +133,7 @@ fn draw_row(ui: &mut Ui, look: &RowLook, row: &str, name_at: usize, selected: bo
 impl Overlay {
     /// A list overlay. Returns `false` once it should close.
     pub(super) fn show_list(&mut self, ctx: &Context, app: &mut App) -> bool {
-        if self.kind == OverlayKind::Files
-            && let Some(rest) = self.query.strip_prefix('>')
-        {
-            app.replace_overlay(Self::with_query(
-                OverlayKind::Commands,
-                rest.trim_start().to_owned(),
-            ));
+        if self.try_file_prefix_redirect(app) {
             return true;
         }
         let plugin_titles = plugin_titles(app);

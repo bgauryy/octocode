@@ -26,8 +26,9 @@ pub const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2025-03-26"];
 pub const SERVER_NAME: &str = "tinyeditor";
 
 const INSTRUCTIONS: &str = "Tools of the tinyeditor window open on this folder. Files the user has open may hold \
-                            unsaved text: read, search and edit them with these tools, not from the disk. Use `open` \
-                            to show the user a file and `notify` to ask the user a question.";
+                            unsaved text: read (returns `revision`), search and edit (pass `expectedRevision`) them \
+                            with these tools, not from the disk. Use `diagnostics` and `lsp` for live errors, symbols \
+                            and definitions, `open` to show the user a file, and `notify` to ask the user a question.";
 
 /// The version to answer with: the client's when supported, else the newest supported.
 pub fn negotiate(requested: Option<&str>) -> &'static str {

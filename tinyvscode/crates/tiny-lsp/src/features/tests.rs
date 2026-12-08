@@ -24,6 +24,7 @@ fn capabilities_accept_booleans_and_option_objects() {
                 retrigger_characters: vec![",".into()],
             }),
             text_sync: TextSync::default(),
+            ..Capabilities::default()
         }
     );
     let none = capabilities_of(&json!({ "capabilities": {

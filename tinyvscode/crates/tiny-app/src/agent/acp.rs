@@ -9,7 +9,7 @@ use tiny_agent::acp::{
 use tiny_agent::event::AgentEvent;
 use tiny_config::AgentProtocol;
 
-use super::bridge::{Bridge, shown};
+use super::bridge::shown;
 use crate::app::{App, BottomView, Msg};
 use crate::markdown::view::MdView;
 
@@ -136,22 +136,25 @@ impl App {
         if self.agent.acp.client.is_some() || self.agent.acp.phase == AcpPhase::Starting {
             return;
         }
-        let Ok(real_root) = self.root.canonicalize() else {
+        if self.root.canonicalize().is_err() {
             self.notify("Could not resolve workspace root for ACP agent", true);
             return;
-        };
-        let bridge = Bridge {
-            home: self.home.clone(),
-            root: self.root.clone(),
-            real_root,
-            tx: self.tx.clone(),
-            ctx: self.ctx.clone(),
-        };
+        }
+        let roots = self.build_workspace_roots();
+        self.agent.update_roots(roots);
+        let bridge = self
+            .agent
+            .make_bridge(self.home.clone(), self.tx.clone(), self.ctx.clone());
         let options = SpawnOptions {
             command: command.to_owned(),
             root: self.root.clone(),
             proxy_exe: std::env::current_exe().ok(),
             socket: self.agent.socket().map(Path::to_owned),
+            allow_terminal: !self.restricted,
+            max_concurrent_builds: self.config.agent.max_concurrent_builds,
+            exec_idle_timeout: std::time::Duration::from_secs(
+                self.config.agent.exec_idle_timeout_secs,
+            ),
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         match AcpClient::spawn(options, Box::new(bridge), move |ev| {

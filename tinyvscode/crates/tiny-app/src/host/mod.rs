@@ -16,6 +16,7 @@ mod tests;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, RwLock};
 
@@ -34,6 +35,8 @@ pub struct AppHost {
     /// Installed plugin directory on disk (`pages/*.html`, `icon.png`, etc.).
     pub dir: Option<PathBuf>,
     pub root: PathBuf,
+    pub scratch_dir: PathBuf,
+    pub cancel: Arc<AtomicBool>,
     pub restricted: bool,
     pub permissions: Vec<Permission>,
     pub host_permissions: Vec<String>,

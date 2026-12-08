@@ -1,10 +1,11 @@
 //! Client for the Agent Client Protocol (`ACP` v1) over child-process `stdio`.
 //!
 //! Starts the configured agent command (`[agent] protocol = "acp"`), sends `initialize` and
-//! `session/new` (wiring `tinyeditor --mcp` as an `MCP` server so the agent gets `search`,
-//! `edit`, `open`, `context`, and `notify` too), streams `session/update` chunks and tool
-//! calls, and serves `fs/read_text_file`, `fs/write_text_file`, and `session/request_permission`.
+//! `session/new` (wiring `tinyeditor --mcp` as an `MCP` server), streams `session/update`
+//! chunks and tool calls, and serves `fs/*`, `terminal/*` (via [`ExecGovernor`]), and
+//! `session/request_permission`.
 
+mod terminals;
 mod types;
 mod worker;
 
@@ -12,10 +13,12 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
+use crate::exec::ExecGovernor;
 pub use types::{
     AcpCapabilities, AcpEvent, FsAccess, PermissionOption, SessionSummary, ToolUpdate,
 };
@@ -32,13 +35,37 @@ pub struct SpawnOptions {
     pub proxy_exe: Option<PathBuf>,
     /// Window `MCP` socket path (`TINYEDITOR_SOCKET`), when listening.
     pub socket: Option<PathBuf>,
+    /// Whether `terminal/*` execution is permitted (`false` in restricted folders).
+    pub allow_terminal: bool,
+    /// Counting semaphore cap for concurrent heavy build commands (`cargo`, `tsc`, `pytest`, …).
+    pub max_concurrent_builds: usize,
+    /// Idle-output stall timeout before killing a silent `terminal/*` process group.
+    pub exec_idle_timeout: Duration,
 }
 
-/// Handle to a running `ACP` child agent. Dropping it closes `stdin` and terminates the child.
+impl SpawnOptions {
+    /// Convenience constructor with sensible `ExecGovernor` defaults (`2` build slots, `120 s` idle timeout).
+    pub fn new(command: impl Into<String>, root: PathBuf, allow_terminal: bool) -> Self {
+        Self {
+            command: command.into(),
+            root,
+            proxy_exe: None,
+            socket: None,
+            allow_terminal,
+            max_concurrent_builds: 2,
+            exec_idle_timeout: Duration::from_mins(2),
+        }
+    }
+}
+
+/// Handle to a running `ACP` child agent. Dropping it closes `stdin` and terminates the child
+/// process group plus any active `terminal/*` subprocesses.
 pub struct AcpClient {
     child: Child,
     root: PathBuf,
+    allow_terminal: bool,
     mcp_servers: Value,
+    governor: Option<ExecGovernor>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -53,6 +80,7 @@ impl AcpClient {
             bail!("`[agent] command` is empty");
         };
         let mut cmd = Command::new(&program);
+        crate::proc_group::own_group(&mut cmd);
         cmd.args(&args)
             .current_dir(&options.root)
             .stdin(Stdio::piped())
@@ -67,6 +95,10 @@ impl AcpClient {
         let stdin = child.stdin.take().context("missing child stdin")?;
         let stdout = child.stdout.take().context("missing child stdout")?;
         let stderr = child.stderr.take().context("missing child stderr")?;
+
+        let governor = options
+            .allow_terminal
+            .then(|| ExecGovernor::new(options.max_concurrent_builds, options.exec_idle_timeout));
 
         let shared = Arc::new(Mutex::new(Shared {
             stdin: Some(stdin),
@@ -84,9 +116,17 @@ impl AcpClient {
         {
             let shared_out = Arc::clone(&shared);
             let root = options.root.clone();
+            let gov_out = governor.clone();
             let emit: Arc<dyn Fn(AcpEvent) + Send + Sync> = Arc::new(on_event);
             std::thread::spawn(move || {
-                read_stdout(stdout, &root, &shared_out, fs.as_mut(), emit.as_ref());
+                read_stdout(
+                    stdout,
+                    &root,
+                    &shared_out,
+                    fs.as_mut(),
+                    gov_out.as_ref(),
+                    emit.as_ref(),
+                );
             });
         }
 
@@ -95,22 +135,33 @@ impl AcpClient {
         let client = Self {
             child,
             root: options.root,
+            allow_terminal: options.allow_terminal,
             mcp_servers,
+            governor,
             shared,
         };
         client.send_initialize()?;
         Ok(client)
     }
 
+    /// Process identifier of the running `ACP` child process.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     fn send_initialize(&self) -> Result<()> {
+        let mut caps = json!({
+            "fs": {
+                "readTextFile": true,
+                "writeTextFile": true
+            }
+        });
+        if self.allow_terminal {
+            caps["terminal"] = Value::Bool(true);
+        }
         let params = json!({
             "protocolVersion": 1,
-            "clientCapabilities": {
-                "fs": {
-                    "readTextFile": true,
-                    "writeTextFile": true
-                }
-            },
+            "clientCapabilities": caps,
             "clientInfo": {
                 "name": "tinyeditor",
                 "version": env!("CARGO_PKG_VERSION")
@@ -241,6 +292,10 @@ impl Drop for AcpClient {
         if let Ok(mut guard) = self.shared.lock() {
             guard.stdin.take();
         }
+        if let Some(gov) = &self.governor {
+            gov.kill_all();
+        }
+        crate::proc_group::kill_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

@@ -89,6 +89,10 @@ pub enum ScannerCommand {
     PromptStart,
     /// Shell integration `OSC 133;D[;exit_code]` command completion.
     CommandFinished(Option<i32>),
+    /// DEC Private Mode `2026` (`CSI ? 2026 h`) synchronized output frame start.
+    BeginSyncUpdate,
+    /// DEC Private Mode `2026` (`CSI ? 2026 l` or `ESC c`) synchronized output frame end.
+    EndSyncUpdate,
 }
 
 /// One placed inline image anchored to an absolute scrollback+viewport row (`abs_line`).

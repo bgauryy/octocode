@@ -2,14 +2,14 @@
 
 mod branches;
 mod history;
-mod process;
+pub(crate) mod process;
 mod staging;
 mod stash;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 
@@ -31,30 +31,34 @@ pub use staging::PatchAction;
 pub struct Repo {
     root: PathBuf,
     restricted: Arc<AtomicBool>,
-    /// The `filter.*` programs of the repository's own configuration.
-    filters: Arc<Vec<String>>,
+    /// The `filter.*` programs of the repository's own configuration, populated lazily only
+    /// when a restricted command checks them.
+    filters: Arc<OnceLock<Vec<String>>>,
 }
 
 impl Repo {
     /// Finds the working tree that contains `path`, trusted or restricted. Finding it runs
     /// nothing from the folder.
     pub fn discover_as(path: &Path, restricted: bool) -> Result<Self> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(["rev-parse", "--show-toplevel"])
-            .stdin(Stdio::null())
-            .output()
-            .context("could not run git; is it installed?")?;
-        if !out.status.success() {
-            bail!("{} is not inside a git repository", path.display());
-        }
-        let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end());
-        let filters = configured_filters(&root);
+        let root = if let Some(fast) = discover_standard_toplevel(path) {
+            fast
+        } else {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C")
+                .arg(path)
+                .args(["rev-parse", "--show-toplevel"])
+                .env("GIT_TERMINAL_PROMPT", "0");
+            let out = process::run_command_bounded(cmd, None, process::LOCAL_GIT_TIMEOUT)
+                .context("could not run git; is it installed?")?;
+            if !out.status.success() {
+                bail!("{} is not inside a git repository", path.display());
+            }
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end())
+        };
         Ok(Self {
             root,
             restricted: Arc::new(AtomicBool::new(restricted)),
-            filters: Arc::new(filters),
+            filters: Arc::new(OnceLock::new()),
         })
     }
 
@@ -78,12 +82,15 @@ impl Repo {
     /// A git command for reading or changing the working tree. Refused while restricted in a
     /// repository that configures content filters, which git would run on the files.
     fn checked(&self) -> Result<Command> {
-        if self.is_restricted() && !self.filters.is_empty() {
-            bail!(
-                "this folder's git configuration runs filter programs ({}); trust the folder to \
-                 see its changes",
-                self.filters.join(", ")
-            );
+        if self.is_restricted() {
+            let filters = self.filters.get_or_init(|| configured_filters(&self.root));
+            if !filters.is_empty() {
+                bail!(
+                    "this folder's git configuration runs filter programs ({}); trust the folder to \
+                     see its changes",
+                    filters.join(", ")
+                );
+            }
         }
         Ok(self.command())
     }
@@ -122,19 +129,16 @@ impl Repo {
 
     /// Branch, upstream distance and every changed path.
     pub fn status(&self) -> Result<Status> {
-        let out = self
-            .checked()?
-            // A status refresh must not take the index lock away from a running git command.
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .args([
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--untracked-files=all",
-            ])
-            .output()
-            .context("could not run git")?;
+        let mut cmd = self.checked()?;
+        // A status refresh must not take the index lock away from a running git command.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0").args([
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ]);
+        let out = process::run_command_bounded(cmd, None, process::LOCAL_GIT_TIMEOUT)?;
         process::check(&out, &[0])?;
         Ok(parse_status(&out.stdout))
     }
@@ -155,12 +159,55 @@ impl Repo {
             .collect())
     }
 
-    fn has_head(&self) -> bool {
-        self.command()
-            .args(["rev-parse", "--verify", "-q", "HEAD"])
-            .output()
+    pub(crate) fn has_head(&self) -> bool {
+        let mut cmd = self.command();
+        cmd.args(["rev-parse", "--verify", "-q", "HEAD"]);
+        process::run_command_bounded(cmd, None, process::LOCAL_GIT_TIMEOUT)
             .is_ok_and(|out| out.status.success())
     }
+}
+
+/// Fast-path working-tree discovery for standard `.git/` directories when no environment
+/// overrides redirect git's repository or ceiling search. Linked worktrees, submodules, bare
+/// repositories, paths inside `.git/`, and non-repositories return `None` and fall back to `git`.
+fn discover_standard_toplevel(path: &Path) -> Option<PathBuf> {
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    ] {
+        if std::env::var_os(var).is_some() {
+            return None;
+        }
+    }
+    let canon = path.canonicalize().ok()?;
+    let start = if canon.is_dir() {
+        canon.as_path()
+    } else {
+        canon.parent()?
+    };
+    if start.components().any(|c| c.as_os_str() == ".git") {
+        return None;
+    }
+    #[cfg(unix)]
+    let start_dev = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(start).ok()?);
+    for dir in start.ancestors() {
+        #[cfg(unix)]
+        if !std::fs::metadata(dir)
+            .is_ok_and(|m| std::os::unix::fs::MetadataExt::dev(&m) == start_dev)
+        {
+            break;
+        }
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() && dot_git.join("HEAD").is_file() && dot_git.join("objects").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        if dot_git.exists() {
+            break;
+        }
+    }
+    None
 }
 
 /// The filters the folder's own configuration defines: in `.git/config` and, with
@@ -169,11 +216,11 @@ impl Repo {
 fn configured_filters(root: &Path) -> Vec<String> {
     let mut filters = Vec::new();
     for scope in ["--local", "--worktree"] {
-        let listed = Command::new("git")
-            .current_dir(root)
+        let mut cmd = Command::new("git");
+        cmd.current_dir(root)
             .args(["config", scope, "--includes", "--name-only", "--list"])
-            .stdin(Stdio::null())
-            .output();
+            .env("GIT_TERMINAL_PROMPT", "0");
+        let listed = process::run_command_bounded(cmd, None, process::LOCAL_GIT_TIMEOUT);
         if let Ok(out) = listed {
             for key in String::from_utf8_lossy(&out.stdout).lines() {
                 if key.starts_with("filter.") && !filters.iter().any(|known| known == key) {

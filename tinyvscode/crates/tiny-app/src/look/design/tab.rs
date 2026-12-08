@@ -1,7 +1,9 @@
 //! Editor and panel tabs.
 
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, TextFormat, Ui,
+    Vec2,
 };
 
 use super::{
@@ -13,8 +15,12 @@ use super::{
 #[derive(Clone, Copy)]
 pub enum TabKind {
     /// An editor tab: the active one takes the editor's background, with the accent line
-    /// along its top. The title of a file deleted on disk is dimmed and struck through.
-    Editor { active_fill: Color32, deleted: bool },
+    /// along its top. `deleted` dims & strikes through; `preview` renders italic title text.
+    Editor {
+        active_fill: Color32,
+        deleted: bool,
+        preview: bool,
+    },
     /// A tab in a panel's title row: the active one is underlined with the accent.
     Panel,
 }
@@ -41,13 +47,26 @@ pub fn tab(
     let pad = 2.5 * UNIT;
     let close_w = ICON_BUTTON;
     let deleted = matches!(kind, TabKind::Editor { deleted: true, .. });
+    let preview = matches!(kind, TabKind::Editor { preview: true, .. });
     let color = if active && !deleted {
         visuals.text_color()
     } else {
         visuals.weak_text_color()
     };
     let max_text = TAB_MAX - 2.0 * pad - close_w;
-    let galley = label_galley(ui, title, TEXT, color, max_text);
+    let galley = if preview {
+        let mut job = LayoutJob::default();
+        let fmt = TextFormat {
+            font_id: FontId::proportional(TEXT),
+            color,
+            italics: true,
+            ..Default::default()
+        };
+        job.append(title, 0.0, fmt);
+        super::one_line(ui, job, max_text)
+    } else {
+        label_galley(ui, title, TEXT, color, max_text)
+    };
     let width = (galley.size().x + 2.0 * pad + close_w).clamp(TAB_MIN, TAB_MAX);
     let height = TAB;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());

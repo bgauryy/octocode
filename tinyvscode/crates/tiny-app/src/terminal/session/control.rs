@@ -28,6 +28,11 @@ impl Terminal {
         (id > 0).then_some(id)
     }
 
+    pub fn shell_pid(&self) -> Option<u32> {
+        let pid = self.shell_pid.load(Ordering::Acquire);
+        (pid > 0).then_some(pid)
+    }
+
     pub fn output_seq(&self) -> u64 {
         self.output_seq.load(Ordering::Relaxed)
     }
@@ -146,6 +151,15 @@ impl Terminal {
             .wrapping_add(self.layout_epoch.load(Ordering::Relaxed))
     }
 
+    /// Tuple of `(output_seq, layout_epoch, selection_epoch)` for `TermView`'s `Snapshot` cache.
+    pub fn render_epoch(&self) -> (u64, u64, u64) {
+        (
+            self.output_seq.load(Ordering::Relaxed),
+            self.layout_epoch.load(Ordering::Relaxed),
+            self.selection_epoch.load(Ordering::Relaxed),
+        )
+    }
+
     /// Whether new output or a bell arrived while this terminal was hidden or scrolled up.
     pub fn has_unread_output(&self) -> bool {
         self.bell || self.output_seq.load(Ordering::Relaxed) != self.seen_output_seq
@@ -227,10 +241,12 @@ impl Terminal {
     /// Scrolls the view through the scrollback; positive is toward older output.
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
+        self.selection_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn scroll_to_bottom(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.selection_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Scrolls the viewport so `abs_line` sits comfortably inside the visible screen.
@@ -243,6 +259,7 @@ impl Terminal {
         let target = (anchor - abs_line).clamp(0, hist);
         if target != current {
             term.scroll_display(Scroll::Delta(target - current));
+            self.selection_epoch.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -280,6 +297,7 @@ impl Terminal {
                 let cur = grid_i32(term.grid().display_offset());
                 if target != cur {
                     term.scroll_display(Scroll::Delta(target - cur));
+                    self.selection_epoch.fetch_add(1, Ordering::Relaxed);
                 }
             }
             None if !prev => self.scroll_to_bottom(),
@@ -292,6 +310,7 @@ impl Terminal {
         let mut term = self.term.lock();
         let point = visible_point(&term, line, column);
         term.selection = Some(Selection::new(kind, point, Side::Left));
+        self.selection_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Extends the selection to a visible cell.
@@ -300,11 +319,13 @@ impl Terminal {
         let point = visible_point(&term, line, column);
         if let Some(selection) = term.selection.as_mut() {
             selection.update(point, Side::Right);
+            self.selection_epoch.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn clear_selection(&self) {
         self.term.lock().selection = None;
+        self.selection_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Selects every line, the scrollback included.
@@ -319,6 +340,7 @@ impl Terminal {
         );
         selection.update(Point::new(bottom, last), Side::Right);
         term.selection = Some(selection);
+        self.selection_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Empties the scrollback, clears inline images and prompt marks, and asks the program to redraw (Ctrl+L).

@@ -3,35 +3,45 @@
 //! - `Cmd+Shift+B` Tasks: Run Task (`config.toml` + `.vscode/tasks.json` + auto-detected CLI)
 //! - `View: Show File Timeline` (Git commits + local file-save snapshots)
 //! - `Profiles: Switch Profile…` (isolated stack profiles)
+//!
+//! All filesystem, Git, and workspace scans execute off-thread via [`Msg`] so `App::ui` never blocks.
+
+use std::path::Path;
 
 use eframe::egui::{self, Align2, Context, FontId, Frame, Key, Margin, ScrollArea, TextFormat};
 
 use super::{NameFor, Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols};
-use crate::app::tasks_runner::{TaskEntry, discover_tasks};
-use crate::app::{Action, App, Tab};
+use crate::app::tasks_runner::discover_tasks;
+use crate::app::{Action, App, Msg, Tab};
 use crate::editor::files::best_matches;
-use crate::editor::timeline::{TimelineEntry, TimelineSource, collect_timeline};
+use crate::editor::timeline::{TimelineSource, collect_timeline};
 use crate::look::design;
 
-struct ModalRow {
-    key: String,
-    primary: String,
-    secondary: String,
-    badge: String,
+pub(super) struct ModalRow {
+    pub(super) key: String,
+    pub(super) primary: String,
+    pub(super) secondary: String,
+    pub(super) badge: String,
 }
 
 impl Overlay {
     pub(super) fn show_symbols(&mut self, ctx: &Context, app: &mut App) -> bool {
-        if app.cached_symbols.is_none() {
-            let roots: Vec<_> = app
-                .all_workspace_roots()
-                .into_iter()
-                .map(|(p, n, _)| (p, n))
-                .collect();
-            app.cached_symbols = Some(scan_workspace_symbols(&roots, &app.config.exclude_globs));
+        let roots: Vec<_> = app
+            .all_workspace_roots()
+            .into_iter()
+            .map(|(p, n, _)| (p, n))
+            .collect();
+        app.symbol_index.ensure_workspace(&roots);
+        if !app.symbol_index.is_seeded() && !app.symbol_index.is_loading() {
+            let generation = app.symbol_index.begin_load();
+            let exclude = app.config.exclude_globs.clone();
+            app.spawn(move || Msg::SymbolsLoaded {
+                generation,
+                symbols: scan_workspace_symbols(&roots, &exclude),
+            });
         }
-        let symbols: &[WorkspaceSymbol] = app.cached_symbols.as_deref().unwrap_or(&[]);
+        let symbols: &[WorkspaceSymbol] = app.symbol_index.symbols();
         let rows: Vec<ModalRow> = symbols
             .iter()
             .map(|s| ModalRow {
@@ -41,12 +51,17 @@ impl Overlay {
                 badge: s.kind.to_owned(),
             })
             .collect();
+        let empty_msg = if app.symbol_index.is_loading() {
+            "Indexing workspace symbols…"
+        } else {
+            "No symbols found in workspace"
+        };
         let (open, chosen) = self.draw_modal_picker(
             ctx,
             app,
             "overlay-symbols",
             "Go to symbol in workspace (fn, struct, class, interface, def, # heading…)",
-            "No symbols found in workspace",
+            empty_msg,
             &rows,
         );
         if let Some(idx) = chosen
@@ -60,26 +75,41 @@ impl Overlay {
     }
 
     pub(super) fn show_tasks(&mut self, ctx: &Context, app: &mut App) -> bool {
-        let tasks: Vec<TaskEntry> = discover_tasks(&app.root, &app.config.tasks);
-        let rows: Vec<ModalRow> = tasks
-            .iter()
-            .map(|t| ModalRow {
-                key: format!("{} {} {}", t.name, t.command, t.source),
-                primary: t.name.clone(),
-                secondary: t.command.clone(),
-                badge: t.source.to_owned(),
-            })
-            .collect();
+        if matches!(self.tasks_cache, super::LoadState::Idle) {
+            self.tasks_cache = super::LoadState::Loading;
+            let root = app.root.clone();
+            let cfg_tasks = app.config.tasks.clone();
+            app.spawn(move || Msg::TasksLoaded(discover_tasks(&root, &cfg_tasks)));
+        }
+        let loading = matches!(self.tasks_cache, super::LoadState::Loading);
+        let rows: Vec<ModalRow> = match &self.tasks_cache {
+            super::LoadState::Ready(list) => list.as_slice(),
+            super::LoadState::Idle | super::LoadState::Loading => &[],
+        }
+        .iter()
+        .map(|t| ModalRow {
+            key: format!("{} {} {}", t.name, t.command, t.source),
+            primary: t.name.clone(),
+            secondary: t.command.clone(),
+            badge: t.source.to_owned(),
+        })
+        .collect();
+        let empty_msg = if loading {
+            "Discovering workspace tasks…"
+        } else {
+            "No tasks configured or detected in this folder"
+        };
         let (open, chosen) = self.draw_modal_picker(
             ctx,
             app,
             "overlay-tasks",
             "Run task in integrated terminal (config.toml, .vscode/tasks.json, Cargo/npm/pytest/go)…",
-            "No tasks configured or detected in this folder",
+            empty_msg,
             &rows,
         );
         if let Some(idx) = chosen
-            && let Some(task) = tasks.get(idx)
+            && let super::LoadState::Ready(list) = &self.tasks_cache
+            && let Some(task) = list.get(idx)
         {
             app.actions.push(Action::RunTaskCommand {
                 name: task.name.clone(),
@@ -100,40 +130,56 @@ impl Overlay {
             app.notify("Open a file tab first to inspect its Timeline", true);
             return false;
         };
-        let entries: Vec<TimelineEntry> =
-            collect_timeline(&app.home, app.repo.as_ref(), &file_path);
-        let rows: Vec<ModalRow> = entries
-            .iter()
-            .map(|e| ModalRow {
-                key: format!("{} {}", e.label, e.detail),
-                primary: e.label.clone(),
-                secondary: e.detail.clone(),
-                badge: match &e.source {
-                    TimelineSource::LocalSave { .. } => "save".into(),
-                    TimelineSource::GitCommit { .. } => "git".into(),
-                },
-            })
-            .collect();
+        let needs_load = self
+            .timeline_cache
+            .as_ref()
+            .is_none_or(|(cached_path, _)| cached_path != &file_path);
+        if needs_load {
+            self.timeline_cache = Some((file_path.clone(), super::LoadState::Loading));
+            let home = app.home.clone();
+            let repo = app.repo.clone();
+            let target = file_path.clone();
+            app.spawn(move || Msg::TimelineLoaded {
+                entries: collect_timeline(&home, repo.as_ref(), &target),
+                path: target,
+            });
+        }
+        let loading = matches!(self.timeline_cache, Some((_, super::LoadState::Loading)));
+        let rows: Vec<ModalRow> = match &self.timeline_cache {
+            Some((_, super::LoadState::Ready(list))) => list.as_slice(),
+            _ => &[],
+        }
+        .iter()
+        .map(|e| ModalRow {
+            key: format!("{} {}", e.label, e.detail),
+            primary: e.label.clone(),
+            secondary: e.detail.clone(),
+            badge: match &e.source {
+                TimelineSource::LocalSave { .. } => "save".into(),
+                TimelineSource::GitCommit { .. } => "git".into(),
+            },
+        })
+        .collect();
         let file_name = file_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file");
         let hint =
             format!("Timeline for {file_name} — Enter opens diff (local saves + Git commits)");
-        let (open, chosen) = self.draw_modal_picker(
-            ctx,
-            app,
-            "overlay-timeline",
-            &hint,
-            "No local saves or Git commits recorded for this file yet",
-            &rows,
-        );
+        let empty_msg = if loading {
+            "Loading file timeline…"
+        } else {
+            "No local saves or Git commits recorded for this file yet"
+        };
+        let (open, chosen) =
+            self.draw_modal_picker(ctx, app, "overlay-timeline", &hint, empty_msg, &rows);
         if let Some(idx) = chosen
-            && let Some(entry) = entries.get(idx)
+            && let Some((_, super::LoadState::Ready(list))) = &self.timeline_cache
+            && let Some(entry) = list.get(idx).cloned()
         {
             app.actions.push(Action::OpenTimelineEntry {
                 path: file_path,
-                entry: entry.clone(),
+                entry,
             });
             return false;
         }
@@ -198,7 +244,7 @@ impl Overlay {
         open
     }
 
-    fn draw_modal_picker(
+    pub(super) fn draw_modal_picker(
         &mut self,
         ctx: &Context,
         app: &App,
@@ -332,5 +378,3 @@ fn draw_modal_row(
     design::paint_left(ui, rect, left, galley);
     resp.clicked()
 }
-
-use std::path::Path;

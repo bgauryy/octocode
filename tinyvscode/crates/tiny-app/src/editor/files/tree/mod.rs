@@ -33,15 +33,37 @@ impl Node {
     }
 
     pub fn root(path: &Path) -> Self {
-        let mut root = Self {
+        let mut root = Self::root_lazy(path);
+        root.load();
+        root
+    }
+
+    /// Creates an unloaded root node so cold startup never runs synchronous `read_dir` before
+    /// Frame 1; populated post-Frame-1 via [`Self::adopt_loaded_root`] or lazily via [`Self::ensure_loaded`].
+    pub fn root_lazy(path: &Path) -> Self {
+        Self {
             name: String::new(),
             path: path.to_owned(),
             is_dir: true,
             expanded: true,
             children: None,
-        };
-        root.load();
-        root
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.children.is_some()
+    }
+
+    pub fn ensure_loaded(&mut self) {
+        if self.is_dir && self.children.is_none() {
+            self.load();
+        }
+    }
+
+    pub fn adopt_loaded_root(&mut self, root_path: &Path, loaded: Self) {
+        if self.path == root_path && self.children.is_none() {
+            self.children = loaded.children;
+        }
     }
 
     fn load(&mut self) {
@@ -72,7 +94,7 @@ impl Node {
 
     /// Re-reads every expanded directory, keeping what is expanded.
     pub fn refresh(&mut self) {
-        if !self.is_dir || !self.expanded {
+        if !self.is_dir || !self.expanded || self.children.is_none() {
             return;
         }
         // The folders that were open, as a set: a folder can hold tens of thousands of entries.
@@ -147,6 +169,7 @@ impl Node {
 
     /// Opens the folders above `path`.
     fn expand_to(&mut self, path: &Path) {
+        self.ensure_loaded();
         let mut node = self;
         while let Some(children) = node.children.as_mut() {
             let Some(next) = children

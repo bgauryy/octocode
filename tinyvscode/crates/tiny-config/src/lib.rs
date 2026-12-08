@@ -21,9 +21,9 @@ pub use profiles::{
 };
 
 pub use store::{
-    FolderTerminals, Grant, MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS, PLUGIN_STORAGE_BYTES,
-    PluginScope, RecentEntry, RecentKind, SavedTerminal, Session, SessionTab, Store,
-    TERMINAL_SNAPSHOT_BYTES,
+    COMPACT_THRESHOLD_BYTES, FolderTerminals, Grant, MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS,
+    PLUGIN_STORAGE_BYTES, PluginScope, RecentEntry, RecentKind, SavedTerminal, Session, SessionTab,
+    Store, TERMINAL_SNAPSHOT_BYTES,
 };
 pub use workspace::{
     MAX_WORKSPACE_ROOTS, WorkspaceFolderSpec, WorkspaceSpec, is_workspace_file, strip_jsonc,
@@ -62,6 +62,8 @@ pub struct AgentConfig {
     pub mcp: bool,
     pub command: Option<String>,
     pub protocol: AgentProtocol,
+    pub max_concurrent_builds: usize,
+    pub exec_idle_timeout_secs: u64,
 }
 
 impl Default for AgentConfig {
@@ -70,6 +72,8 @@ impl Default for AgentConfig {
             mcp: true,
             command: None,
             protocol: AgentProtocol::default(),
+            max_concurrent_builds: 2,
+            exec_idle_timeout_secs: 120,
         }
     }
 }
@@ -134,6 +138,7 @@ pub struct Config {
     pub startup_welcome: bool,
     pub workspace_warm_lsp: usize,
     pub workspace_lsp_idle_secs: u64,
+    pub lsp_max_rss_mb: usize,
     pub bracket_colorization: bool,
     pub bracket_guides: bool,
     pub linked_editing: bool,
@@ -154,7 +159,7 @@ pub struct Config {
 impl Config {
     pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
     pub const MAX_WARM_LSP_SLOTS: usize = 8;
-    const KEYS: [&str; 23] = [
+    const KEYS: [&str; 24] = [
         "theme",
         "font_size",
         "shell",
@@ -165,6 +170,7 @@ impl Config {
         "startup_welcome",
         "workspace_warm_lsp",
         "workspace_lsp_idle_secs",
+        "lsp_max_rss_mb",
         "bracket_colorization",
         "bracket_guides",
         "linked_editing",
@@ -197,7 +203,10 @@ impl Config {
         config.refresh_min_secs = config.refresh_min_secs.max(1);
         config.workspace_warm_lsp = config.workspace_warm_lsp.min(Self::MAX_WARM_LSP_SLOTS);
         config.workspace_lsp_idle_secs = config.workspace_lsp_idle_secs.max(30);
+        config.lsp_max_rss_mb = config.lsp_max_rss_mb.clamp(256, 65_536);
         config.error_lens_max_problems = config.error_lens_max_problems.clamp(1, 200);
+        config.agent.max_concurrent_builds = config.agent.max_concurrent_builds.clamp(1, 8);
+        config.agent.exec_idle_timeout_secs = config.agent.exec_idle_timeout_secs.max(5);
         Ok((config, unknown))
     }
 }
@@ -215,6 +224,7 @@ impl Default for Config {
             startup_welcome: true,
             workspace_warm_lsp: 2,
             workspace_lsp_idle_secs: 600,
+            lsp_max_rss_mb: 4096,
             bracket_colorization: true,
             bracket_guides: true,
             linked_editing: true,

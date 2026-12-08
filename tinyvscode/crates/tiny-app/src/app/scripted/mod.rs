@@ -49,7 +49,17 @@ impl App {
             }
         }
         if let Some(path) = file {
-            self.actions.push(Action::OpenFile(path));
+            let raw = path.to_string_lossy();
+            let (file_part, line) = crate::editor::files::split_line(&raw);
+            match line {
+                Some(line) if !self.resolve_workspace_path(&path).exists() => {
+                    self.actions.push(Action::OpenFileAt(
+                        std::path::PathBuf::from(file_part),
+                        line,
+                    ));
+                }
+                _ => self.actions.push(Action::OpenFile(path)),
+            }
         }
         if let Some(path) = select {
             let kind = if staged {

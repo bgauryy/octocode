@@ -4,9 +4,12 @@
 
 pub mod acp;
 pub mod event;
+pub mod exec;
+mod exec_runner;
 pub mod mcp;
 pub mod paths;
 pub mod plugin_tools;
+pub mod proc_group;
 pub mod proxy;
 pub mod rpc;
 pub mod search;

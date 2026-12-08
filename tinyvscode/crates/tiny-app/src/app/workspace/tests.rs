@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 
@@ -158,4 +159,66 @@ fn reuse_window_handoff_delivers_open_request_over_private_socket() {
         }
         _ => panic!("unexpected message variant"),
     }
+}
+
+#[test]
+fn viewer_goto_line_and_split_pane_jump_navigation() {
+    let home = tempfile::TempDir::new().unwrap();
+    let root = tempfile::TempDir::new().unwrap();
+    let small = root.path().join("small.rs");
+    std::fs::write(&small, "pub fn small_fn() {}\n").unwrap();
+
+    let big = root.path().join("big.rs");
+    let mut big_text = String::new();
+    let mut idx = 1usize;
+    while big_text.len() <= usize::try_from(crate::editor::files::MAX_EDITOR_BYTES).unwrap() {
+        let _ = writeln!(
+            big_text,
+            "pub fn gen_{idx}(v: usize) -> usize {{ v + {idx} }}"
+        );
+        idx += 1;
+    }
+    std::fs::write(&big, &big_text).unwrap();
+
+    let mut app = App::for_test(home.path().to_path_buf(), root.path().to_path_buf(), true);
+    let crate::editor::files::Opened::Editor(ed) =
+        crate::editor::files::open(&small, None).unwrap()
+    else {
+        panic!("small.rs should open in Editor");
+    };
+    let crate::editor::files::Opened::Viewer(viewer) =
+        crate::editor::files::open(&big, None).unwrap()
+    else {
+        panic!("big.rs should open in Viewer");
+    };
+
+    app.open_tab(Tab::Editor(*ed));
+    app.open_tab(Tab::Viewer(viewer));
+    // Focus pane 1 on Viewer while active_tab is 0 (Split Editor mode)
+    app.active_tab = 0;
+    app.ui_state.split_tab = Some(1);
+    app.ui_state.focused_pane = 1;
+
+    // 1. current_jump_entry() tracks the focused Viewer tab on pane 1
+    let initial = app
+        .current_jump_entry()
+        .expect("Viewer tab must produce a JumpEntry");
+    assert_eq!(initial.path, big);
+    assert_eq!(initial.line, 1);
+
+    // 2. GotoLineCol jumps the focused Viewer tab, selects the target line, and records JumpHistory
+    app.actions.push(crate::app::Action::GotoLineCol {
+        line: 420,
+        column: 1,
+    });
+    app.run_actions();
+
+    let Tab::Viewer(v) = &app.tabs[1] else {
+        panic!("tab 1 is Viewer");
+    };
+    assert_eq!(v.scroll_to_line, Some(420));
+    assert_eq!(v.selected_range(), Some(419..=419));
+    assert!(app.jump_history.can_go_back());
+    let after = app.current_jump_entry().unwrap();
+    assert_eq!(after.line, 420);
 }

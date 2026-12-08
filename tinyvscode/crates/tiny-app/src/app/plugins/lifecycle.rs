@@ -164,7 +164,8 @@ impl App {
         let id = entry.id.clone();
         let generation = entry.generation;
         let dir = entry.dir.clone();
-        let host = self.build_app_host(&id, generation, dir.clone(), &entry.manifest);
+        let cancel = Arc::clone(&entry.cancel);
+        let host = self.build_app_host(&id, generation, dir.clone(), &entry.manifest, cancel);
         self.plugins[index].activating = true;
         self.spawn(move || {
             let result = Box::new(Plugin::from_folder(&dir, Box::new(host)));

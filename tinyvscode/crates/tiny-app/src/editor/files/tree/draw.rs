@@ -7,17 +7,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, ScrollArea, Se
 use super::state::{double_click_id, focused_id, followed_id, scroll_to_id, selected_id};
 use super::{Node, TreeAsk, selected};
 use crate::editor::highlight::CodeColors;
-use crate::look::design;
+use crate::look::design::{self, points};
 use crate::look::icons;
-
-/// A count of rows or levels as a length in points.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a count past 2^24 rounds to a nearby point; no row is drawn that far out"
-)]
-fn points(count: usize) -> f32 {
-    count as f32
-}
 
 /// What every row of one frame is drawn with.
 struct Look {
@@ -42,6 +33,7 @@ impl Node {
     /// row and opens its file or folds its folder; a double-click asks to rename it. Returns
     /// what the user asked of the app, if anything.
     pub fn show(&mut self, ui: &mut Ui) -> Option<TreeAsk> {
+        self.ensure_loaded();
         self.collapse_if_asked(ui);
         let mut rows = Vec::new();
         self.visible(0, &mut rows);
@@ -82,6 +74,7 @@ impl Node {
 
     /// Draws the tree inline inside an outer multi-root `ScrollArea` without a nested scroll box.
     pub fn show_inline(&mut self, ui: &mut Ui) -> Option<TreeAsk> {
+        self.ensure_loaded();
         self.collapse_if_asked(ui);
         let mut rows = Vec::new();
         self.visible(0, &mut rows);
@@ -139,7 +132,9 @@ impl Node {
 fn draw_row(ui: &mut Ui, look: &Look, depth: usize, node: &Node) -> Clicked {
     let marked = look.revealed.as_ref() == Some(&node.path);
     let (rect, response) = design::list_row(ui, marked);
-    crate::shell::smoke::publish_button(ui.ctx(), &format!("tree:{}", node.name), rect);
+    if crate::shell::smoke::is_active() {
+        crate::shell::smoke::publish_button(ui.ctx(), &format!("tree:{}", node.name), rect);
+    }
     attach_menu(ui, &response, node);
     let indent = points(depth) * design::INDENT;
     // A thin guide per level, so deep trees stay readable.

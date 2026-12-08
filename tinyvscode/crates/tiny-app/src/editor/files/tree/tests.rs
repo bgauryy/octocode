@@ -140,3 +140,61 @@ fn tree_lists_directories_first_and_hides_git() {
     root.toggle(&dir.path().join("zdir"));
     assert_eq!(names(&root).len(), 3);
 }
+
+#[test]
+fn hidden_explorer_skips_root_listing_until_explorer_is_shown() {
+    let home = tempfile::TempDir::new().unwrap();
+    let ws = tempfile::TempDir::new().unwrap();
+    std::fs::write(ws.path().join("alpha.rs"), "pub fn a() {}\n").unwrap();
+
+    let mut app =
+        crate::app::App::for_test(home.path().to_path_buf(), ws.path().to_path_buf(), true);
+    assert!(!app.explorer_visible());
+    assert!(!app.tree.is_loaded());
+
+    // Running frame 1 with Explorer hidden (`SourceControl`) must not enumerate the root tree.
+    let ctx = egui::Context::default();
+    app.first_frame(&ctx);
+    app.receive();
+    assert!(
+        !app.tree.is_loaded(),
+        "hidden Explorer must not list root directory on startup"
+    );
+
+    // Switching to Explorer and drawing loads the root directory on demand.
+    app.show_view(crate::app::SideView::Files);
+    assert!(app.explorer_visible());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.tree.show(ui);
+    });
+    output.textures_delta.clear();
+    assert!(app.tree.is_loaded());
+}
+
+#[test]
+fn inactive_smoke_mode_skips_button_publication_during_tree_draw() {
+    struct ResetSmoke;
+    impl Drop for ResetSmoke {
+        fn drop(&mut self) {
+            crate::shell::smoke::set_active_for_test(true);
+        }
+    }
+    let _reset = ResetSmoke;
+    crate::shell::smoke::set_active_for_test(false);
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-app-tests");
+    std::fs::create_dir_all(&base).unwrap();
+    let ws = tempfile::TempDir::new_in(&base).unwrap();
+    std::fs::write(ws.path().join("alpha.rs"), "pub fn a() {}\n").unwrap();
+
+    let mut tree = Node::root(ws.path());
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        tree.show(ui);
+    });
+    output.textures_delta.clear();
+    assert!(
+        crate::shell::smoke::button_rect(&ctx, "tree:alpha.rs").is_none(),
+        "ordinary sessions must not publish smoke button entries"
+    );
+}

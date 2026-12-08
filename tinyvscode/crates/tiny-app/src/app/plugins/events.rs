@@ -48,7 +48,7 @@ impl App {
         }
 
         let is_coalesced = COALESCED_EVENTS.contains(&event);
-        let payload_json = payload.to_string();
+        let mut payload_json: Option<String> = None;
 
         for index in 0..self.plugins.len() {
             let matches = {
@@ -67,17 +67,20 @@ impl App {
             if !matches {
                 continue;
             }
+            let encoded = payload_json
+                .get_or_insert_with(|| payload.to_string())
+                .clone();
             if is_coalesced {
                 let plugin = &mut self.plugins[index];
                 match &plugin.worker {
-                    Some(worker) => worker.send_coalesced(event, payload_json.clone()),
+                    Some(worker) => worker.send_coalesced(event, encoded),
                     // Latest wins until the plugin starts; a snapshot alone does not start it.
-                    None => plugin.pending.snapshot(event, payload_json.clone()),
+                    None => plugin.pending.snapshot(event, encoded),
                 }
             } else {
                 let job = WorkerJob::Event {
                     kind: event.to_owned(),
-                    payload_json: payload_json.clone(),
+                    payload_json: encoded,
                 };
                 if let Err(rejection) = self.enqueue_plugin_job(index, job) {
                     self.report_refused(index, &format!("event {event}"), rejection);
@@ -119,12 +122,20 @@ impl App {
     /// Tracks active-tab and cursor changes per frame and emits coalesced `editor:active-changed`
     /// / `editor:selection-changed` snapshots only when they actually change.
     pub(crate) fn poll_editor_plugin_snapshots(&mut self) {
-        let current = match self.tabs.get(self.active_tab) {
-            Some(Tab::Editor(ed)) => Some((ed.path.clone(), ed.cursor)),
+        let current_ref = match self.tabs.get(self.active_tab) {
+            Some(Tab::Editor(ed)) => Some((ed.path.as_path(), ed.cursor)),
             _ => None,
         };
-        let prev_path = self.last_plugin_active.as_ref().map(|(p, _)| p.as_path());
-        let curr_path = current.as_ref().map(|(p, _)| p.as_path());
+        let prev_ref = self
+            .last_plugin_active
+            .as_ref()
+            .map(|(p, c)| (p.as_path(), *c));
+        if current_ref == prev_ref {
+            return;
+        }
+        let current = current_ref.map(|(p, c)| (p.to_path_buf(), c));
+        let prev_path = prev_ref.map(|(p, _)| p);
+        let curr_path = current_ref.map(|(p, _)| p);
         if curr_path != prev_path {
             let rel = curr_path.and_then(|p| self.rel_posix(p));
             self.emit_plugin_event(
@@ -133,10 +144,7 @@ impl App {
                 None,
                 json!({ "path": rel }),
             );
-        } else if let (Some((path, cursor)), Some((_, prev_cursor))) =
-            (&current, &self.last_plugin_active)
-            && cursor != prev_cursor
-        {
+        } else if let Some((path, cursor)) = current_ref {
             let rel = self.rel_posix(path);
             self.emit_plugin_event(
                 "editor:selection-changed",

@@ -13,7 +13,7 @@ use super::LspJob;
 
 /// The queue a worker and the app share. Cloning it shares it.
 #[derive(Clone, Default)]
-pub(in crate::app) struct Jobs(Arc<Shared>);
+pub(crate) struct Jobs(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
@@ -35,7 +35,7 @@ impl Jobs {
     }
 
     /// Queues a job; never waits for the worker.
-    pub(in crate::app) fn push(&self, job: LspJob) {
+    pub(crate) fn push(&self, job: LspJob) {
         let mut state = self.state();
         if state.closed {
             return;
@@ -101,9 +101,12 @@ pub(super) fn enqueue(jobs: &mut VecDeque<LspJob>, job: LspJob) {
         // What a closed document still waited for no longer matters; a save stays.
         LspJob::Close(_) => jobs.retain(|queued| {
             queued.path() != path
-                || matches!(queued, LspJob::Sync { saved: true, .. } | LspJob::Close(_))
+                || matches!(
+                    queued,
+                    LspJob::Sync { saved: true, .. } | LspJob::Close(_) | LspJob::Headless { .. }
+                )
         }),
-        LspJob::Sync { .. } => {}
+        LspJob::Sync { .. } | LspJob::Headless { .. } => {}
     }
     jobs.push_back(job);
     merge_syncs(jobs, &path);

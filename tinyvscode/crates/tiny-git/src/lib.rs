@@ -11,8 +11,10 @@
 
 mod diff;
 mod repo;
+pub mod sandbox;
 mod status;
 
 pub use diff::{DiffLine, FileDiff, Hunk, LineKind, parse_diff};
 pub use repo::{Commit, PatchAction, Repo, SyncVerb};
+pub use sandbox::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
 pub use status::{Change, DiffKind, Status, parse_status};

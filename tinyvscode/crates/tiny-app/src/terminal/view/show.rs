@@ -1,12 +1,17 @@
 //! One frame of a terminal pane: size the grid to the pane, take focus and input, keep the
 //! Find matches current, then paint.
 
+use std::sync::Arc;
+
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{self, EventFilter, FontId, Pos2, Rect, Response, Sense, Ui, Vec2};
 
-use super::{LEFT_GUTTER, RIGHT_GUTTER, TermView, color, find_bar_rect, jump_bottom_rect, sat_u16};
+use super::{
+    LEFT_GUTTER, RIGHT_GUTTER, SnapshotKey, TermView, color, find_bar_rect, jump_bottom_rect,
+    sat_u16,
+};
 use crate::look::design;
-use crate::terminal::session::{GridSize, Palette, Terminal};
+use crate::terminal::session::{GridSize, Palette, Snapshot, Terminal};
 
 /// Where a frame draws: the grid `rect` inside the pane `outer`, the size of one `cell`, the
 /// font and the palette.
@@ -52,7 +57,7 @@ impl TermView {
             .is_some_and(|(r, p)| r.contains(p));
         let focused = self.take_focus(ui, terminal, &response, grab_focus, ptr_in_find);
 
-        let mut snapshot = terminal.snapshot(palette);
+        let mut snapshot = self.cached_or_snapshot(terminal, palette);
         if snapshot.display_offset == 0 {
             terminal.mark_output_seen();
         }
@@ -69,7 +74,7 @@ impl TermView {
         attach_menu(ui, terminal, &response);
 
         if self.refresh_find(terminal) {
-            snapshot = terminal.snapshot(palette);
+            snapshot = self.cached_or_snapshot(terminal, palette);
         }
         let search_hits = self.find_hits.clone();
 
@@ -174,6 +179,22 @@ impl TermView {
             self.find_active = self.find_active.min(self.find_hits.len() - 1);
         }
         false
+    }
+
+    fn cached_or_snapshot(&mut self, terminal: &Terminal, palette: &Palette) -> Arc<Snapshot> {
+        let key = SnapshotKey {
+            epochs: terminal.render_epoch(),
+            size: terminal.size(),
+            palette: *palette,
+        };
+        if let Some((cached_key, snap)) = &self.cached_snapshot
+            && *cached_key == key
+        {
+            return Arc::clone(snap);
+        }
+        let snap = Arc::new(terminal.snapshot(palette));
+        self.cached_snapshot = Some((key, Arc::clone(&snap)));
+        snap
     }
 }
 

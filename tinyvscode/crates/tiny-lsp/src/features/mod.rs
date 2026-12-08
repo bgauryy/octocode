@@ -6,6 +6,7 @@
 mod completion;
 mod markup;
 mod position;
+pub mod refactor;
 mod signature;
 mod snippet;
 mod sync;
@@ -16,6 +17,12 @@ pub use markup::Hover;
 pub(crate) use markup::hover_of;
 pub(crate) use position::position;
 pub use position::{Position, Range, char_index_of, position_of, utf16_column};
+pub use refactor::{
+    CodeActionItem, DocumentSymbolItem, RefactorCapabilities, WorkspaceEdit, apply_text_edits,
+};
+pub(crate) use refactor::{
+    code_actions_of, document_symbols_of, locations_of, refactor_capabilities_of, workspace_edit_of,
+};
 pub(crate) use signature::signatures_of;
 pub use signature::{Signature, Signatures};
 pub use snippet::{SNIPPET_VARIABLES, strip_snippet};
@@ -34,6 +41,7 @@ pub struct Capabilities {
     pub signature_help: Option<SignatureOptions>,
     /// How open files are kept in step with the server.
     pub text_sync: TextSync,
+    pub refactor: RefactorCapabilities,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,6 +110,7 @@ pub(crate) fn capabilities_of(answer: &Value) -> Capabilities {
                 retrigger_characters: strings(options.get("retriggerCharacters")),
             }),
         text_sync: sync::text_sync_of(capabilities.get("textDocumentSync")),
+        refactor: refactor_capabilities_of(capabilities),
     }
 }
 

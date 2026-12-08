@@ -1,8 +1,4 @@
-//! The Search view: text search across the folder, as you type.
-//!
-//! The search itself is [`tiny_search`], ripgrep's engine linked into the app. This module
-//! owns the box, the options, the results as they stream in and the list, grouped by file.
-//! The state and the search thread are here; `draw` draws the view.
+//! The Search view: text search & replace across the folder, as you type.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,16 +16,10 @@ mod draw;
 #[cfg(test)]
 mod tests;
 
-/// How long the box must be quiet before a search starts by itself.
 const TYPING_PAUSE: Duration = Duration::from_millis(250);
-/// The shortest text searched while typing. Enter searches any text.
 const MIN_TYPED_CHARS: usize = 2;
-/// The characters of context a result line keeps before its match, after an ellipsis,
-/// when the match is more than twice as far into the line.
 const CONTEXT_CHARS: usize = 24;
 
-/// How a result line is shown: where the shown part starts and where the searched text
-/// is in it, as byte offsets into the line. Worked out once, when the result arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     from: usize,
@@ -37,8 +27,6 @@ struct Shown {
 }
 
 impl Shown {
-    /// Leading blanks are dropped; a match far into the line keeps only some context
-    /// before it. `hit` is where the search found the match, an empty one shows none.
     fn of(text: &str, hit: Option<(usize, usize)>) -> Self {
         let hit = hit.filter(|(at, end)| at < end);
         let mut from = text.len() - text.trim_start().len();
@@ -56,12 +44,9 @@ impl Shown {
     }
 }
 
-/// One row of the result list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
-    /// A file with matches: its first match and how many it has.
     File { first: usize, count: usize },
-    /// A match, by its index into the results.
     Match(usize),
 }
 
@@ -72,29 +57,26 @@ enum Progress {
     Failed(String),
 }
 
-/// What the view asks the app to do after a frame.
 #[derive(Default)]
 pub struct Asked {
-    /// Start a search for what the box holds now.
     pub search: bool,
-    /// Open this file at this line.
+    pub replace_all: bool,
     pub open: Option<(PathBuf, u32)>,
 }
 
 pub struct SearchState {
     pub query: Query,
-    /// Move keyboard focus to the box on the next frame.
+    pub show_replace: bool,
+    pub replace_text: String,
+    pub include_files: String,
+    pub exclude_files: String,
     pub focus: bool,
-    /// The number of the search whose results are wanted. A running search with another
-    /// number stops, and its messages are dropped.
+    pub cursor: usize,
     generation: Arc<AtomicU64>,
     typed_at: Option<Instant>,
-    /// The text the results are for.
     searched: String,
     results: Vec<Match>,
-    /// How each result is shown, by the same index.
     shown: Vec<Shown>,
-    /// The highest line number among the results, which sizes the line-number column.
     highest_line: u32,
     rows: Vec<Row>,
     files: usize,
@@ -105,7 +87,12 @@ impl Default for SearchState {
     fn default() -> Self {
         Self {
             query: Query::default(),
+            show_replace: false,
+            replace_text: String::new(),
+            include_files: String::new(),
+            exclude_files: String::new(),
             focus: false,
+            cursor: 0,
             generation: Arc::new(AtomicU64::new(0)),
             typed_at: None,
             searched: String::new(),
@@ -126,12 +113,45 @@ impl Drop for SearchState {
 }
 
 impl SearchState {
-    /// Total matches held for the active search.
     pub fn match_count(&self) -> usize {
         self.results.len()
     }
 
-    /// Stops any in-flight background search walk immediately.
+    /// Unique relative file paths represented in the current search results.
+    pub fn matched_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::with_capacity(self.files);
+        for row in &self.rows {
+            if let Row::File { first, .. } = *row
+                && let Some(found) = self.results.get(first)
+            {
+                paths.push(found.path.clone());
+            }
+        }
+        paths
+    }
+
+    pub fn effective_query(&self) -> Query {
+        let mut q = self.query.clone();
+        q.text = q.text.trim().to_owned();
+        for inc in self
+            .include_files
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.exclude_globs.push(format!("+{inc}"));
+        }
+        for exc in self
+            .exclude_files
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.exclude_globs.push(exc.to_owned());
+        }
+        q
+    }
+
     pub fn cancel_running(&mut self) {
         if matches!(self.progress, Progress::Running) {
             self.generation.fetch_add(1, Ordering::AcqRel);
@@ -140,7 +160,6 @@ impl SearchState {
         self.typed_at = None;
     }
 
-    /// Stops any in-flight search and releases retained match buffers.
     pub fn clear_and_shrink(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.typed_at = None;
@@ -152,9 +171,9 @@ impl SearchState {
         self.rows = Vec::new();
         self.highest_line = 0;
         self.files = 0;
+        self.cursor = 0;
     }
 
-    /// Resets results and increments the search generation for a multi-root workspace search.
     pub fn prepare_external_run(&mut self) -> (u64, Arc<AtomicU64>) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.typed_at = None;
@@ -163,17 +182,17 @@ impl SearchState {
         self.highest_line = 0;
         self.rows.clear();
         self.files = 0;
-        self.query.text = self.query.text.trim().to_owned();
+        self.cursor = 0;
+        self.query = self.effective_query();
         self.searched.clone_from(&self.query.text);
-        if self.query.text.is_empty() {
-            self.progress = Progress::Idle;
+        self.progress = if self.query.text.is_empty() {
+            Progress::Idle
         } else {
-            self.progress = Progress::Running;
-        }
+            Progress::Running
+        };
         (generation, Arc::clone(&self.generation))
     }
-    /// Starts a search for the text in the box on a background thread, replacing any search
-    /// in progress.
+
     pub fn start(&mut self, root: &Path, tx: &Sender<Msg>, ctx: &Context) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.typed_at = None;
@@ -182,8 +201,8 @@ impl SearchState {
         self.highest_line = 0;
         self.rows.clear();
         self.files = 0;
-        let mut query = self.query.clone();
-        query.text = String::from(query.text.trim());
+        self.cursor = 0;
+        let query = self.effective_query();
         self.searched.clone_from(&query.text);
         if query.text.is_empty() {
             self.progress = Progress::Idle;
@@ -194,7 +213,6 @@ impl SearchState {
         let wanted = Arc::clone(&self.generation);
         let root = root.to_owned();
         let (tx, ctx) = (tx.clone(), ctx.clone());
-        // Not `App::spawn`: a search sends many messages, its batches and then its end.
         std::thread::spawn(move || {
             let started = Instant::now();
             let result = tiny_search::search(
@@ -202,7 +220,6 @@ impl SearchState {
                 &query,
                 &|| wanted.load(Ordering::Relaxed) != generation,
                 &mut |batch| {
-                    // The receiver is gone only when the window has closed.
                     let _ = tx.send(Msg::SearchBatch(generation, batch));
                     ctx.request_repaint();
                 },
@@ -220,14 +237,12 @@ impl SearchState {
         self.generation.load(Ordering::Relaxed) == generation
     }
 
-    /// Takes matches a search found, unless they belong to a search that was replaced.
     pub fn add(&mut self, generation: u64, batch: Vec<Match>) {
         if !self.is_current(generation) {
             return;
         }
         for found in batch {
             let index = self.results.len();
-            // The search sends the matches of one file together, so a new path starts a group.
             let same_file = self
                 .results
                 .last()
@@ -254,7 +269,6 @@ impl SearchState {
         }
     }
 
-    /// Records how a search ended, unless it was replaced.
     pub fn finish(&mut self, generation: u64, result: anyhow::Result<Summary>, took: Duration) {
         if !self.is_current(generation) {
             return;

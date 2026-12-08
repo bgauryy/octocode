@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use tiny_notify::{Notification, Source};
 
-use crate::shell::notify_view::NeverChoices;
+use crate::shell::notify_view::{AsyncNeverChoices, NeverChoices};
 
 use super::msg::Msg;
 use super::tabs::Tab;
@@ -62,7 +62,7 @@ impl App {
     pub(super) fn answer_notifications(&mut self) {
         let answers = self
             .notifications
-            .apply(&mut NeverChoices(self.store.as_deref()));
+            .apply(&mut AsyncNeverChoices(self.store.clone()));
         for answer in answers {
             match (answer.source, answer.button) {
                 (Source::Agent(_), button) => self.agent.answered(&answer.key, button),

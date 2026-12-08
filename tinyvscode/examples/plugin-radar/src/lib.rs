@@ -14,6 +14,16 @@ thread_local! {
     /// The reply of the latest export call. The host copies it as soon as the call returns, and
     /// the next call replaces it, so one buffer is reused instead of one leaked per call.
     static REPLY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Complementary view handoff (`radar.panel` <-> `radar.status`) so a paired refresh scans
+    /// files and publishes diagnostics once while a subsequent update always rescans fresh state.
+    static PAIRED_VIEW: std::cell::RefCell<Option<PairedScan>> = const { std::cell::RefCell::new(None) };
+}
+
+struct PairedScan {
+    for_view: &'static str,
+    hits: Vec<Hit>,
+    filter: String,
+    emit_diags: bool,
 }
 
 /// Packs `text` for the host as `(ptr << 32) | len`. The bytes stay in [`REPLY`], valid until
@@ -25,13 +35,16 @@ fn give(text: String) -> i64 {
     })
 }
 
-/// Takes back (and frees) a buffer the host filled through `tiny_alloc`.
+/// Takes back (and frees) a buffer the host filled through `tiny_alloc`, moving valid UTF-8
+/// without copying and falling back lossily otherwise.
 ///
 /// # Safety
 /// Pointer and length come from the host via `tiny_alloc`.
 unsafe fn take_str(ptr: i32, len: i32) -> String {
-    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
-    String::from_utf8_lossy(&unsafe { Box::from_raw(raw) }).into_owned()
+    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len.max(0) as usize);
+    let bytes = unsafe { Box::from_raw(raw) }.into_vec();
+    String::from_utf8(bytes)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 fn host_call(op: &str, req_json: &str) -> String {
@@ -51,6 +64,7 @@ pub extern "C" fn tiny_alloc(len: i32) -> i32 {
     Box::into_raw(vec![0u8; len.max(0) as usize].into_boxed_slice()).cast::<u8>() as i32
 }
 
+#[derive(Clone)]
 struct Hit {
     path: String,
     line: usize,
@@ -133,7 +147,7 @@ fn include_diagnostics() -> bool {
     extract_first_string(&resp, "value").as_deref() != Some("false")
 }
 
-fn scan_hits(filter_override: Option<&str>) -> Vec<Hit> {
+fn scan_hits(filter_override: Option<&str>, publish_diags: bool) -> (Vec<Hit>, String, bool) {
     let filter = filter_override
         .filter(|s| !s.is_empty())
         .map_or_else(current_filter, str::to_owned);
@@ -147,7 +161,8 @@ fn scan_hits(filter_override: Option<&str>) -> Vec<Hit> {
     }
     paths.sort();
 
-    let emit_diags = include_diagnostics();
+    let diags_setting = include_diagnostics();
+    let emit_diags = publish_diags && diags_setting;
     let mut hits = Vec::new();
     for path in paths {
         let req = format!(r#"{{"path":"{}"}}"#, json_escape(&path));
@@ -195,12 +210,10 @@ fn scan_hits(filter_override: Option<&str>) -> Vec<Hit> {
             let _ = host_call("editor.set_diagnostics", &diag_req);
         }
     }
-    hits
+    (hits, filter, diags_setting)
 }
 
-fn render_nodes(hits: &[Hit]) -> String {
-    let filter = current_filter();
-    let diags_on = include_diagnostics();
+fn render_nodes(hits: &[Hit], filter: &str, diags_on: bool) -> String {
     let mut items = vec![
         format!(
             r#"{{"kind":"heading","text":"Workspace Radar ({})"}}"#,
@@ -208,7 +221,7 @@ fn render_nodes(hits: &[Hit]) -> String {
         ),
         format!(
             r#"{{"kind":"badge","label":"Filter: {}","tone":"info"}}"#,
-            json_escape(&filter)
+            json_escape(filter)
         ),
         format!(
             r#"{{"kind":"toggle","id":"emit_diags","label":"Publish inline diagnostics","value":{diags_on}}}"#
@@ -237,23 +250,57 @@ fn render_nodes(hits: &[Hit]) -> String {
     format!("[{}]", items.join(","))
 }
 
+fn clear_paired_view() {
+    PAIRED_VIEW.with_borrow_mut(|slot| *slot = None);
+}
+
 /// # Safety
 /// Pointer and length come from `tiny_alloc`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tiny_view(id_ptr: i32, id_len: i32) -> i64 {
     let id = unsafe { take_str(id_ptr, id_len) };
-    let hits = scan_hits(None);
+    let reused = PAIRED_VIEW.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|p| p.for_view == id) {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    let (hits, filter, emit_diags) = if let Some(paired) = reused {
+        (paired.hits, paired.filter, paired.emit_diags)
+    } else {
+        let (hits, filter, emit_diags) = scan_hits(None, true);
+        let complement = if id == "radar.status" {
+            Some("radar.panel")
+        } else if id == "radar.panel" {
+            Some("radar.status")
+        } else {
+            None
+        };
+        if let Some(for_view) = complement {
+            PAIRED_VIEW.with_borrow_mut(|slot| {
+                *slot = Some(PairedScan {
+                    for_view,
+                    hits: hits.clone(),
+                    filter: filter.clone(),
+                    emit_diags,
+                });
+            });
+        }
+        (hits, filter, emit_diags)
+    };
     if id == "radar.status" {
         return give(format!("📡 {}", hits.len()));
     }
-    give(render_nodes(&hits))
+    give(render_nodes(&hits, &filter, emit_diags))
 }
 
 /// # Safety
 /// Pointers and lengths come from `tiny_alloc`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tiny_run(cmd_ptr: i32, cmd_len: i32, _ctx_ptr: i32, _ctx_len: i32) -> i64 {
-    let cmd = unsafe { take_str(cmd_ptr, cmd_len) };
+pub unsafe extern "C" fn tiny_run(cmd_ptr: i32, cmd_len: i32, ctx_ptr: i32, ctx_len: i32) -> i64 {
+    let (cmd, _ctx) = unsafe { (take_str(cmd_ptr, cmd_len), take_str(ctx_ptr, ctx_len)) };
+    clear_paired_view();
     if cmd == "radar.settings" {
         let _ = host_call(
             "ui.open_form",
@@ -261,7 +308,7 @@ pub unsafe extern "C" fn tiny_run(cmd_ptr: i32, cmd_len: i32, _ctx_ptr: i32, _ct
         );
         return give("Opened Radar filter form.".to_owned());
     }
-    let hits = scan_hits(None);
+    let (hits, _, _) = scan_hits(None, true);
     let _ = host_call("ui.refresh_view", r#"{"view":"radar.panel"}"#);
     let mut out = format!("Workspace Radar found {} marker(s)\n\n", hits.len());
     for hit in &hits {
@@ -278,6 +325,7 @@ pub unsafe extern "C" fn tiny_run(cmd_ptr: i32, cmd_len: i32, _ctx_ptr: i32, _ct
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tiny_event(ev_ptr: i32, ev_len: i32, json_ptr: i32, json_len: i32) -> i64 {
     let (event, payload) = unsafe { (take_str(ev_ptr, ev_len), take_str(json_ptr, json_len)) };
+    clear_paired_view();
     if event == "ui:view-action" {
         if payload.contains("\"btn_settings\"") {
             let _ = host_call(
@@ -315,14 +363,15 @@ pub unsafe extern "C" fn tiny_event(ev_ptr: i32, ev_len: i32, json_ptr: i32, jso
 /// Pointers and lengths come from `tiny_alloc`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tiny_agent_tool(
-    _name_ptr: i32,
-    _name_len: i32,
+    name_ptr: i32,
+    name_len: i32,
     args_ptr: i32,
     args_len: i32,
 ) -> i64 {
-    let args = unsafe { take_str(args_ptr, args_len) };
+    let (_name, args) = unsafe { (take_str(name_ptr, name_len), take_str(args_ptr, args_len)) };
+    clear_paired_view();
     let tag_filter = extract_first_string(&args, "tag");
-    let hits = scan_hits(tag_filter.as_deref());
+    let (hits, _, _) = scan_hits(tag_filter.as_deref(), tag_filter.is_none());
     let rows: Vec<String> = hits
         .iter()
         .map(|h| {

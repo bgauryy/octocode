@@ -36,12 +36,12 @@ impl App {
                 if activate {
                     self.fail(err);
                 }
+                self.note_workspace_ready_if_due();
                 return;
             }
         };
         if let Tab::Editor(editor) = &tab {
-            let (path, text) = (editor.path.clone(), editor.text.clone());
-            self.lsp_sync(&path, text, false);
+            self.lsp_sync_ref(&editor.path, &editor.text, false);
         }
         let rel = self.rel_posix(path);
         self.emit_plugin_event(
@@ -61,6 +61,7 @@ impl App {
         if activate {
             self.active_tab = at;
         }
+        self.note_workspace_ready_if_due();
     }
 
     /// Where an opened tab goes: a file of the restored session back to its place among the

@@ -1,6 +1,8 @@
 //! Native Bracket Pair Colorization and Active Bracket Pair Guides.
 //! Replaces Bracket Pair Colorizer / Indent Rainbow directly in the core layouter & painter.
 
+use std::cell::Cell;
+
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
 use eframe::egui::{Color32, Galley, Pos2, Rect, Stroke, StrokeKind, Ui};
 
@@ -9,6 +11,23 @@ use crate::editor::highlight::CodeColors;
 /// Maximum characters scanned in each direction from the caret when locating the innermost
 /// enclosing bracket pair, bounding per-frame work to microseconds even on huge files.
 const MAX_BRACKET_SCAN_CHARS: usize = 32_768;
+
+type BracketCacheEntry = (usize, u64, usize, Option<(usize, usize, usize)>);
+
+thread_local! {
+    static BRACKET_CACHE: Cell<Option<BracketCacheEntry>> = const { Cell::new(None) };
+    #[cfg(test)]
+    static BRACKET_SCANS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
 
 fn bracket_palette(colors: &CodeColors) -> [Color32; 4] {
     // Yellow, magenta, cyan, blue from the active theme's ANSI palette.
@@ -32,23 +51,49 @@ const fn brackets_match(open: char, close: char) -> bool {
     matches!((open, close), ('(', ')') | ('[', ']') | ('{', '}'))
 }
 
-/// Colors `()`, `[]`, `{}` in `Plain` code sections of `job` by nesting depth.
-/// Comment and string sections already have distinct colors and are skipped automatically.
-pub fn tint_brackets(job: &mut LayoutJob, text: &str, colors: &CodeColors) {
+/// Colors brackets only inside `byte_window`, seeding initial nesting depth from prefix bytes
+/// so large files never split tens of thousands of off-viewport `LayoutSection`s.
+pub fn tint_brackets_in_range(
+    job: &mut LayoutJob,
+    text: &str,
+    colors: &CodeColors,
+    byte_window: std::ops::Range<usize>,
+) {
     let palette = bracket_palette(colors);
     let mismatch_color = colors.ansi[0];
     let mut stack: Vec<char> = Vec::new();
+    for &b in text
+        .as_bytes()
+        .get(..byte_window.start.min(text.len()))
+        .unwrap_or(&[])
+    {
+        match b {
+            b'(' | b'[' | b'{' => stack.push(char::from(b)),
+            b')' | b']' | b'}'
+                if stack
+                    .last()
+                    .copied()
+                    .is_some_and(|open| brackets_match(open, char::from(b))) =>
+            {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
     let mut rebuilt: Vec<LayoutSection> = Vec::with_capacity(job.sections.len() + 32);
 
     for section in job.sections.drain(..) {
-        if section.format.color != colors.plain {
-            rebuilt.push(section);
-            continue;
-        }
         let (base, sec_end): (usize, usize) = (
             section.byte_range.start.into(),
             section.byte_range.end.into(),
         );
+        if section.format.color != colors.plain
+            || sec_end <= byte_window.start
+            || base >= byte_window.end
+        {
+            rebuilt.push(section);
+            continue;
+        }
         let slice = match text.get(base..sec_end) {
             Some(s)
                 if s.bytes()
@@ -114,52 +159,72 @@ pub fn tint_brackets(job: &mut LayoutJob, text: &str, colors: &CodeColors) {
 /// Finds `(open_char_idx, close_char_idx, depth)` of the innermost bracket pair enclosing or
 /// immediately touching `caret_char`, ignoring brackets inside simple quotes and `//` comments.
 pub fn enclosing_bracket_pair(text: &str, caret_char: usize) -> Option<(usize, usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    if text.is_empty() {
         return None;
     }
+    let hash = fnv1a64(text.as_bytes());
+    if let Some((len, cached_hash, cached_caret, cached)) = BRACKET_CACHE.with(Cell::get)
+        && len == text.len()
+        && cached_hash == hash
+        && cached_caret == caret_char
+    {
+        return cached;
+    }
+    #[cfg(test)]
+    BRACKET_SCANS.with(|c| c.set(c.get() + 1));
+
+    let found = scan_enclosing_bracket_pair(text, caret_char);
+    BRACKET_CACHE.with(|c| c.set(Some((text.len(), hash, caret_char, found))));
+    found
+}
+
+fn scan_enclosing_bracket_pair(text: &str, caret_char: usize) -> Option<(usize, usize, usize)> {
     let window_start = caret_char.saturating_sub(MAX_BRACKET_SCAN_CHARS);
-    let window_end = (caret_char + MAX_BRACKET_SCAN_CHARS).min(chars.len());
+    let (start_byte, _) = text.char_indices().nth(window_start)?;
+    let slice = &text[start_byte..];
+    let bytes = slice.as_bytes();
     let mut stack: Vec<(usize, char)> = Vec::new();
     let mut best_adjacent: Option<(usize, usize, usize)> = None;
     let mut best_enclosing: Option<(usize, usize, usize)> = None;
-
-    let mut i = window_start;
     let mut in_quote: Option<char> = None;
     let mut in_line_comment = false;
-    while i < window_end {
-        let ch = chars[i];
+    let mut skip_next = false;
+
+    for (offset, (rel_byte, ch)) in slice
+        .char_indices()
+        .take(2 * MAX_BRACKET_SCAN_CHARS)
+        .enumerate()
+    {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let i = window_start + offset;
         if ch == '\n' {
             in_line_comment = false;
             if in_quote != Some('`') {
                 in_quote = None;
             }
-            i += 1;
             continue;
         }
         if in_line_comment {
-            i += 1;
             continue;
         }
         if let Some(q) = in_quote {
             if ch == '\\' {
-                i += 2;
-                continue;
-            }
-            if ch == q {
+                skip_next = true;
+            } else if ch == q {
                 in_quote = None;
             }
-            i += 1;
             continue;
         }
-        if ch == '/' && chars.get(i + 1) == Some(&'/') {
+        if ch == '/' && bytes.get(rel_byte + 1) == Some(&b'/') {
             in_line_comment = true;
-            i += 2;
+            skip_next = true;
             continue;
         }
         if matches!(ch, '"' | '`') {
             in_quote = Some(ch);
-            i += 1;
             continue;
         }
         if is_open_bracket(ch) {
@@ -170,21 +235,16 @@ pub fn enclosing_bracket_pair(text: &str, caret_char: usize) -> Option<(usize, u
         {
             stack.pop();
             let depth = stack.len();
-            if caret_char == open_idx
-                || caret_char == open_idx + 1
-                || caret_char == i
-                || caret_char == i + 1
+            if matches!(caret_char, c if c == open_idx || c == open_idx + 1 || c == i || c == i + 1)
             {
                 best_adjacent = Some((open_idx, i, depth));
             } else if open_idx < caret_char
                 && caret_char <= i
-                && best_enclosing
-                    .is_none_or(|(prev_o, prev_c, _)| open_idx >= prev_o && i <= prev_c)
+                && best_enclosing.is_none_or(|(po, pc, _)| open_idx >= po && i <= pc)
             {
                 best_enclosing = Some((open_idx, i, depth));
             }
         }
-        i += 1;
     }
     best_adjacent.or(best_enclosing)
 }
@@ -281,7 +341,7 @@ mod tests {
         );
         job.append(&text[31..], 0.0, TextFormat::simple(font, colors.plain));
 
-        tint_brackets(&mut job, text, &colors);
+        tint_brackets_in_range(&mut job, text, &colors, 0..text.len());
         // String and comment sections keep their exact colors.
         let sec_str = |s: &LayoutSection| {
             let (a, b): (usize, usize) = (s.byte_range.start.into(), s.byte_range.end.into());
@@ -324,5 +384,13 @@ mod tests {
         assert_eq!(src.chars().nth(b_open), Some('{'));
         assert_eq!(src.chars().nth(b_close), Some('}'));
         assert_eq!(b_depth, 0);
+
+        // Unchanged frames reuse cached Some and None results without rescanning.
+        BRACKET_SCANS.with(|c| c.set(0));
+        let plain = "no brackets anywhere on this line\n".repeat(128);
+        for _ in 0..32 {
+            assert_eq!(enclosing_bracket_pair(&plain, 10), None);
+        }
+        assert_eq!(BRACKET_SCANS.with(Cell::get), 1);
     }
 }

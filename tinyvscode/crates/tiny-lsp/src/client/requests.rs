@@ -6,7 +6,10 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
 use super::{Location, REQUEST_TIMEOUT, RequestId, Server, path_of, uri};
-use crate::features::{self, Completion, Completions, Hover, Position, Signatures};
+use crate::features::{
+    self, CodeActionItem, Completion, Completions, DocumentSymbolItem, Hover, Position, Range,
+    Signatures, WorkspaceEdit,
+};
 
 /// `TextDocumentPositionParams` for a file and a position.
 pub(super) fn at_params(path: &Path, at: Position) -> Value {
@@ -128,6 +131,71 @@ impl Server {
                     .map_err(|message| anyhow!(message)));
             },
         )
+    }
+
+    pub fn references(
+        &mut self,
+        path: &Path,
+        at: Position,
+        on: impl FnOnce(Result<Vec<Location>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let mut params = at_params(path, at);
+        params["context"] = json!({ "includeDeclaration": true });
+        self.call("textDocument/references", params, move |answer| {
+            on(answer
+                .map(|value| features::locations_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    pub fn rename(
+        &mut self,
+        path: &Path,
+        at: Position,
+        new_name: &str,
+        on: impl FnOnce(Result<Option<WorkspaceEdit>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let mut params = at_params(path, at);
+        params["newName"] = json!(new_name);
+        self.call("textDocument/rename", params, move |answer| {
+            on(answer
+                .map(|value| features::workspace_edit_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    pub fn code_actions(
+        &mut self,
+        path: &Path,
+        range: Range,
+        on: impl FnOnce(Result<Vec<CodeActionItem>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let params = json!({
+            "textDocument": { "uri": uri(path) },
+            "range": {
+                "start": { "line": range.start.line, "character": range.start.character },
+                "end": { "line": range.end.line, "character": range.end.character }
+            },
+            "context": { "diagnostics": [] }
+        });
+        self.call("textDocument/codeAction", params, move |answer| {
+            on(answer
+                .map(|value| features::code_actions_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
+    }
+
+    pub fn document_symbols(
+        &mut self,
+        path: &Path,
+        on: impl FnOnce(Result<Vec<DocumentSymbolItem>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        let params = json!({ "textDocument": { "uri": uri(path) } });
+        self.call("textDocument/documentSymbol", params, move |answer| {
+            on(answer
+                .map(|value| features::document_symbols_of(&value))
+                .map_err(|message| anyhow!(message)));
+        })
     }
 }
 

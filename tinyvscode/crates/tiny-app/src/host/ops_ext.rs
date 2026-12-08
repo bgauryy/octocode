@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use serde_json::{Value, json};
 use tiny_config::PluginScope;
 use tiny_plugin::Permission;
-use tiny_plugin::net::{NetRequest, fetch_checked};
+use tiny_plugin::net::{NetRequest, fetch_checked_in};
 
 use super::AppHost;
 use super::forms::wrap_plugin_form_html;
@@ -93,7 +93,13 @@ pub(super) fn op_net_fetch(host: &AppHost, req_json: &str) -> String {
     };
     let block_exfiltration =
         host.restricted && host.permissions.contains(&Permission::ReadWorkspace);
-    match fetch_checked(&net_req, &host.host_permissions, block_exfiltration) {
+    match fetch_checked_in(
+        &net_req,
+        &host.host_permissions,
+        block_exfiltration,
+        Some(&host.scratch_dir),
+        Some(&host.cancel),
+    ) {
         Ok(resp) => ok_data(serde_json::to_value(resp).unwrap_or_else(|_| json!({}))),
         Err(err) => err_resp("net_error", err),
     }

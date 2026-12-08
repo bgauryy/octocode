@@ -214,17 +214,24 @@ impl App {
             }
             return;
         }
-        if path.is_file() {
-            let canon = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-            if self.owning_root(&canon).is_none()
-                && let Some(parent) = canon.parent()
-            {
-                self.switch_workspace(WorkspaceSpec::SingleFolder(parent.to_owned()));
-            }
-            self.open_file_at(&canon, None, true);
+        let raw = path.to_string_lossy();
+        let (target_path, line) = if path.is_file() {
+            (path.to_owned(), None)
+        } else if let (file_part, Some(line)) = crate::editor::files::split_line(&raw)
+            && Path::new(file_part).is_file()
+        {
+            (PathBuf::from(file_part), Some(line))
         } else {
             self.notify(format!("{} does not exist", path.display()), true);
+            return;
+        };
+        let canon = target_path.canonicalize().unwrap_or(target_path);
+        if self.owning_root(&canon).is_none()
+            && let Some(parent) = canon.parent()
+        {
+            self.switch_workspace(WorkspaceSpec::SingleFolder(parent.to_owned()));
         }
+        self.open_file_at(&canon, line, true);
     }
 
     pub(in crate::app) fn on_handoff_open(&mut self, target: Option<PathBuf>, trust: bool) {

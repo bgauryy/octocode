@@ -304,4 +304,29 @@ pub enum Action {
     ToggleBracketColorization,
     /// Toggle Linked HTML/JSX Tag Editing (`linked_editing`).
     ToggleLinkedEditing,
+    /// Open in-buffer Find (`replace = false`) or Find & Replace (`replace = true`).
+    EditorFind {
+        replace: bool,
+    },
+    /// Open the sidebar Search & Replace view focused on Replace.
+    FocusReplaceInFiles,
+    /// Apply workspace-wide Replace All across matched files and open buffers.
+    ReplaceInFiles,
+    /// Jump to 1-based `(line, column)` in the active editor tab.
+    GotoLineCol {
+        line: u32,
+        column: u32,
+    },
+    /// Toggle or focus the 2-pane side-by-side editor split (`Cmd/Ctrl+Alt+\`).
+    SplitEditor,
+    /// Toggle soft word wrap in the editor (`Alt+Z`).
+    ToggleWordWrap,
+    /// `Shift+F12`: Find all LSP references to the symbol at the cursor.
+    FindReferences,
+    /// Rename the symbol at the cursor across workspace files via LSP `textDocument/rename`.
+    RenameSymbol,
+    /// `Cmd/Ctrl+.`: Request LSP code actions / quick fixes at the cursor.
+    QuickFix,
+    /// Apply a workspace-confined LSP `WorkspaceEdit` across open tabs and disk.
+    ApplyWorkspaceEdit(tiny_lsp::WorkspaceEdit),
 }

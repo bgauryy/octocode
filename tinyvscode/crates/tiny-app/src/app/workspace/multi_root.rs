@@ -35,7 +35,7 @@ impl App {
                     |s| s.to_string_lossy().into_owned(),
                 )
             });
-            let tree = Node::root(&path);
+            let tree = Node::root_lazy(&path);
             extras.push(FolderRoot {
                 path,
                 name,
@@ -249,6 +249,8 @@ impl App {
             Ok(next) => {
                 self.workspace_spec = next;
                 self.rebuild_extra_roots();
+                let roots = self.build_workspace_roots();
+                self.agent.update_roots(roots);
                 if let Some(store) = &self.store {
                     let _ = store.record_recent(&self.workspace_spec);
                 }
@@ -270,6 +272,8 @@ impl App {
         } else {
             self.workspace_spec = next;
             self.rebuild_extra_roots();
+            let roots = self.build_workspace_roots();
+            self.agent.update_roots(roots);
             self.update_viewport_title();
         }
     }
@@ -294,19 +298,12 @@ impl App {
     }
 
     pub(crate) fn duplicate_workspace_in_new_window(&mut self) {
-        let roots = self.workspace_spec.roots();
-        let adhoc = if roots.is_empty() {
-            WorkspaceSpec::NoWorkspace
-        } else if roots.len() == 1 {
-            WorkspaceSpec::SingleFolder(roots[0].path.clone())
-        } else {
-            WorkspaceSpec::MultiRoot {
-                file: None,
-                name: None,
-                folders: roots,
-            }
-        };
-        self.spawn_new_window(adhoc.primary_root());
+        let target = self
+            .workspace_spec
+            .workspace_file()
+            .or_else(|| self.workspace_spec.primary_root())
+            .map(Path::to_path_buf);
+        self.spawn_new_window(target.as_deref());
     }
 
     pub(crate) fn spawn_new_window(&mut self, target: Option<&Path>) {

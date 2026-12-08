@@ -1,9 +1,12 @@
 //! Writing a file whole, and telling its versions on disk apart.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
+
+static NEXT_SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// What tells a file's versions apart without reading it: its time of change and size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +55,9 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
         return in_place();
     };
+    let seq = NEXT_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
     let temp = folder.join(format!(
-        ".{}.{}.tinyeditor-save",
+        ".{}.{}.{seq}.tinyeditor-save",
         name.to_string_lossy(),
         std::process::id()
     ));

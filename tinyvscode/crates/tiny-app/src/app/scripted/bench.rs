@@ -2,8 +2,11 @@
 //! keystroke-to-visible-frame latency while workspace search, continuous PTY output, and
 //! language-server requests run concurrently.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+pub(super) static SCRIPTED_BENCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 use eframe::egui::{self, Context, Id, RawInput};
 
@@ -74,6 +77,7 @@ impl App {
             term_seq_start,
             stop_pacer: false,
         }));
+        SCRIPTED_BENCH_ACTIVE.store(true, Ordering::Relaxed);
         self.ctx
             .data_mut(|d| d.insert_temp(typing_id(), Arc::clone(&shared)));
         set_bench_busy(&self.ctx, true);
@@ -101,6 +105,9 @@ impl App {
     }
 
     pub(in crate::app) fn inject_scripted_bench_input(ctx: &Context, raw_input: &mut RawInput) {
+        if !SCRIPTED_BENCH_ACTIVE.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(shared) = ctx.data(|d| d.get_temp::<Arc<Mutex<TypingLoad>>>(typing_id())) else {
             return;
         };
@@ -114,6 +121,9 @@ impl App {
     }
 
     pub(in crate::app) fn tick_scripted_benches(&mut self, ctx: &Context) {
+        if !SCRIPTED_BENCH_ACTIVE.load(Ordering::Relaxed) {
+            return;
+        }
         self.tick_typing_load(ctx);
         self.tick_resource_cycles(ctx);
     }

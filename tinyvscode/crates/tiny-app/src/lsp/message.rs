@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use tiny_lsp::{Completion, Completions, Hover, Signatures};
+use tiny_lsp::{
+    CodeActionItem, Completion, Completions, DocumentSymbolItem, Hover, Location, Signatures,
+    WorkspaceEdit,
+};
 
 /// What the editor asks a language server about. Each `at` is a character index into the
 /// request's text.
@@ -20,6 +23,14 @@ pub enum Ask {
     Resolve(Box<Completion>),
     /// The signature of the call around `at`.
     Signature { at: usize, trigger: Option<String> },
+    /// All references to the symbol at `at` (`Shift+F12`).
+    References { at: usize },
+    /// Rename the symbol at `at` to `new_name`.
+    Rename { at: usize, new_name: String },
+    /// Code actions / quick fixes overlapping `start..end` (`Cmd/Ctrl+.`).
+    CodeAction { start: usize, end: usize },
+    /// Hierarchical / flat outline symbols of the file (`textDocument/documentSymbol`).
+    DocumentSymbols,
 }
 
 /// A question with its number and the text it is about.
@@ -39,11 +50,15 @@ pub enum Answer {
     /// Markdown with the definition's first lines.
     Preview(Option<String>),
     /// Where Cmd+click goes; the app opens it as Go to Definition does.
-    GoTo(anyhow::Result<Option<tiny_lsp::Location>>),
+    GoTo(anyhow::Result<Option<Location>>),
     Completion(Completions),
     /// The item with its details; `None` when the server could not give them.
     Resolved(Option<Completion>),
     Signature(Option<Signatures>),
+    References(Vec<Location>),
+    Rename(anyhow::Result<Option<WorkspaceEdit>>),
+    CodeAction(Vec<CodeActionItem>),
+    DocumentSymbols(Vec<DocumentSymbolItem>),
 }
 
 /// What travels between an editor and its file's server, through the app.

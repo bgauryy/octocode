@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
+use eframe::egui;
 
 use crate::scm::commit::CommitView;
 use crate::shell::notify_view::NeverChoices;
@@ -14,6 +15,7 @@ use super::msg::Msg;
 use super::tabs::Tab;
 
 impl App {
+    #[cfg(test)]
     pub(crate) fn receive(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             self.take(msg);
@@ -21,22 +23,76 @@ impl App {
         self.poll_parked_workspaces();
     }
 
-    /// Bounded per-frame drain used by `App::ui` so bursts of background search batches or
-    /// language-server notifications never delay an interactive keystroke frame.
-    pub(crate) fn receive_bounded(&mut self) {
+    /// Fair round-robin, time- and count-budgeted message drain across the active workspace
+    /// (`self.rx`) and all warm `parked_workspaces`, used by both `App::logic` and `App::ui`.
+    /// Requests a follow-up wakeup whenever a slice hits its cap so hidden/minimized windows
+    /// keep making progress without starving input or any workspace queue.
+    pub(crate) fn receive_scheduled(&mut self, ctx: &egui::Context) -> bool {
+        const PASS_MSG_BUDGET: usize = 64;
+        const SLICE_QUANTUM: usize = 16;
+        const PASS_TIME_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
         let started = std::time::Instant::now();
-        let mut count = 0usize;
-        while let Ok(msg) = self.rx.try_recv() {
-            self.take(msg);
-            count += 1;
-            if count >= 48
-                || (count >= 8 && started.elapsed() >= std::time::Duration::from_millis(3))
-            {
-                self.ctx.request_repaint();
+        let mut total = 0usize;
+        let mut capped = false;
+
+        while total < PASS_MSG_BUDGET {
+            let queues = 1 + self.parked_workspaces.len();
+            let start_slot = self.sched_cursor % queues;
+            let mut round_took = 0usize;
+
+            for step in 0..queues {
+                let room = (PASS_MSG_BUDGET - total).min(SLICE_QUANTUM);
+                if room == 0 {
+                    capped = true;
+                    break;
+                }
+                let slot = (start_slot + step) % queues;
+                if slot == 0 {
+                    let mut slice_took = 0usize;
+                    while slice_took < room {
+                        let Ok(msg) = self.rx.try_recv() else {
+                            break;
+                        };
+                        self.take(msg);
+                        slice_took += 1;
+                        if total + slice_took >= 8 && started.elapsed() >= PASS_TIME_BUDGET {
+                            capped = true;
+                            break;
+                        }
+                    }
+                    total += slice_took;
+                    round_took += slice_took;
+                    if slice_took == room {
+                        capped = true;
+                    }
+                } else {
+                    let parked_idx = slot - 1;
+                    let (took, hit_limit) = self.poll_parked_workspace_slice(parked_idx, room);
+                    total += took;
+                    round_took += took;
+                    if hit_limit {
+                        capped = true;
+                    }
+                }
+                if total >= PASS_MSG_BUDGET || (total >= 8 && started.elapsed() >= PASS_TIME_BUDGET)
+                {
+                    capped = true;
+                    break;
+                }
+            }
+
+            self.sched_cursor = self.sched_cursor.wrapping_add(1);
+            if round_took == 0 || (total >= 8 && started.elapsed() >= PASS_TIME_BUDGET) {
                 break;
             }
         }
-        self.poll_parked_workspaces();
+
+        self.pump_parked_terminals();
+        if capped {
+            ctx.request_repaint();
+        }
+        capped
     }
 
     /// One result. An answer for a diff no longer selected, or a file that could not be read
@@ -134,6 +190,39 @@ impl App {
                     .push(super::Action::PickedPath { purpose, path });
             }
             Msg::HandoffOpen { target, trust } => self.on_handoff_open(target, trust),
+            msg @ (Msg::RootTreeLoaded { .. }
+            | Msg::SymbolsLoaded { .. }
+            | Msg::TasksLoaded(_)
+            | Msg::TimelineLoaded { .. }) => self.take_async_ui_msg(msg),
+        }
+    }
+
+    fn take_async_ui_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::RootTreeLoaded { root, tree } => {
+                self.tree.adopt_loaded_root(&root, tree);
+                self.note_explorer_loaded();
+            }
+            Msg::SymbolsLoaded {
+                generation,
+                symbols,
+            } => {
+                self.symbol_index.apply_loaded(generation, symbols);
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.invalidate_candidates();
+                }
+            }
+            Msg::TasksLoaded(tasks) => {
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.set_tasks_loaded(tasks);
+                }
+            }
+            Msg::TimelineLoaded { path, entries } => {
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.set_timeline_loaded(path, entries);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -217,5 +306,77 @@ impl App {
             files,
             unsaved,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+
+    use crate::agent::{Call, Request, Ticket};
+    use crate::app::{App, Msg};
+
+    #[test]
+    fn receive_scheduled_bounds_floods_requests_repaint_and_serves_both_queues_fairly() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.octocode/tmp/tiny-app-tests");
+        std::fs::create_dir_all(&base).unwrap();
+        let home = tempfile::TempDir::new_in(&base).unwrap();
+        let ws1 = tempfile::TempDir::new_in(&base).unwrap();
+        let ws2 = tempfile::TempDir::new_in(&base).unwrap();
+
+        let mut app = App::for_test(home.path().to_path_buf(), ws1.path().to_path_buf(), true);
+        let parked_tx = app.tx.clone();
+        app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(
+            ws2.path().to_path_buf(),
+        ));
+
+        // Flood both parked (`ws1`) and active (`ws2`) queues beyond a single pass budget,
+        // placing an Agent Context request after the initial slice in each queue.
+        for _ in 0..80 {
+            parked_tx.send(Msg::Quiet(Ok(()))).unwrap();
+            app.tx.send(Msg::Quiet(Ok(()))).unwrap();
+        }
+        let (parked_ctx_tx, parked_ctx_rx) = channel();
+        parked_tx
+            .send(Msg::Agent(Request {
+                ticket: Ticket::default(),
+                call: Call::Context {
+                    reply: parked_ctx_tx,
+                },
+            }))
+            .unwrap();
+        let (active_ctx_tx, active_ctx_rx) = channel();
+        app.tx
+            .send(Msg::Agent(Request {
+                ticket: Ticket::default(),
+                call: Call::Context {
+                    reply: active_ctx_tx,
+                },
+            }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let repainted = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&repainted);
+        ctx.set_request_repaint_callback(move |_| {
+            flag.store(true, Ordering::Relaxed);
+        });
+
+        // Pass 1 must cap at its budget and request a repaint wakeup.
+        assert!(app.receive_scheduled(&ctx));
+        assert!(repainted.load(Ordering::Relaxed));
+
+        // Subsequent scheduled passes drain both queues fairly without starving either agent call.
+        for _ in 0..8 {
+            if !app.receive_scheduled(&ctx) {
+                break;
+            }
+        }
+        assert_eq!(parked_ctx_rx.try_recv().unwrap()["warm"], true);
+        assert!(active_ctx_rx.try_recv().is_ok());
+        assert!(!app.receive_scheduled(&ctx));
     }
 }

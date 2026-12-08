@@ -8,7 +8,6 @@ use tiny_config::ConfigFile;
 
 use crate::editor::imports::collect_workspace_import_updates;
 use crate::editor::timeline::{TimelineEntry, TimelineSource, local_snapshot_diff};
-use crate::scm::commit::CommitView;
 use crate::shell::web::WebTab;
 
 use super::super::App;
@@ -25,7 +24,7 @@ pub(crate) fn is_live_html(path: &Path) -> bool {
 pub(crate) fn render_live_html(path: &Path, raw: &str) -> String {
     let base_href = path
         .parent()
-        .map(|p| format!("file://{}/", p.to_string_lossy()))
+        .map(|p| format!("{}/", tiny_lsp::uri(p).trim_end_matches('/')))
         .unwrap_or_default();
     let is_svg = path
         .extension()
@@ -114,7 +113,7 @@ impl App {
                 self.config.linked_editing ^= true;
                 self.notify_editor_toggle("Linked Tag Editing", self.config.linked_editing);
             }
-            _ => {}
+            other => self.run_ux_action(other),
         }
     }
 
@@ -142,43 +141,54 @@ impl App {
         if let Ok(mut guard) = self.shared_config.write() {
             *guard = self.config.clone();
         }
-        crate::editor::prefs::EditorPrefs::from_config(&self.config).publish(&self.ctx);
+        let mut prefs = crate::editor::prefs::EditorPrefs::from_config(&self.config);
+        prefs.word_wrap = self.ui_state.word_wrap;
+        prefs.publish(&self.ctx);
         self.ctx.request_repaint();
     }
 
     fn open_timeline_entry(&mut self, path: &Path, entry: TimelineEntry) {
         match entry.source {
             TimelineSource::GitCommit { hash, .. } => {
-                let diff = self
-                    .repo
-                    .as_ref()
-                    .and_then(|r| r.show_file_diff(&hash, path).ok())
-                    .unwrap_or_default();
-                if diff.trim().is_empty() {
-                    self.show_commit(hash, entry.label);
-                } else {
-                    self.open_tab(Tab::Commit(CommitView::new(hash, entry.label, &diff)));
-                }
+                let Some(repo) = self.repo.clone() else {
+                    return;
+                };
+                let target = path.to_path_buf();
+                let subject = entry.label;
+                self.spawn(move || {
+                    let result = match repo.show_file_diff(&hash, &target) {
+                        Ok(diff) if !diff.trim().is_empty() => Ok(diff),
+                        _ => repo.show(&hash),
+                    };
+                    super::super::Msg::Commit {
+                        hash,
+                        subject,
+                        result,
+                    }
+                });
             }
             TimelineSource::LocalSave { snapshot_path } => {
-                let Ok(snap_text) = std::fs::read_to_string(&snapshot_path) else {
-                    return self.notify("Snapshot file is no longer on disk", true);
-                };
-                let current_text = self
-                    .tabs
-                    .iter()
-                    .find_map(|t| match t {
-                        Tab::Editor(ed) if ed.path == path => Some(ed.text.clone()),
-                        _ => None,
-                    })
-                    .or_else(|| std::fs::read_to_string(path).ok())
-                    .unwrap_or_default();
-                let diff = local_snapshot_diff(path, &snap_text, &current_text);
-                self.open_tab(Tab::Commit(CommitView::new(
-                    "local".to_owned(),
-                    entry.label,
-                    &diff,
-                )));
+                let open_text = self.tabs.iter().find_map(|t| match t {
+                    Tab::Editor(ed) if ed.path == path => Some(ed.text.clone()),
+                    _ => None,
+                });
+                let target = path.to_path_buf();
+                let subject = entry.label;
+                self.spawn(move || {
+                    let result = std::fs::read_to_string(&snapshot_path)
+                        .map_err(anyhow::Error::from)
+                        .map(|snap_text| {
+                            let current = open_text
+                                .or_else(|| std::fs::read_to_string(&target).ok())
+                                .unwrap_or_default();
+                            local_snapshot_diff(&target, &snap_text, &current)
+                        });
+                    super::super::Msg::Commit {
+                        hash: "local".to_owned(),
+                        subject,
+                        result,
+                    }
+                });
             }
         }
     }
@@ -265,14 +275,19 @@ impl App {
             .tabs
             .iter()
             .position(|tab| matches!(tab, Tab::Web(web) if web.page_of() == Some(path)));
-        match open {
-            Some(index) => {
-                if let Tab::Web(web) = &mut self.tabs[index] {
-                    web.set_page(html);
-                }
-                self.active_tab = index;
+        let preview_index = if let Some(index) = open {
+            if let Tab::Web(web) = &mut self.tabs[index] {
+                web.set_page(html);
             }
-            None => self.open_tab(Tab::Web(WebTab::page(path, html))),
+            index
+        } else {
+            self.tabs.push(Tab::Web(WebTab::page(path, html)));
+            self.tabs.len() - 1
+        };
+        if preview_index == self.active_tab {
+            self.active_tab = preview_index;
+        } else {
+            self.ui_state.split_tab = Some(preview_index);
         }
     }
 }

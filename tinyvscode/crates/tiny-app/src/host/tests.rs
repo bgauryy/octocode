@@ -85,10 +85,13 @@ fn host_ops_storage_scopes_and_restricted_net_fetch_guard() {
     std::fs::write(root.join("src/hello.txt"), "hello v1").unwrap();
     let (store, _) = Store::open(dir.path()).unwrap();
     let (tx, _rx) = channel();
+    let scratch_dir = dir.path().join("run/net");
     let mut host = AppHost {
         plugin: "demo".to_owned(),
         dir: None,
         root,
+        scratch_dir,
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         restricted: true,
         permissions: vec![
             Permission::ReadWorkspace,

@@ -121,6 +121,10 @@ impl App {
                 self.overlay = None;
                 self.switch_stack_profile(&name);
             }
+            NameFor::RenameSymbol { path, at, .. } => {
+                self.overlay = None;
+                self.lsp_submit_rename(&path, at, name);
+            }
         }
     }
 
@@ -212,6 +216,7 @@ impl App {
                     .retain(|file, _| !file.starts_with(&path));
                 self.plugin_diagnostics
                     .retain(|(_, file), _| !file.starts_with(&path));
+                self.symbol_index.remove_path(&path);
                 let rel = self.rel_posix(&path);
                 self.emit_plugin_event(
                     "file:deleted",
@@ -246,6 +251,7 @@ impl App {
         self.tabs_follow(from, to);
         let updated_imports = self.rewrite_imports_after_rename(from, to);
         let (rel_from, rel_to) = (self.rel_posix(from), self.rel_posix(to));
+        self.symbol_index.rename_path(from, to, rel_to.as_deref());
         self.emit_plugin_event(
             "file:renamed",
             rel_to.as_deref(),
@@ -267,7 +273,6 @@ impl App {
 
     /// Reads the tree and the changes again after files were made, moved or removed here.
     pub(crate) fn files_changed(&mut self) {
-        self.cached_symbols = None;
         // A hidden tree is brought up to date when it is shown.
         if self.show_sidebar && self.side_view == SideView::Files {
             self.tree.refresh();

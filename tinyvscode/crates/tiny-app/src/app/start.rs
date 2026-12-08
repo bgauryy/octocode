@@ -167,9 +167,6 @@ impl App {
             WorkspaceSpec::SingleFolder(_) => WorkspaceSpec::SingleFolder(root.clone()),
             other => other.clone(),
         };
-        if let Some(store) = &start.store {
-            let _ = store.record_recent(&normalized_spec);
-        }
         let session = start
             .store
             .as_ref()
@@ -190,12 +187,6 @@ impl App {
             app.notify(problems.join("\n"), true);
         }
         app.load_plugins();
-        spawn_trash_clean(app.trash_dir());
-        crate::terminal::daemon::spawn_session_reconcile(
-            app.home.clone(),
-            app.store.clone(),
-            app.frames.is_some(),
-        );
         app
     }
 
@@ -240,7 +231,7 @@ impl App {
         let tree = if workspace_spec.is_empty() {
             Node::empty()
         } else {
-            Node::root(&root)
+            Node::root_lazy(&root)
         };
         Self {
             workspace_spec,
@@ -269,6 +260,8 @@ impl App {
             refresh_min_secs,
             tx,
             rx,
+            sched_cursor: 0,
+            pending_logic_elapsed: Duration::ZERO,
             ctx,
             config,
             shared_config,
@@ -362,14 +355,19 @@ impl App {
             pending_plugin_install: None,
             plugin_updates: super::plugins::Updates::default(),
             bisect: None,
-            cached_symbols: None,
+            symbol_index: super::symbols::SymbolIndex::default(),
+            ui_state: super::ui_state::UiState::default(),
             last_plugin_active: None,
             actions: Vec::new(),
             smoke: Smoke::from_env(),
             timing: crate::env("TIMING").map(|_| Timing {
                 started,
                 first_frame: false,
+                first_ui_pass: false,
+                first_presentation: false,
                 first_status: false,
+                first_explorer: false,
+                workspace_ready: false,
             }),
             frames: crate::env("TIMING").map(|_| FrameStats::new()),
             smoke_lines: Vec::new(),
@@ -377,7 +375,7 @@ impl App {
     }
 }
 
-fn spawn_trash_clean(trash: PathBuf) {
+pub(super) fn spawn_trash_clean(trash: PathBuf) {
     std::thread::spawn(move || {
         crate::editor::undo::clean_trash(
             &trash,

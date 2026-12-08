@@ -69,12 +69,28 @@ remain untested in this comparison. [Implementation details and platform scope](
 The project's budget check opens a small scratch Git repository with a shell. Its RSS and CPU readings
 cover the **editor PID**. The comparison above sums the **process tree**. [Budget script](../scripts/budget.sh)
 
-| Metric | December 7 release run | December 7 Lean-native release run | Budget ceiling |
-|---|---:|---:|---:|
-| Executable | 10,403,792 bytes | 10,536,176 bytes | 11,010,048 bytes |
-| First frame | 187 ms | 194 ms | 200 ms |
-| Editor CPU over 6 idle seconds | 0 ms | 0 ms | 50 ms |
-| Editor RSS with a shell open | 116,096 KiB | 120,496 KiB | 153,600 KiB |
+| Metric | December 7 release run | December 7 Lean-native release run | December 8 Rust & Wasm efficiency run | Budget ceiling |
+|---|---:|---:|---:|---:|
+| Executable | 10,403,792 bytes | 10,536,176 bytes | 10,867,552 bytes | 11,010,048 bytes |
+| First frame (UI entry) | 187 ms | 194 ms | 170 ms | 200 ms |
+| Editor CPU over 6 idle seconds | 0 ms | 0 ms | 0 ms | 50 ms |
+| Editor RSS with a shell open | 116,096 KiB | 120,496 KiB | 121,520 KiB | 153,600 KiB |
+| Leaked non-daemon child processes | — | — | 0 | 0 |
+
+The December 8 Rust & Wasm efficiency release binary (`10,867,552` bytes, SHA-256
+`85bb3a7a1a4ee7d68cc50b7508b9e237762a236366eaec8cbd7adc7596c68126`) adds multi-root workspaces,
+warm parked-workspace MCP/LSP routing, integrated ACP agent chat & sandboxes, sparse 256-line `Viewer`
+checkpoints (`256×` smaller worst-case index, zero-copy `Arc<String>`), Radar guest-buffer reclamation
+(`30 → 30` Wasm pages across `1,100` calls vs `30 → 156` pre-fix, signed under `author:5a4854c7fa594e99`),
+zero-copy host reply decoding, fair `logic()`/`ui()` message scheduling, cached UTF-8 bracket/tag scans,
+shared `Arc` diagnostics, `deflate-flate2-zlib-rs` (`zopfli` removed), and full startup presentation milestones:
+
+| Startup workload (`TINYEDITOR_TIMING=1`, release) | UI entry (`first frame`) | End of Frame 1 (`first ui pass`) | GPU swap (`first presentation`) | `workspace ready` | `first explorer load` |
+|---|---:|---:|---:|---:|---:|
+| Scratch Git repo (`SourceControl`, Explorer hidden) | 136 ms | 143 ms | 166 ms | 167 ms | not loaded (`0` reads) |
+| Welcome (`--welcome`, Explorer hidden) | 155 ms | 159 ms | 182 ms | 182 ms | not loaded (`0` reads) |
+| Monorepo (`octocode`, Explorer hidden) | 139 ms | 142 ms | 167 ms | 221 ms | not loaded (`0` reads) |
+| Scratch Git repo + on-demand `Cmd+Shift+E` | 143 ms | 149 ms | 176 ms | 176 ms | 2,901 ms (on key press) |
 
 The Lean-native release binary (`10,536,176` bytes, SHA-256 `9b4e1699b94f87c2441e7da5b74b43c794fc31f2273f15a95dd155a5bb6eae9a`)
 includes native Source Control History Graph & File Timeline, Bracket Pair Colorization & Active Guides,

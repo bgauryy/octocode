@@ -43,8 +43,8 @@ mod probe;
 
 use input::Input;
 #[cfg(test)]
-pub use input::button_rect;
-pub use input::publish_button;
+pub use input::{button_rect, set_active_for_test};
+pub use input::{is_active, publish_button};
 use picture::write_png;
 use probe::place;
 pub use probe::{Probe, lsp_probe, lsp_shown};

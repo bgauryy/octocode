@@ -1,9 +1,9 @@
 //! Branches and the network operations of the status bar.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::Repo;
-use super::process::check;
+use super::process::{REMOTE_GIT_TIMEOUT, check, run_command_bounded};
 
 /// A network operation of the status bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,11 +44,9 @@ impl Repo {
             SyncVerb::Pull => &["pull", "--ff-only"],
             SyncVerb::Push => &["push"],
         };
-        let out = self
-            .command()
-            .args(args)
-            .output()
-            .context("could not run git")?;
+        let mut cmd = self.command();
+        cmd.args(args);
+        let out = run_command_bounded(cmd, None, REMOTE_GIT_TIMEOUT)?;
         check(&out, &[0])?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));

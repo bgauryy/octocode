@@ -3,6 +3,8 @@
 mod acp;
 #[cfg(unix)]
 mod cancel;
+#[cfg(unix)]
+mod exec_acp;
 mod plugins;
 mod protocol;
 mod proxy;
@@ -114,15 +116,34 @@ impl Window for FakeWindow {
         let Some((text, _)) = self.files.get_mut(path) else {
             bail!("no file `{path}`");
         };
+        let rev = crate::window::file_revision(text.as_bytes());
+        crate::window::check_revision(&rev, edit.expected_revision.as_deref(), path)?;
         *text = edit.apply(text)?;
-        Ok("Saved.".to_owned())
+        let next_rev = crate::window::file_revision(text.as_bytes());
+        Ok(format!("Saved (revision={next_rev})."))
     }
 
-    fn write(&mut self, call: &CallContext, path: &str, content: &str) -> Result<String> {
+    fn write(
+        &mut self,
+        call: &CallContext,
+        path: &str,
+        content: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<String> {
         self.record(call);
+        if let Some((existing, unsaved)) = self.files.get(path) {
+            let rev = crate::window::file_revision(existing.as_bytes());
+            if *unsaved && expected_revision != Some(rev.as_str()) {
+                bail!(
+                    "refusing to overwrite unsaved edits in `{path}` without matching `expectedRevision` (`{rev}`)"
+                );
+            }
+            crate::window::check_revision(&rev, expected_revision, path)?;
+        }
+        let next_rev = crate::window::file_revision(content.as_bytes());
         self.files
             .insert(path.to_owned(), (content.to_owned(), false));
-        Ok("Saved.".to_owned())
+        Ok(format!("Saved (revision={next_rev})."))
     }
 
     fn context(&mut self, call: &CallContext) -> Result<Value> {

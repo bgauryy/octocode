@@ -172,6 +172,23 @@ pub enum Msg {
         target: Option<PathBuf>,
         trust: bool,
     },
+    /// Root folder's initial directory entries loaded off-thread after Frame 1.
+    RootTreeLoaded {
+        root: PathBuf,
+        tree: crate::editor::files::Node,
+    },
+    /// Off-thread workspace symbol scan finished (`Cmd/Ctrl+T`).
+    SymbolsLoaded {
+        generation: u64,
+        symbols: Vec<super::symbols::WorkspaceSymbol>,
+    },
+    /// Off-thread workspace task discovery finished (`Cmd/Ctrl+Shift+B`).
+    TasksLoaded(Vec<super::tasks_runner::TaskEntry>),
+    /// Off-thread unified file timeline loaded (`View: Show File Timeline`).
+    TimelineLoaded {
+        path: PathBuf,
+        entries: Vec<crate::editor::timeline::TimelineEntry>,
+    },
 }
 
 /// What a file operation did, with the full paths it made or removed.

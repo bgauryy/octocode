@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::editor::highlight::Language;
 pub use editor::Editor;
-pub use quick_open::{best_matches, split_line};
+pub use quick_open::{best_matches, parse_goto_line, split_line};
 pub use save::write_file;
 pub use tree::{Node, TreeAsk, double_click_scripted, path_moved, selected, tree_focused};
 pub use viewer::{Recolored, Viewer};

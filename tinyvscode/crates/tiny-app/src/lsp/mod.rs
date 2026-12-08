@@ -106,11 +106,21 @@ struct Waiting {
     signature: Option<u64>,
 }
 
+/// One outline symbol reported by `textDocument/documentSymbol`.
+#[derive(Debug, Clone)]
+pub struct DocSymbol {
+    pub name: String,
+    pub kind: String,
+    pub line: u32,
+}
+
 /// The editor's language-server pop-ups and problem underlines.
 #[derive(Default)]
 pub struct State {
     server: Option<Attached>,
     diagnostics: Arc<Vec<Diagnostic>>,
+    doc_symbols: Vec<DocSymbol>,
+    doc_symbols_hash: Option<u64>,
     /// Counts the lists of problems received, so a new one is mapped again.
     generation: u64,
     /// The problems as characters, for the text hash and generation they were made for.
@@ -206,6 +216,11 @@ impl State {
         self.generation += 1;
     }
 
+    #[cfg(test)]
+    pub(crate) fn shared_diagnostics(&self) -> &Arc<Vec<Diagnostic>> {
+        &self.diagnostics
+    }
+
     /// Opens the suggestion list at the caret on the next frame ("Trigger Suggest").
     pub fn trigger_suggest(&mut self) {
         if self.completion_options().is_some() {
@@ -274,6 +289,34 @@ impl State {
             self.pointer = None;
         }
         self.offset = Some(offset);
+    }
+
+    /// Cached outline symbols reported by the attached language server.
+    pub fn document_symbols(&self) -> &[DocSymbol] {
+        &self.doc_symbols
+    }
+
+    /// Sends an immediate LSP request (`References`, `Rename`, `CodeAction`) via the attached sink.
+    pub fn send_now(&mut self, ask: Ask, text: &str) -> bool {
+        let Some(server) = &self.server else {
+            return false;
+        };
+        let supported = match &ask {
+            Ask::References { .. } => server.capabilities.refactor.references,
+            Ask::Rename { .. } => server.capabilities.refactor.rename,
+            Ask::CodeAction { .. } => server.capabilities.refactor.code_action,
+            Ask::DocumentSymbols => server.capabilities.refactor.document_symbol,
+            _ => true,
+        };
+        if !supported {
+            return false;
+        }
+        let sink = Arc::clone(&server.sink);
+        let _ = self.ask(ask, text);
+        for req in self.outbox.drain(..) {
+            sink(req);
+        }
+        true
     }
 
     /// Screen rectangles of all popups drawn on the most recent frame, bottom-to-top.

@@ -30,6 +30,25 @@ pub const COMMANDS: &[Command] = &[
         Action::FocusSearch
     }),
     command(
+        "Search: Replace in Files",
+        keys(COMMAND_SHIFT, Key::H),
+        || Action::FocusReplaceInFiles,
+    ),
+    command("Edit: Find", shell_first(COMMAND, Key::F), || {
+        Action::EditorFind { replace: false }
+    }),
+    command("Edit: Replace", keys(COMMAND_ALT, Key::F), || {
+        Action::EditorFind { replace: true }
+    }),
+    command(
+        "Go to Symbol in Editor…",
+        keys(COMMAND_SHIFT, Key::O),
+        || Action::Open(OverlayKind::FileSymbols),
+    ),
+    command("Go to Line…", shell_first(CTRL, Key::G), || {
+        Action::Open(OverlayKind::GotoLine)
+    }),
+    command(
         "Selection: Add Next Occurrence",
         shell_first(COMMAND, Key::D),
         || Action::AddNextOccurrence,
@@ -129,6 +148,13 @@ pub const COMMANDS: &[Command] = &[
     command("Go to Definition", keys(Modifiers::NONE, Key::F12), || {
         Action::GoToDefinition
     }),
+    command("Go to References", keys(Modifiers::SHIFT, Key::F12), || {
+        Action::FindReferences
+    }),
+    command("Rename Symbol", None, || Action::RenameSymbol),
+    command("Quick Fix…", keys(COMMAND, Key::Period), || {
+        Action::QuickFix
+    }),
     command("Language Server: Restart", None, || {
         Action::RestartLanguageServer
     }),
@@ -172,6 +198,16 @@ pub const COMMANDS: &[Command] = &[
     command("View: Toggle Linked Editing", None, || {
         Action::ToggleLinkedEditing
     }),
+    command(
+        "View: Toggle Word Wrap",
+        keys(Modifiers::ALT, Key::Z),
+        || Action::ToggleWordWrap,
+    ),
+    command(
+        "View: Split Editor",
+        keys(COMMAND_ALT, Key::Backslash),
+        || Action::SplitEditor,
+    ),
     command("View: Next Tab", keys(CTRL, Key::Tab), || {
         Action::CycleTab(true)
     }),

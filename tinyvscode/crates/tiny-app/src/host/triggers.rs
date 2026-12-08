@@ -61,28 +61,13 @@ pub fn discover_plugins(
     let mut errors = recovery_errors;
 
     for folder in folders {
-        match inspect_folder(
-            &folder,
-            extra_trusted_keys,
-            grants.get_key_value_for(&folder, &grants),
-        ) {
+        match inspect_folder(&folder, extra_trusted_keys, &grants) {
             Ok(item) => discovered.push(item),
             Err(err) => errors.push((folder, format!("{err:#}"))),
         }
     }
     (discovered, errors)
 }
-
-trait GrantLookup {
-    fn get_key_value_for<'a>(
-        &self,
-        _folder: &Path,
-        map: &'a std::collections::BTreeMap<String, Grant>,
-    ) -> &'a std::collections::BTreeMap<String, Grant> {
-        map
-    }
-}
-impl GrantLookup for std::collections::BTreeMap<String, Grant> {}
 
 fn inspect_folder(
     folder: &Path,

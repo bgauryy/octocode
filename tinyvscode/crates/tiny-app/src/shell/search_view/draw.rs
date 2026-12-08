@@ -1,5 +1,4 @@
-//! Drawing the Search view: the box with its option toggles, the status line and the
-//! result list, one row per file and one per match.
+//! Drawing the Search view: Find/Replace boxes, include/exclude globs, and grouped result rows.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -14,18 +13,14 @@ use super::{Asked, MIN_TYPED_CHARS, Progress, Row, SearchState, Shown, TYPING_PA
 use crate::look::design::{self, IconButton};
 use crate::look::theme::{Theme, mix};
 
-/// How the result rows are drawn on this frame.
 struct Look<'a> {
     theme: &'a Theme,
     body: FontId,
     small: FontId,
-    /// The background of the searched text in a line.
     highlight: Color32,
-    /// The width of the line-number column.
     number_w: f32,
 }
 
-/// The row of a file with `count` matches. Returns the place to open when it was clicked.
 fn file_row(
     ui: &mut Ui,
     look: &Look,
@@ -33,9 +28,10 @@ fn file_row(
     first: usize,
     count: usize,
     line: u32,
+    selected: bool,
 ) -> Option<(PathBuf, u32)> {
     let theme = look.theme;
-    let (rect, response) = design::list_row(ui, false);
+    let (rect, response) = design::list_row(ui, selected);
     let key = crate::shell::menu::key::search(first, true);
     crate::shell::menu::attach_row(ui, &response, key, || crate::shell::menu::Target::File {
         path: path.to_owned(),
@@ -65,24 +61,22 @@ fn file_row(
     let left = rect.left() + 2.5 * design::UNIT;
     let galley = design::one_line(ui, job, pill.left() - design::UNIT - left);
     design::paint_left(ui, rect, left, galley);
-    let tip = path.display().to_string();
     response
-        .on_hover_text(tip)
+        .on_hover_text(path.display().to_string())
         .clicked()
         .then(|| (path.to_owned(), line))
 }
 
-/// The row of match `index`: its line number and the line, with the match highlighted.
-/// Returns the place to open when it was clicked.
 fn match_row(
     ui: &mut Ui,
     look: &Look,
     index: usize,
     found: &Match,
     shown: Shown,
+    selected: bool,
 ) -> Option<(PathBuf, u32)> {
     let theme = look.theme;
-    let (rect, response) = design::list_row(ui, false);
+    let (rect, response) = design::list_row(ui, selected);
     let key = crate::shell::menu::key::search(index, false);
     crate::shell::menu::attach_row(ui, &response, key, || {
         crate::shell::menu::Target::SearchMatch {
@@ -91,7 +85,6 @@ fn match_row(
             text: found.text.clone(),
         }
     });
-    // The line number, right-aligned in a column of its own so the texts line up.
     let number = design::label_galley(
         ui,
         &found.line.to_string(),
@@ -144,7 +137,6 @@ impl SearchState {
         asked
     }
 
-    /// Search as the user types, once the box has been quiet for a moment.
     fn search_when_quiet(&mut self, ui: &Ui, asked: &mut Asked) {
         let Some(at) = self.typed_at else {
             return;
@@ -158,8 +150,6 @@ impl SearchState {
         }
     }
 
-    /// A failed search's problem, and the summary line (or, before any search, what is
-    /// searched).
     fn status(&self, ui: &mut Ui, theme: &Theme) {
         if let Progress::Failed(problem) = &self.progress {
             ui.colored_label(ui.visuals().error_fg_color, problem);
@@ -167,8 +157,7 @@ impl SearchState {
         let line = match self.summary_line() {
             Some(line) => Some(line),
             None if matches!(self.progress, Progress::Idle) => Some(
-                "Searches text files, including hidden ones. Ignored and binary files are \
-                 skipped."
+                "Searches text files, including hidden ones. Ignored and binary files are skipped."
                     .to_owned(),
             ),
             None => None,
@@ -185,9 +174,22 @@ impl SearchState {
         }
     }
 
-    /// The results, grouped by file; only the rows on show are drawn.
-    fn results_list(&self, ui: &mut Ui, theme: &Theme, asked: &mut Asked) {
-        // The line-number column fits the widest number in the results.
+    fn results_list(&mut self, ui: &mut Ui, theme: &Theme, asked: &mut Asked) {
+        let row_len = self.rows.len();
+        self.cursor = self.cursor.min(row_len.saturating_sub(1));
+        if row_len > 0
+            && ui.ui_contains_pointer()
+            && let Some(step) =
+                crate::shell::list_nav::consume_vertical_nav(ui.ctx(), row_len, &mut self.cursor)
+            && step.activated
+        {
+            asked.open = match self.rows[self.cursor] {
+                Row::File { first, .. } => {
+                    self.results.get(first).map(|f| (f.path.clone(), f.line))
+                }
+                Row::Match(idx) => self.results.get(idx).map(|f| (f.path.clone(), f.line)),
+            };
+        }
         let digits = self.highest_line;
         let number_w = design::label_galley(
             ui,
@@ -209,63 +211,85 @@ impl SearchState {
             ),
             number_w,
         };
+        let selected_row = self.cursor;
+        let mut clicked_row = None;
         design::tight(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show_rows(
                 ui,
                 design::ROW,
-                self.rows.len(),
+                row_len,
                 |ui, range| {
-                    for row in &self.rows[range] {
-                        let open = match *row {
+                    for row_idx in range {
+                        let selected = row_idx == selected_row;
+                        let open = match self.rows[row_idx] {
                             Row::File { first, count } => {
                                 let found = &self.results[first];
-                                file_row(ui, &look, &found.path, first, count, found.line)
+                                file_row(ui, &look, &found.path, first, count, found.line, selected)
                             }
-                            Row::Match(index) => {
-                                match_row(ui, &look, index, &self.results[index], self.shown[index])
-                            }
+                            Row::Match(index) => match_row(
+                                ui,
+                                &look,
+                                index,
+                                &self.results[index],
+                                self.shown[index],
+                                selected,
+                            ),
                         };
                         if open.is_some() {
+                            clicked_row = Some(row_idx);
                             asked.open = open;
                         }
                     }
                 },
             );
         });
+        if let Some(idx) = clicked_row {
+            self.cursor = idx;
+        }
     }
 
-    /// The search box, with the three options as toggles inside its right end.
     fn search_box(&mut self, ui: &mut Ui, theme: &Theme, asked: &mut Asked) {
         let toggles = 3.0 * design::ICON_BUTTON + design::UNIT;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "three icon buttons and two units are 68 points, well inside i8"
         )]
-        let right = (toggles + design::UNIT) as i8;
+        let right_margin = (toggles + design::UNIT) as i8;
         let margin = Margin {
             left: design::PAD,
-            right,
+            right: right_margin,
             top: 3,
             bottom: 3,
         };
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut self.query.text)
-                .hint_text("Search")
-                .margin(margin)
-                .desired_width(f32::INFINITY),
-        );
-        if std::mem::take(&mut self.focus) {
-            edit.request_focus();
-        }
-        if edit.changed() {
-            self.typed_at = Some(Instant::now());
-        }
-        if edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-            asked.search = true;
-            edit.request_focus();
-        }
-        let mut right = edit.rect.right() - design::UNIT / 2.0;
-        // Right to left: regular expression, whole word, match case.
+        let mut edit_rect = Rect::NOTHING;
+        ui.horizontal(|ui| {
+            let toggle_lbl = if self.show_replace { "▾" } else { "▸" };
+            if ui
+                .add(IconButton::new(toggle_lbl, "Toggle Replace in Files"))
+                .clicked()
+            {
+                self.show_replace = !self.show_replace;
+            }
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.query.text)
+                    .hint_text("Search")
+                    .margin(margin)
+                    .desired_width(f32::INFINITY),
+            );
+            edit_rect = edit.rect;
+            if std::mem::take(&mut self.focus) {
+                edit.request_focus();
+            }
+            if edit.changed() {
+                self.typed_at = Some(Instant::now());
+            }
+            if edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                asked.search = true;
+                edit.request_focus();
+            }
+        });
+
+        let mut right = edit_rect.right() - design::UNIT / 2.0;
         for (index, (flag, label, meaning)) in [
             (&mut self.query.regex, ".*", "Use regular expression"),
             (&mut self.query.whole_word, "ab", "Match whole word"),
@@ -279,7 +303,7 @@ impl SearchState {
         .enumerate()
         {
             let at = Rect::from_center_size(
-                Pos2::new(right - design::ICON_BUTTON / 2.0, edit.rect.center().y),
+                Pos2::new(right - design::ICON_BUTTON / 2.0, edit_rect.center().y),
                 Vec2::splat(design::ICON_BUTTON - design::UNIT / 2.0),
             );
             right -= design::ICON_BUTTON;
@@ -291,7 +315,6 @@ impl SearchState {
                 asked.search = true;
             }
             if index == 1 {
-                // "ab" with a line under it: whole words.
                 let y = at.center().y + design::SMALL / 2.0;
                 let half = design::SMALL / 2.0;
                 ui.painter().hline(
@@ -300,6 +323,48 @@ impl SearchState {
                     Stroke::new(1.0, theme.weak_text),
                 );
             }
+        }
+
+        self.draw_replace_and_filters(ui, asked);
+    }
+
+    fn draw_replace_and_filters(&mut self, ui: &mut Ui, asked: &mut Asked) {
+        if self.show_replace {
+            ui.horizontal(|ui| {
+                ui.add_space(design::ICON_BUTTON + design::UNIT);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.replace_text)
+                        .hint_text("Replace")
+                        .desired_width((ui.available_width() - 84.0).max(60.0)),
+                );
+                if ui
+                    .add_enabled(!self.results.is_empty(), egui::Button::new("Replace All"))
+                    .on_hover_text("Replace all matches across matched files")
+                    .clicked()
+                {
+                    asked.replace_all = true;
+                }
+            });
+        }
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut self.include_files)
+                    .hint_text("files to include (e.g. src/**/*.rs)")
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            self.typed_at = Some(Instant::now());
+        }
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut self.exclude_files)
+                    .hint_text("files to exclude (e.g. target/**, *.lock)")
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            self.typed_at = Some(Instant::now());
         }
     }
 }

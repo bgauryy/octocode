@@ -82,9 +82,15 @@ impl App {
     /// What follows a save: a preview of the saved file follows it, local timeline records a
     /// snapshot, and its language server, status and settings update.
     pub(super) fn saved(&mut self, path: &Path, text: &str) {
-        crate::editor::timeline::record_local_save(&self.home, path, text);
-        self.cached_symbols = None;
-        self.lsp_sync(path, text.to_owned(), true);
+        crate::editor::timeline::record_local_save_async(
+            self.home.clone(),
+            path.to_path_buf(),
+            text.to_owned(),
+        );
+        if let Some(rel) = self.rel_posix(path) {
+            self.symbol_index.update_file(path, &rel, text);
+        }
+        self.lsp_sync_ref(path, text, true);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_md = crate::markdown::preview::is_markdown(path);
         let is_html = super::dispatch::lean_actions::is_live_html(path);

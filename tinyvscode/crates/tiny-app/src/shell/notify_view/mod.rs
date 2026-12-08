@@ -51,6 +51,27 @@ impl NeverStore for NeverChoices<'_> {
     }
 }
 
+/// Non-blocking [`NeverStore`] adapter for `App::answer_notifications` so clicking "Don't ask
+/// again" persists in `state.redb` on a background thread instead of stalling `App::ui`.
+pub(crate) struct AsyncNeverChoices(pub(crate) Option<std::sync::Arc<Store>>);
+
+impl NeverStore for AsyncNeverChoices {
+    fn get(&self, never_key: &str) -> bool {
+        self.0
+            .as_deref()
+            .is_some_and(|store| store.never(never_key))
+    }
+
+    fn set(&mut self, never_key: &str) {
+        if let Some(store) = self.0.clone() {
+            let key = never_key.to_owned();
+            std::thread::spawn(move || {
+                let _ = store.set_never(&key);
+            });
+        }
+    }
+}
+
 /// What the user did to a toast this frame.
 enum Event {
     Click { key: String, button: String },
@@ -73,6 +94,8 @@ pub(crate) struct Notifications {
     bell: (usize, String),
     /// The history pop-up was open last frame.
     history_open: bool,
+    /// Bounding box of visible toasts last frame, used to avoid hiding non-intersecting `WebTab`s.
+    last_toast_rect: Option<egui::Rect>,
 }
 
 impl Notifications {
@@ -86,6 +109,7 @@ impl Notifications {
             events: Vec::new(),
             bell: (0, icons::BELL.to_owned()),
             history_open: false,
+            last_toast_rect: None,
         }
     }
 
@@ -98,9 +122,15 @@ impl Notifications {
         }
     }
 
-    /// Whether something of this module lies over the editor area, so a web view steps aside.
-    pub(crate) fn covers_editor(&self) -> bool {
-        self.center.visible().next().is_some() || self.history_open
+    /// Whether the notification history popup or an active toast intersects `target` (`WebTab`).
+    pub(crate) fn covers_rect(&self, target: Option<egui::Rect>) -> bool {
+        if self.history_open {
+            return true;
+        }
+        match (self.last_toast_rect, target) {
+            (Some(toast), Some(rect)) => toast.intersects(rect),
+            _ => false,
+        }
     }
 
     /// The text of the newest notice on screen, as given to `App::notify` (for scripted runs).
@@ -167,11 +197,17 @@ impl Notifications {
     /// lists them, so they step aside for it.
     pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme) {
         if self.history_open || self.center.visible().next().is_none() {
+            self.last_toast_rect = None;
             return;
         }
-        let Self { center, events, .. } = self;
+        let Self {
+            center,
+            events,
+            last_toast_rect,
+            ..
+        } = self;
         let pad = f32::from(design::PAD);
-        egui::Area::new(Id::unique("toasts"))
+        let shown = egui::Area::new(Id::unique("toasts"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-pad, -(design::ROW + pad)))
             .show(ctx, |ui| {
@@ -180,6 +216,7 @@ impl Notifications {
                     toast(ui, theme, notification, events);
                 }
             });
+        *last_toast_rect = Some(shown.response.rect);
     }
 
     /// Applies this frame's clicks to the center and returns the answers, for the app to route

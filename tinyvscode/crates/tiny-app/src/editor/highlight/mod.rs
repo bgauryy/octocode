@@ -185,7 +185,8 @@ fn matches(path: &Path, key: &str) -> bool {
     keys(path).any(|candidate| candidate.eq_ignore_ascii_case(key))
 }
 
-/// The state at the start of every line of `text`, for a view that draws lines out of order.
+/// The state at the start of every line of `text`, for dense equivalence tests.
+#[cfg(test)]
 pub fn line_states(language: &Language, text: &str) -> Vec<State> {
     let mut state = State::Code;
     text.lines()

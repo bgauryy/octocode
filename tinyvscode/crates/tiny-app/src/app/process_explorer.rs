@@ -1,36 +1,87 @@
-//! `Developer: Open Process Explorer` (`Action::OpenProcessExplorer`).
-//! Inspects live RSS/CPU of the editor process, running LSP servers, WASM plugin workers,
-//! terminal sessions, search walk threads, active stack profile, and the 3-to-5 extension cap.
+//! `Developer: Open Process Explorer` (`Action::OpenProcessExplorer`) and `lsp_max_rss_mb`
+//! child-tree memory budget monitor.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::process::Command;
 
 use tiny_config::RECOMMENDED_MAX_PLUGINS;
+use tiny_notify::{Level, Notification, Source};
 
 use super::App;
 use super::tabs::Tab;
+use crate::shell::notify_view::NeverChoices;
 
-fn query_pid_stats(pid: u32) -> (String, String) {
-    if !cfg!(unix) {
-        return ("—".into(), "—".into());
+struct ProcTable {
+    rss_kib: HashMap<u32, u64>,
+    cpu_time: HashMap<u32, String>,
+    children: HashMap<u32, Vec<u32>>,
+}
+
+impl ProcTable {
+    fn snapshot() -> Self {
+        let mut table = Self {
+            rss_kib: HashMap::new(),
+            cpu_time: HashMap::new(),
+            children: HashMap::new(),
+        };
+        if !cfg!(unix) {
+            return table;
+        }
+        let Ok(out) = Command::new("ps")
+            .args(["-eo", "pid=,ppid=,rss=,time="])
+            .output()
+        else {
+            return table;
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut it = line.split_whitespace();
+            let (Some(child_raw), Some(parent_raw), Some(rss_raw)) =
+                (it.next(), it.next(), it.next())
+            else {
+                continue;
+            };
+            let (Ok(child_id), Ok(parent_id), Ok(rss)) =
+                (child_raw.parse(), parent_raw.parse(), rss_raw.parse())
+            else {
+                continue;
+            };
+            let cpu = it.next().unwrap_or("—").to_owned();
+            table.rss_kib.insert(child_id, rss);
+            table.cpu_time.insert(child_id, cpu);
+            table.children.entry(parent_id).or_default().push(child_id);
+        }
+        table
     }
-    let Ok(out) = Command::new("ps")
-        .args(["-o", "rss=,time=", "-p", &pid.to_string()])
-        .output()
-    else {
-        return ("—".into(), "—".into());
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.split_whitespace();
-    let rss_kb = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .map_or_else(
-            || "—".into(),
-            |kb| format!("{}.{} MiB ({kb} KiB)", kb / 1024, (kb % 1024) * 10 / 1024),
+
+    fn tree_stats(&self, root_pid: u32) -> (u64, String, String) {
+        if !self.rss_kib.contains_key(&root_pid) {
+            return (0, "—".into(), "—".into());
+        }
+        let mut total_kib = 0u64;
+        let mut stack = vec![root_pid];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(pid) = stack.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            total_kib = total_kib.saturating_add(self.rss_kib.get(&pid).copied().unwrap_or(0));
+            if let Some(kids) = self.children.get(&pid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        let rss_fmt = format!(
+            "{}.{} MiB ({total_kib} KiB)",
+            total_kib / 1024,
+            (total_kib % 1024) * 10 / 1024
         );
-    let cpu = parts.next().unwrap_or("—").to_owned();
-    (rss_kb, cpu)
+        let cpu = self
+            .cpu_time
+            .get(&root_pid)
+            .cloned()
+            .unwrap_or_else(|| "—".into());
+        (total_kib, rss_fmt, cpu)
+    }
 }
 
 impl App {
@@ -55,10 +106,54 @@ impl App {
         }
     }
 
+    /// Checks running language-server process trees against `config.lsp_max_rss_mb` once per
+    /// session check interval (`30 s`), warning at most once per server generation.
+    pub(crate) fn check_lsp_rss_budget(&mut self) {
+        if self.lsp.running.is_empty() || !cfg!(unix) {
+            return;
+        }
+        let ceiling_kib = u64::try_from(self.config.lsp_max_rss_mb)
+            .unwrap_or(4096)
+            .saturating_mul(1024);
+        let table = ProcTable::snapshot();
+        let mut alerts = Vec::new();
+        for (server_id, running) in &self.lsp.running {
+            if self
+                .lsp
+                .rss_warned_generations
+                .contains(&running.generation)
+            {
+                continue;
+            }
+            let Some(pid) = running.pid else {
+                continue;
+            };
+            let (tree_kib, _, _) = table.tree_stats(pid);
+            if tree_kib > ceiling_kib {
+                alerts.push((running.generation, server_id.to_string(), tree_kib / 1024));
+            }
+        }
+        for (generation, name, tree_mib) in alerts {
+            self.lsp.rss_warned_generations.insert(generation);
+            let note = Notification::new(
+                format!("lsp.rss.{generation}"),
+                format!(
+                    "{name} process tree is using {tree_mib} MiB (above lsp_max_rss_mb = {} MiB)",
+                    self.config.lsp_max_rss_mb
+                ),
+                Level::Warning,
+                Source::Lsp,
+            );
+            let never = NeverChoices(self.store.as_deref());
+            self.notifications.center.post(note, &never);
+        }
+    }
+
     pub(crate) fn build_process_report(&self) -> String {
-        let mut out = String::with_capacity(2048);
+        let mut out = String::with_capacity(2560);
+        let table = ProcTable::snapshot();
         let pid = std::process::id();
-        let (rss, cpu) = query_pid_stats(pid);
+        let (_, rss, cpu) = table.tree_stats(pid);
 
         let _ = writeln!(out, "=== tinyeditor Process Explorer ===");
         let _ = writeln!(out, "Active Stack Profile : {}", self.active_profile);
@@ -76,7 +171,7 @@ impl App {
         let _ = writeln!(out);
 
         let _ = writeln!(out, "--- 1. Host & Worker Budgets ---");
-        let _ = writeln!(out, "  PID {pid:<8}  RSS: {rss:<22}  CPU: {cpu}");
+        let _ = writeln!(out, "  PID {pid:<8}  Tree RSS: {rss:<22}  CPU: {cpu}");
         let _ = writeln!(
             out,
             "  Open Tabs: {}   Warm Workspaces: {}   Active Search Workers: {}",
@@ -84,12 +179,21 @@ impl App {
             self.parked_workspaces.len(),
             tiny_search::active_workers()
         );
+        if let Some(acp_client) = &self.agent.acp.client {
+            let acp_pid = acp_client.pid();
+            let (_, acp_rss, acp_cpu) = table.tree_stats(acp_pid);
+            let _ = writeln!(
+                out,
+                "  ACP Agent   PID {acp_pid:<8}  Tree RSS: {acp_rss:<22}  CPU: {acp_cpu}"
+            );
+        }
         let _ = writeln!(out);
 
         let _ = writeln!(
             out,
-            "--- 2. Language Servers (LSP) [{} running] ---",
-            self.lsp.running.len()
+            "--- 2. Language Servers (LSP) [{} running · budget {} MiB] ---",
+            self.lsp.running.len(),
+            self.config.lsp_max_rss_mb
         );
         if self.lsp.running.is_empty() {
             let _ = writeln!(
@@ -104,21 +208,26 @@ impl App {
                     .values()
                     .filter(|id| *id == server_id)
                     .count();
+                let (pid_label, rss_label, cpu_label) = match running.pid {
+                    Some(spid) => {
+                        let (_, srss, scpu) = table.tree_stats(spid);
+                        (spid.to_string(), srss, scpu)
+                    }
+                    None => ("—".into(), "—".into(), "—".into()),
+                };
                 let _ = writeln!(
                     out,
-                    "  • {:<18}  cmd: `{}`   open_docs: {docs}   gen: {}",
-                    server_id,
-                    server_id.command(),
-                    running.generation
+                    "  • {:<18}  PID: {pid_label:<8}  Tree RSS: {rss_label:<22}  CPU: {cpu_label}  open_docs: {docs}  gen: {}",
+                    server_id, running.generation
                 );
             }
         }
         let _ = writeln!(out);
-        self.write_plugin_and_terminal_sections(&mut out);
+        self.write_plugin_and_terminal_sections(&mut out, &table);
         out
     }
 
-    fn write_plugin_and_terminal_sections(&self, out: &mut String) {
+    fn write_plugin_and_terminal_sections(&self, out: &mut String, table: &ProcTable) {
         let enabled_plugins = self.plugins.iter().filter(|p| p.is_enabled()).count();
         let wasm_workers = self.plugins.iter().filter(|p| p.worker.is_some()).count();
         let cap_status = if enabled_plugins > RECOMMENDED_MAX_PLUGINS {
@@ -164,7 +273,19 @@ impl App {
             let _ = writeln!(out, "  (0 terminal tabs open)");
         } else {
             for term in &self.terminals {
-                let _ = writeln!(out, "  • [{}] {}", term.id, term.title);
+                match term.terminal.shell_pid() {
+                    Some(pid) => {
+                        let (_, rss, cpu) = table.tree_stats(pid);
+                        let _ = writeln!(
+                            out,
+                            "  • [{}] {:<20}  PID: {pid:<8}  Tree RSS: {rss:<22}  CPU: {cpu}",
+                            term.id, term.title
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(out, "  • [{}] {}", term.id, term.title);
+                    }
+                }
             }
         }
     }

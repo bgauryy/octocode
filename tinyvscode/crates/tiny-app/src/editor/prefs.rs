@@ -13,6 +13,7 @@ pub struct EditorPrefs {
     pub linked_editing: bool,
     pub sticky_scroll: bool,
     pub error_lens: bool,
+    pub word_wrap: bool,
     pub error_lens_max_problems: usize,
 }
 
@@ -24,6 +25,7 @@ impl Default for EditorPrefs {
             linked_editing: true,
             sticky_scroll: true,
             error_lens: true,
+            word_wrap: false,
             error_lens_max_problems: 25,
         }
     }
@@ -37,6 +39,7 @@ impl EditorPrefs {
             linked_editing: cfg.linked_editing,
             sticky_scroll: cfg.sticky_scroll,
             error_lens: cfg.error_lens,
+            word_wrap: false,
             error_lens_max_problems: cfg.error_lens_max_problems,
         }
     }

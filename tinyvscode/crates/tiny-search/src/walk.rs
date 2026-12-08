@@ -29,12 +29,14 @@ pub(crate) fn walker_with_excludes(root: &Path, exclude_globs: &[String]) -> Wal
             if trimmed.is_empty() {
                 continue;
             }
-            let neg = if let Some(stripped) = trimmed.strip_prefix('!') {
+            let rule = if let Some(inc) = trimmed.strip_prefix('+') {
+                inc.trim().to_owned()
+            } else if let Some(stripped) = trimmed.strip_prefix('!') {
                 format!("!{stripped}")
             } else {
                 format!("!{trimmed}")
             };
-            if overrides.add(&neg).is_ok() {
+            if !rule.is_empty() && overrides.add(&rule).is_ok() {
                 any = true;
             }
         }

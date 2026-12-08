@@ -191,3 +191,38 @@ fn osc133_prompt_marks_parse_and_shift_with_scrollback() {
         ]
     );
 }
+
+#[test]
+fn dec_mode_2026_sync_output_and_decrqm_work_chunked_and_compound() {
+    let mut scanner = EscapeScanner::new();
+    let mut pass = Vec::new();
+    let mut cmds = Vec::new();
+    let stream = b"\x1b[?2026$p\x1b[?2026h\x1b[?2026$pframe-body\x1b[?2026l\x1b[?2026$p\x1b[?1049;2026hX\x1bc";
+    for &byte in stream {
+        scanner.feed(&[byte], &mut pass, &mut cmds);
+    }
+    let replies: Vec<Vec<u8>> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            ScannerCommand::PtyReply(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        vec![
+            b"\x1b[?2026;2$y".to_vec(),
+            b"\x1b[?2026;1$y".to_vec(),
+            b"\x1b[?2026;2$y".to_vec(),
+        ]
+    );
+    let begins = cmds
+        .iter()
+        .filter(|c| matches!(c, ScannerCommand::BeginSyncUpdate))
+        .count();
+    let ends = cmds
+        .iter()
+        .filter(|c| matches!(c, ScannerCommand::EndSyncUpdate))
+        .count();
+    assert_eq!((begins, ends), (2, 2));
+}

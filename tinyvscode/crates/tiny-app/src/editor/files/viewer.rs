@@ -1,15 +1,23 @@
-//! A file open read-only, drawn a line at a time.
+//! A file open read-only, drawn a line at a time, with line-range selection and bounded copy.
 
+mod index;
+
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, ScrollArea, Sense, Ui, Vec2};
 
-use crate::editor::highlight::Language;
+use crate::editor::highlight::{Language, State};
 use crate::look::design;
+#[cfg(test)]
+pub use index::CHECKPOINT_STRIDE;
+use index::{SparseLineIndex, WindowCache, trim_line_end};
 
 /// The most characters of one line the viewer draws; the rest of a longer line is cut.
 const MAX_LINE_CHARS: usize = 2000;
+/// Maximum bytes copied to the clipboard from a `Viewer` selection (`1 MiB`).
+pub const MAX_VIEWER_COPY_BYTES: usize = 1 << 20;
 
 /// A count of lines or characters as a length in points.
 #[expect(
@@ -24,51 +32,33 @@ fn points(count: usize) -> f32 {
 #[derive(Debug)]
 pub struct Viewer {
     pub path: PathBuf,
-    /// Shared with a background job that colors it again when the plugins change.
-    text: Arc<str>,
-    /// Where each line starts in `text`.
-    starts: Vec<u32>,
+    /// Shared with a background job that colors it again when the plugins change (`0`-copy `String` move).
+    text: Arc<String>,
+    /// Sparse 256-line byte-offset and syntax-state checkpoints.
+    index: SparseLineIndex,
+    /// Cached line bounds and lexer states for the currently visible checkpoint span.
+    window: Box<WindowCache>,
     /// The length of the longest line, in bytes: enough to size the horizontal scroll.
-    longest: usize,
-    /// The language the text is colored in, and for it where each line starts for the
-    /// tokenizer (in code, in a block comment, in a long string), so any line can be colored
-    /// on its own.
+    pub(super) longest: usize,
     language: Option<Arc<Language>>,
-    states: Option<Vec<crate::editor::highlight::State>>,
+    /// Selected `(anchor, head)` 0-based line indices.
+    selection: Option<(usize, usize)>,
     /// A line (1-based) to bring to the top of the view on the next frame.
     pub scroll_to_line: Option<u32>,
 }
 
 impl Viewer {
     pub(super) fn new(path: &Path, text: String, language: Option<Arc<Language>>) -> Self {
-        let mut starts = vec![0u32];
-        let mut longest = 0;
-        for (at, _) in text.match_indices('\n') {
-            longest = longest.max(at + 1 - *starts.last().unwrap_or(&0) as usize);
-            starts.push(
-                u32::try_from(at + 1)
-                    .expect("invariant: a viewer's text is at most a few times MAX_VIEWER_BYTES"),
-            );
-        }
-        // Text that ends in a newline has no line after it.
-        if starts
-            .last()
-            .is_some_and(|start| *start as usize == text.len())
-            && starts.len() > 1
-        {
-            starts.pop();
-        }
-        longest = longest.max(text.len() - *starts.last().unwrap_or(&0) as usize);
-        let states = language
-            .as_deref()
-            .map(|language| crate::editor::highlight::line_states(language, &text));
+        let index = SparseLineIndex::build(&text, language.as_deref());
+        let longest = index.longest;
         Self {
             path: path.to_owned(),
-            text: text.into(),
-            starts,
+            text: Arc::new(text),
+            index,
+            window: Box::default(),
             longest,
             language,
-            states,
+            selection: None,
             scroll_to_line: None,
         }
     }
@@ -78,46 +68,117 @@ impl Viewer {
         self.language.as_deref() == language
     }
 
-    /// The work of coloring the text in another language, for a background thread: it
-    /// returns what [`Viewer::recolor`] takes. A file this size takes too long for the UI
-    /// thread.
     pub fn recolor_job(
         &self,
         language: Option<Arc<Language>>,
     ) -> impl FnOnce() -> Recolored + Send + 'static {
         let text = Arc::clone(&self.text);
         move || Recolored {
-            states: language
+            state_checkpoints: language
                 .as_deref()
-                .map(|language| crate::editor::highlight::line_states(language, &text)),
+                .map(|lang| SparseLineIndex::build_state_checkpoints(&text, lang)),
             language,
             text,
         }
     }
 
-    /// Takes the result of a [`Viewer::recolor_job`]; `false` when it was made for other
-    /// text (the file was opened again meanwhile).
     pub fn recolor(&mut self, recolored: Recolored) -> bool {
         if !Arc::ptr_eq(&recolored.text, &self.text) {
             return false;
         }
         self.language = recolored.language;
-        self.states = recolored.states;
+        self.index
+            .set_state_checkpoints(recolored.state_checkpoints);
+        self.window.invalidate();
         true
     }
 
     pub fn lines(&self) -> usize {
-        self.starts.len()
+        self.index.line_count()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Scrolls to and selects 1-based `line` (clamped to `1..=lines()`), returning the landed line.
+    pub fn goto_line(&mut self, line: u32) -> u32 {
+        let max_line = u32::try_from(self.lines().max(1)).unwrap_or(u32::MAX);
+        let clamped = line.max(1).min(max_line);
+        self.scroll_to_line = Some(clamped);
+        if let Ok(idx) = usize::try_from(clamped - 1) {
+            self.select_line(idx, false);
+        }
+        clamped
     }
 
     /// Line `index` (0-based) without its newline.
+    #[cfg(test)]
     pub fn line(&self, index: usize) -> &str {
-        let start = self.starts[index] as usize;
-        let end = self
-            .starts
-            .get(index + 1)
-            .map_or(self.text.len(), |next| *next as usize);
-        self.text[start..end].trim_end_matches(['\n', '\r'])
+        self.index.line(&self.text, index)
+    }
+
+    pub fn select_line(&mut self, index: usize, extend: bool) {
+        if self.lines() == 0 {
+            return;
+        }
+        let clamped = index.min(self.lines() - 1);
+        self.selection = match (self.selection, extend) {
+            (Some((anchor, _)), true) => Some((anchor, clamped)),
+            _ => Some((clamped, clamped)),
+        };
+    }
+
+    pub fn select_all(&mut self) {
+        if self.lines() > 0 {
+            self.selection = Some((0, self.lines() - 1));
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub fn selected_range(&self) -> Option<RangeInclusive<usize>> {
+        let (a, b) = self.selection?;
+        Some(a.min(b)..=a.max(b))
+    }
+
+    /// Extracts selected lines up to [`MAX_VIEWER_COPY_BYTES`], returning `(text, truncated)`.
+    pub fn selected_text_capped(&self) -> Option<(String, bool)> {
+        let range = self.selected_range()?;
+        let start_line = *range.start();
+        let count = range.end().saturating_sub(start_line) + 1;
+        let mut pos = self.index.line_byte_start(&self.text, start_line);
+        let bytes = self.text.as_bytes();
+        let mut out = String::new();
+        let mut truncated = false;
+
+        for i in 0..count {
+            if i > 0 {
+                if out.len() >= MAX_VIEWER_COPY_BYTES {
+                    truncated = true;
+                    break;
+                }
+                out.push('\n');
+            }
+            let next_pos = bytes
+                .get(pos..)
+                .and_then(|s| s.iter().position(|&b| b == b'\n'))
+                .map_or(bytes.len(), |rel| pos + rel + 1);
+            let line = trim_line_end(&self.text[pos..next_pos]);
+            let room = MAX_VIEWER_COPY_BYTES.saturating_sub(out.len());
+            if line.len() <= room {
+                out.push_str(line);
+            } else {
+                let end = line.floor_char_boundary(room);
+                out.push_str(&line[..end]);
+                truncated = true;
+                break;
+            }
+            pos = next_pos;
+        }
+        Some((out, truncated))
     }
 
     pub fn title(&self) -> String {
@@ -129,8 +190,35 @@ impl Viewer {
         format!("{name} (read-only)")
     }
 
-    /// Draws the file with line numbers. Only the lines in view are laid out.
+    fn handle_shortcuts(&mut self, ui: &Ui) {
+        if ui.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let mut do_copy = false;
+        ui.input(|input| {
+            if input.key_pressed(egui::Key::Escape) {
+                self.clear_selection();
+            }
+            if input.modifiers.command && input.key_pressed(egui::Key::A) {
+                self.select_all();
+            }
+            if input
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::Copy))
+                || (input.modifiers.command && input.key_pressed(egui::Key::C))
+            {
+                do_copy = true;
+            }
+        });
+        if do_copy && let Some((copied, _)) = self.selected_text_capped() {
+            ui.ctx().copy_text(copied);
+        }
+    }
+
+    /// Draws the file with line numbers, row selection, and bounded `Cmd/Ctrl+C` copy.
     pub fn show(&mut self, ui: &mut Ui, text_color: Color32, number_color: Color32) {
+        self.handle_shortcuts(ui);
         let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
         let (char_w, text_h) =
             ui.fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
@@ -147,12 +235,28 @@ impl Viewer {
         if let Some(line) = self.scroll_to_line.take() {
             area = area.vertical_scroll_offset(points(line.saturating_sub(1) as usize) * row_h);
         }
-        let language = self.language.as_deref();
+        let language = self.language.clone();
         let colors = crate::editor::highlight::CodeColors::current(ui);
+        let sel_bg = ui.visuals().selection.bg_fill;
+        let shift = ui.input(|i| i.modifiers.shift);
         area.show_rows(ui, row_h, self.lines(), |ui, range| {
+            self.window
+                .ensure(&self.index, &self.text, language.as_deref(), &range);
             let width = width.max(ui.available_width());
             for index in range {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click_and_drag());
+                if resp.clicked() || resp.drag_started() {
+                    self.select_line(index, shift);
+                } else if resp.hovered() && ui.input(|i| i.pointer.primary_down()) {
+                    self.select_line(index, true);
+                }
+                if self
+                    .selected_range()
+                    .is_some_and(|sel| sel.contains(&index))
+                {
+                    ui.painter().rect_filled(rect, 0.0, sel_bg);
+                }
                 let top = rect.top() + design::CODE_LEADING / 2.0;
                 ui.painter().text(
                     egui::pos2(rect.left() + gutter - char_w, top),
@@ -161,20 +265,20 @@ impl Viewer {
                     font.clone(),
                     number_color,
                 );
-                let line = self.line(index);
+                let (line, state) = self.window.get(&self.text, index);
                 let cut = line.char_indices().nth(MAX_LINE_CHARS).map(|(at, _)| at);
                 let text = match cut {
                     Some(at) => format!("{}…", &line[..at]),
                     None => line.to_owned(),
                 };
-                let state = self
-                    .states
-                    .as_ref()
-                    .and_then(|states| states.get(index).copied())
-                    .unwrap_or_default();
                 let mut job = egui::text::LayoutJob::default();
                 crate::editor::highlight::append_line(
-                    &mut job, language, &text, state, &font, &colors,
+                    &mut job,
+                    language.as_deref(),
+                    &text,
+                    state,
+                    &font,
+                    &colors,
                 );
                 let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                 ui.painter()
@@ -187,9 +291,9 @@ impl Viewer {
 
 /// A viewer's text colored in another language, made by [`Viewer::recolor_job`].
 pub struct Recolored {
-    text: Arc<str>,
+    text: Arc<String>,
     language: Option<Arc<Language>>,
-    states: Option<Vec<crate::editor::highlight::State>>,
+    state_checkpoints: Option<Vec<State>>,
 }
 
 impl std::fmt::Debug for Recolored {

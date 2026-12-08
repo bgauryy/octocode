@@ -367,6 +367,9 @@ impl App {
         if asked.search {
             self.actions.push(Action::Search);
         }
+        if asked.replace_all {
+            self.actions.push(Action::ReplaceInFiles);
+        }
         if let Some((path, line)) = asked.open {
             self.actions.push(Action::OpenFileAt(path, line));
         }

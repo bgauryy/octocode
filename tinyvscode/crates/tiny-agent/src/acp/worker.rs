@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use super::terminals::handle_terminal_request;
 use super::types::{
     AcpEvent, FsAccess, parse_capabilities, parse_permission_request, parse_session_update,
     parse_sessions, relativize,
 };
+use crate::exec::ExecGovernor;
 use crate::paths::check_relative;
 use crate::rpc::{
     self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, error_response, response,
@@ -85,6 +87,7 @@ pub(super) fn read_stdout(
     root: &Path,
     shared: &Arc<Mutex<Shared>>,
     fs: &mut dyn FsAccess,
+    governor: Option<&ExecGovernor>,
     emit: &(dyn Fn(AcpEvent) + Send + Sync),
 ) {
     let mut reader = BufReader::new(stdout);
@@ -101,7 +104,16 @@ pub(super) fn read_stdout(
             }
             Incoming::Response(body) => handle_response(&body, shared, emit),
             Incoming::Request { id, method, params } => {
-                handle_agent_request(id, &method, params.as_ref(), &real_root, shared, fs, emit);
+                handle_agent_request(
+                    id,
+                    &method,
+                    params.as_ref(),
+                    &real_root,
+                    shared,
+                    fs,
+                    governor,
+                    emit,
+                );
             }
             Incoming::Invalid { id, error } => {
                 if let Ok(mut guard) = shared.lock() {
@@ -172,6 +184,10 @@ fn handle_response(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single JSON-RPC request router carrying fs, terminal governor, and event emitter"
+)]
 fn handle_agent_request(
     id: Value,
     method: &str,
@@ -179,6 +195,7 @@ fn handle_agent_request(
     root: &Path,
     shared: &Arc<Mutex<Shared>>,
     fs: &mut dyn FsAccess,
+    governor: Option<&ExecGovernor>,
     emit: &(dyn Fn(AcpEvent) + Send + Sync),
 ) {
     let map = match rpc::params_object(params) {
@@ -216,6 +233,9 @@ fn handle_agent_request(
         "fs/write_text_file" => {
             let reply = serve_fs_write(&map, root, fs);
             send_result(id, reply, shared);
+        }
+        m if m.starts_with("terminal/") => {
+            handle_terminal_request(id, m, &map, root, governor, shared);
         }
         other => {
             let err = RpcError::new(METHOD_NOT_FOUND, format!("method not found: {other}"));

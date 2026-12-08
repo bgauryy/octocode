@@ -12,13 +12,13 @@ pub struct ToolSpec {
     pub schema: fn() -> Value,
 }
 
-/// The seven built-in tools, in the order `tools/list` gives them.
-pub const TOOLS: [ToolSpec; 7] = [
+/// The nine built-in tools, in the order `tools/list` gives them.
+pub const TOOLS: [ToolSpec; 9] = [
     ToolSpec {
         name: "read",
-        description: "Read a file of the open folder as the editor holds it, unsaved text included. Prefer it to reading \
-                      the disk when the user may have the file open. `line` (1-based) and `limit` page long files: \
-                      follow `nextLine`.",
+        description: "Read a file of the open folder as the editor holds it, unsaved text included, plus its \
+                      `revision` token for compare-and-swap edits. Prefer it to reading the disk when the user may \
+                      have the file open. `line` (1-based) and `limit` page long files: follow `nextLine`.",
         read_only: true,
         schema: read_schema,
     },
@@ -34,21 +34,22 @@ pub const TOOLS: [ToolSpec; 7] = [
     ToolSpec {
         name: "edit",
         description: "Replace the one occurrence of `oldText` with `newText` through the editor, so the user's unsaved \
-                      text in that tab survives and the tab is saved. Prefer it to editing the disk. Fails, stating \
-                      the count, unless `oldText` occurs exactly once.",
+                      text in that tab survives and the tab is saved. Pass `expectedRevision` from `read` to prevent \
+                      stale overwrites. Fails, stating the count, unless `oldText` occurs exactly once.",
         read_only: false,
         schema: edit_schema,
     },
     ToolSpec {
         name: "write",
         description: "Create or replace a whole file through the editor, creating missing parent folders inside the \
-                      open folder. Prefer `edit` to change part of an existing file.",
+                      open folder. Refuses to clobber an open tab with unsaved user edits unless `expectedRevision` \
+                      matches the tab's current `revision`. Prefer `edit` to change part of an existing file.",
         read_only: false,
         schema: write_schema,
     },
     ToolSpec {
         name: "context",
-        description: "What the user sees in the window: root folder, open tabs, the tab on show, the selected change \
+        description: "What the user sees in the window: root folder(s), open tabs, the tab on show, the selected change \
                       and restricted mode. Call it to learn what the user is working on.",
         read_only: true,
         schema: context_schema,
@@ -67,6 +68,20 @@ pub const TOOLS: [ToolSpec; 7] = [
         read_only: false,
         schema: notify_schema,
     },
+    ToolSpec {
+        name: "diagnostics",
+        description: "Read live language-server and plugin diagnostics in the open workspace without spawning a compiler. \
+                      Optional `path` and `severity` (`error`, `warning`, `info`, `hint`); paged with `offset` and `limit`.",
+        read_only: true,
+        schema: diagnostics_schema,
+    },
+    ToolSpec {
+        name: "lsp",
+        description: "Query workspace symbols (`action: \"symbols\"`, works even with zero LSP servers running) or \
+                      headless language-server `definition` / `hover` at 1-based `line` and `column` without stealing focus.",
+        read_only: true,
+        schema: lsp_schema,
+    },
 ];
 
 fn path_property(what: &str) -> Value {
@@ -75,6 +90,14 @@ fn path_property(what: &str) -> Value {
 
 fn line_property() -> Value {
     json!({ "type": "integer", "minimum": 1, "description": "1-based line" })
+}
+
+fn revision_property() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": "Compare-and-swap `revision` token returned by `read`"
+    })
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -118,6 +141,7 @@ fn edit_schema() -> Value {
             "path": path_property("File"),
             "oldText": { "type": "string", "minLength": 1, "description": "Exact text that occurs once in the file" },
             "newText": { "type": "string" },
+            "expectedRevision": revision_property(),
         }),
         &["path", "oldText", "newText"],
     )
@@ -125,7 +149,11 @@ fn edit_schema() -> Value {
 
 fn write_schema() -> Value {
     object(
-        json!({ "path": path_property("File"), "content": { "type": "string" } }),
+        json!({
+            "path": path_property("File"),
+            "content": { "type": "string" },
+            "expectedRevision": revision_property(),
+        }),
         &["path", "content"],
     )
 }
@@ -162,6 +190,40 @@ fn notify_schema() -> Value {
     )
 }
 
+fn diagnostics_schema() -> Value {
+    object(
+        json!({
+            "path": path_property("Optional file filter"),
+            "severity": {
+                "type": "string",
+                "enum": ["error", "warning", "info", "hint"],
+                "description": "Minimum or exact diagnostic severity filter"
+            },
+            "offset": { "type": "integer", "minimum": 0 },
+            "limit": { "type": "integer", "minimum": 1 },
+        }),
+        &[],
+    )
+}
+
+fn lsp_schema() -> Value {
+    object(
+        json!({
+            "action": {
+                "type": "string",
+                "enum": ["symbols", "definition", "hover"],
+                "description": "`symbols` (workspace-wide), `definition`, or `hover`"
+            },
+            "query": { "type": "string", "description": "Substring filter when `action` is `symbols`" },
+            "path": path_property("Target file for `definition` or `hover`"),
+            "line": line_property(),
+            "column": { "type": "integer", "minimum": 1, "description": "1-based UTF-16 column" },
+            "limit": { "type": "integer", "minimum": 1 },
+        }),
+        &["action"],
+    )
+}
+
 /// Checks `value` against the subset of `JSON` Schema the tool table uses.
 pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
     let kind = schema.get("type").and_then(Value::as_str).unwrap_or("");
@@ -176,6 +238,12 @@ pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
     };
     if !fits {
         return Err(format!("{at} must be {}", article(kind)));
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
+        && !allowed.contains(value)
+    {
+        let opts: Vec<&str> = allowed.iter().filter_map(Value::as_str).collect();
+        return Err(format!("{at} must be one of: {}", opts.join(", ")));
     }
     if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
         && value

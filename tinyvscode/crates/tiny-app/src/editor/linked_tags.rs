@@ -1,6 +1,7 @@
 //! Native Linked Editing & Auto-Close Tags (`linked_editing = true`) for HTML/JSX/TSX/XML/SVG/Vue/Svelte.
 //! Replaces Auto Rename Tag and Auto Close Tag extensions natively with single-step undo.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::Path;
 
@@ -56,68 +57,111 @@ struct ParsedTag {
     self_closing: bool,
 }
 
-fn parse_tags(text: &str) -> Vec<ParsedTag> {
-    let chars: Vec<char> = text.chars().collect();
+struct CachedTagPairs {
+    len: usize,
+    hash: u64,
+    total_chars: usize,
+    pairs: Vec<(Range<usize>, Range<usize>)>,
+}
+
+thread_local! {
+    static TAG_PAIR_CACHE: RefCell<Option<CachedTagPairs>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    static TAG_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn parse_tags(text: &str) -> (usize, Vec<ParsedTag>) {
+    #[cfg(test)]
+    TAG_PARSE_COUNT.with(|c| c.set(c.get() + 1));
+
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] != '<' {
-            i += 1;
+    let mut iter = text.char_indices().enumerate().peekable();
+    let mut total_chars = 0usize;
+
+    while let Some((char_idx, (byte_idx, ch))) = iter.next() {
+        total_chars = char_idx + 1;
+        if ch != '<' {
             continue;
         }
-        // Skip HTML comments `<!-- ... -->` and declarations `<!...>` / `<?...>`.
-        if chars.get(i + 1) == Some(&'!') || chars.get(i + 1) == Some(&'?') {
-            i += 2;
+        let next_b = bytes.get(byte_idx + 1).copied();
+        if matches!(next_b, Some(b'!' | b'?')) {
+            if let Some((ci, _)) = iter.next() {
+                total_chars = ci + 1;
+            }
             continue;
         }
-        let closing = chars.get(i + 1) == Some(&'/');
-        let name_start = if closing { i + 2 } else { i + 1 };
-        let Some(&first_ch) = chars.get(name_start) else {
+        let closing = next_b == Some(b'/');
+        if closing && let Some((ci, _)) = iter.next() {
+            total_chars = ci + 1;
+        }
+        let Some(&(name_start_char, (name_start_byte, first_ch))) = iter.peek() else {
             break;
         };
         if !is_tag_name_char(first_ch, true) {
-            i += 1;
             continue;
         }
-        let mut name_end = name_start + 1;
-        while name_end < chars.len() && is_tag_name_char(chars[name_end], false) {
-            name_end += 1;
+        let _ = iter.next();
+        total_chars = name_start_char + 1;
+        let mut name_end_char = name_start_char + 1;
+        let mut name_end_byte = name_start_byte + first_ch.len_utf8();
+        while let Some(&(ci, (bi, c))) = iter.peek() {
+            if !is_tag_name_char(c, false) {
+                break;
+            }
+            let _ = iter.next();
+            total_chars = ci + 1;
+            name_end_char = ci + 1;
+            name_end_byte = bi + c.len_utf8();
         }
-        // Scan to the closing `>` of this tag (respecting attribute quotes).
-        let mut j = name_end;
         let mut quote: Option<char> = None;
-        let mut found_gt = None;
-        while j < chars.len() {
-            let c = chars[j];
+        let mut prev_slash = false;
+        let mut found_gt = false;
+        while let Some(&(ci, (_, c))) = iter.peek() {
             if let Some(q) = quote {
+                let _ = iter.next();
+                total_chars = ci + 1;
                 if c == q {
                     quote = None;
                 }
+                prev_slash = false;
             } else if matches!(c, '"' | '\'') {
+                let _ = iter.next();
+                total_chars = ci + 1;
                 quote = Some(c);
+                prev_slash = false;
             } else if c == '<' {
                 break;
             } else if c == '>' {
-                found_gt = Some(j);
+                let _ = iter.next();
+                total_chars = ci + 1;
+                found_gt = true;
                 break;
+            } else {
+                let _ = iter.next();
+                total_chars = ci + 1;
+                prev_slash = c == '/';
             }
-            j += 1;
         }
-        if let Some(gt_idx) = found_gt {
-            let self_closing = !closing && gt_idx > name_start && chars[gt_idx - 1] == '/';
-            let name: String = chars[name_start..name_end].iter().collect();
+        if found_gt {
             out.push(ParsedTag {
-                name,
-                name_chars: name_start..name_end,
+                name: text[name_start_byte..name_end_byte].to_owned(),
+                name_chars: name_start_char..name_end_char,
                 closing,
-                self_closing,
+                self_closing: !closing && prev_slash,
             });
-            i = gt_idx + 1;
-        } else {
-            i += 1;
         }
     }
-    out
+    (total_chars, out)
 }
 
 /// Snapshot captured right before `TextEdit` runs when the caret sits inside a paired HTML/JSX tag name.
@@ -131,44 +175,56 @@ pub struct LinkedAnchor {
 impl LinkedAnchor {
     pub fn capture(text: &str, caret: Option<usize>) -> Option<Self> {
         let caret = caret?;
-        let tags = parse_tags(text);
-        let mut stack: Vec<usize> = Vec::new();
-        let mut pairs: Vec<(usize, usize)> = Vec::new();
-        for (idx, tag) in tags.iter().enumerate() {
-            if tag.self_closing || (!tag.closing && is_void_tag(&tag.name)) {
-                continue;
-            }
-            if !tag.closing {
-                stack.push(idx);
-            } else if let Some(pos) = stack
-                .iter()
-                .rposition(|&open_i| tags[open_i].name == tag.name)
-            {
-                let open_i = stack[pos];
-                stack.truncate(pos);
-                pairs.push((open_i, idx));
-            }
-        }
-        let total = text.chars().count();
-        for (open_i, close_i) in pairs {
-            let open_r = &tags[open_i].name_chars;
-            let close_r = &tags[close_i].name_chars;
-            if (open_r.start..=open_r.end).contains(&caret) {
-                return Some(Self {
-                    old_len: total,
-                    edited: open_r.clone(),
-                    partner: close_r.clone(),
+        let hash = fnv1a64(text.as_bytes());
+        TAG_PAIR_CACHE.with_borrow_mut(|slot| {
+            let valid = slot
+                .as_ref()
+                .is_some_and(|c| c.len == text.len() && c.hash == hash);
+            if !valid {
+                let (total_chars, tags) = parse_tags(text);
+                let mut stack: Vec<usize> = Vec::new();
+                let mut pairs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+                for (idx, tag) in tags.iter().enumerate() {
+                    if tag.self_closing || (!tag.closing && is_void_tag(&tag.name)) {
+                        continue;
+                    }
+                    if !tag.closing {
+                        stack.push(idx);
+                    } else if let Some(pos) = stack
+                        .iter()
+                        .rposition(|&open_i| tags[open_i].name == tag.name)
+                    {
+                        let open_i = stack[pos];
+                        stack.truncate(pos);
+                        pairs.push((tags[open_i].name_chars.clone(), tag.name_chars.clone()));
+                    }
+                }
+                *slot = Some(CachedTagPairs {
+                    len: text.len(),
+                    hash,
+                    total_chars,
+                    pairs,
                 });
             }
-            if (close_r.start..=close_r.end).contains(&caret) {
-                return Some(Self {
-                    old_len: total,
-                    edited: close_r.clone(),
-                    partner: open_r.clone(),
-                });
+            let cached = slot.as_ref()?;
+            for (open_r, close_r) in &cached.pairs {
+                if (open_r.start..=open_r.end).contains(&caret) {
+                    return Some(Self {
+                        old_len: cached.total_chars,
+                        edited: open_r.clone(),
+                        partner: close_r.clone(),
+                    });
+                }
+                if (close_r.start..=close_r.end).contains(&caret) {
+                    return Some(Self {
+                        old_len: cached.total_chars,
+                        edited: close_r.clone(),
+                        partner: open_r.clone(),
+                    });
+                }
             }
-        }
-        None
+            None
+        })
     }
 }
 
@@ -322,5 +378,13 @@ mod tests {
                 .collect::<String>(),
             "main"
         );
+
+        // Unchanged JSX/HTML buffers reuse cached tag pairs across repeated frames and caret moves.
+        let large_jsx = "<div><span>item</span></div>\n".repeat(256);
+        TAG_PARSE_COUNT.with(|c| c.set(0));
+        for caret in 0..32 {
+            let _ = LinkedAnchor::capture(&large_jsx, Some(caret));
+        }
+        assert_eq!(TAG_PARSE_COUNT.with(std::cell::Cell::get), 1);
     }
 }

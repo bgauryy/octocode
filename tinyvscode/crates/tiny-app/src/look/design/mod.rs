@@ -12,10 +12,12 @@
 //! editor tabs and view title rows are 35 high (`TAB_HEIGHT`, `PaneView` header).
 
 mod controls;
+pub mod motion;
 mod paint;
 mod tab;
 
 pub use controls::{IconButton, button, pill, primary_button, title_bar};
+pub use motion::Spring;
 pub use paint::{
     hover_fill, label_galley, line_color, list_row, one_line, padded, paint_left, row_text,
     selected_fill, tight,
@@ -120,6 +122,15 @@ pub const STATUS_TEXT: f32 = 12.0;
 pub const TITLE: f32 = 16.0;
 /// The name on the welcome screen.
 pub const HERO: f32 = 26.0;
+
+/// Converts an item, row, or character count into UI points (`f32`).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "UI row, column, and pane counts are bounded far below f32's 2^24 exact integer range"
+)]
+pub const fn points(count: usize) -> f32 {
+    count as f32
+}
 
 /// Gives egui the sizes above. `code_size` is the settings' size for the terminal, the
 /// diff and the editor.

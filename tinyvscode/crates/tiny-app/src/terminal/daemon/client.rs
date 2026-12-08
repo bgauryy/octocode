@@ -17,10 +17,6 @@ use super::{SpawnSpec, socket_path};
 
 pub struct AttachedDaemonPty {
     pub id: u64,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the tests read the shell's pid")
-    )]
     pub shell_pid: u32,
     pub initial_fg_proc: Option<String>,
     pub initial_exited: Option<i32>,

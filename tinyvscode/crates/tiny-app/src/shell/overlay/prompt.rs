@@ -20,6 +20,12 @@ pub enum NameFor {
     Rename(PathBuf),
     /// Name of a new isolated stack profile (`<base_home>/profiles/<name>`).
     NewProfile,
+    /// LSP symbol rename at `at` in `path`.
+    RenameSymbol {
+        path: PathBuf,
+        at: usize,
+        current: String,
+    },
 }
 
 impl NameFor {
@@ -46,6 +52,9 @@ impl NameFor {
             Self::NewProfile => {
                 "New isolated stack profile name (e.g. python, rust, web, go)".to_owned()
             }
+            Self::RenameSymbol { current, .. } => {
+                format!("Rename symbol `{current}` across workspace")
+            }
         }
     }
 
@@ -64,6 +73,10 @@ impl NameFor {
                 let stem = name.rfind('.').filter(|at| *at > 0).unwrap_or(name.len());
                 let stem = name[..stem].chars().count();
                 (name, stem)
+            }
+            Self::RenameSymbol { current, .. } => {
+                let len = current.chars().count();
+                (current.clone(), len)
             }
         }
     }
@@ -84,6 +97,9 @@ impl NameFor {
             Self::NewProfile => tiny_config::sanitize_profile_name(typed)
                 .err()
                 .map(|_| "Profile name must be 1..=32 ASCII letters, digits, '-' or '_'"),
+            Self::RenameSymbol { .. } => (typed.is_empty()
+                || typed.chars().any(char::is_whitespace))
+            .then_some("Identifier cannot be empty or contain whitespace"),
         }
     }
 }

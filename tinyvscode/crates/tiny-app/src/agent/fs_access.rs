@@ -30,10 +30,14 @@ impl FsAccess for Bridge {
         limit: Option<usize>,
     ) -> Result<String> {
         let res = (|| {
-            let (relative, full) = self.resolve(relative_path)?;
-            let text = match self.ask(|reply| Call::Text { relative, reply }) {
+            let resolved = self.resolve(relative_path)?;
+            let full_ask = resolved.full.clone();
+            let text = match self.ask(|reply| Call::Text {
+                full: full_ask,
+                reply,
+            }) {
                 Some(Some((open_text, _))) => open_text,
-                _ => read_disk(&full, relative_path)?,
+                _ => read_disk(&resolved.full, &resolved.shown)?,
             };
             Ok(slice_lines(&text, line, limit))
         })();
@@ -50,15 +54,19 @@ impl FsAccess for Bridge {
 
     fn write_text_file(&mut self, relative_path: &str, content: &str) -> Result<()> {
         let res = (|| {
-            let (relative, full) = self.resolve(relative_path)?;
+            let resolved = self.resolve(relative_path)?;
             let asked = self.ask(|reply| Call::Write {
-                relative: relative.clone(),
+                full: resolved.full.clone(),
+                shown: resolved.shown.clone(),
                 content: content.to_owned(),
+                expected_revision: None,
                 reply,
             });
             match asked {
                 Some(Some(done)) => done.map(|_| ()),
-                Some(None) => self.write_disk(&relative, &full, content).map(|_| ()),
+                Some(None) => self
+                    .write_disk_serialized(UNNAMED_CLIENT, &resolved, content, None)
+                    .map(|_| ()),
                 None => Err(no_answer("nothing was written")),
             }
         })();

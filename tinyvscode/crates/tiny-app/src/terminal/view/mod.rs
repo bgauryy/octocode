@@ -16,7 +16,7 @@ mod paint;
 mod show;
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use alacritty_terminal::vte::ansi::Rgb;
 use eframe::egui::{
@@ -24,7 +24,14 @@ use eframe::egui::{
 };
 
 use crate::look::fonts::ColorEmojiFont;
-use crate::terminal::session::SearchMatch;
+use crate::terminal::session::{GridSize, Palette, SearchMatch, Snapshot};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SnapshotKey {
+    pub(super) epochs: (u64, u64, u64),
+    pub(super) size: GridSize,
+    pub(super) palette: Palette,
+}
 
 const LEFT_GUTTER: f32 = 14.0;
 const RIGHT_GUTTER: f32 = 10.0;
@@ -47,6 +54,8 @@ pub struct TermView {
     clicked_link: Option<String>,
     /// Bounded cache of rasterized color-emoji GPU textures (`<= 256` glyphs).
     emoji_textures: HashMap<char, Option<TextureHandle>>,
+    /// Epoch-cached screen snapshot reused across idle hover/cursor/panel frames.
+    cached_snapshot: Option<(SnapshotKey, Arc<Snapshot>)>,
     /// Floating in-terminal Find bar (`Cmd+F` / menu `Find…`).
     find_open: bool,
     find_focus_input: bool,
@@ -155,12 +164,4 @@ fn sat_i32(value: f32) -> i32 {
 )]
 fn rows_f32(rows: i32) -> f32 {
     rows as f32
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "scrollback sizes are far below f32's 2^24 exact integers"
-)]
-fn lines_f32(lines: usize) -> f32 {
-    lines as f32
 }

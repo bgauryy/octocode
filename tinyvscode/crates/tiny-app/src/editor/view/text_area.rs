@@ -24,6 +24,7 @@ pub(super) struct Text {
     pub(super) gutter: f32,
     /// The selection before a right-click inside it, which keeps it.
     pub(super) selected_before: Option<CCursorRange>,
+    pub(super) word_wrap: bool,
 }
 
 /// The height of `lines` rows of `row` points.
@@ -79,6 +80,7 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
     let held = crate::lsp::command_click(ui, &editor.view.lsp, viewport)
         .then(|| TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range()));
     let language = editor.language.clone();
+    let soft_wrap_w = text.word_wrap.then(|| ui.available_width().max(80.0));
     // The text and the cache are two fields of the editor, borrowed side by side.
     let cache = &mut editor.view;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap: f32| {
@@ -88,7 +90,7 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
             language.as_ref(),
             &text.font,
             text.colors,
-            wrap,
+            soft_wrap_w.unwrap_or(wrap),
         )
     };
     let mut output = egui::TextEdit::multiline(&mut editor.text)
@@ -136,6 +138,10 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
             &text.colors,
         );
     }
+    editor
+        .view
+        .find
+        .paint_highlights(ui, &output.galley, output.galley_pos, text.colors.ansi[2]);
     editor
         .view
         .multi

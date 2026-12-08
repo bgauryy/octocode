@@ -31,6 +31,7 @@ pub(super) fn process_pty_chunk(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+    let mut wake_after_sync = false;
     for cmd in cmds {
         match cmd {
             ScannerCommand::FlushPassthrough(bytes) => {
@@ -46,6 +47,14 @@ pub(super) fn process_pty_chunk(
             }
             ScannerCommand::CommandFinished(code) => {
                 img_store.record_command_finished(code);
+            }
+            ScannerCommand::BeginSyncUpdate => {
+                shared.sync_gate.begin(&shared.wake);
+            }
+            ScannerCommand::EndSyncUpdate => {
+                if shared.sync_gate.end() {
+                    wake_after_sync = true;
+                }
             }
             ScannerCommand::DeleteImages(target) => {
                 img_store.delete(target);
@@ -71,10 +80,15 @@ pub(super) fn process_pty_chunk(
         }
     }
     advance_bytes(parser, &mut term_guard, &mut img_store, &passthrough);
+    drop(img_store);
+    drop(term_guard);
     if !chunk.is_empty() {
         shared
             .output_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if wake_after_sync && shared.visible.load(std::sync::atomic::Ordering::Relaxed) {
+        (shared.wake)();
     }
 }
 

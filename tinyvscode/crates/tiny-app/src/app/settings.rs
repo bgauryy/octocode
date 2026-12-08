@@ -29,6 +29,7 @@ pub(super) const CONFIG_TEMPLATE: &str = "\
 # startup_welcome = true  # Show the Welcome screen when opening an empty window.
 # workspace_warm_lsp = 2  # Warm background workspaces keeping live language servers.
 # workspace_lsp_idle_secs = 600 # Idle seconds before a parked workspace retires its LSP.
+# lsp_max_rss_mb = 4096   # Warn when a language-server process tree exceeds this RSS ceiling.
 # bracket_colorization = true   # Native rainbow bracket depth colorization.
 # bracket_guides = true         # Active enclosing bracket highlight and vertical guide.
 # linked_editing = true         # Auto-close `>` and linked HTML/JSX tag renames.
@@ -44,6 +45,8 @@ pub(super) const CONFIG_TEMPLATE: &str = "\
 # mcp = true              # Let agents reach this window through `tinyeditor --mcp`; false: no socket.
 # command = \"claude\"      # The agent Cmd+L starts.
 # protocol = \"terminal\"   # terminal: it runs in a terminal tab; acp: it talks to a panel (ACP).
+# max_concurrent_builds = 2    # Max simultaneous heavy builds (`cargo`, `tsc`, `pytest`) in ACP.
+# exec_idle_timeout_secs = 120 # Kill silent ACP `terminal/*` subprocesses after this many seconds.
 
 # [plugins]               # Plugin registry & extra publisher Ed25519 keys.
 # registry_url = \"https://raw.githubusercontent.com/bgauryy/tiny-editor/main/plugins/index.toml\"
@@ -62,10 +65,14 @@ impl App {
         self.refresh_min_secs
             .store(self.config.refresh_min_secs, Ordering::Relaxed);
         // The environment wins, then the theme picked in the app, then the settings file.
-        let picked = self
-            .store
-            .as_ref()
-            .and_then(|store| store.choice(THEME_CHOICE).ok().flatten());
+        let picked = match &self.ui_state.picked_theme {
+            super::ui_state::PickedChoice::Picked(theme) => Some(theme.clone()),
+            super::ui_state::PickedChoice::Inherited => None,
+            super::ui_state::PickedChoice::Unloaded => self
+                .store
+                .as_ref()
+                .and_then(|store| store.choice(THEME_CHOICE).ok().flatten()),
+        };
         let wanted = crate::env("THEME")
             .map(|name| name.to_string_lossy().into_owned())
             .or(picked)
@@ -80,6 +87,20 @@ impl App {
         notice
     }
 
+    pub(crate) fn build_workspace_roots(&self) -> crate::agent::roots::WorkspaceRoots {
+        let entries = self
+            .all_workspace_roots()
+            .into_iter()
+            .filter_map(|(path, name, restricted)| {
+                crate::agent::roots::RootEntry::new(path, name, restricted).ok()
+            })
+            .collect();
+        crate::agent::roots::WorkspaceRoots {
+            entries,
+            exclude_globs: self.config.exclude_globs.clone(),
+        }
+    }
+
     /// Serves the MCP socket while `[agent] mcp` is on, and closes it when it is turned off.
     /// A socket that cannot start goes to the bell's history, never to a toast: the user did not
     /// ask for it at that moment.
@@ -88,15 +109,18 @@ impl App {
             self.agent.stop_socket();
             return;
         }
-        if self.config.agent.mcp == self.agent.socket().is_some() {
+        let roots = self.build_workspace_roots();
+        if self.config.agent.mcp && self.agent.socket().is_some() {
+            self.agent.update_roots(roots);
             return;
         }
-        // Closing the old socket removes its file before a new one binds the same path.
-        self.agent.stop_socket();
         if !self.config.agent.mcp {
+            self.agent.stop_socket();
+            self.agent.update_roots(roots);
             return;
         }
-        match Agent::start(&self.home, &self.root, self.tx.clone(), self.ctx.clone()) {
+        self.agent.stop_socket();
+        match Agent::start_with_roots(&self.home, roots, self.tx.clone(), self.ctx.clone()) {
             Ok(agent) => self.agent.adopt_socket(agent),
             Err(err) => {
                 let why = tiny_notify::Notification::new(
@@ -115,23 +139,32 @@ impl App {
     /// The size of the code text: the size picked with the zoom commands, else the
     /// settings' size.
     pub(super) fn code_size(&self) -> f32 {
-        self.store
-            .as_ref()
-            .and_then(|store| store.choice(SIZE_CHOICE).ok().flatten())
-            .and_then(|size| size.parse().ok())
-            .unwrap_or(self.config.font_size)
+        match self.ui_state.picked_code_size {
+            super::ui_state::PickedChoice::Picked(size) => size,
+            super::ui_state::PickedChoice::Inherited => self.config.font_size,
+            super::ui_state::PickedChoice::Unloaded => self
+                .store
+                .as_ref()
+                .and_then(|store| store.choice(SIZE_CHOICE).ok().flatten())
+                .and_then(|size| size.parse().ok())
+                .unwrap_or(self.config.font_size),
+        }
     }
 
-    /// Makes the code text larger or smaller by `steps` points and remembers it; zero steps
-    /// forgets the picked size.
+    /// Makes the code text larger or smaller by `steps` points and remembers it off-thread;
+    /// zero steps forgets the picked size.
     pub(super) fn zoom(&mut self, steps: i8) {
         let range = Config::FONT_SIZES;
         let size = (self.code_size() + f32::from(steps)).clamp(*range.start(), *range.end());
-        let picked = (steps != 0).then(|| size.to_string());
-        if let Some(store) = &self.store
-            && let Err(err) = store.set_choice(SIZE_CHOICE, picked.as_deref())
-        {
-            self.fail(err);
+        let picked = if steps != 0 {
+            self.ui_state.picked_code_size = super::ui_state::PickedChoice::Picked(size);
+            Some(size.to_string())
+        } else {
+            self.ui_state.picked_code_size = super::ui_state::PickedChoice::Inherited;
+            None
+        };
+        if let Some(store) = self.store.clone() {
+            self.spawn(move || super::Msg::Quiet(store.set_choice(SIZE_CHOICE, picked.as_deref())));
         }
         crate::look::design::apply(&self.ctx, self.code_size());
     }
@@ -150,15 +183,19 @@ impl App {
         }
     }
 
-    /// Remembers the picked theme, or with `None` goes back to the one in effect.
+    /// Remembers the picked theme off-thread, or with `None` goes back to the one in effect.
     pub(super) fn choose_theme(&mut self, name: Option<String>) {
-        if let Some(name) = name
-            && let Some(store) = &self.store
-        {
+        if let Some(name) = name {
             // "Follow the settings" forgets the pick.
-            let pick = (name != crate::look::theme::FOLLOW_SETTINGS).then_some(name.as_str());
-            if let Err(err) = store.set_choice(THEME_CHOICE, pick) {
-                self.fail(err);
+            let pick = (name != crate::look::theme::FOLLOW_SETTINGS).then_some(name);
+            self.ui_state.picked_theme = match &pick {
+                Some(chosen) => super::ui_state::PickedChoice::Picked(chosen.clone()),
+                None => super::ui_state::PickedChoice::Inherited,
+            };
+            if let Some(store) = self.store.clone() {
+                self.spawn(move || {
+                    super::Msg::Quiet(store.set_choice(THEME_CHOICE, pick.as_deref()))
+                });
             }
         }
         if let Some(problem) = self.apply_config() {

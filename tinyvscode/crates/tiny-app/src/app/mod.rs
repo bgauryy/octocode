@@ -27,6 +27,7 @@ mod tabs;
 pub(crate) mod tasks_runner;
 mod terminal_menu;
 mod terminals;
+pub(crate) mod ui_state;
 mod undo_files;
 pub(crate) mod workspace;
 
@@ -99,12 +100,20 @@ const HIGHLIGHT_OFFER: &str = "hl.offer.";
 const ADD_HIGHLIGHTING: &str = "hl.add";
 
 /// Startup timings printed when `TINYEDITOR_TIMING` is set.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each startup milestone fires at most once independently"
+)]
 struct Timing {
     started: Instant,
     first_frame: bool,
+    first_ui_pass: bool,
+    first_presentation: bool,
     /// The first git status was printed. Results are also taken in `logic`, before the
     /// first frame, so this does not end the timings.
     first_status: bool,
+    first_explorer: bool,
+    workspace_ready: bool,
 }
 
 #[expect(
@@ -151,6 +160,8 @@ pub struct App {
     refresh_min_secs: Arc<AtomicU64>,
     pub(crate) tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    pub(super) sched_cursor: usize,
+    pub(super) pending_logic_elapsed: Duration,
     pub(crate) ctx: Context,
 
     pub(crate) config: Config,
@@ -201,7 +212,7 @@ pub struct App {
     /// open document was sent to.
     lsp: servers::Servers,
     /// The problems language servers and plugins report, merged per file.
-    pub(crate) diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
+    pub(crate) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_lsp::Diagnostic>>>,
     pub(crate) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
     pub(crate) plugin_diagnostics: BTreeMap<(String, PathBuf), Vec<tiny_lsp::Diagnostic>>,
     /// Where the web view of the tab on show goes this frame.
@@ -290,7 +301,8 @@ pub struct App {
     /// Plugin installs and uninstalls in flight, one per plugin, and those waiting.
     pub(crate) plugin_updates: plugins::Updates,
     pub(crate) bisect: Option<plugins::PluginBisect>,
-    pub(crate) cached_symbols: Option<Vec<symbols::WorkspaceSymbol>>,
+    pub(crate) symbol_index: symbols::SymbolIndex,
+    pub(crate) ui_state: ui_state::UiState,
     pub(super) last_plugin_active: Option<(PathBuf, Option<usize>)>,
     pub(crate) actions: Vec<Action>,
     smoke: Option<Smoke>,
@@ -310,7 +322,7 @@ impl App {
     }
 
     /// Runs `work` on a background thread and wakes the UI when its message arrives.
-    fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {

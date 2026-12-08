@@ -1,8 +1,9 @@
-//! Searching text held in memory, such as an editor tab with unsaved edits.
+//! Searching and replacing text held in memory, such as an editor tab with unsaved edits.
 
 use std::path::Path;
 
 use anyhow::Result;
+use grep_matcher::Matcher as _;
 use grep_searcher::SearcherBuilder;
 
 use crate::matcher::{Lines, matcher};
@@ -27,6 +28,49 @@ pub fn search_text(path: &Path, text: &str, query: &Query) -> Result<Vec<Match>>
         .search_slice(&matcher, text.as_bytes(), &mut lines)?;
     lines.found.truncate(MAX_MATCHES);
     Ok(lines.found)
+}
+
+/// Returns up to [`MAX_MATCHES`] non-empty `(byte_start, byte_end)` match spans inside `text`
+/// using the exact same smart-case, whole-word, and regex rules as [`search_text`].
+pub fn find_spans(text: &str, query: &Query) -> Result<Vec<(usize, usize)>> {
+    if query.text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rx = matcher(query)?;
+    let mut spans = Vec::new();
+    let mut line_offset = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        rx.find_iter(line.as_bytes(), |m| {
+            if m.start() < m.end() {
+                spans.push((line_offset + m.start(), line_offset + m.end()));
+            }
+            spans.len() < MAX_MATCHES
+        })?;
+        if spans.len() >= MAX_MATCHES {
+            break;
+        }
+        line_offset += raw_line.len();
+    }
+    Ok(spans)
+}
+
+/// Replaces all non-empty matches of `query` in `text` with `replacement`, returning
+/// `(new_text, replaced_count)`.
+pub fn replace_all_text(text: &str, query: &Query, replacement: &str) -> Result<(String, usize)> {
+    let spans = find_spans(text, query)?;
+    if spans.is_empty() {
+        return Ok((text.to_owned(), 0));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for &(start, end) in &spans {
+        out.push_str(&text[cursor..start]);
+        out.push_str(replacement);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Ok((out, spans.len()))
 }
 
 #[cfg(test)]
@@ -87,5 +131,17 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn find_spans_and_replace_all_text_respect_word_and_case_flags() {
+        let src = "let foo = foo_bar + Foo;\n";
+        let whole = Query {
+            whole_word: true,
+            ..query("foo")
+        };
+        let (replaced, count) = replace_all_text(src, &whole, "baz").unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(replaced, "let baz = foo_bar + baz;\n");
     }
 }

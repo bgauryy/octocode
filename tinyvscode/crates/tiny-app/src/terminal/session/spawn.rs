@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,7 @@ struct Launch<'a> {
 struct Backend {
     tx: Sender<BackendMsg>,
     daemon_id: Arc<AtomicU64>,
+    shell_pid: Arc<AtomicU32>,
     daemon_home: Option<PathBuf>,
     kill_on_drop: bool,
 }
@@ -52,12 +53,14 @@ impl Parts {
         let visible = Arc::new(AtomicBool::new(true));
         let output_seq = Arc::new(AtomicU64::new(0));
         let unread_woke = Arc::new(AtomicBool::new(false));
+        let sync_gate = super::sync_gate::SyncGate::new();
         let listener = Listener {
             events: ev_tx.clone(),
             wake: Arc::clone(&wake),
             visible: Arc::clone(&visible),
             output_seq: Arc::clone(&output_seq),
             unread_woke: Arc::clone(&unread_woke),
+            sync_gate: Arc::clone(&sync_gate),
         };
         let config = Config {
             scrolling_history: scrollback,
@@ -70,6 +73,7 @@ impl Parts {
             events: ev_tx,
             visible,
             output_seq: Arc::clone(&output_seq),
+            sync_gate,
             wake,
         };
         Self {
@@ -100,6 +104,8 @@ impl Parts {
             visible: self.shared.visible,
             output_seq: self.output_seq,
             layout_epoch: AtomicU64::new(0),
+            selection_epoch: AtomicU64::new(0),
+            sync_gate: self.shared.sync_gate,
             unread_woke: self.unread_woke,
             seen_output_seq: 0,
             bell: false,
@@ -108,6 +114,7 @@ impl Parts {
             foreground_process,
             cwd: launch.cwd.to_path_buf(),
             daemon_id: backend.daemon_id,
+            shell_pid: backend.shell_pid,
             daemon_home: backend.daemon_home,
             kill_on_drop: backend.kill_on_drop,
         }
@@ -199,6 +206,7 @@ impl Terminal {
     ) -> Self {
         let (backend_tx, backend_rx) = channel::<BackendMsg>();
         let daemon_id = Arc::new(AtomicU64::new(attached.id));
+        let shell_pid = Arc::new(AtomicU32::new(attached.shell_pid));
         let initial_fg = attached.initial_fg_proc.clone();
         let initial_exited = attached.initial_exited.is_some();
         Self::start_daemon_pump(
@@ -211,6 +219,7 @@ impl Terminal {
         let backend = Backend {
             tx: backend_tx,
             daemon_id,
+            shell_pid,
             daemon_home: Some(home.to_path_buf()),
             kill_on_drop: false,
         };
@@ -231,7 +240,9 @@ impl Terminal {
         }
         let (backend_tx, backend_rx) = channel::<BackendMsg>();
         let daemon_id = Arc::new(AtomicU64::new(0));
+        let shell_pid = Arc::new(AtomicU32::new(0));
         let daemon_id_bg = Arc::clone(&daemon_id);
+        let shell_pid_bg = Arc::clone(&shell_pid);
         let home_bg = home.to_path_buf();
         let cwd_bg = launch.cwd.to_path_buf();
         let shared_bg = parts.shared.clone();
@@ -257,6 +268,7 @@ impl Terminal {
                     && let Ok(attached) = daemon::spawn_via_socket(stream, &spec)
                 {
                     daemon_id_bg.store(attached.id, Ordering::Release);
+                    shell_pid_bg.store(attached.shell_pid, Ordering::Release);
                     Self::start_daemon_pump(attached, home_bg, shared_bg, tx_bg, backend_rx);
                     return;
                 }
@@ -276,6 +288,7 @@ impl Terminal {
         let backend = Backend {
             tx: backend_tx,
             daemon_id,
+            shell_pid,
             daemon_home: Some(home.to_path_buf()),
             kill_on_drop: false,
         };
@@ -313,6 +326,7 @@ impl Terminal {
         let backend = Backend {
             tx: backend_tx,
             daemon_id: Arc::new(AtomicU64::new(0)),
+            shell_pid: Arc::new(AtomicU32::new(0)),
             daemon_home: None,
             kill_on_drop: true,
         };

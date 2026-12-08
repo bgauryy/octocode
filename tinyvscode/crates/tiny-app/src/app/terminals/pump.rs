@@ -1,7 +1,5 @@
 //! Closing terminals and pumping output, titles, clipboard, and `OSC 8` links each frame.
 
-use std::path::PathBuf;
-
 use super::super::App;
 use super::super::actions::BottomView;
 use super::super::msg::Msg;
@@ -98,17 +96,10 @@ impl App {
                 if let Err(err) = crate::shell::web::open_externally(&uri) {
                     self.notify(format!("could not open {uri}: {err}"), true);
                 }
-            } else if let Some(rest) = uri.strip_prefix("file://") {
-                let path_str = rest
-                    .strip_prefix("localhost/")
-                    .map(|p| format!("/{p}"))
-                    .or_else(|| rest.starts_with('/').then(|| rest.to_owned()));
-                if let Some(p) = path_str {
-                    let path = PathBuf::from(p);
-                    if self.owning_root(&path).is_some() {
-                        self.open_file_at(&path, None, true);
-                    }
-                }
+            } else if let Some(path) = tiny_lsp::path_of(&uri)
+                && self.owning_root(&path).is_some()
+            {
+                self.open_file_at(&path, None, true);
             }
         }
     }

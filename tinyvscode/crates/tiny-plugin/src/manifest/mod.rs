@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
 pub use host_match::{
-    is_blocked_ssrf_host, split_host_port, url_matches_host_permissions, validate_host_pattern,
-    wildcard_match,
+    is_blocked_ssrf_host, is_blocked_ssrf_ip, is_explicit_loopback_host, split_host_port,
+    url_matches_host_permissions, validate_host_pattern, wildcard_match,
 };
 pub use types::{
     AgentContextDecl, AgentDecl, AgentToolDecl, KeyWhen, KeybindingDecl, OnDecl, StatusAlign,

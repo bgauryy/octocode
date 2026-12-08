@@ -306,7 +306,11 @@ impl App {
         self.amend = false;
         self.selected = None;
         self.diff = None;
-        self.tree = Node::root(&root);
+        self.tree = if self.repo.is_some() {
+            Node::root_lazy(&root)
+        } else {
+            Node::root(&root)
+        };
         self.tree_stale = false;
         self.tabs = Vec::new();
         self.active_tab = 0;

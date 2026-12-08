@@ -38,4 +38,4 @@ pub use folder::{
 pub use query::{
     MAX_MATCH_CHARS, MAX_MATCHES, MAX_WALKED_FILES, Match, Query, SearchMetrics, Summary,
 };
-pub use text::search_text;
+pub use text::{find_spans, replace_all_text, search_text};

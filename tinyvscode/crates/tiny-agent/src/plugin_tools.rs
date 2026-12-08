@@ -1,7 +1,7 @@
 //! Dynamic `MCP` tool specs contributed by enabled plugins (`<home>/plugins/.agent-tools.json`).
 //!
 //! Every plugin tool is exposed on the wire as `plugin__<plugin_id>__<tool_name>`, which can never
-//! collide with or shadow the seven built-in [`crate::tools::TOOLS`].
+//! collide with or shadow the built-in [`crate::tools::TOOLS`].
 
 use std::path::{Path, PathBuf};
 

@@ -91,6 +91,12 @@ impl App {
         let generation = self.lsp.serial;
         self.lsp.starting.insert(server.clone(), generation);
         let (root, tx, ctx) = (self.root.clone(), self.tx.clone(), self.ctx.clone());
+        let folders: Vec<(PathBuf, String)> = self
+            .all_workspace_roots()
+            .into_iter()
+            .filter(|(_, _, restricted)| !*restricted)
+            .map(|(path, name, _)| (path, name))
+            .collect();
         let command = server.command();
         self.spawn(move || {
             let report: tiny_lsp::OnDiagnostics = Box::new(move |path, version, diagnostics| {
@@ -103,13 +109,28 @@ impl App {
                 });
                 ctx.request_repaint();
             });
-            let result = tiny_lsp::Server::start(&command, &root, report);
+            let result = tiny_lsp::Server::start_roots(&command, &root, &folders, report);
             Msg::LspStarted {
                 server,
                 generation,
                 result,
             }
         });
+    }
+
+    /// Tells the file's language server its current text without cloning `text` unless a
+    /// running server actually takes the sync job.
+    pub(in crate::app) fn lsp_sync_ref(&mut self, path: &Path, text: &str, saved: bool) {
+        let Some((server, jobs)) = self.lsp_for(path) else {
+            return;
+        };
+        jobs.push(LspJob::Sync {
+            path: path.to_owned(),
+            text: text.to_owned(),
+            saved,
+        });
+        self.lsp.sent(path, server);
+        self.lsp_attach(path);
     }
 
     /// Tells the file's language server its current text, and that it was saved.
@@ -138,7 +159,11 @@ impl App {
             return;
         };
         let capabilities = Arc::clone(&running.capabilities);
-        let diagnostics = Arc::new(self.diagnostics.get(path).cloned().unwrap_or_default());
+        let diagnostics = self
+            .diagnostics
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Vec::new()));
         for tab in &mut self.tabs {
             let Tab::Editor(editor) = tab else {
                 continue;
@@ -168,13 +193,16 @@ impl App {
         }
     }
 
-    /// The open editors' files and texts, each file once.
-    pub(in crate::app) fn open_documents(&self) -> Vec<(PathBuf, String)> {
+    /// Open editor files and texts matching `keep`, cloning `editor.text` only for matched files.
+    pub(in crate::app) fn open_documents_matching(
+        &self,
+        mut keep: impl FnMut(&Path) -> bool,
+    ) -> Vec<(PathBuf, String)> {
         let mut seen = HashSet::new();
         self.tabs
             .iter()
             .filter_map(|tab| match tab {
-                Tab::Editor(editor) if seen.insert(editor.path.clone()) => {
+                Tab::Editor(editor) if seen.insert(editor.path.as_path()) && keep(&editor.path) => {
                     Some((editor.path.clone(), editor.text.clone()))
                 }
                 _ => None,
@@ -186,18 +214,33 @@ impl App {
     /// choice changed: a document whose server changed is closed on the old one and opened
     /// on the new one, once. A server no open document uses any more stops.
     pub(in crate::app) fn reconcile_lsp(&mut self) {
-        for (path, text) in self.open_documents() {
-            let wanted = self.wanted_server(&path);
-            if self.lsp.documents.get(&path) == wanted.as_ref() {
+        let mut seen = HashSet::new();
+        let mut to_close = Vec::new();
+        let mut to_sync = Vec::new();
+        for tab in &self.tabs {
+            let Tab::Editor(editor) = tab else {
+                continue;
+            };
+            if !seen.insert(editor.path.clone()) {
                 continue;
             }
-            if self.lsp.documents.contains_key(&path) {
-                self.lsp_close(&path);
-                self.detach_editors(&path);
+            let wanted = self.wanted_server(&editor.path);
+            if self.lsp.documents.get(&editor.path) == wanted.as_ref() {
+                continue;
+            }
+            if self.lsp.documents.contains_key(&editor.path) {
+                to_close.push(editor.path.clone());
             }
             if wanted.is_some() {
-                self.lsp_sync(&path, text, false);
+                to_sync.push((editor.path.clone(), editor.text.clone()));
             }
+        }
+        for path in to_close {
+            self.lsp_close(&path);
+            self.detach_editors(&path);
+        }
+        for (path, text) in to_sync {
+            self.lsp_sync(&path, text, false);
         }
         let used: HashSet<ServerId> = self.lsp.documents.values().cloned().collect();
         let unused: Vec<ServerId> = self

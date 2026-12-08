@@ -1,21 +1,18 @@
-//! The editor area: the tab strip over the active tab's content (a diff, an editor, a viewer,
-//! a web tab, a commit or output), or the ways in when nothing is open.
+//! The editor area: tab strip, 2-pane side-by-side split (`Cmd/Ctrl+Alt+\`), and virtualized output / welcome views.
 
-use std::path::Path;
-
-use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
 
 use super::note;
 use crate::app::{Action, App, Tab};
 use crate::look::design::{self, IconButton};
 use crate::look::icons;
 use crate::scm::diff;
+use crate::shell::overlay::OverlayKind;
 
-/// Output longer than this draws only the lines on show.
 const VIRTUALIZE_OVER: usize = 16 * 1024;
 
-/// The text of an output tab, selectable. Long output draws only the rows on show, each cut
-/// to 4096 bytes.
 fn output_content(ui: &mut Ui, text: &str, active: usize) {
     ui.add_space(design::UNIT);
     let area = ScrollArea::both()
@@ -30,13 +27,36 @@ fn output_content(ui: &mut Ui, text: &str, active: usize) {
             );
         });
     } else {
-        let lines: Vec<&str> = text.lines().collect();
+        let cache_id = egui::Id::unique(("output-line-spans", active));
+        let key = (text.len(), tiny_agent::socket::fnv1a64(text.as_bytes()));
+        let spans: std::sync::Arc<Vec<(usize, usize)>> = ui
+            .data(|d| {
+                d.get_temp::<((usize, u64), std::sync::Arc<Vec<(usize, usize)>>)>(cache_id)
+                    .filter(|(k, _)| *k == key)
+                    .map(|(_, s)| s)
+            })
+            .unwrap_or_else(|| {
+                let mut built = Vec::new();
+                let mut start = 0usize;
+                for raw in text.split('\n') {
+                    let line = raw.strip_suffix('\r').unwrap_or(raw);
+                    built.push((start, start + line.len()));
+                    start += raw.len() + 1;
+                }
+                if text.ends_with('\n') && built.last().is_some_and(|(a, b)| a == b) {
+                    built.pop();
+                }
+                let arc = std::sync::Arc::new(built);
+                ui.data_mut(|d| d.insert_temp(cache_id, (key, std::sync::Arc::clone(&arc))));
+                arc
+            });
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let row_h = ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0;
         let previous = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(ui, row_h, lines.len(), |ui, range| {
-            for &line in &lines[range] {
+        area.show_rows(ui, row_h, spans.len(), |ui, range| {
+            for &(start, end) in &spans[range] {
+                let line = text.get(start..end).unwrap_or_default();
                 let shown = if line.len() > 4096 {
                     &line[..line.floor_char_boundary(4096)]
                 } else {
@@ -72,36 +92,68 @@ impl App {
         };
         Frame::NONE
             .inner_margin(content)
-            .show(ui, |ui| self.tab_content(ui));
+            .show(ui, |ui| self.editor_panes(ui));
     }
 
-    /// A row above a tab's content: a file's folder dimmed, then its name.
-    fn breadcrumb(&self, ui: &mut Ui, path: &Path) -> egui::Rect {
-        let size = Vec2::new(ui.available_width(), design::ROW + design::UNIT);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let folder = path
-            .parent()
-            .map(|parent| parent.display().to_string())
-            .filter(|folder| !folder.is_empty())
-            .map(|folder| format!("{folder}{}", std::path::MAIN_SEPARATOR))
-            .unwrap_or_default();
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut job = design::row_text(ui, &[(&folder, self.theme.weak_text)]);
-        job.append(
-            &name,
-            0.0,
-            egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), self.theme.text),
+    fn editor_panes(&mut self, ui: &mut Ui) {
+        let primary = self.active_tab;
+        let secondary = self
+            .ui_state
+            .split_tab
+            .filter(|&idx| idx < self.tabs.len() && idx != primary);
+        let Some(sec_idx) = secondary else {
+            self.ui_state.split_tab = None;
+            self.ui_state.focused_pane = 0;
+            self.show_tab_at(ui, primary);
+            return;
+        };
+        let avail = ui.available_rect_before_wrap();
+        let divider_w = 6.0;
+        let left_w = ((avail.width() - divider_w) * self.ui_state.split_ratio)
+            .clamp(120.0, (avail.width() - divider_w - 120.0).max(120.0));
+        let left_rect = egui::Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
+        let div_rect = egui::Rect::from_min_size(
+            egui::pos2(left_rect.max.x, avail.min.y),
+            Vec2::new(divider_w, avail.height()),
         );
-        let galley = design::one_line(ui, job, rect.width() - 3.0 * design::ICON_BUTTON);
-        design::paint_left(ui, rect, rect.left(), galley);
-        rect
+        let right_rect =
+            egui::Rect::from_min_max(egui::pos2(div_rect.max.x, avail.min.y), avail.max);
+        let _ = ui.allocate_rect(avail, Sense::hover());
+
+        ui.scope_builder(UiBuilder::new().max_rect(left_rect), |ui| {
+            ui.set_clip_rect(left_rect);
+            if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(left_rect) {
+                self.ui_state.focused_pane = 0;
+            }
+            self.show_tab_at(ui, primary);
+        });
+        let div_resp = ui.interact(
+            div_rect,
+            egui::Id::unique("editor-split-div"),
+            Sense::drag(),
+        );
+        if div_resp.hovered() || div_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if div_resp.dragged() && avail.width() > 240.0 {
+            self.ui_state.split_ratio = (self.ui_state.split_ratio
+                + div_resp.drag_delta().x / avail.width())
+            .clamp(0.2, 0.8);
+        }
+        ui.painter().vline(
+            div_rect.center().x,
+            div_rect.y_range(),
+            Stroke::new(1.0, design::line_color(ui)),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(right_rect), |ui| {
+            ui.set_clip_rect(right_rect);
+            if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(right_rect) {
+                self.ui_state.focused_pane = 1;
+            }
+            self.show_tab_at(ui, sec_idx);
+        });
     }
 
-    /// The diff of the selected change, under its breadcrumb and a button that opens the
-    /// file; a conflict says how to resolve it.
     fn diff_content(&mut self, ui: &mut Ui) {
         let (Some(_), Some(selected)) = (&self.diff, &self.selected) else {
             ui.add_space(6.0 * design::UNIT);
@@ -126,8 +178,7 @@ impl App {
             ui.add_space(design::UNIT);
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Merge conflict: open the file, resolve the conflict markers, then \
-                 stage it.",
+                "Merge conflict: open the file, resolve the conflict markers, then stage it.",
             );
             ui.add_space(design::UNIT);
         }
@@ -144,9 +195,11 @@ impl App {
         }
     }
 
-    fn tab_content(&mut self, ui: &mut Ui) {
-        let active = self.active_tab;
-        match self.tabs.get_mut(active) {
+    fn show_tab_at(&mut self, ui: &mut Ui, index: usize) {
+        if matches!(self.tabs.get(index), Some(Tab::Editor(_) | Tab::Viewer(_))) {
+            self.editor_breadcrumb(ui, index);
+        }
+        match self.tabs.get_mut(index) {
             Some(Tab::Diff) => self.diff_content(ui),
             Some(Tab::Web(web)) => {
                 ui.add_space(design::UNIT);
@@ -179,33 +232,30 @@ impl App {
             }
             Some(Tab::Editor(editor)) => {
                 if let Some(choice) = crate::editor::view::show(ui, editor) {
-                    self.actions
-                        .push(Action::OnDisk(editor.path.clone(), choice));
+                    let p = editor.path.clone();
+                    self.actions.push(Action::OnDisk(p, choice));
                 }
             }
             Some(Tab::Commit(view)) => {
                 ui.add_space(design::UNIT);
                 if let crate::scm::commit::Asked::CopyHash = view.show(ui, &self.theme) {
-                    self.actions.push(Action::CopyText(view.hash.clone()));
+                    let h = view.hash.clone();
+                    self.actions.push(Action::CopyText(h));
                 }
             }
-            Some(Tab::Output { text, .. }) => output_content(ui, text, active),
+            Some(Tab::Output { text, .. }) => output_content(ui, text, index),
             Some(Tab::Welcome) => self.welcome_screen(ui),
             None => {}
         }
     }
 
-    /// What the editor area shows with nothing open: the ways in, each with its shortcut.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a handful of welcome commands, far inside the integers f32 holds exactly"
-    )]
     fn empty_state(&mut self, ui: &mut Ui) {
         let entries: Vec<_> = crate::shell::commands::COMMANDS
             .iter()
             .filter(|command| command.welcome)
             .collect();
-        let height = entries.len() as f32 * design::ROW + design::HERO + 10.0 * design::UNIT;
+        let height =
+            design::points(entries.len()) * design::ROW + design::HERO + 10.0 * design::UNIT;
         ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
         let folder = self.workspace_spec.display_name();
         ui.vertical_centered(|ui| {
@@ -231,8 +281,7 @@ impl App {
                 )
                 .frame(false);
                 if ui.add(btn).clicked() {
-                    self.actions
-                        .push(Action::Open(crate::shell::overlay::OverlayKind::Recent));
+                    self.actions.push(Action::Open(OverlayKind::Recent));
                 }
             }
             ui.add_space(5.0 * design::UNIT);

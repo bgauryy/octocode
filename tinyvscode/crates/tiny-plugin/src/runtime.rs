@@ -129,11 +129,15 @@ impl Running {
             bail!("the plugin returned {len} bytes; the limit is {MAX_OUTPUT_BYTES}");
         }
         let offset = usize::try_from(packed_u64 >> 32).unwrap_or(usize::MAX);
-        let mut buffer = vec![0u8; len];
-        self.memory
-            .read(&self.store, offset, &mut buffer)
-            .map_err(|_| anyhow!("the plugin returned a string outside its memory"))?;
-        Ok(String::from_utf8_lossy(&buffer).into_owned())
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| anyhow!("the plugin returned a string outside its memory"))?;
+        let slice = self
+            .memory
+            .data(&self.store)
+            .get(offset..end)
+            .ok_or_else(|| anyhow!("the plugin returned a string outside its memory"))?;
+        Ok(String::from_utf8_lossy(slice).into_owned())
     }
 }
 

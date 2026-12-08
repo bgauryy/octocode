@@ -95,7 +95,9 @@ fn colors_with_alpha_are_flattened_over_the_background() {
 
 #[test]
 fn jsonc_keeps_strings_and_drops_comments_and_trailing_commas() {
-    let plain = strip_jsonc(r#"{ "a": "// not a comment, }", /* x */ "b": [1, 2, ], } // end"#);
+    let plain = tiny_config::strip_jsonc(
+        r#"{ "a": "// not a comment, }", /* x */ "b": [1, 2, ], } // end"#,
+    );
     let value: serde_json::Value = serde_json::from_str(&plain).unwrap();
     assert_eq!(value["a"], "// not a comment, }");
     assert_eq!(value["b"][1], 2);

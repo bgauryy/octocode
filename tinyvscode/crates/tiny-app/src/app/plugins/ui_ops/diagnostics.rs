@@ -53,7 +53,7 @@ impl App {
                 merged.extend(diags.iter().cloned());
             }
         }
-        let shared = Arc::new(merged.clone());
+        let shared = Arc::new(merged);
         for tab in &mut self.tabs {
             if let Tab::Editor(editor) = tab
                 && editor.path == path
@@ -61,10 +61,10 @@ impl App {
                 editor.view.lsp.set_diagnostics(Arc::clone(&shared));
             }
         }
-        if merged.is_empty() {
+        if shared.is_empty() {
             self.diagnostics.remove(path);
         } else {
-            self.diagnostics.insert(path.to_owned(), merged);
+            self.diagnostics.insert(path.to_owned(), shared);
         }
     }
 }

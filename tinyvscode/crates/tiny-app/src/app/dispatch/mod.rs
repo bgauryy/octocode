@@ -1,6 +1,7 @@
 //! Carrying out the [`Action`]s of a frame, after the UI is drawn.
 
 pub(in crate::app) mod lean_actions;
+pub(in crate::app) mod ux_actions;
 mod workspace_actions;
 
 use std::collections::VecDeque;
@@ -275,9 +276,16 @@ impl App {
             | OverlayKind::Recent
             | OverlayKind::OpenPath(_)
             | OverlayKind::Symbols
+            | OverlayKind::FileSymbols
+            | OverlayKind::GotoLine
+            | OverlayKind::References(_)
+            | OverlayKind::CodeActions(_)
             | OverlayKind::Tasks
             | OverlayKind::Timeline
             | OverlayKind::Profiles => {}
+        }
+        if kind == OverlayKind::GotoLine {
+            return self.replace_overlay(Overlay::with_query(OverlayKind::GotoLine, ":".into()));
         }
         self.replace_overlay(Overlay::new(kind));
     }

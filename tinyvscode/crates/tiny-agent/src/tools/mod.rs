@@ -14,7 +14,8 @@ use crate::plugin_tools::{DynamicToolSpec, split_mcp_plugin_tool};
 use crate::rpc::RpcError;
 use crate::search::Pages;
 use crate::window::{
-    Button, CallContext, CancelToken, ClientInfo, DISMISSED, Edit, Notice, SearchQuery, Window,
+    Button, CallContext, CancelToken, ClientInfo, DISMISSED, DiagnosticsQuery, Edit, LspAction,
+    LspQuery, Notice, SearchQuery, Window,
 };
 
 /// Resolved target of a validated `tools/call`.
@@ -206,6 +207,16 @@ fn checked_path(args: &Args, key: &str) -> Result<String> {
     Ok(path)
 }
 
+fn checked_opt_path(args: &Args, key: &str) -> Result<Option<String>> {
+    match args.opt_string(key) {
+        Some(p) => {
+            check_relative(&p)?;
+            Ok(Some(p))
+        }
+        None => Ok(None),
+    }
+}
+
 fn run(
     window: &mut impl Window,
     pages: &mut Pages,
@@ -223,6 +234,7 @@ fn run(
             let mut head = json!({
                 "path": path, "line": start, "lines": count,
                 "totalLines": result.total_lines, "unsaved": result.unsaved,
+                "revision": result.revision,
             });
             if count > 0 && start.saturating_add(count) <= result.total_lines {
                 head["nextLine"] = json!(start + count);
@@ -230,16 +242,9 @@ fn run(
             vec![json_content(&head), text_content(&result.text)]
         }
         "search" => {
-            let path = match args.opt_string("path") {
-                Some(p) => {
-                    check_relative(&p)?;
-                    Some(p)
-                }
-                None => None,
-            };
             let query = SearchQuery {
                 text: args.string("text"),
-                path,
+                path: checked_opt_path(&args, "path")?,
                 regex: args.flag("regex"),
                 whole_word: args.flag("wholeWord"),
                 match_case: args.flag("matchCase"),
@@ -257,6 +262,7 @@ fn run(
             let edit = Edit {
                 old_text: args.string("oldText"),
                 new_text: args.string("newText"),
+                expected_revision: args.opt_string("expectedRevision"),
             };
             vec![text_content(&done(
                 "Edited",
@@ -266,10 +272,11 @@ fn run(
         }
         "write" => {
             let path = checked_path(&args, "path")?;
+            let expected = args.opt_string("expectedRevision");
             vec![text_content(&done(
                 "Wrote",
                 &path,
-                &window.write(call, &path, &args.string("content"))?,
+                &window.write(call, &path, &args.string("content"), expected.as_deref())?,
             ))]
         }
         "context" => vec![json_content(&window.context(call)?)],
@@ -292,7 +299,48 @@ fn run(
             };
             vec![json_content(&json!({ "button": button }))]
         }
+        "diagnostics" => {
+            let query = DiagnosticsQuery {
+                path: checked_opt_path(&args, "path")?,
+                severity: args.opt_string("severity"),
+                offset: args.number("offset").unwrap_or(0),
+                limit: args.number("limit").unwrap_or(100).clamp(1, 500),
+            };
+            vec![json_content(&window.diagnostics(call, &query)?)]
+        }
+        "lsp" => {
+            let query = parse_lsp_query(&args)?;
+            vec![json_content(&window.lsp(call, &query)?)]
+        }
         other => bail!("tool `{other}` has no handler"),
+    })
+}
+
+fn parse_lsp_query(args: &Args) -> Result<LspQuery> {
+    let action = match args.string("action").as_str() {
+        "symbols" => LspAction::Symbols,
+        "definition" => LspAction::Definition,
+        "hover" => LspAction::Hover,
+        other => bail!("unsupported `lsp` action `{other}`"),
+    };
+    let path = checked_opt_path(args, "path")?;
+    let line = args.number("line");
+    let column = args.number("column");
+    if matches!(action, LspAction::Definition | LspAction::Hover)
+        && (path.is_none() || line.is_none() || column.is_none())
+    {
+        bail!(
+            "`lsp` action `{}` requires `path`, `line`, and `column`",
+            args.string("action")
+        );
+    }
+    Ok(LspQuery {
+        action,
+        query: args.opt_string("query"),
+        path,
+        line,
+        column,
+        limit: args.number("limit").unwrap_or(100).clamp(1, 500),
     })
 }
 

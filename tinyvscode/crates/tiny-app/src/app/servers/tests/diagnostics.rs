@@ -37,7 +37,7 @@ fn problems_from_an_older_document_or_a_replaced_server_are_dropped() {
     app.on_diagnostics(2, open.clone(), Some(3), vec![problem("v3")]);
     app.on_diagnostics(2, open.clone(), Some(2), vec![problem("v2")]);
     assert_eq!(shown(&app, &open), ["v3"], "the newer set survives");
-    assert_eq!(app.diagnostics.get(&open).map(Vec::len), Some(1));
+    assert_eq!(app.diagnostics.get(&open).map(|v| v.len()), Some(1));
 
     app.on_diagnostics(1, open.clone(), Some(9), vec![problem("late")]);
     app.on_diagnostics(1, closed.clone(), None, vec![problem("late")]);
@@ -96,4 +96,43 @@ fn a_late_report_from_an_earlier_open_stays_dropped_after_reopen() {
     assert_eq!(shown(&app, &path), ["reopened"]);
     app.on_diagnostics(1, path.clone(), Some(7), vec![problem("late v7")]);
     assert_eq!(shown(&app, &path), ["reopened"], "older than the reopen");
+}
+
+#[test]
+fn merged_diagnostics_share_arc_with_open_editor_and_noop_reconcile_skips_resync() {
+    use std::sync::Arc;
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-app-tests");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = TempDir::new_in(&base).unwrap();
+    let (root, home) = (dir.path().join("ws"), dir.path().join("home"));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+
+    let mut app = App::for_test(home, root, true);
+    app.open_text(&file, None, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.tabs.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.receive();
+    }
+    app.on_plugin_diagnostics(
+        "radar".to_owned(),
+        Some(file.clone()),
+        vec![problem("plugin-fixme")],
+    );
+
+    let map_arc = app.diagnostics.get(&file).expect("diagnostics stored");
+    let crate::app::Tab::Editor(ed) = &app.tabs[0] else {
+        panic!("expected editor tab");
+    };
+    assert!(
+        Arc::ptr_eq(map_arc, ed.view.lsp.shared_diagnostics()),
+        "merged diagnostics must share one Arc allocation between App and Editor"
+    );
+
+    // No-op reconcile with unconfigured server leaves document table empty without starting anything.
+    app.reconcile_lsp();
+    assert!(app.lsp.documents.is_empty());
 }

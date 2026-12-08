@@ -13,7 +13,6 @@
 //! Addresses and the tab's state are here; `native` drives the embedded view and `bar` draws
 //! the bar above it.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -45,24 +44,7 @@ pub fn is_previewed(path: &Path) -> bool {
 
 /// A `file://` URL for a path, with everything outside the unreserved set percent-encoded.
 pub fn file_url(path: &Path) -> String {
-    let mut url = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                url.push(char::from(byte));
-            }
-            // Windows paths: `C:\dir` becomes `/C:/dir`.
-            b'\\' => url.push('/'),
-            b':' => url.push(':'),
-            other => {
-                write!(url, "%{other:02X}").expect("invariant: writing to a String cannot fail");
-            }
-        }
-    }
-    if !url.starts_with("file:///") {
-        url.insert(7, '/');
-    }
-    url
+    tiny_lsp::uri(path)
 }
 
 /// Turns what was typed into the address box into a URL to load: an address without a

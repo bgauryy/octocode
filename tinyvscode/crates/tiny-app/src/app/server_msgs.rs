@@ -50,6 +50,7 @@ impl App {
             });
             ctx.request_repaint();
         }));
+        let pid = started.pid();
         let capabilities = Arc::new(started.capabilities().clone());
         spawn_lsp_worker(
             started,
@@ -62,18 +63,21 @@ impl App {
             server.clone(),
             Running {
                 generation,
+                pid,
                 jobs,
                 capabilities,
             },
         );
-        let mut used = false;
-        for (path, text) in self.open_documents() {
-            if !self.restricted
-                && self.server_for_key(&self.file_key(&path)).as_ref() == Some(&server)
-            {
-                used = true;
-                self.lsp_sync(&path, text, false);
-            }
+        let matching = if self.restricted {
+            Vec::new()
+        } else {
+            self.open_documents_matching(|path| {
+                self.server_for_key(&self.file_key(path)).as_ref() == Some(&server)
+            })
+        };
+        let used = !matching.is_empty();
+        for (path, text) in matching {
+            self.lsp_sync(&path, text, false);
         }
         if !used {
             self.drop_server(&server);
@@ -141,15 +145,20 @@ impl App {
                     running.jobs.push(LspJob::Ask { path, request });
                 }
             }
-            crate::lsp::Event::Answer { seq, answer } => {
-                let editor = self.tabs.iter_mut().find_map(|tab| match tab {
-                    Tab::Editor(editor) if editor.path == path => Some(editor),
-                    _ => None,
-                });
-                if let Some(editor) = editor {
-                    editor.view.lsp.answer(seq, answer);
+            crate::lsp::Event::Answer { seq, answer } => match answer {
+                crate::lsp::Answer::References(locs) => self.on_lsp_references(locs),
+                crate::lsp::Answer::Rename(res) => self.on_lsp_rename(res),
+                crate::lsp::Answer::CodeAction(items) => self.on_lsp_code_actions(items),
+                other => {
+                    let editor = self.tabs.iter_mut().find_map(|tab| match tab {
+                        Tab::Editor(editor) if editor.path == path => Some(editor),
+                        _ => None,
+                    });
+                    if let Some(editor) = editor {
+                        editor.view.lsp.answer(seq, other);
+                    }
                 }
-            }
+            },
         }
     }
 

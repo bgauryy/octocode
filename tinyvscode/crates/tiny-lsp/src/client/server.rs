@@ -1,7 +1,7 @@
 //! Starting and stopping a server, and the request plumbing every feature uses.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,17 @@ impl Server {
     /// Starts the server given as a command line (the program and its arguments, split as
     /// [`split_command`] does) for the folder `root`, and waits for it to say it is ready.
     pub fn start(command_line: &str, root: &Path, on_diagnostics: OnDiagnostics) -> Result<Self> {
+        Self::start_roots(command_line, root, &[], on_diagnostics)
+    }
+
+    /// Starts the server for `root` while advertising all trusted `workspace_folders`
+    /// (`(folder_path, display_name)`) in `initialize.workspaceFolders`.
+    pub fn start_roots(
+        command_line: &str,
+        root: &Path,
+        workspace_folders: &[(PathBuf, String)],
+        on_diagnostics: OnDiagnostics,
+    ) -> Result<Self> {
         let words = split_command(command_line)?;
         let (program, args) = words
             .split_first()
@@ -59,17 +70,33 @@ impl Server {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let folders_json: Vec<Value> = if workspace_folders.is_empty() {
+            vec![json!({ "uri": root_uri, "name": name })]
+        } else {
+            workspace_folders
+                .iter()
+                .map(|(p, n)| json!({ "uri": uri(p), "name": n }))
+                .collect()
+        };
         let formats = json!(["markdown", "plaintext"]);
         let ready = server.request_within(
             "initialize",
             json!({
                 "processId": std::process::id(),
                 "rootUri": root_uri,
-                "workspaceFolders": [{ "uri": root_uri, "name": name }],
+                "workspaceFolders": folders_json,
                 "capabilities": {
+                    "workspace": {
+                        "workspaceFolders": true,
+                        "workspaceEdit": { "documentChanges": true }
+                    },
                     "textDocument": {
                         "publishDiagnostics": {},
                         "definition": {},
+                        "references": {},
+                        "rename": { "prepareSupport": true },
+                        "codeAction": {},
+                        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                         "synchronization": { "didSave": true },
                         "hover": { "contentFormat": formats },
                         "completion": {
@@ -110,6 +137,11 @@ impl Server {
     /// What the server said it supports.
     pub fn capabilities(&self) -> &Capabilities {
         &self.capabilities
+    }
+
+    /// Process identifier of the running language server, while alive.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
     }
     /// Queues a notification; it never waits for the server's input.
     pub(super) fn notify(&self, method: &str, params: Value) -> Result<()> {
