@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn the_typed_letters_are_marked_where_the_ranking_found_them() {
         // A word in the file name is marked there, not in the folder.
-        assert_eq!(marks("app", "src/app/app.rs"), [8..11]);
+        assert_eq!(marks("app", "src/app/app.rs"), vec![(8..11)]);
         // Case does not matter; two words, two marks, in row order.
         assert_eq!(marks("line go", "Go to Line…"), [0..2, 6..10]);
         // Letters in order when the word is not in the row as written.
@@ -212,7 +212,7 @@ mod tests {
         // Overlapping words are one mark.
         assert_eq!(marks("to o", "Go to"), [1..2, 3..5]);
         // Text past ASCII is measured in bytes of the row itself.
-        assert_eq!(marks("é", "café"), [3..5]);
+        assert_eq!(marks("é", "café"), vec![(3..5)]);
         assert!(marks("", "anything").is_empty());
     }
 }

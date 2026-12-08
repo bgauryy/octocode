@@ -63,10 +63,12 @@ fn rgb(color: Color32) -> Rgb {
 }
 
 impl Theme {
-    /// The color of text drawn on the accent (the commit button, a count badge): white or
-    /// black, whichever reads better on this theme's accent.
+    /// The color of text drawn on the accent (the commit button, a count badge): white when it
+    /// reaches the text floor, as buttons usually have it; else whichever of white and black
+    /// contrasts more, which always reaches it (one of the two is at least 4.58:1 on any color).
     pub fn on_accent(&self) -> Color32 {
-        if is_dark(self.accent) {
+        let white = contrast(Color32::WHITE, self.accent);
+        if white >= legible::TEXT_CONTRAST || white >= contrast(Color32::BLACK, self.accent) {
             Color32::WHITE
         } else {
             Color32::BLACK
@@ -81,7 +83,9 @@ impl Theme {
             panel: Color32::from_rgb(0x18, 0x18, 0x18),
             text: Color32::from_rgb(0xcc, 0xcc, 0xcc),
             weak_text: Color32::from_rgb(0x8b, 0x8b, 0x8b),
-            accent: Color32::from_rgb(0x2f, 0x81, 0xf7),
+            // VS Code Dark Modern's `button.background` and `focusBorder`: white text on it is
+            // 4.5:1, where the old #2f81f7 gave 3.9:1.
+            accent: Color32::from_rgb(0x00, 0x78, 0xd4),
             border: Color32::from_rgb(0x2b, 0x2b, 0x2b),
             added: Color32::from_rgb(0x2e, 0xa0, 0x43),
             removed: Color32::from_rgb(0xf8, 0x51, 0x49),

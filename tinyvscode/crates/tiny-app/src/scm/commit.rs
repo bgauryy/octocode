@@ -91,6 +91,8 @@ struct Look<'a> {
     theme: &'a Theme,
     font: FontId,
     char_w: f32,
+    /// How far a line's text sits below its row's top ([`design::CodeRow::inset`]).
+    inset: f32,
     /// One line-number column; two of them and the sign make the gutter.
     number_w: f32,
     gutter: f32,
@@ -115,7 +117,7 @@ impl Look<'_> {
         if let Some(background) = background {
             ui.painter().rect_filled(rect, 0.0, background);
         }
-        let top = rect.top() + design::CODE_LEADING / 2.0;
+        let top = rect.top() + self.inset;
         // Headers span the row; code lines sit after the gutter.
         let is_header = matches!(line.kind, Kind::File | Kind::Hunk);
         let numbers = [
@@ -251,15 +253,16 @@ impl CommitView {
         }
 
         let font: FontId = TextStyle::Monospace.resolve(ui.style());
-        let (char_w, text_h) =
-            ui.fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
-        let row_h = text_h + design::CODE_LEADING;
+        let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        let code_row = design::code_row(ui, &font);
+        let row_h = code_row.height;
         // Two number columns and the sign, as in the working-tree diff.
         let number_w = NUMBER_CHARS * char_w;
         let look = Look {
             theme,
             font,
             char_w,
+            inset: code_row.inset,
             number_w,
             gutter: 2.0 * number_w + 2.0 * char_w,
             // Bands that show on dark and light themes alike.

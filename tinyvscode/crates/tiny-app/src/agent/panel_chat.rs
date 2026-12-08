@@ -13,7 +13,7 @@ use crate::markdown::view::fence_path;
 use crate::shell::smoke::publish_button;
 
 impl App {
-    pub(super) fn agent_chat_body(&mut self, ui: &mut Ui) {
+    pub(crate) fn agent_chat_body(&mut self, ui: &mut Ui) {
         let composer_h = 68.0;
         let stream_h = (ui.available_height() - composer_h - 4.0).max(60.0);
         let languages = Arc::clone(&self.languages);

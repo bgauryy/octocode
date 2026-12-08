@@ -106,40 +106,6 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
         .layouter(&mut layouter)
         .show(ui);
     editor.view.widget = Some(id);
-    let selecting = output
-        .state
-        .cursor
-        .char_range()
-        .is_some_and(|range| !range.is_empty());
-    let decor = Decor {
-        galley: &output.galley,
-        origin: output.galley_pos,
-        row_lines: &editor.view.row_lines,
-        font: &text.font,
-        numbers_right: gutter_rect.right() - design::GUTTER_GAP,
-        caret: editor.cursor,
-        selecting: selecting || !editor.view.multi.ranges.is_empty(),
-        span: (
-            output.response.rect.left(),
-            output.response.rect.right().max(viewport.right()),
-        ),
-    };
-    decor.paint(
-        ui,
-        &mut editor.view.indents,
-        (&editor.text, editor.view.text_hash),
-        backdrop,
-    );
-    if let Some((line, instant)) = text.reveal {
-        reveal_line(
-            ui,
-            &output.galley,
-            output.galley_pos,
-            &editor.view.row_lines,
-            line,
-            instant,
-        );
-    }
     keep_selection(ui, id, &mut output, text.selected_before, held);
     if let Some(range) = output.cursor_range {
         editor.cursor = Some(range.primary.index.into());
@@ -156,11 +122,58 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
         );
         editor.typed(Instant::now());
     }
-    if prefs.bracket_guides {
+    decorate(ui, editor, text, &output, (gutter_rect, viewport, backdrop));
+    lsp_after(ui, editor, &output, viewport, &typed);
+    let (body, path) = (&editor.text, &editor.path);
+    let range = output.state.cursor.char_range();
+    menu::attach(ui, &output.response, menu::key::editor(), || {
+        editor_target(path, body, range)
+    });
+}
+
+/// Everything drawn around and over the text once the widget is shown: line numbers, the
+/// current line, indent and bracket guides, find and multi-cursor marks, and a reveal.
+fn decorate(
+    ui: &Ui,
+    editor: &mut Editor,
+    text: &Text,
+    output: &TextEditOutput,
+    (gutter, viewport, backdrop): (egui::Rect, egui::Rect, egui::layers::ShapeIdx),
+) {
+    let (galley, origin) = (&output.galley, output.galley_pos);
+    let selecting = output
+        .state
+        .cursor
+        .char_range()
+        .is_some_and(|range| !range.is_empty());
+    let decor = Decor {
+        galley,
+        origin,
+        row_lines: &editor.view.row_lines,
+        font: &text.font,
+        numbers_right: gutter.right() - design::GUTTER_GAP,
+        caret: editor.cursor,
+        selecting: selecting || !editor.view.multi.ranges.is_empty(),
+        span: (
+            output.response.rect.left(),
+            output.response.rect.right().max(viewport.right()),
+        ),
+    };
+    // The indents are of the text as laid out, which an edit this frame has not reached yet.
+    decor.paint(
+        ui,
+        &mut editor.view.indents,
+        (galley.text(), editor.view.text_hash),
+        backdrop,
+    );
+    if let Some((line, instant)) = text.reveal {
+        reveal_line(ui, galley, origin, &editor.view.row_lines, line, instant);
+    }
+    if EditorPrefs::current(ui).bracket_guides {
         paint_active_bracket_guide(
             ui,
-            &output.galley,
-            output.galley_pos,
+            galley,
+            origin,
             &editor.text,
             editor.cursor,
             &text.colors,
@@ -169,17 +182,11 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
     editor
         .view
         .find
-        .paint_highlights(ui, &output.galley, output.galley_pos, text.colors.ansi[2]);
+        .paint_highlights(ui, galley, origin, text.colors.ansi[2]);
     editor
         .view
         .multi
-        .paint(ui, &output.galley, output.galley_pos, text.colors.ansi[3]);
-    lsp_after(ui, editor, &output, viewport, &typed);
-    let (body, path) = (&editor.text, &editor.path);
-    let range = output.state.cursor.char_range();
-    menu::attach(ui, &output.response, menu::key::editor(), || {
-        editor_target(path, body, range)
-    });
+        .paint(ui, galley, origin, text.colors.ansi[3]);
 }
 
 fn apply_companion_edits(

@@ -16,12 +16,21 @@ pub const RECOMMENDED_MAX_PLUGINS: usize = 5;
 /// when `.gitignore` is absent or incomplete.
 pub const DEFAULT_EXCLUDE_GLOBS: &[&str] = &[
     "**/node_modules/**",
+    "**/bower_components/**",
     "**/target/**",
     "**/venv/**",
     "**/.venv/**",
     "**/.next/**",
+    "**/.nuxt/**",
+    "**/.svelte-kit/**",
+    "**/.turbo/**",
+    "**/.parcel-cache/**",
+    "**/.yarn/**",
+    "**/.gradle/**",
     "**/dist/**",
+    "**/coverage/**",
     "**/.cache/**",
+    "**/.octocode/tmp/**",
     "**/__pycache__/**",
 ];
 

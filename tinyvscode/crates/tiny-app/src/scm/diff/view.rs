@@ -44,9 +44,9 @@ pub(crate) fn show(
     }
 
     let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
-    let (char_w, text_h) =
-        ui.fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
-    let row_h = text_h + design::CODE_LEADING;
+    let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+    let code_row = design::code_row(ui, &font);
+    let row_h = code_row.height;
     let scroll_to = state.scroll_to.take();
     let previous_spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -56,6 +56,7 @@ pub(crate) fn show(
     let layout = Geometry {
         font,
         char_w,
+        inset: code_row.inset,
         colors: Colors::of(theme),
         kind,
         language,

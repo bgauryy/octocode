@@ -212,10 +212,7 @@ pub fn edge_auto_scroll(ui: &egui::Ui) {
     let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
         return;
     };
-    if !clip.x_range().contains(pos.x)
-        || pos.y < clip.top() - 8.0
-        || pos.y > clip.bottom() + 8.0
-    {
+    if !clip.x_range().contains(pos.x) || pos.y < clip.top() - 8.0 || pos.y > clip.bottom() + 8.0 {
         return;
     }
     let velocity = if pos.y < clip.top() + EDGE_SCROLL_PX {
@@ -280,5 +277,47 @@ mod tests {
                 "'/tmp/my folder/a.rs' '/tmp/it'\\''s.txt'"
             );
         }
+    }
+
+    #[test]
+    fn tab_and_workspace_root_reordering_preserve_active_split_and_roots() {
+        let mut ui = crate::app::ui_state::UiState {
+            split_tab: Some(2),
+            preview_tab: Some(1),
+            tab_mru: vec![0, 1, 2, 3],
+            ..Default::default()
+        };
+        let mut active = 0usize;
+        ui.on_tab_reordered(&mut active, 0, 2);
+        assert_eq!(active, 2);
+        assert_eq!(ui.preview_tab, Some(0));
+        assert_eq!(ui.split_tab, Some(1));
+        assert_eq!(ui.tab_mru, vec![2, 0, 1, 3]);
+
+        let spec = tiny_config::WorkspaceSpec::MultiRoot {
+            file: None,
+            folders: vec![
+                tiny_config::WorkspaceFolderSpec {
+                    path: PathBuf::from("/a"),
+                    name: Some("a".into()),
+                },
+                tiny_config::WorkspaceFolderSpec {
+                    path: PathBuf::from("/b"),
+                    name: Some("b".into()),
+                },
+                tiny_config::WorkspaceFolderSpec {
+                    path: PathBuf::from("/c"),
+                    name: Some("c".into()),
+                },
+            ],
+            name: None,
+        };
+        let reordered = spec.with_reordered_folder(2, 0);
+        let names: Vec<_> = reordered
+            .roots()
+            .into_iter()
+            .map(|f| f.display_name())
+            .collect();
+        assert_eq!(names, ["c", "a", "b"]);
     }
 }

@@ -30,10 +30,18 @@ pub fn paint_drag_ghost(ctx: &Context, theme: &Theme, code_colors: &CodeColors) 
 
     let name_galley = painter.layout_no_wrap(label, name_font, theme.text);
     let extra_galley = (extra_count > 0).then(|| {
-        painter.layout_no_wrap(format!("+{extra_count}"), small_font.clone(), theme.on_accent())
+        painter.layout_no_wrap(
+            format!("+{extra_count}"),
+            small_font.clone(),
+            theme.on_accent(),
+        )
     });
     let badge_galley = badge.as_ref().map(|b| {
-        let c = if b.valid { theme.accent } else { theme.weak_text };
+        let c = if b.valid {
+            theme.accent
+        } else {
+            theme.weak_text
+        };
         painter.layout_no_wrap(b.text.clone(), small_font, c)
     });
 
@@ -49,7 +57,8 @@ pub fn paint_drag_ghost(ctx: &Context, theme: &Theme, code_colors: &CodeColors) 
     let pill_h = design::ROW + 1.5 * design::UNIT;
 
     let screen = ctx.content_rect().shrink(6.0);
-    let x = (cursor_pos.x + 14.0).clamp(screen.left(), (screen.right() - pill_w).max(screen.left()));
+    let x =
+        (cursor_pos.x + 14.0).clamp(screen.left(), (screen.right() - pill_w).max(screen.left()));
     let y = (cursor_pos.y + 12.0).clamp(screen.top(), (screen.bottom() - pill_h).max(screen.top()));
     let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(pill_w, pill_h));
 
@@ -97,11 +106,7 @@ pub fn paint_drag_ghost(ctx: &Context, theme: &Theme, code_colors: &CodeColors) 
             Vec2::new(chip_w, design::PILL_HEIGHT),
         );
         painter.rect_filled(chip, CornerRadius::same(design::PILL), theme.accent);
-        painter.galley(
-            chip.center() - extra.size() * 0.5,
-            extra,
-            theme.on_accent(),
-        );
+        painter.galley(chip.center() - extra.size() * 0.5, extra, theme.on_accent());
         cursor_x += chip_w;
     }
 

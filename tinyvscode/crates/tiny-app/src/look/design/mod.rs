@@ -24,7 +24,7 @@ pub use paint::{
 };
 pub use tab::{TabKind, tab};
 
-use eframe::egui::{Context, FontFamily, FontId, TextStyle, Vec2};
+use eframe::egui::{Context, FontFamily, FontId, TextStyle, Ui, Vec2};
 
 /// The spacing unit. Gaps and paddings are multiples of it.
 pub const UNIT: f32 = 4.0;
@@ -67,9 +67,10 @@ pub const BUTTON: f32 = 26.0;
 /// The width kept for the status letter at the right of a Source Control row, so letters
 /// line up in one column.
 pub const LETTER: f32 = 16.0;
-/// What a line of code (diff, read-only viewer) adds to its font's row height, so lines
-/// are not cramped.
-pub const CODE_LEADING: f32 = 4.0;
+/// A line of code (editor, diff, viewer, commit) as a multiple of its font size: VS Code's
+/// `GOLDEN_LINE_HEIGHT_RATIO` (`fontInfo.ts`), 1.5 on macOS and 1.35 elsewhere. A ratio, not a
+/// fixed leading, keeps the proportion at every font size.
+pub const CODE_LINE_RATIO: f32 = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
 /// The width of a scroll bar while the pointer is on it; at rest it is a thin line.
 pub const SCROLL_BAR: f32 = 8.0;
 /// The widest the command palette and the other pop-up lists get, frame included; on a
@@ -137,6 +138,30 @@ pub const TITLE: f32 = 16.0;
 /// The name on the welcome screen.
 pub const HERO: f32 = 26.0;
 
+/// The height of one line of code in `font`, and how far its text sits below the line's top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CodeRow {
+    pub height: f32,
+    pub inset: f32,
+}
+
+/// `font`'s line of code: its size times [`CODE_LINE_RATIO`], rounded to whole physical pixels
+/// so every line of a view has the same pitch, and never shorter than the font's own row.
+pub fn code_row(ui: &Ui, font: &FontId) -> CodeRow {
+    let natural = ui.fonts_mut(|fonts| fonts.row_height(font));
+    code_row_of(font.size, natural, ui.ctx().pixels_per_point())
+}
+
+/// [`code_row`] from the font size, the font's own row height and the display scale.
+pub fn code_row_of(size: f32, natural: f32, pixels_per_point: f32) -> CodeRow {
+    let snap = |points: f32| (points * pixels_per_point).round() / pixels_per_point;
+    let height = snap(size * CODE_LINE_RATIO).max(snap(natural));
+    CodeRow {
+        height,
+        inset: snap((height - natural) / 2.0).max(0.0),
+    }
+}
+
 /// Converts an item, row, or character count into UI points (`f32`).
 #[expect(
     clippy::cast_precision_loss,
@@ -180,4 +205,43 @@ pub fn apply(ctx: &Context, code_size: f32) {
         spacing.scroll.floating_allocated_width = 0.0;
         spacing.scroll.dormant_handle_opacity = 0.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CODE_LINE_RATIO, code_row_of};
+
+    /// Hack's own row is 1.164 times its size (ascent 1901 + descent 483 on a 2048 em).
+    const HACK_ROW: f32 = 2384.0 / 2048.0;
+
+    #[test]
+    fn a_line_of_code_is_the_ratio_of_its_size_on_whole_pixels() {
+        for pixels_per_point in [1.0_f32, 2.0] {
+            for size in [10.0_f32, 13.0, 18.0] {
+                let row = code_row_of(size, size * HACK_ROW, pixels_per_point);
+                let pixels = row.height * pixels_per_point;
+                assert!(
+                    (pixels - pixels.round()).abs() < 1e-4,
+                    "{size} pt at {pixels_per_point}x: {pixels} px is not whole"
+                );
+                let wanted = size * CODE_LINE_RATIO;
+                assert!(
+                    (row.height - wanted).abs() <= 0.5 / pixels_per_point + 1e-4,
+                    "{size} pt: {} pt, wanted about {wanted}",
+                    row.height
+                );
+                let inset_pixels = row.inset * pixels_per_point;
+                assert!((inset_pixels - inset_pixels.round()).abs() < 1e-4);
+                assert!(row.inset + size * HACK_ROW <= row.height + 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_never_shorter_than_its_font() {
+        // A font whose own row is taller than the ratio asks for keeps its row.
+        let row = code_row_of(10.0, 20.0, 2.0);
+        assert!((row.height - 20.0).abs() < 1e-4);
+        assert!(row.inset.abs() < 1e-4);
+    }
 }

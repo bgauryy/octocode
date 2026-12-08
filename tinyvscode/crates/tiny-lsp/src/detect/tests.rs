@@ -332,3 +332,23 @@ fn without_their_tools_offers_fall_back_or_name_what_is_missing() {
         OfferAction::NeedTool { tools, .. } if tools == ["uv"]
     ));
 }
+
+#[test]
+fn user_tool_dirs_orders_nvm_versions_semantically_newest_first() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path();
+    for ver in ["v9.11.2", "v22.23.2", "v20.20.0", "v26.13.0"] {
+        std::fs::create_dir_all(home.join(".nvm/versions/node").join(ver).join("bin")).unwrap();
+    }
+    let dirs = user_tool_dirs(home);
+    let nvm_bins: Vec<String> = dirs
+        .iter()
+        .filter_map(|p| {
+            let ver = p.parent()?.file_name()?.to_str()?;
+            p.to_string_lossy()
+                .contains(".nvm/versions/node")
+                .then(|| ver.to_owned())
+        })
+        .collect();
+    assert_eq!(nvm_bins, ["v26.13.0", "v22.23.2", "v20.20.0", "v9.11.2"]);
+}

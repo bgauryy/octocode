@@ -188,19 +188,24 @@ impl App {
         }
     }
 
-    /// What VS Code shows of the focused editor, right to left: its language, line endings,
-    /// encoding and the caret's line and column (click to go to a line).
+    /// What VS Code shows of the focused editor, right to left: its language & LSP status,
+    /// line endings, encoding and the caret's line and column (click to go to a line).
     fn editor_items(&mut self, ui: &mut Ui, text: Color32) {
-        let (language, caret) = match self.tabs.get(self.focused_tab_index()) {
+        let (path, language, caret) = match self.tabs.get(self.focused_tab_index()) {
             Some(Tab::Editor(editor)) => (
+                editor.path.clone(),
                 facts::language(ui.ctx(), &editor.path),
                 Some(facts::caret(ui.ctx(), editor)),
             ),
-            Some(Tab::Viewer(viewer)) => (facts::language(ui.ctx(), &viewer.path), None),
+            Some(Tab::Viewer(viewer)) => (
+                viewer.path.clone(),
+                facts::language(ui.ctx(), &viewer.path),
+                None,
+            ),
             _ => return,
         };
         if let Some(language) = language {
-            status_item(ui, &language, text, "The language of the file");
+            self.language_status_item(ui, &path, &language, text);
         }
         let Some(caret) = caret else {
             return;
@@ -228,6 +233,7 @@ impl App {
         entries.sort_by_key(|(prio, p, s)| (std::cmp::Reverse(*prio), *p, *s));
 
         let mut actions = Vec::new();
+        let mut toggle_view: Option<(String, String)> = None;
         for (_, p_idx, s_idx) in entries {
             let plugin = &self.plugins[p_idx];
             let decl = &plugin.manifest.status[s_idx];
@@ -288,10 +294,7 @@ impl App {
                         });
                     }
                     StatusClick::ToggleView { view } => {
-                        actions.push(Action::PluginShowView {
-                            plugin_id: plugin.id.clone(),
-                            view_id: view.clone(),
-                        });
+                        toggle_view = Some((plugin.id.clone(), view.clone()));
                     }
                     StatusClick::OpenForm { form } => {
                         actions.push(Action::PluginOpenForm {
@@ -304,6 +307,9 @@ impl App {
             }
         }
         self.actions.extend(actions);
+        if let Some((pid, vid)) = toggle_view {
+            self.toggle_plugin_status_view(&pid, &vid);
+        }
     }
 }
 

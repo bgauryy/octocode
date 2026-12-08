@@ -13,7 +13,7 @@ impl Node {
     pub(super) fn handle_keys(&mut self, ui: &Ui) -> Option<TreeAsk> {
         let ctx = ui.ctx();
         if !tree_focused(ctx)
-            || ctx.egui_wants_keyboard_input()
+            || ctx.text_edit_focused()
             || crate::shell::menu::any_open(ctx)
             || dnd_active(ctx)
         {

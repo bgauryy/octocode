@@ -126,13 +126,13 @@ fn acp_chunks_coalesce_and_tool_calls_feed_both_chat_and_activity_panel() {
         )),
         ..Default::default()
     };
-    let mut out = ctx.run_ui(input.clone(), |ui| app.agent_panel(ui));
+    let mut out = ctx.run_ui(input.clone(), |ui| app.right_panel(ui));
     out.textures_delta.clear();
     assert!(crate::shell::smoke::button_rect(&ctx, "acp-perm:Allow once").is_some());
     assert!(crate::shell::smoke::button_rect(&ctx, "acp-tool:tc-1").is_some());
 
     app.agent.tab = super::AgentTab::Activity;
-    let mut out2 = ctx.run_ui(input, |ui| app.agent_panel(ui));
+    let mut out2 = ctx.run_ui(input, |ui| app.right_panel(ui));
     out2.textures_delta.clear();
     assert!(crate::shell::smoke::button_rect(&ctx, "activity:0").is_some());
 }

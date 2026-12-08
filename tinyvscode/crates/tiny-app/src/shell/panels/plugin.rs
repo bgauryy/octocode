@@ -344,7 +344,7 @@ impl App {
         }
     }
 
-    fn draw_panel_more_menu(
+    pub(super) fn draw_panel_more_menu(
         &mut self,
         ui: &mut Ui,
         chosen_idx: usize,

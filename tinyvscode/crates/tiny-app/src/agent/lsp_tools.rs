@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Call;
 use super::bridge::{Bridge, no_answer};
 use super::roots::WorkspaceRoots;
-use crate::app::symbols::scan_workspace_symbols;
+use crate::app::symbols::scan_workspace_symbols_with_meta;
 
 /// Plan prepared on the UI thread in `O(1)` so `Bridge` executes symbol scans or awaits `LSP`
 /// answers on its own connection thread without blocking UI rendering.
@@ -38,7 +38,15 @@ pub(crate) fn execute_lsp_plan(plan: LspPlan) -> Result<Value> {
             limit,
         } => {
             let needle = query.unwrap_or_default().to_ascii_lowercase();
-            let all = scan_workspace_symbols(&roots, &exclude_globs);
+            let (all, meta) = scan_workspace_symbols_with_meta(&roots, &exclude_globs);
+            let matching_total = all
+                .iter()
+                .filter(|sym| {
+                    needle.is_empty()
+                        || sym.name.to_ascii_lowercase().contains(&needle)
+                        || sym.rel_path.to_ascii_lowercase().contains(&needle)
+                })
+                .count();
             let filtered: Vec<Value> = all
                 .into_iter()
                 .filter(|sym| {
@@ -56,9 +64,14 @@ pub(crate) fn execute_lsp_plan(plan: LspPlan) -> Result<Value> {
                     })
                 })
                 .collect();
+            let result_capped = matching_total > filtered.len();
             Ok(json!({
                 "symbols": filtered,
                 "count": filtered.len(),
+                "totalMatched": matching_total,
+                "truncated": meta.truncated() || result_capped,
+                "scannedFiles": meta.scanned_files,
+                "unreadFiles": meta.unread_files,
             }))
         }
         LspPlan::Dispatched {

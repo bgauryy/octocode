@@ -113,6 +113,9 @@ impl Server {
     /// Forgets an open file, and tells the server unless it asked for no open and close
     /// notices.
     pub fn close(&mut self, path: &Path) -> Result<()> {
+        if let Ok(mut guard) = self.raw_diagnostics.lock() {
+            guard.remove(path);
+        }
         let Some(document) = self.documents.remove(path) else {
             return Ok(());
         };

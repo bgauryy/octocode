@@ -164,6 +164,7 @@ impl Notifications {
     /// The history, in a pop-up above the bell; opening it marks everything read.
     pub(crate) fn history(&mut self, bell: &Response, theme: &Theme) {
         crate::shell::smoke::publish_button(&bell.ctx, "Notifications", bell.rect);
+        let mut clear_all = false;
         let center = &self.center;
         let shown = Popup::menu(bell).align(RectAlign::TOP_END).show(|ui| {
             ui.set_min_width(design::DIALOG_WIDTH);
@@ -176,6 +177,24 @@ impl Notifications {
                 );
                 return;
             }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("NOTIFICATIONS ({total})"))
+                        .size(design::SMALL)
+                        .color(theme.weak_text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn = ui.add(design::IconButton::new(
+                        icons::DISCARD,
+                        "Clear all notifications",
+                    ));
+                    crate::shell::smoke::publish_button(ui.ctx(), "Clear notifications", btn.rect);
+                    if btn.clicked() {
+                        clear_all = true;
+                    }
+                });
+            });
+            ui.separator();
             ScrollArea::vertical()
                 .id_salt("notification-history")
                 .max_height(design::OVERLAY_ROWS * design::ROW)
@@ -188,14 +207,16 @@ impl Notifications {
                 });
         });
         self.history_open = shown.is_some();
-        if self.history_open && self.center.unread() > 0 {
+        if clear_all {
+            self.center.clear_history();
+        } else if self.history_open && self.center.unread() > 0 {
             self.center.mark_read();
         }
     }
 
-    /// The toasts, oldest at the top, above the status bar at the right. The open history
-    /// lists them, so they step aside for it.
-    pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme) {
+    /// The toasts, oldest at the top, above the status bar at the right of the central editor
+    /// area (inset by `right_inset` when the Right Panel is open so toasts never cover it).
+    pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme, right_inset: f32) {
         if self.history_open || self.center.visible().next().is_none() {
             self.last_toast_rect = None;
             return;
@@ -207,9 +228,13 @@ impl Notifications {
             ..
         } = self;
         let pad = f32::from(design::PAD);
+        let x_offset = -(pad + right_inset.max(0.0));
         let shown = egui::Area::new(Id::unique("toasts"))
             .order(Order::Foreground)
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-pad, -(design::ROW + pad)))
+            .anchor(
+                Align2::RIGHT_BOTTOM,
+                Vec2::new(x_offset, -(design::ROW + pad)),
+            )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
                 for notification in center.visible() {

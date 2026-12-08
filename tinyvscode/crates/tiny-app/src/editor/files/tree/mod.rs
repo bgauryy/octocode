@@ -1,6 +1,8 @@
 //! The file tree: folders read when first opened, and what is on show.
 
 mod dnd;
+#[cfg(test)]
+mod dnd_tests;
 mod draw;
 mod nav;
 mod state;
@@ -253,9 +255,15 @@ pub enum TreeAsk {
     /// A double-click: the same prompt as the menu's "Rename…".
     Rename(PathBuf),
     /// Internal drag-and-drop move of a file or folder into `dest_dir`.
-    Move { from: PathBuf, dest_dir: PathBuf },
+    Move {
+        from: PathBuf,
+        dest_dir: PathBuf,
+    },
     /// Internal modifier-drag (`Option`/`Ctrl`) copy of a file or folder into `dest_dir`.
-    Copy { from: PathBuf, dest_dir: PathBuf },
+    Copy {
+        from: PathBuf,
+        dest_dir: PathBuf,
+    },
     /// External OS drop of files/folders onto a specific folder in the tree.
     ImportExternal {
         sources: Vec<PathBuf>,

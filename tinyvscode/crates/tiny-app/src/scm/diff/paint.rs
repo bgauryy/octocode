@@ -28,6 +28,8 @@ fn fade_right(painter: &egui::Painter, band: Rect, color: Color32) {
 pub(super) struct Geometry {
     pub(super) font: FontId,
     pub(super) char_w: f32,
+    /// How far a line's text sits below its row's top ([`design::CodeRow::inset`]).
+    pub(super) inset: f32,
     pub(super) colors: Colors,
     pub(super) kind: DiffKind,
     /// The file's language and the theme's token colors, for the lines' text.
@@ -142,7 +144,7 @@ impl Geometry {
         if let Some(fill) = fill {
             painter.rect_filled(rect, 0.0, fill);
         }
-        let y = rect.top() + design::CODE_LEADING / 2.0;
+        let y = rect.top() + self.inset;
         self.code(
             ui,
             painter,
@@ -208,7 +210,7 @@ impl Geometry {
             let bar = Rect::from_min_size(rect.min, Vec2::new(design::MARK, rect.height()));
             painter.rect_filled(bar, 0.0, self.colors.accent);
         }
-        let y = rect.top() + design::CODE_LEADING / 2.0;
+        let y = rect.top() + self.inset;
         let number = if is_left { data.old_no } else { data.new_no };
         self.number(
             &painter,
@@ -274,7 +276,7 @@ impl Geometry {
             &painter,
             Pos2::new(
                 visible.left() + design::UNIT + self.char_w,
-                rect.top() + design::CODE_LEADING / 2.0,
+                rect.top() + self.inset,
             ),
             &title,
             self.colors.number,

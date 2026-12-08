@@ -13,6 +13,7 @@ use tiny_search::{Query, find_spans};
 
 use crate::editor::files::Editor;
 use crate::look::design::{self, IconButton};
+use crate::look::icons;
 
 #[derive(Debug, Default)]
 pub struct BufferFindState {
@@ -116,7 +117,8 @@ impl BufferFindState {
             .inner_margin(Margin::symmetric(design::PAD, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let toggle_lbl = if self.show_replace { "▾" } else { "▸" };
+                    let toggle_lbl =
+                        [icons::COLLAPSED, icons::EXPANDED][usize::from(self.show_replace)];
                     if ui
                         .add(IconButton::new(toggle_lbl, "Toggle Replace"))
                         .clicked()
@@ -158,19 +160,17 @@ impl BufferFindState {
                         }
                     }
                     ui.label(self.status_label(ui));
-                    if ui
-                        .add(IconButton::new("↑", "Previous Match (Shift+Enter)"))
-                        .clicked()
-                    {
-                        self.step_match(false);
-                        out.jump_to_active = true;
-                    }
-                    if ui.add(IconButton::new("↓", "Next Match (Enter)")).clicked() {
-                        self.step_match(true);
-                        out.jump_to_active = true;
+                    for (icon, tip, forward) in [
+                        (icons::PREVIOUS, "Previous Match (Shift+Enter)", false),
+                        (icons::NEXT, "Next Match (Enter)", true),
+                    ] {
+                        if ui.add(IconButton::new(icon, tip)).clicked() {
+                            self.step_match(forward);
+                            out.jump_to_active = true;
+                        }
                     }
                     if ui
-                        .add(IconButton::new(crate::look::icons::CLOSE, "Close (Escape)"))
+                        .add(IconButton::new(icons::CLOSE, "Close (Escape)"))
                         .clicked()
                     {
                         out.close_now = true;

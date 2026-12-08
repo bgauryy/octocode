@@ -191,7 +191,7 @@ impl App {
         if ui
             .add(IconButton::new(
                 icons::PLUGINS,
-                "Toggle Agent & Activity Panel",
+                "Toggle Secondary Side Bar (Agent, Activity & Panels)",
             ))
             .clicked()
         {

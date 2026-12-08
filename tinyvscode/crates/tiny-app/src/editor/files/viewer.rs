@@ -220,9 +220,9 @@ impl Viewer {
     pub fn show(&mut self, ui: &mut Ui, text_color: Color32, number_color: Color32) {
         self.handle_shortcuts(ui);
         let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
-        let (char_w, text_h) =
-            ui.fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
-        let row_h = text_h + design::CODE_LEADING;
+        let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        let code_row = design::code_row(ui, &font);
+        let row_h = code_row.height;
         let digits = points(self.lines().to_string().len());
         let gutter = (digits + 2.0) * char_w;
         let shown = points(self.longest.min(MAX_LINE_CHARS + 1));
@@ -259,7 +259,7 @@ impl Viewer {
                 {
                     ui.painter().rect_filled(rect, 0.0, sel_bg);
                 }
-                let top = rect.top() + design::CODE_LEADING / 2.0;
+                let top = rect.top() + code_row.inset;
                 ui.painter().text(
                     egui::pos2(rect.left() + gutter - char_w, top),
                     Align2::RIGHT_TOP,

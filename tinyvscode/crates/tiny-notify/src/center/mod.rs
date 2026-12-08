@@ -188,6 +188,13 @@ impl Center {
         self.unread = 0;
     }
 
+    /// Clears past notifications from the history and resets the unread count.
+    /// Active toasts remain visible until dismissed or expired.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.unread = 0;
+    }
+
     fn visible_entries(&self) -> impl ExactSizeIterator<Item = &Entry> + DoubleEndedIterator {
         self.active[..self.active.len().min(self.limits.visible)].iter()
     }

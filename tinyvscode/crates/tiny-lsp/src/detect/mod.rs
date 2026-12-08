@@ -18,8 +18,8 @@ mod find;
 mod languages;
 mod offer;
 
-pub(crate) use find::command_line;
 pub use find::{DETECT_TIMEOUT, FindContext, Found, How, find_server, search_path, user_tool_dirs};
+pub(crate) use find::{command_line, resolve_launch_program, runtime_search_path};
 pub use languages::{LanguageShare, project_languages};
 pub use offer::{
     Finder, Offer, OfferAction, SystemFinder, action_for_server, offer_for_file, plan_offer,

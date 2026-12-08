@@ -181,6 +181,7 @@ pub enum Msg {
     SymbolsLoaded {
         generation: u64,
         symbols: Vec<super::symbols::WorkspaceSymbol>,
+        meta: super::symbols::SymbolScanMeta,
     },
     /// Off-thread workspace task discovery finished (`Cmd/Ctrl+Shift+B`).
     TasksLoaded(Vec<super::tasks_runner::TaskEntry>),

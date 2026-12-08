@@ -16,7 +16,9 @@ toml = "1.2.3"
 # Without the default `wat` feature: plugins are binary modules, and the text-format parser it
 # pulls in is about half a megabyte. `validate` stays: modules come from outside.
 wasmi = { version = "2.0.5", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# `deflate-flate2`, not `-zlib-rs`: flate2's `rust_backend` above does the inflating, so zlib-rs
+# (200 KiB) is not linked as a second deflate engine.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 wat = "1.264.0"

@@ -139,7 +139,7 @@ impl Cache {
         wrap: f32,
     ) -> Arc<Galley> {
         let text_hash = hash_str(text);
-        let row = ui.fonts_mut(|fonts| fonts.row_height(font)) + design::CODE_LEADING;
+        let row = design::code_row(ui, font).height;
         let (line_starts_len, window) = {
             let (starts, _) = self.ensure_line_index(text, text_hash, language);
             let total = starts.len();
@@ -299,7 +299,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     }
     .id_salt(("editor", editor.id))
     .auto_shrink(false);
-    let row = ui.fonts_mut(|fonts| fonts.row_height(&font)) + design::CODE_LEADING;
+    let row = design::code_row(ui, &font).height;
     let gutter = gutter_width(ui, &font, editor);
     if prefs.sticky_scroll {
         show_sticky_bar(ui, editor, &font, &colors, gutter, row);

@@ -5,7 +5,7 @@ use anyhow::Result;
 use super::App;
 use super::msg::Msg;
 
-fn op_primary_path(op: &crate::editor::undo::Op) -> & std::path::Path {
+fn op_primary_path(op: &crate::editor::undo::Op) -> &std::path::Path {
     use crate::editor::undo::Op;
     match op {
         Op::Created { path, .. } | Op::CreatedFolder(path) => path,

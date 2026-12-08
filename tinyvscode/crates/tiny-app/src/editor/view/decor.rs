@@ -198,10 +198,7 @@ impl Decor<'_> {
                 continue;
             };
             painter.text(
-                egui::pos2(
-                    self.numbers_right,
-                    self.origin.y + (row.min_y() + row.max_y()) / 2.0,
-                ),
+                egui::pos2(self.numbers_right, self.origin.y + row.rect().center().y),
                 egui::Align2::RIGHT_CENTER,
                 line.to_string(),
                 self.font.clone(),

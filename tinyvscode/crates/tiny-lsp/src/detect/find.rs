@@ -98,20 +98,56 @@ impl FindContext {
     }
 }
 
+/// Parses a version-bearing folder name (`v22.23.2`, `3.13`) into numeric components so
+/// `v26.13.0` sorts ahead of `v9.0.0` instead of lexicographically behind it.
+fn version_key(name: &OsStr) -> (u32, u32, u32) {
+    let raw = name.to_string_lossy();
+    let trimmed = raw.trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn versioned_bin_dirs(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found: Vec<((u32, u32, u32), PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let bin = entry.path().join("bin");
+            bin.is_dir().then(|| (version_key(&entry.file_name()), bin))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found.into_iter().map(|(_, bin)| bin).collect()
+}
+
 /// The folders where the usual installers put programs, which a window started from the Dock
 /// or a desktop launcher often lacks on its `PATH`: `~/.local/bin` (uv, pip --user),
-/// `~/Library/Python/*/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.dotnet/tools`, `~/.ghcup/bin`,
-/// Coursier's bin folder, and Homebrew's prefixes.
+/// Node version managers (`nvm`, `volta`, `fnm`, `asdf`, `mise`, `bun`, `pnpm`),
+/// Python installers (`~/Library/Python/*/bin`, `/Library/Frameworks/Python.framework`, Conda),
+/// `~/.cargo/bin`, `~/go/bin`, `~/.dotnet/tools`, `~/.ghcup/bin`, Coursier, and Homebrew
+/// (including keg-only `llvm/bin` for `clangd`).
 pub fn user_tool_dirs(home: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![home.join(".local/bin")];
-    if let Ok(entries) = std::fs::read_dir(home.join("Library/Python")) {
-        let mut versions: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path().join("bin"))
-            .collect();
-        versions.sort();
-        dirs.extend(versions.into_iter().rev());
-    }
+    let mut dirs = vec![
+        home.join(".local/bin"),
+        home.join(".volta/bin"),
+        home.join(".bun/bin"),
+        home.join("Library/pnpm"),
+        home.join(".local/share/pnpm"),
+        home.join(".fnm/current/bin"),
+        home.join(".local/share/mise/shims"),
+        home.join(".asdf/shims"),
+    ];
+    dirs.extend(versioned_bin_dirs(&home.join(".nvm/versions/node")));
+    dirs.extend(versioned_bin_dirs(&home.join("Library/Python")));
+    dirs.extend(versioned_bin_dirs(Path::new(
+        "/Library/Frameworks/Python.framework/Versions",
+    )));
     dirs.extend([
         home.join(".cargo/bin"),
         home.join("go/bin"),
@@ -119,8 +155,14 @@ pub fn user_tool_dirs(home: &Path) -> Vec<PathBuf> {
         home.join(".ghcup/bin"),
         home.join("Library/Application Support/Coursier/bin"),
         home.join(".local/share/coursier/bin"),
+        home.join("miniforge3/bin"),
+        home.join("miniconda3/bin"),
+        home.join("anaconda3/bin"),
         PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/opt/llvm/bin"),
+        PathBuf::from("/opt/homebrew/anaconda3/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/local/opt/llvm/bin"),
         PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
     ]);
     dirs
@@ -133,6 +175,25 @@ pub fn search_path(path_var: Option<&OsStr>, home: Option<&Path>) -> OsString {
         .unwrap_or_default();
     let extra = home.map(user_tool_dirs).unwrap_or_default();
     join_paths(from_path.into_iter().chain(extra))
+}
+
+/// Effective `PATH` for spawning a language server, augmented with [`user_tool_dirs`] so
+/// scripts starting with `#!/usr/bin/env node` or `python3` work when launched from the Dock.
+pub(crate) fn runtime_search_path() -> OsString {
+    search_path(
+        std::env::var_os("PATH").as_deref(),
+        std::env::home_dir().as_deref(),
+    )
+}
+
+/// Resolves a bare command name against `search_path` (skipping rustup's proxy only when
+/// unneeded); paths containing a directory separator are returned as-is.
+pub(crate) fn resolve_launch_program(program: &str, search_path: &OsStr) -> PathBuf {
+    let as_path = Path::new(program);
+    if as_path.components().count() > 1 {
+        return as_path.to_path_buf();
+    }
+    which(program, search_path).unwrap_or_else(|| as_path.to_path_buf())
 }
 
 /// Looks for a catalog server; see the module documentation for the order.

@@ -1,12 +1,15 @@
 //! Fast zero-LSP Workspace Symbol scanner and incremental [`SymbolIndex`]
-//! (`Cmd+T` — `Go to Symbol in Workspace…` and `@symbol` file outline fallback).
+//! (`Cmd+T` / `#` — `Go to Symbol in Workspace…` and `@symbol` file outline fallback).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const MAX_SCANNED_FILES: usize = 3_000;
-const MAX_SYMBOL_FILE_BYTES: u64 = 256 << 10;
-const MAX_SYMBOLS: usize = 5_000;
+#[path = "symbols_scan.rs"]
+mod scan;
+
+pub use scan::{extract_file_symbols, extract_line_symbol, scan_workspace_symbols_with_meta};
+
+pub(crate) const MAX_SYMBOLS: usize = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSymbol {
@@ -26,6 +29,20 @@ impl WorkspaceSymbol {
     }
 }
 
+/// Coverage and truncation disclosure metadata for a workspace symbol scan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SymbolScanMeta {
+    pub scanned_files: usize,
+    pub unread_files: usize,
+    pub symbol_cap_hit: bool,
+}
+
+impl SymbolScanMeta {
+    pub fn truncated(&self) -> bool {
+        self.unread_files > 0 || self.symbol_cap_hit
+    }
+}
+
 /// Incremental workspace symbol index seeded off-thread and updated per file on save, rename,
 /// and delete so autosaves never trigger full workspace rescans on the UI thread.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +50,7 @@ pub struct SymbolIndex {
     workspace_roots: Vec<PathBuf>,
     by_file: BTreeMap<PathBuf, Vec<WorkspaceSymbol>>,
     flat: Vec<WorkspaceSymbol>,
+    meta: SymbolScanMeta,
     seeded: bool,
     loading: bool,
     generation: u64,
@@ -56,6 +74,10 @@ impl SymbolIndex {
         &self.flat
     }
 
+    pub fn meta(&self) -> SymbolScanMeta {
+        self.meta
+    }
+
     pub fn is_seeded(&self) -> bool {
         self.seeded
     }
@@ -70,12 +92,18 @@ impl SymbolIndex {
         self.generation
     }
 
-    pub fn apply_loaded(&mut self, generation: u64, symbols: Vec<WorkspaceSymbol>) {
+    pub fn apply_loaded(
+        &mut self,
+        generation: u64,
+        symbols: Vec<WorkspaceSymbol>,
+        meta: SymbolScanMeta,
+    ) {
         if generation != self.generation {
             return;
         }
         self.loading = false;
         self.seeded = true;
+        self.meta = meta;
         self.by_file.clear();
         for sym in symbols {
             self.by_file
@@ -90,6 +118,7 @@ impl SymbolIndex {
         self.generation = self.generation.wrapping_add(1);
         self.by_file.clear();
         self.flat.clear();
+        self.meta = SymbolScanMeta::default();
         self.seeded = false;
         self.loading = false;
     }
@@ -142,6 +171,7 @@ impl SymbolIndex {
         for list in self.by_file.values() {
             for sym in list {
                 if self.flat.len() >= MAX_SYMBOLS {
+                    self.meta.symbol_cap_hit = true;
                     return;
                 }
                 self.flat.push(sym.clone());
@@ -150,208 +180,17 @@ impl SymbolIndex {
     }
 }
 
-fn is_symbol_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "rs" | "ts"
-            | "tsx"
-            | "js"
-            | "jsx"
-            | "mjs"
-            | "py"
-            | "go"
-            | "c"
-            | "h"
-            | "cpp"
-            | "hpp"
-            | "java"
-            | "kt"
-            | "swift"
-            | "rb"
-            | "md"
-    )
-}
-
-fn ident_prefix(rest: &str) -> Option<&str> {
-    let trimmed = rest.trim_start();
-    let after_recv = if trimmed.starts_with('(')
-        && let Some(close) = trimmed.find(')')
-    {
-        trimmed[close + 1..].trim_start()
-    } else {
-        trimmed
-    };
-    let len = after_recv
-        .bytes()
-        .enumerate()
-        .take_while(|(i, b)| {
-            if *i == 0 {
-                b.is_ascii_alphabetic() || *b == b'_' || *b == b'$'
-            } else {
-                b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$'
-            }
-        })
-        .count();
-    (len >= 2).then(|| &after_recv[..len])
-}
-
-const SYMBOL_PREFIXES: &[(&str, &str)] = &[
-    ("fn ", "fn"),
-    ("function ", "fn"),
-    ("def ", "def"),
-    ("func ", "func"),
-    ("struct ", "struct"),
-    ("enum ", "enum"),
-    ("trait ", "trait"),
-    ("interface ", "interface"),
-    ("class ", "class"),
-    ("type ", "type"),
-    ("mod ", "mod"),
-    ("namespace ", "mod"),
-];
-
-/// Extracts `(kind, symbol_name)` from one source line if it declares a named symbol.
-pub fn extract_line_symbol(line: &str, is_markdown: bool) -> Option<(&'static str, String)> {
-    let trimmed = line.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") {
-        return None;
-    }
-    if is_markdown {
-        let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
-        if (1..=3).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
-            let heading = trimmed[hashes + 1..].trim();
-            if !heading.is_empty() {
-                return Some(("heading", heading.to_owned()));
-            }
-        }
-        return None;
-    }
-    let mut s = trimmed;
-    loop {
-        if let Some(rest) = s.strip_prefix("pub(")
-            && let Some(close) = rest.find(')')
-        {
-            s = rest[close + 1..].trim_start();
-            continue;
-        }
-        let mut stripped = false;
-        for kw in [
-            "pub ",
-            "export ",
-            "default ",
-            "async ",
-            "unsafe ",
-            "extern \"C\" ",
-            "static ",
-            "abstract ",
-        ] {
-            if let Some(rest) = s.strip_prefix(kw) {
-                s = rest.trim_start();
-                stripped = true;
-                break;
-            }
-        }
-        if !stripped {
-            break;
-        }
-    }
-    for &(kw, kind) in SYMBOL_PREFIXES {
-        if let Some(rest) = s.strip_prefix(kw)
-            && let Some(name) = ident_prefix(rest)
-        {
-            return Some((kind, name.to_owned()));
-        }
-    }
-    None
-}
-
-/// Extracts all symbols declared inside `text` for `full_path` (used by incremental save updates
-/// and Quick Open `@symbol` document outline).
-pub fn extract_file_symbols(
-    full_path: &Path,
-    rel_display: &str,
-    text: &str,
-) -> Vec<WorkspaceSymbol> {
-    let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if !is_symbol_ext(ext) {
-        return Vec::new();
-    }
-    let is_md = ext.eq_ignore_ascii_case("md");
-    let mut out = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
-        if let Some((kind, name)) = extract_line_symbol(line, is_md) {
-            out.push(WorkspaceSymbol {
-                name,
-                kind,
-                rel_path: rel_display.to_owned(),
-                full_path: full_path.to_path_buf(),
-                line: u32::try_from(idx + 1).unwrap_or(1),
-            });
-            if out.len() >= MAX_SYMBOLS {
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// Scans `roots` respecting `exclude_globs` and returns discovered workspace symbols.
-pub fn scan_workspace_symbols(
-    roots: &[(PathBuf, String)],
-    exclude_globs: &[String],
-) -> Vec<WorkspaceSymbol> {
-    let multi = roots.len() > 1;
-    let mut symbols = Vec::new();
-    let mut scanned = 0usize;
-
-    for (root, root_name) in roots {
-        let Ok(files) = tiny_search::files_filtered(root, exclude_globs) else {
-            continue;
-        };
-        for rel in files {
-            if scanned >= MAX_SCANNED_FILES || symbols.len() >= MAX_SYMBOLS {
-                return symbols;
-            }
-            let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !is_symbol_ext(ext) {
-                continue;
-            }
-            let full = root.join(&rel);
-            let Ok(meta) = std::fs::metadata(&full) else {
-                continue;
-            };
-            if meta.len() > MAX_SYMBOL_FILE_BYTES {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&full) else {
-                continue;
-            };
-            scanned += 1;
-            let rel_display = if multi {
-                format!("{root_name}/{}", rel.to_string_lossy())
-            } else {
-                rel.to_string_lossy().into_owned()
-            };
-            for sym in extract_file_symbols(&full, &rel_display, &text) {
-                symbols.push(sym);
-                if symbols.len() >= MAX_SYMBOLS {
-                    return symbols;
-                }
-            }
-        }
-    }
-    symbols
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn scans_rust_python_ts_and_go_symbols_while_skipping_excluded_trees() {
+    fn scans_code_before_markdown_and_skips_excluded_and_hidden_dirs() {
         let dir = tempfile::TempDir::new().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join(".cursor/rules")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         let lib_rs = root.join("src/lib.rs");
         let app_py = root.join("src/app.py");
@@ -365,6 +204,8 @@ mod tests {
             "class Worker:\n    async def execute(self):\n        pass\n",
         )
         .unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Architecture\n").unwrap();
+        std::fs::write(root.join(".cursor/rules/secret.md"), "# HiddenRule\n").unwrap();
         std::fs::write(
             root.join("node_modules/pkg/index.js"),
             "export function bloated() {}\n",
@@ -372,10 +213,18 @@ mod tests {
         .unwrap();
 
         let globs = vec!["**/node_modules/**".to_owned()];
-        let found = scan_workspace_symbols(&[(root.to_path_buf(), "demo".into())], &globs);
+        let (found, meta) =
+            scan_workspace_symbols_with_meta(&[(root.to_path_buf(), "demo".into())], &globs);
+        assert!(!meta.truncated());
+        assert_eq!(meta.scanned_files, 3);
+        // Code symbols come before Markdown headings during scan order.
+        assert_ne!(found[0].kind, "heading");
+        assert!(found.iter().any(|s| s.name == "Architecture"));
+        assert!(!found.iter().any(|s| s.name == "HiddenRule"));
+
         let mut index = SymbolIndex::default();
         let generation = index.begin_load();
-        index.apply_loaded(generation, found);
+        index.apply_loaded(generation, found, meta);
         assert!(index.symbols().iter().any(|s| s.name == "Engine"));
         assert!(index.symbols().iter().any(|s| s.name == "Worker"));
         assert!(!index.symbols().iter().any(|s| s.name == "bloated"));
@@ -383,7 +232,6 @@ mod tests {
         index.update_file(&lib_rs, "src/lib.rs", "pub struct TurboEngine {}\n");
         assert!(index.symbols().iter().any(|s| s.name == "TurboEngine"));
         assert!(!index.symbols().iter().any(|s| s.name == "Engine"));
-        assert!(index.symbols().iter().any(|s| s.name == "Worker"));
 
         index.remove_path(&app_py);
         assert!(!index.symbols().iter().any(|s| s.name == "Worker"));

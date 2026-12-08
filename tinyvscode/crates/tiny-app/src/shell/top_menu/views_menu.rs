@@ -41,9 +41,9 @@ impl App {
         );
         check_item(
             ui,
-            self.show_agent_panel,
+            self.is_right_panel_open(),
             Some("View: Toggle Agent Panel"),
-            "Agent & Activity Panel",
+            "Secondary Side Bar (Agent & Panels)",
             Action::ToggleAgentPanel,
             out,
         );

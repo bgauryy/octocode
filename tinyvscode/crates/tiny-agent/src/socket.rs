@@ -206,12 +206,12 @@ fn choose_path(home: &Path, root: &Path, pid: u32, fallback_base: &Path) -> Resu
 }
 
 #[cfg(unix)]
-fn owner(meta: &std::fs::Metadata) -> u32 {
+pub fn owner(meta: &std::fs::Metadata) -> u32 {
     std::os::unix::fs::MetadataExt::uid(meta)
 }
 
 #[cfg(not(unix))]
-fn owner(_meta: &std::fs::Metadata) -> u32 {
+pub fn owner(_meta: &std::fs::Metadata) -> u32 {
     0
 }
 
@@ -226,7 +226,7 @@ fn mode(_meta: &std::fs::Metadata) -> u32 {
 }
 
 /// Creates `dir` with mode 0700 when missing, then checks it with [`check_private_dir`].
-pub(crate) fn create_private_dir(dir: &Path, uid: u32) -> Result<()> {
+pub fn create_private_dir(dir: &Path, uid: u32) -> Result<()> {
     #[cfg(unix)]
     if std::fs::symlink_metadata(dir).is_err() {
         use std::os::unix::fs::DirBuilderExt;
@@ -243,7 +243,7 @@ pub(crate) fn create_private_dir(dir: &Path, uid: u32) -> Result<()> {
 
 /// Refuses `dir` unless it is a real folder (not a symbolic link) owned by `uid` with no group or
 /// other permission bits. Nothing is changed or deleted.
-pub(crate) fn check_private_dir(dir: &Path, uid: u32) -> Result<()> {
+pub fn check_private_dir(dir: &Path, uid: u32) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
     let shown = dir.display();

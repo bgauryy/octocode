@@ -136,6 +136,7 @@ impl App {
             Placement::Right => {
                 self.show_plugin_right = true;
                 self.selected_right_view = Some((plugin_id.to_owned(), target_view));
+                self.ui_state.right_panel_focus = crate::app::ui_state::RightPanelFocus::Plugin;
             }
             Placement::Bottom => {
                 self.show_plugin_bottom = true;

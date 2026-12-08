@@ -19,6 +19,15 @@ use super::server_worker::LspJob;
 use super::tabs::Tab;
 pub(crate) use state::{Applied, Running, ServerId, Servers};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FileLspStatus {
+    Running(String),
+    Starting(String),
+    Failed(String),
+    Unserved,
+    Restricted,
+}
+
 impl App {
     /// Plans the grouped language-server offer for this folder in the background. Trusted
     /// folders only: an offer leads to running a server.
@@ -161,6 +170,31 @@ impl App {
 
     pub(crate) fn has_running_lsp(&self) -> bool {
         !self.lsp.running.is_empty()
+    }
+
+    /// Status of the language server attached to `path`, in `O(1)` for the status bar.
+    pub(crate) fn file_lsp_status(&self, path: &Path) -> FileLspStatus {
+        if self.restricted {
+            return FileLspStatus::Restricted;
+        }
+        let key = self.file_key(path);
+        if key.is_empty() {
+            return FileLspStatus::Unserved;
+        }
+        if let Some(server) = self.server_for_key(&key) {
+            let name = server.to_string();
+            if self.lsp.running.contains_key(&server) {
+                FileLspStatus::Running(name)
+            } else if self.lsp.failed.contains(&server) {
+                FileLspStatus::Failed(name)
+            } else {
+                FileLspStatus::Starting(name)
+            }
+        } else if self.lsp.resolving.contains(&key) {
+            FileLspStatus::Starting(key)
+        } else {
+            FileLspStatus::Unserved
+        }
     }
 
     /// How many errors and warnings the language servers report.

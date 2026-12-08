@@ -51,7 +51,10 @@ impl App {
             self.notify("Trust this folder before moving files into it", true);
             return;
         }
-        let dst_rel = dest_dir.strip_prefix(&dst_root).unwrap_or(dest_dir).to_path_buf();
+        let dst_rel = dest_dir
+            .strip_prefix(&dst_root)
+            .unwrap_or(dest_dir)
+            .to_path_buf();
         self.spawn(move || {
             Msg::FileDone(
                 fileops::move_entry(&src_root, &src_rel, &dst_root, &dst_rel)
@@ -78,12 +81,17 @@ impl App {
             self.notify("Trust this folder before copying files into it", true);
             return;
         }
-        let dst_rel = dest_dir.strip_prefix(&dst_root).unwrap_or(dest_dir).to_path_buf();
+        let dst_rel = dest_dir
+            .strip_prefix(&dst_root)
+            .unwrap_or(dest_dir)
+            .to_path_buf();
         self.spawn(move || {
-            Msg::FileDone(fileops::copy_into_dir(&from, &dst_root, &dst_rel).map(|path| {
-                let is_dir = path.is_dir();
-                FileDone::Copied { path, is_dir }
-            }))
+            Msg::FileDone(
+                fileops::copy_into_dir(&from, &dst_root, &dst_rel).map(|path| {
+                    let is_dir = path.is_dir();
+                    FileDone::Copied { path, is_dir }
+                }),
+            )
         });
     }
 
@@ -102,7 +110,10 @@ impl App {
             self.notify("Trust this folder before importing files into it", true);
             return;
         }
-        let dst_rel = dest_dir.strip_prefix(&dst_root).unwrap_or(dest_dir).to_path_buf();
+        let dst_rel = dest_dir
+            .strip_prefix(&dst_root)
+            .unwrap_or(dest_dir)
+            .to_path_buf();
         self.spawn(move || {
             let res = (|| -> anyhow::Result<FileDone> {
                 let mut items = Vec::with_capacity(sources.len());

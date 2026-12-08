@@ -95,7 +95,7 @@ impl App {
 
     /// One line for a scripted run's log: the question, overlay, menu, workspace, warm pool,
     /// tabs, terminals, theme and the last notice.
-    pub(super) fn smoke_state(&self) -> String {
+    pub(crate) fn smoke_state(&self) -> String {
         let question = if let Some(unsaved) = &self.unsaved {
             match unsaved {
                 Unsaved::Tab(path) => format!("unsaved-tab:{}", path.display()),
@@ -131,11 +131,17 @@ impl App {
             .iter()
             .filter(|tab| matches!(tab, Tab::Editor(editor) if editor.deleted))
             .count();
-        let right = if self.show_agent_panel {
+        let right = if self.show_agent_panel
+            && (!self.show_plugin_right
+                || !self.has_right_plugin_views()
+                || self.ui_state.right_panel_focus == crate::app::ui_state::RightPanelFocus::Agent)
+        {
             match self.agent.tab {
                 crate::agent::AgentTab::Activity => "activity",
                 crate::agent::AgentTab::Chat => "acp",
             }
+        } else if self.show_plugin_right && self.has_right_plugin_views() {
+            "plugin"
         } else {
             "none"
         };

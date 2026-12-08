@@ -181,7 +181,8 @@ impl App {
                 };
                 ui.painter()
                     .hline(resp.rect.x_range(), y, Stroke::new(2.0, accent));
-                dnd::set_badge(ctx, "↕ Reorder Folder", true);
+                let dir_glyph = if before { icons::PREVIOUS } else { icons::NEXT };
+                dnd::set_badge(ctx, format!("{dir_glyph} Reorder Folder"), true);
                 if ctx.input(|i| i.pointer.any_released()) {
                     let mut to = if before { index } else { index + 1 };
                     if from < to {
@@ -200,7 +201,11 @@ impl App {
                     && (copy_mod || src.parent() != Some(root_path));
                 if valid {
                     paint_zone_border(ui, resp.rect, accent);
-                    let verb = if copy_mod { "+ Copy to" } else { "→ Move to" };
+                    let verb = if copy_mod {
+                        format!("{} Copy to", icons::NEW)
+                    } else {
+                        format!("{} Move to", icons::FORWARD)
+                    };
                     dnd::set_badge(ctx, format!("{verb} {root_name}/"), true);
                     if ctx.input(|i| i.pointer.any_released()) {
                         self.actions.push(if copy_mod {
@@ -233,7 +238,7 @@ impl App {
                     });
                 }
             }
-            _ => {}
+            DragSource::Internal(_) => {}
         }
     }
 
@@ -271,7 +276,8 @@ impl App {
             };
             ui.painter()
                 .vline(x, resp.rect.y_range(), Stroke::new(2.0, self.theme.accent));
-            dnd::set_badge(ctx, "⇄ Reorder Tab", true);
+            let dir_glyph = if before { icons::BACK } else { icons::FORWARD };
+            dnd::set_badge(ctx, format!("{dir_glyph} Reorder Tab"), true);
             if ctx.input(|i| i.pointer.any_released()) {
                 let mut to = if before { index } else { index + 1 };
                 if from < to {

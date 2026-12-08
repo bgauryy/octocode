@@ -111,6 +111,7 @@ impl App {
         match self.config.agent.protocol {
             AgentProtocol::Terminal => {
                 self.show_agent_panel = true;
+                self.ui_state.right_panel_focus = crate::app::ui_state::RightPanelFocus::Agent;
                 self.agent.tab = AgentTab::Activity;
                 if let Some(id) = self.agent.terminal_id
                     && let Some(idx) = self.terminals.iter().position(|t| t.id == id)
@@ -125,6 +126,7 @@ impl App {
             }
             AgentProtocol::Acp => {
                 self.show_agent_panel = true;
+                self.ui_state.right_panel_focus = crate::app::ui_state::RightPanelFocus::Agent;
                 self.agent.tab = AgentTab::Chat;
                 self.agent.acp.focus_input = true;
                 self.ensure_acp_started(&command);

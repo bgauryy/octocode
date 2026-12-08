@@ -75,7 +75,8 @@ impl eframe::App for App {
                 self.overlay = Some(overlay);
             }
         }
-        self.notifications.toasts(&ctx, &self.theme);
+        self.notifications
+            .toasts(&ctx, &self.theme, self.ui_state.right_panel_width);
         self.answer_notifications();
         self.run_actions();
         self.place_web_views();

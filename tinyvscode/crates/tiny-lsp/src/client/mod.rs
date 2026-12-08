@@ -17,7 +17,7 @@ use std::process::Child;
 use std::time::Duration;
 
 pub use command::{join_command, quote_word, split_command};
-use reader::Pending;
+use reader::{Pending, RawDiagnostics};
 use transport::Outbox;
 pub use uri::{path_of, uri};
 
@@ -91,6 +91,8 @@ pub struct Server {
     /// The last version each closed file had: opened again, it counts on from there, so a
     /// report about an earlier open is always older than any about the new one.
     closed_versions: HashMap<PathBuf, i32>,
+    /// Raw LSP diagnostic JSON objects per file, forwarded in `textDocument/codeAction` context.
+    raw_diagnostics: RawDiagnostics,
     capabilities: Capabilities,
 }
 

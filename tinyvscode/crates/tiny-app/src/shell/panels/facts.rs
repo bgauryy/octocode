@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use eframe::egui::{Context, Id};
+use eframe::egui::{self, Context, Id};
 
 use crate::app::{App, Tab};
 use crate::editor::files::Editor;
@@ -149,6 +149,82 @@ impl App {
             _ => None,
         };
         (at, editor)
+    }
+
+    pub(super) fn language_status_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        lang: &str,
+        text: egui::Color32,
+    ) {
+        use crate::app::servers::FileLspStatus;
+        use crate::look::{design, icons};
+        use egui::{Popup, RectAlign, RichText};
+
+        let lsp = self.file_lsp_status(path);
+        let (label, tip, summary) = match &lsp {
+            FileLspStatus::Running(srv) => (
+                format!("{} {lang}", icons::ACTIVE_DOT),
+                format!("{lang} — Language server running ({srv}). Click for LSP options."),
+                format!("{} {srv} (running)", icons::ACTIVE_DOT),
+            ),
+            FileLspStatus::Starting(srv) => (
+                format!("◌ {lang}"),
+                format!("{lang} — Starting language server ({srv})…"),
+                format!("◌ Starting {srv}…"),
+            ),
+            FileLspStatus::Failed(srv) => (
+                format!("{} {lang}", icons::WARNING),
+                format!("{lang} — Language server stopped ({srv}). Click to restart."),
+                format!("{} {srv} (stopped)", icons::WARNING),
+            ),
+            FileLspStatus::Restricted => (
+                lang.to_owned(),
+                format!("{lang} — Language servers disabled in Restricted Mode"),
+                "Restricted Mode (trust folder to enable LSP)".to_owned(),
+            ),
+            FileLspStatus::Unserved => (
+                lang.to_owned(),
+                format!("{lang} — Click for language server status & settings"),
+                "No language server active for this file".to_owned(),
+            ),
+        };
+        let resp = super::status_item(ui, &label, text, &tip);
+        crate::shell::smoke::publish_button(ui.ctx(), "Language status", resp.rect);
+        let trusted = !self.restricted;
+        let mut actions = Vec::new();
+        Popup::menu(&resp).align(RectAlign::TOP_END).show(|ui| {
+            ui.set_min_width(design::MENU_WIDTH);
+            ui.label(
+                RichText::new(&summary)
+                    .size(design::SMALL)
+                    .color(self.theme.weak_text),
+            );
+            ui.separator();
+            super::menu_command(
+                ui,
+                "Language Server: Restart",
+                "Restart Language Server",
+                trusted,
+                &mut actions,
+            );
+            super::menu_command(
+                ui,
+                "Preferences: Open Settings",
+                "Configure [lsp] in Settings…",
+                true,
+                &mut actions,
+            );
+            super::menu_command(
+                ui,
+                "Problems: Show Errors and Warnings",
+                "Show Problems",
+                true,
+                &mut actions,
+            );
+        });
+        self.actions.extend(actions);
     }
 }
 

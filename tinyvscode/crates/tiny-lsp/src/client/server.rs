@@ -10,11 +10,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use super::reader::{Answer, Live, Pending, STOPPED, Waiter, end, read_loop};
+use super::reader::{Answer, Live, Pending, RawDiagnostics, STOPPED, Waiter, end, read_loop};
+use super::server_requests::build_initialize_params;
 use super::transport::{Outbox, Queue, write_loop};
 use super::{
-    OnDiagnostics, OnExit, RequestId, SHUTDOWN_GRACE, START_TIMEOUT, Server, split_command, uri,
+    OnDiagnostics, OnExit, RequestId, SHUTDOWN_GRACE, START_TIMEOUT, Server, split_command,
 };
+use crate::detect::{resolve_launch_program, runtime_search_path};
 use crate::features::{self, Capabilities};
 use crate::process;
 
@@ -37,10 +39,13 @@ impl Server {
         let (program, args) = words
             .split_first()
             .context("the language server command is empty")?;
-        let mut command = Command::new(program);
+        let search_path = runtime_search_path();
+        let resolved = resolve_launch_program(program, &search_path);
+        let mut command = Command::new(&resolved);
         command
             .args(args)
             .current_dir(root)
+            .env("PATH", &search_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -51,9 +56,36 @@ impl Server {
             process::stop(&mut child);
             bail!("the language server's input and output were not piped");
         };
+        let hint_program = if resolved.file_stem().and_then(|s| s.to_str()) == Some("sh") {
+            args.iter()
+                .find_map(|arg| {
+                    [
+                        "vscode-html-language-server",
+                        "vscode-css-language-server",
+                        "vscode-json-language-server",
+                    ]
+                    .into_iter()
+                    .find(|name| arg.contains(name))
+                    .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| resolved.clone())
+        } else {
+            resolved.clone()
+        };
+        let (folders_json, init_params) =
+            build_initialize_params(&hint_program, root, workspace_folders);
         let pending: Pending = Arc::new(Mutex::new(Some(Live::default())));
+        let raw_diagnostics: RawDiagnostics = Arc::new(Mutex::new(HashMap::new()));
         let (outbox, queue) = Outbox::new();
-        let threads = spawn_threads(stdin, stdout, &pending, &outbox, queue, on_diagnostics);
+        let threads = spawn_threads(
+            (stdin, stdout),
+            &pending,
+            &outbox,
+            queue,
+            folders_json,
+            &raw_diagnostics,
+            on_diagnostics,
+        );
         let mut server = Self {
             child: Some(child),
             outbox,
@@ -61,69 +93,12 @@ impl Server {
             next_id: 0,
             documents: HashMap::new(),
             closed_versions: HashMap::new(),
+            raw_diagnostics,
             capabilities: Capabilities::default(),
         };
         // Dropping the server stops the process.
         threads.context("could not start the language server's reader and writer")?;
-        let root_uri = uri(root);
-        let name = root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let folders_json: Vec<Value> = if workspace_folders.is_empty() {
-            vec![json!({ "uri": root_uri, "name": name })]
-        } else {
-            workspace_folders
-                .iter()
-                .map(|(p, n)| json!({ "uri": uri(p), "name": n }))
-                .collect()
-        };
-        let formats = json!(["markdown", "plaintext"]);
-        let ready = server.request_within(
-            "initialize",
-            json!({
-                "processId": std::process::id(),
-                "rootUri": root_uri,
-                "workspaceFolders": folders_json,
-                "capabilities": {
-                    "workspace": {
-                        "workspaceFolders": true,
-                        "workspaceEdit": { "documentChanges": true }
-                    },
-                    "textDocument": {
-                        "publishDiagnostics": {},
-                        "definition": {},
-                        "references": {},
-                        "rename": { "prepareSupport": true },
-                        "codeAction": {},
-                        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
-                        "synchronization": { "didSave": true },
-                        "hover": { "contentFormat": formats },
-                        "completion": {
-                            "completionItem": {
-                                // The editor has no tab stops; snippets a server sends
-                                // anyway are reduced to plain text.
-                                "snippetSupport": false,
-                                "documentationFormat": formats,
-                                "resolveSupport": {
-                                    "properties": ["documentation", "detail", "additionalTextEdits"]
-                                }
-                            },
-                            "contextSupport": true
-                        },
-                        "signatureHelp": {
-                            "signatureInformation": {
-                                "documentationFormat": formats,
-                                "parameterInformation": { "labelOffsetSupport": true },
-                                "activeParameterSupport": true
-                            },
-                            "contextSupport": true
-                        }
-                    }
-                }
-            }),
-            START_TIMEOUT,
-        );
+        let ready = server.request_within("initialize", init_params, START_TIMEOUT);
         match ready {
             Ok(answer) => server.capabilities = features::capabilities_of(&answer),
             // Dropping the server stops the process.
@@ -266,11 +241,12 @@ impl Server {
 /// Starts the writer and reader threads. When the writer cannot write, the connection ends
 /// as when the output ends.
 fn spawn_threads(
-    stdin: std::process::ChildStdin,
-    stdout: std::process::ChildStdout,
+    (stdin, stdout): (std::process::ChildStdin, std::process::ChildStdout),
     pending: &Pending,
     outbox: &Outbox,
     queue: Queue,
+    workspace_folders: Vec<Value>,
+    raw_diagnostics: &RawDiagnostics,
     on_diagnostics: OnDiagnostics,
 ) -> std::io::Result<()> {
     let writer_pending = Arc::clone(pending);
@@ -279,10 +255,23 @@ fn spawn_threads(
         .spawn(move || {
             write_loop(stdin, queue, || end(&writer_pending));
         })?;
-    let (pending, replies) = (Arc::clone(pending), outbox.clone());
+    let (pending, replies, raw_diags) = (
+        Arc::clone(pending),
+        outbox.clone(),
+        Arc::clone(raw_diagnostics),
+    );
     std::thread::Builder::new()
         .name("lsp-reader".to_owned())
-        .spawn(move || read_loop(stdout, &replies, &pending, &on_diagnostics))?;
+        .spawn(move || {
+            read_loop(
+                stdout,
+                &replies,
+                &pending,
+                &workspace_folders,
+                &raw_diags,
+                &on_diagnostics,
+            );
+        })?;
     Ok(())
 }
 

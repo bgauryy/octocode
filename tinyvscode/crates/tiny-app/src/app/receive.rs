@@ -206,8 +206,9 @@ impl App {
             Msg::SymbolsLoaded {
                 generation,
                 symbols,
+                meta,
             } => {
-                self.symbol_index.apply_loaded(generation, symbols);
+                self.symbol_index.apply_loaded(generation, symbols, meta);
                 if let Some(overlay) = &mut self.overlay {
                     overlay.invalidate_candidates();
                 }

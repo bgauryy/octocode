@@ -145,7 +145,7 @@ manifests = ["stack.yaml", "*.cabal", "cabal.project"]
 
 [[language]]
 name = "shell"
-extensions = ["sh", "bash"]
+extensions = ["sh", "bash", "zsh"]
 
 [[language]]
 name = "yaml"
@@ -832,10 +832,10 @@ package = "hls"
 
 [[server]]
 name = "bash-language-server"
-languages = ["sh", "bash"]
+languages = ["sh", "bash", "zsh"]
 command = "bash-language-server start"
 runtime = "node"
-preferred = ["sh", "bash"]
+preferred = ["sh", "bash", "zsh"]
 notes = "Node 20 or later; shellcheck on PATH adds lint diagnostics."
 [[server.install]]
 kind = "npm"

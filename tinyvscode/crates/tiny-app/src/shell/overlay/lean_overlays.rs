@@ -11,7 +11,7 @@ use std::path::Path;
 use eframe::egui::{self, Align2, Context, FontId, Frame, Key, Margin, ScrollArea, TextFormat};
 
 use super::{NameFor, Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_outside};
-use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols};
+use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols_with_meta};
 use crate::app::tasks_runner::discover_tasks;
 use crate::app::{Action, App, Msg, Tab};
 use crate::editor::files::best_matches;
@@ -36,12 +36,17 @@ impl Overlay {
         if !app.symbol_index.is_seeded() && !app.symbol_index.is_loading() {
             let generation = app.symbol_index.begin_load();
             let exclude = app.config.exclude_globs.clone();
-            app.spawn(move || Msg::SymbolsLoaded {
-                generation,
-                symbols: scan_workspace_symbols(&roots, &exclude),
+            app.spawn(move || {
+                let (symbols, meta) = scan_workspace_symbols_with_meta(&roots, &exclude);
+                Msg::SymbolsLoaded {
+                    generation,
+                    symbols,
+                    meta,
+                }
             });
         }
         let symbols: &[WorkspaceSymbol] = app.symbol_index.symbols();
+        let meta = app.symbol_index.meta();
         let rows: Vec<ModalRow> = symbols
             .iter()
             .map(|s| ModalRow {
@@ -51,19 +56,21 @@ impl Overlay {
                 badge: s.kind.to_owned(),
             })
             .collect();
+        let placeholder = if meta.truncated() {
+            format!(
+                "Go to symbol in workspace (indexed {} files, {} unread — refine query…)",
+                meta.scanned_files, meta.unread_files
+            )
+        } else {
+            "Go to symbol in workspace (fn, struct, class, interface, def, # heading…)".to_owned()
+        };
         let empty_msg = if app.symbol_index.is_loading() {
             "Indexing workspace symbols…"
         } else {
             "No symbols found in workspace"
         };
-        let (open, chosen) = self.draw_modal_picker(
-            ctx,
-            app,
-            "overlay-symbols",
-            "Go to symbol in workspace (fn, struct, class, interface, def, # heading…)",
-            empty_msg,
-            &rows,
-        );
+        let (open, chosen) =
+            self.draw_modal_picker(ctx, app, "overlay-symbols", &placeholder, empty_msg, &rows);
         if let Some(idx) = chosen
             && let Some(sym) = symbols.get(idx)
         {

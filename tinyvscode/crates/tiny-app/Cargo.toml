@@ -25,12 +25,14 @@ egui = { version = "0.38.0", default-features = false }
 alacritty_terminal = "0.26.0"
 # Already in the tree through eframe; used only to save the scripted-run screenshot.
 png = "0.18.1"
-# Already in the tree through zip: zlib decompression for inline terminal PNGs and Kitty `o=z`.
-flate2 = { version = "1.1.11", default-features = false }
+# Already in the tree through zip and png: zlib decompression for inline terminal PNGs and Kitty
+# `o=z`. One deflate engine for the whole binary: miniz_oxide (`rust_backend`), which png links
+# anyway. zlib-rs is faster but adds 200 KiB, and no path here inflates much.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.2.3"
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 tiny-config = { version = "0.1.0", path = "../tiny-config" }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 

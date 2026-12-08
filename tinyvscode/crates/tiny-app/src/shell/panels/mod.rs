@@ -24,6 +24,7 @@ mod plugin;
 mod plugin_guardrails;
 mod plugin_manager;
 mod plugin_widgets;
+mod right_panel;
 mod side;
 mod status_bar;
 mod tabs;
@@ -215,38 +216,29 @@ impl App {
     }
 
     fn plugin_and_agent_panels(&mut self, ui: &mut Ui, panel_fill: egui::Color32) {
-        for (placement, shown) in [
-            (Placement::Bottom, self.show_plugin_bottom),
-            (Placement::Right, self.show_plugin_right),
-        ] {
-            if !shown
-                || !self
-                    .plugins
-                    .iter()
-                    .any(|plugin| plugin.has_views(placement))
-            {
-                continue;
-            }
-            let panel = match placement {
-                Placement::Right => egui::Panel::right("plugin-right-panel")
-                    .default_size(design::PLUGIN_PANEL_WIDTH)
-                    .size_range(design::PLUGIN_PANEL_WIDTH_RANGE),
-                _ => egui::Panel::bottom("plugin-bottom-panel")
-                    .default_size(design::PLUGIN_PANEL_HEIGHT)
-                    .size_range(design::PLUGIN_PANEL_HEIGHT_RANGE),
-            };
-            panel
+        if self.show_plugin_bottom
+            && self
+                .plugins
+                .iter()
+                .any(|plugin| plugin.has_views(Placement::Bottom))
+        {
+            egui::Panel::bottom("plugin-bottom-panel")
+                .default_size(design::PLUGIN_PANEL_HEIGHT)
+                .size_range(design::PLUGIN_PANEL_HEIGHT_RANGE)
                 .resizable(true)
                 .frame(Frame::NONE.fill(panel_fill))
-                .show(ui, |ui| self.plugin_panel(ui, placement));
+                .show(ui, |ui| self.plugin_panel(ui, Placement::Bottom));
         }
-        if self.show_agent_panel {
-            egui::Panel::right("agent-right-panel")
+        if self.is_right_panel_open() {
+            let shown = egui::Panel::right("right-panel")
                 .resizable(true)
                 .default_size(design::PLUGIN_PANEL_WIDTH)
                 .size_range(design::PLUGIN_PANEL_WIDTH_RANGE)
                 .frame(Frame::NONE.fill(panel_fill))
-                .show(ui, |ui| self.agent_panel(ui));
+                .show(ui, |ui| self.right_panel(ui));
+            self.ui_state.right_panel_width = shown.response.rect.width();
+        } else {
+            self.ui_state.right_panel_width = 0.0;
         }
     }
 }

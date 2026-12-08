@@ -15,8 +15,8 @@ pub use completion::{Completion, Completions, Insert, TextEdit};
 pub(crate) use completion::{completions_of, resolved_of};
 pub use markup::Hover;
 pub(crate) use markup::hover_of;
-pub(crate) use position::position;
 pub use position::{Position, Range, char_index_of, position_of, utf16_column};
+pub(crate) use position::{position, range};
 pub use refactor::{
     CodeActionItem, DocumentSymbolItem, RefactorCapabilities, WorkspaceEdit, apply_text_edits,
 };

@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, CornerRadius, DragAndDrop, Rect, Response, Stroke, StrokeKind, Ui};
+use eframe::egui::{
+    self, Color32, CornerRadius, DragAndDrop, Rect, Response, Stroke, StrokeKind, Ui,
+};
 
 use super::{Node, TreeAsk};
-use crate::look::design;
+use crate::look::{design, icons};
 use crate::shell::dnd::{self, DragSource, SpringPhase, UiDrag};
 
 pub(super) struct TreeDragFrame {
@@ -49,6 +51,9 @@ pub(super) fn inspect_row(
         is_dir: node.is_dir,
         name: node.name.clone(),
     });
+    if frame.active.is_none() {
+        frame.active = dnd::active_drag(ctx);
+    }
 
     if let Some(DragSource::Internal(UiDrag::TreeItem { path, .. })) = &frame.active
         && path == &node.path
@@ -87,7 +92,11 @@ pub(super) fn inspect_row(
             Some(SpringPhase::Charging(progress)) => {
                 frame.spring_row = Some((node.path.clone(), progress));
                 if progress > 0.15 {
-                    dnd::set_badge(ctx, format!("Opening {}/…", node.name), true);
+                    dnd::set_badge(
+                        ctx,
+                        format!("{} Opening {}/...", icons::FOLDER_OPEN, node.name),
+                        true,
+                    );
                 } else {
                     dnd::set_badge(ctx, reason, true);
                 }
@@ -106,7 +115,13 @@ pub(super) fn inspect_row(
     }
 
     if valid {
-        maybe_commit_drop(ctx, &drag, &dest_dir, frame.copy_mod, &mut frame.dropped_ask);
+        maybe_commit_drop(
+            ctx,
+            &drag,
+            &dest_dir,
+            frame.copy_mod,
+            &mut frame.dropped_ask,
+        );
     }
 }
 
@@ -213,9 +228,9 @@ fn validate_tree_drop(drag: &DragSource, dest_dir: &Path, copy_mod: bool) -> (bo
                 return (false, format!("Already in {dest_name}/"));
             }
             if copy_mod {
-                (true, format!("+ Copy to {dest_name}/"))
+                (true, format!("{} Copy to {dest_name}/", icons::NEW))
             } else {
-                (true, format!("→ Move to {dest_name}/"))
+                (true, format!("{} Move to {dest_name}/", icons::FORWARD))
             }
         }
         DragSource::External(paths) => {
@@ -223,7 +238,7 @@ fn validate_tree_drop(drag: &DragSource, dest_dir: &Path, copy_mod: bool) -> (bo
                 .iter()
                 .any(|p| p != dest_dir && !dest_dir.starts_with(p));
             if ok {
-                (true, format!("+ Copy into {dest_name}/"))
+                (true, format!("{} Copy into {dest_name}/", icons::NEW))
             } else {
                 (false, "Invalid folder target".to_owned())
             }
@@ -269,6 +284,6 @@ fn maybe_commit_drop(
                 });
             }
         }
-        _ => {}
+        DragSource::Internal(_) => {}
     }
 }

@@ -142,7 +142,7 @@ impl App {
             Action::ToggleTerminalList => self.show_terminal_list = !self.show_terminal_list,
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             Action::OpenAgent => self.open_agent(),
-            Action::ToggleAgentPanel => self.show_agent_panel = !self.show_agent_panel,
+            Action::ToggleAgentPanel => self.toggle_right_panel(),
             Action::Refresh => self.refresh(),
             Action::Trust(folder) => self.trust(&folder),
             Action::ChooseTheme(name) => self.choose_theme(name),

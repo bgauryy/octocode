@@ -242,3 +242,91 @@ fn delete_removes_a_file_or_a_whole_folder() {
     let err = message(delete(root, Path::new("a.rs")));
     assert!(err.contains("no longer exists"), "{err}");
 }
+
+#[test]
+fn move_entry_moves_files_and_folders_and_blocks_cycles_and_collisions() {
+    let dir = root();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src/nested")).unwrap();
+    std::fs::create_dir_all(root.join("pkg/sub")).unwrap();
+    std::fs::write(root.join("pkg/sub/mod.rs"), "pkg_mod").unwrap();
+
+    // Move file into folder.
+    let moved_file = move_entry(root, Path::new("a.rs"), root, Path::new("src")).unwrap();
+    assert_eq!(moved_file, root.join("src/a.rs"));
+    assert!(!root.join("a.rs").exists());
+    assert_eq!(read(&moved_file), "a");
+
+    // Moving to its current parent is refused as a no-op.
+    let same_dir = message(move_entry(
+        root,
+        Path::new("src/a.rs"),
+        root,
+        Path::new("src"),
+    ));
+    assert!(same_dir.contains("already in"), "{same_dir}");
+
+    // Existing destination name is never overwritten.
+    std::fs::write(root.join("b_in_src.rs"), "keep").unwrap();
+    let _ = rename(root, Path::new("b_in_src.rs"), "lib_dup.rs").unwrap();
+    std::fs::write(root.join("lib.rs"), "other").unwrap();
+    let exists_err = message(move_entry(
+        root,
+        Path::new("lib.rs"),
+        root,
+        Path::new("src"),
+    ));
+    assert!(exists_err.contains("already exists"), "{exists_err}");
+    assert_eq!(read(&root.join("src/lib.rs")), "lib");
+
+    // Moving a folder into itself or its own descendant is refused.
+    let self_err = message(move_entry(root, Path::new("src"), root, Path::new("src")));
+    assert!(self_err.contains("into itself"), "{self_err}");
+    let desc_err = message(move_entry(
+        root,
+        Path::new("src"),
+        root,
+        Path::new("src/nested"),
+    ));
+    assert!(desc_err.contains("into itself"), "{desc_err}");
+
+    // Moving a whole folder into another folder preserves nested contents.
+    let moved_dir = move_entry(root, Path::new("pkg"), root, Path::new("src/nested")).unwrap();
+    assert_eq!(moved_dir, root.join("src/nested/pkg"));
+    assert!(!root.join("pkg").exists());
+    assert_eq!(read(&moved_dir.join("sub/mod.rs")), "pkg_mod");
+
+    // Moving back up to workspace root works cleanly.
+    let back_up = move_entry(root, Path::new("src/nested/pkg"), root, Path::new("")).unwrap();
+    assert_eq!(back_up, root.join("pkg"));
+    assert_eq!(read(&root.join("pkg/sub/mod.rs")), "pkg_mod");
+}
+
+#[test]
+fn copy_into_dir_copies_files_and_folders_with_numbered_disambiguation() {
+    let dir = root();
+    let root = dir.path();
+    let ext = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(ext.path().join("feature/.git")).unwrap();
+    std::fs::write(ext.path().join("feature/.git/HEAD"), "ignored").unwrap();
+    std::fs::write(ext.path().join("feature/index.ts"), "export const x = 1;").unwrap();
+
+    // Copy external folder into `src/`, skipping `.git`.
+    let imported = copy_into_dir(&ext.path().join("feature"), root, Path::new("src")).unwrap();
+    assert_eq!(imported, root.join("src/feature"));
+    assert_eq!(read(&imported.join("index.ts")), "export const x = 1;");
+    assert!(!imported.join(".git").exists());
+
+    // Importing again disambiguates with `copy` instead of overwriting.
+    let imported2 = copy_into_dir(&ext.path().join("feature"), root, Path::new("src")).unwrap();
+    assert_eq!(imported2, root.join("src/feature copy"));
+    assert_eq!(read(&imported2.join("index.ts")), "export const x = 1;");
+
+    // Copying a folder into its own descendant is refused.
+    let cycle = message(copy_into_dir(
+        &root.join("src"),
+        root,
+        Path::new("src/feature"),
+    ));
+    assert!(cycle.contains("into itself"), "{cycle}");
+}

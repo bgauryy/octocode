@@ -17,7 +17,7 @@ mod receive;
 mod scripted;
 mod server_msgs;
 mod server_worker;
-mod servers;
+pub(crate) mod servers;
 mod session;
 mod settings;
 mod shortcuts;

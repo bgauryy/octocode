@@ -204,4 +204,8 @@ fn unread_counts_and_mark_read() {
         center.unread(),
         center.history().filter(|r| !r.read).count()
     );
+    center.clear_history();
+    assert_eq!(center.history().len(), 0);
+    assert_eq!(center.unread(), 0);
+    assert_eq!(keys(&center), ["a", "b"], "active toasts stay visible");
 }

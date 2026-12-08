@@ -5,7 +5,7 @@ use eframe::egui::{Color32, CornerRadius, DragAndDrop, Pos2, Rect, Stroke, Strok
 
 use crate::app::{Action, App};
 use crate::editor::highlight::CodeColors;
-use crate::look::design;
+use crate::look::{design, icons};
 use crate::shell::dnd::{self, DragSource, UiDrag};
 
 use super::dnd_zones::paint_zone_border;
@@ -32,7 +32,7 @@ impl App {
             Some(DragSource::Internal(UiDrag::TreeItem { path, is_dir, .. })) => {
                 if !is_dir && in_right_split && !self.tabs.is_empty() {
                     paint_split_preview(ui, right_preview, accent);
-                    dnd::set_badge(ctx, "⊞ Open to the Side", true);
+                    dnd::set_badge(ctx, format!("{} Open to the Side", icons::FORWARD), true);
                     if ctx.input(|i| i.pointer.any_released()) {
                         self.actions.push(Action::OpenInSplit(path));
                         DragAndDrop::clear_payload(ctx);
@@ -40,9 +40,9 @@ impl App {
                 } else {
                     paint_zone_border(ui, central_rect, accent);
                     let label = if is_dir {
-                        "+ Add Folder to Workspace"
+                        format!("{} Add Folder to Workspace", icons::NEW)
                     } else {
-                        "Open"
+                        format!("{} Open", icons::OPEN)
                     };
                     dnd::set_badge(ctx, label, true);
                     if ctx.input(|i| i.pointer.any_released()) {
@@ -59,7 +59,7 @@ impl App {
                 if in_right_split && self.tabs.len() >= 2 =>
             {
                 paint_split_preview(ui, right_preview, accent);
-                dnd::set_badge(ctx, "⊞ Split Right", true);
+                dnd::set_badge(ctx, format!("{} Split Right", icons::FORWARD), true);
                 if ctx.input(|i| i.pointer.any_released()) {
                     if index == self.active_tab
                         && let Some(other) = (0..self.tabs.len()).find(|&i| i != index)
@@ -79,7 +79,7 @@ impl App {
                     && !tiny_config::is_workspace_file(&paths[0]);
                 if single_file_split {
                     paint_split_preview(ui, right_preview, accent);
-                    dnd::set_badge(ctx, "⊞ Open to the Side", true);
+                    dnd::set_badge(ctx, format!("{} Open to the Side", icons::FORWARD), true);
                 } else {
                     paint_zone_border(ui, central_rect, accent);
                     let any_dir = paths
@@ -87,12 +87,12 @@ impl App {
                         .any(|p| p.is_dir() || tiny_config::is_workspace_file(p));
                     let label = if any_dir {
                         if self.workspace_spec.is_empty() {
-                            "Open Folder"
+                            format!("{} Open Folder", icons::FOLDER_OPEN)
                         } else {
-                            "+ Add Folder to Workspace"
+                            format!("{} Add Folder to Workspace", icons::NEW)
                         }
                     } else {
-                        "Open"
+                        format!("{} Open", icons::OPEN)
                     };
                     dnd::set_badge(ctx, label, true);
                 }

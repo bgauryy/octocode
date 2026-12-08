@@ -170,13 +170,28 @@ impl Server {
         range: Range,
         on: impl FnOnce(Result<Vec<CodeActionItem>>) + Send + 'static,
     ) -> Result<RequestId> {
+        let diagnostics: Vec<Value> = self
+            .raw_diagnostics
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                Some(
+                    guard
+                        .get(path)?
+                        .iter()
+                        .filter(|diag| diagnostic_overlaps(diag, range))
+                        .cloned()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
         let params = json!({
             "textDocument": { "uri": uri(path) },
             "range": {
                 "start": { "line": range.start.line, "character": range.start.character },
                 "end": { "line": range.end.line, "character": range.end.character }
             },
-            "context": { "diagnostics": [] }
+            "context": { "diagnostics": diagnostics }
         });
         self.call("textDocument/codeAction", params, move |answer| {
             on(answer
@@ -199,6 +214,15 @@ impl Server {
     }
 }
 
+/// Whether a raw `Diagnostic` JSON range overlaps `asked` (inclusive for zero-width cursors).
+fn diagnostic_overlaps(diag: &Value, asked: Range) -> bool {
+    let Some(r) = diag.get("range").and_then(features::range) else {
+        return true;
+    };
+    let pos_le = |a: Position, b: Position| (a.line, a.character) <= (b.line, b.character);
+    pos_le(r.start, asked.end) && pos_le(asked.start, r.end)
+}
+
 /// The first place of a `textDocument/definition` answer: one location, a list of them, or
 /// a list of links. A line or column past `u32` is no place.
 pub(super) fn location_of(result: &Value) -> Option<Location> {
@@ -210,7 +234,8 @@ pub(super) fn location_of(result: &Value) -> Option<Location> {
     let target = location.get("uri").or_else(|| location.get("targetUri"))?;
     let range = location
         .get("range")
-        .or_else(|| location.get("targetSelectionRange"))?;
+        .or_else(|| location.get("targetSelectionRange"))
+        .or_else(|| location.get("targetRange"))?;
     let start = features::position(range.get("start")?)?;
     Some(Location {
         path: path_of(target.as_str()?)?,

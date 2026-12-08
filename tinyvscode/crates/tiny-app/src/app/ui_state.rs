@@ -11,12 +11,21 @@ pub(crate) enum PickedChoice<T> {
     Picked(T),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum RightPanelFocus {
+    #[default]
+    Plugin,
+    Agent,
+}
+
 #[derive(Debug)]
 pub(crate) struct UiState {
     pub(crate) picked_code_size: PickedChoice<f32>,
     pub(crate) picked_theme: PickedChoice<String>,
     pub(crate) sidebar_spring: crate::look::design::Spring,
     pub(crate) terminal_spring: crate::look::design::Spring,
+    pub(crate) right_panel_width: f32,
+    pub(crate) right_panel_focus: RightPanelFocus,
     pub(crate) split_tab: Option<usize>,
     pub(crate) split_ratio: f32,
     pub(crate) focused_pane: u8,
@@ -35,6 +44,8 @@ impl Default for UiState {
             picked_theme: PickedChoice::Unloaded,
             sidebar_spring: crate::look::design::Spring::default(),
             terminal_spring: crate::look::design::Spring::default(),
+            right_panel_width: 0.0,
+            right_panel_focus: RightPanelFocus::Plugin,
             split_tab: None,
             split_ratio: 0.5,
             focused_pane: 0,

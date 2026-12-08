@@ -33,6 +33,13 @@ impl Overlay {
             ));
             return true;
         }
+        if let Some(rest) = self.query.strip_prefix('#') {
+            app.replace_overlay(Self::with_query(
+                OverlayKind::Symbols,
+                rest.trim_start().to_owned(),
+            ));
+            return true;
+        }
         if self.query.starts_with(':') {
             app.replace_overlay(Self::with_query(OverlayKind::GotoLine, self.query.clone()));
             return true;

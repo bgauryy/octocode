@@ -96,9 +96,7 @@ pub fn copy_into_dir(source: &Path, dst_root: &Path, dst_dir_rel: &Path) -> Resu
     let dest_dir = resolve_dest_dir(dst_root, dst_dir_rel)?;
     if meta.is_dir() {
         let canon_src = source.canonicalize().unwrap_or_else(|_| source.to_owned());
-        let canon_dst = dest_dir
-            .canonicalize()
-            .unwrap_or_else(|_| dest_dir.clone());
+        let canon_dst = dest_dir.canonicalize().unwrap_or_else(|_| dest_dir.clone());
         if same_file(&canon_src, &canon_dst) || canon_dst.starts_with(&canon_src) {
             bail!("cannot copy {} into itself", source.display());
         }
@@ -170,8 +168,8 @@ fn copy_tree_or_file(source: &Path, target: &Path) -> Result<()> {
             .with_context(|| format!("could not read {}", source.display()))?;
         let mut output = std::fs::File::create_new(target)
             .with_context(|| format!("could not create {}", target.display()))?;
-        if let Err(err) =
-            std::io::copy(&mut input, &mut output).and_then(|_| output.set_permissions(meta.permissions()))
+        if let Err(err) = std::io::copy(&mut input, &mut output)
+            .and_then(|_| output.set_permissions(meta.permissions()))
         {
             drop(output);
             let _ = std::fs::remove_file(target);
@@ -179,7 +177,10 @@ fn copy_tree_or_file(source: &Path, target: &Path) -> Result<()> {
         }
         Ok(())
     } else {
-        bail!("{} is neither a regular file nor a folder", source.display());
+        bail!(
+            "{} is neither a regular file nor a folder",
+            source.display()
+        );
     }
 }
 

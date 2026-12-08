@@ -47,6 +47,10 @@ pub(super) struct Live {
 /// The connection's waiters; `None` once it has ended, so a new request fails at once
 /// instead of waiting for an answer nobody will read, and a new exit callback runs at once.
 pub(super) type Pending = Arc<Mutex<Option<Live>>>;
+/// Latest raw diagnostic JSON objects per file, sent in `codeAction` `context.diagnostics`.
+pub(super) type RawDiagnostics = Arc<Mutex<HashMap<PathBuf, Vec<Value>>>>;
+
+const MAX_RAW_DIAGNOSTICS_PER_FILE: usize = 64;
 
 /// What a callback gets for each request still waiting when the server ends.
 pub(super) const STOPPED: &str = "the language server stopped";
@@ -101,6 +105,8 @@ pub(super) fn read_loop(
     stdout: impl Read,
     replies: &Outbox,
     pending: &Pending,
+    workspace_folders: &[Value],
+    raw_diagnostics: &RawDiagnostics,
     on_diagnostics: &OnDiagnostics,
 ) {
     let mut reader = BufReader::new(stdout);
@@ -133,12 +139,36 @@ pub(super) fn read_loop(
             }
             // A `null` id is no id: the message is a notification and gets no answer.
             (Some(id), Some(method)) if !id.is_null() => {
-                let _ = replies.send(&reply_to(id, method, message.get("params")));
+                let _ = replies.send(&reply_to(
+                    id,
+                    method,
+                    message.get("params"),
+                    workspace_folders,
+                ));
             }
             (None, Some("textDocument/publishDiagnostics")) => {
-                if let Some((path, version, diagnostics)) =
-                    message.get("params").and_then(diagnostics_of)
-                {
+                let params = message.get("params");
+                if let Some((path, version, diagnostics)) = params.and_then(diagnostics_of) {
+                    if let Ok(mut guard) = raw_diagnostics.lock() {
+                        let raw_list = params
+                            .and_then(|p| p.get("diagnostics"))
+                            .and_then(Value::as_array);
+                        match raw_list {
+                            Some(items) if !items.is_empty() => {
+                                guard.insert(
+                                    path.clone(),
+                                    items
+                                        .iter()
+                                        .take(MAX_RAW_DIAGNOSTICS_PER_FILE)
+                                        .cloned()
+                                        .collect(),
+                                );
+                            }
+                            _ => {
+                                guard.remove(&path);
+                            }
+                        }
+                    }
                     on_diagnostics(path, version, diagnostics);
                 }
             }

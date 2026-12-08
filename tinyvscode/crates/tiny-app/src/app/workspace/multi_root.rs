@@ -241,7 +241,9 @@ impl App {
             self.notify(format!("{} is not a folder", folder.display()), true);
             return;
         }
-        let canon = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let canon = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
         if self.workspace_spec.is_empty() {
             self.switch_workspace(WorkspaceSpec::SingleFolder(canon.clone()));
             self.show_sidebar = true;

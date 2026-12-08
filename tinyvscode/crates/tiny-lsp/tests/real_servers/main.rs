@@ -19,9 +19,13 @@
 //! the system's temporary folder.
 
 #[cfg(test)]
+mod all_languages;
+#[cfg(test)]
 mod checks;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod web_languages;
 
 use std::path::PathBuf;
 
@@ -137,4 +141,40 @@ fn gopls() {
             wrong: "\"text\"",
         },
     );
+}
+
+#[test]
+#[ignore = "needs sourcekit-lsp; run with --ignored"]
+fn sourcekit_lsp_swift() {
+    let Some(program) = installed(&[PathBuf::from("/usr/bin/sourcekit-lsp")], "sourcekit-lsp")
+    else {
+        return;
+    };
+    let base = base();
+    let project = tempfile::Builder::new()
+        .prefix("swift-")
+        .tempdir_in(&base)
+        .unwrap();
+    let root = project.path().to_path_buf();
+    std::fs::write(
+        root.join("Package.swift"),
+        "// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: \"Scratch\", targets: [.executableTarget(name: \"Scratch\", path: \"Sources\")])\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Sources")).unwrap();
+    let mut session = Session::start(&program, &[], &root, base.join("sourcekit-lsp"));
+    let swift_file = root.join("Sources/main.swift");
+    let src = "func addSwift(_ a: Int, _ b: Int) -> Int {\n    return a + b\n}\nlet total = addSwift(4, 5)\n";
+    std::fs::write(&swift_file, src).unwrap();
+    session.server().open(&swift_file, "swift", src).unwrap();
+    let pos = tiny_lsp::position_of(src, support::index_of(src, "addSwift(4", 2));
+    let (loc, _) = support::until("sourcekit-lsp definition", || {
+        session
+            .server()
+            .definition(&swift_file, pos.line + 1, pos.character + 1)
+            .ok()
+            .flatten()
+    });
+    assert_eq!(loc.line, 1);
+    session.server().close(&swift_file).unwrap();
 }

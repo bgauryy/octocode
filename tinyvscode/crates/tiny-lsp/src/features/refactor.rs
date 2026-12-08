@@ -66,7 +66,8 @@ pub(crate) fn locations_of(result: &Value) -> Vec<Location> {
             let target = loc.get("uri").or_else(|| loc.get("targetUri"))?.as_str()?;
             let r = loc
                 .get("range")
-                .or_else(|| loc.get("targetSelectionRange"))?;
+                .or_else(|| loc.get("targetSelectionRange"))
+                .or_else(|| loc.get("targetRange"))?;
             let start = position(r.get("start")?)?;
             Some(Location {
                 path: path_of(target)?,
