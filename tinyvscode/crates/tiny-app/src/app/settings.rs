@@ -231,7 +231,7 @@ impl App {
             }
         }
         self.check_config();
-        self.reconcile_plugins_if_changed(false);
+        self.reconcile_plugins_if_changed();
     }
 
     pub(super) fn trust(&mut self, folder: &Path) {

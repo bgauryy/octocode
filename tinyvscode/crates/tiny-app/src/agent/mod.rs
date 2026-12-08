@@ -10,6 +10,7 @@ pub(crate) mod locks;
 pub(crate) mod lsp_tools;
 pub(crate) mod panel;
 mod panel_chat;
+pub(crate) mod revert;
 pub(crate) mod roots;
 mod ui;
 
@@ -35,7 +36,7 @@ use listen::ListenerHandle;
 use locks::FileLocks;
 use lsp_tools::LspPlan;
 use roots::WorkspaceRoots;
-pub(crate) use ui::handle;
+pub(crate) use ui::{handle, handle_call};
 
 /// How long a connection waits for the UI thread to take a request.
 const REPLY_WAIT: Duration = Duration::from_secs(3);

@@ -2,6 +2,7 @@
 
 pub(in crate::app) mod dnd_actions;
 pub(in crate::app) mod lean_actions;
+pub(in crate::app) mod replace;
 pub(in crate::app) mod ux_actions;
 mod workspace_actions;
 

@@ -42,6 +42,9 @@ impl App {
         self.sync_agent_tools_index();
         self.plugin_updates.last_stamp =
             crate::host::tool_index::plugins_stamp(&self.home, &self.plugins_dir());
+        for call in std::mem::take(&mut self.plugin_updates.after_rescan) {
+            crate::agent::handle_call(self, call);
+        }
 
         if let Some((path, err)) = errors.first() {
             self.notify(
@@ -231,26 +234,28 @@ impl App {
     }
 
     /// Reconciles installed plugins and grants when `--plugin` CLI or another window modified
-    /// `<plugins_dir>` or `PLUGIN_GRANTS`. When `sync_now` is `true` (e.g. an incoming MCP
-    /// `context` or `plugin__<id>__<tool>` request), discovery runs synchronously so the caller
-    /// immediately observes the latest installed/uninstalled plugins without restarting.
-    pub(crate) fn reconcile_plugins_if_changed(&mut self, sync_now: bool) {
-        if !self.plugins_loaded && !sync_now {
-            return;
+    /// `<plugins_dir>` or `PLUGIN_GRANTS`: discovery runs on a worker ([`Self::load_plugins`]).
+    /// `true` when a discovery is in flight, started now or before.
+    pub(crate) fn reconcile_plugins_if_changed(&mut self) -> bool {
+        if !self.plugin_updates.after_rescan.is_empty() {
+            return true;
         }
-        let plugins_dir = self.plugins_dir();
-        let current = crate::host::tool_index::plugins_stamp(&self.home, &plugins_dir);
-        if current == self.plugin_updates.last_stamp {
-            return;
+        let current = crate::host::tool_index::plugins_stamp(&self.home, &self.plugins_dir());
+        if !self.plugins_loaded || current == self.plugin_updates.last_stamp {
+            return false;
         }
         self.plugin_updates.last_stamp = current;
-        if sync_now {
-            let trusted = self.config.plugins.trusted_keys.clone();
-            let (discovered, errors) =
-                discover_plugins(&plugins_dir, &trusted, self.store.as_deref());
-            self.on_plugins(discovered, &errors);
+        self.load_plugins();
+        true
+    }
+
+    /// Answers `call` once the plugins are as they are on disk: at once, or after the
+    /// discovery it starts, so an agent sees a plugin the CLI just installed or removed.
+    pub(crate) fn after_plugin_rescan(&mut self, call: crate::agent::Call) {
+        if self.reconcile_plugins_if_changed() {
+            self.plugin_updates.after_rescan.push(call);
         } else {
-            self.load_plugins();
+            crate::agent::handle_call(self, call);
         }
     }
 }

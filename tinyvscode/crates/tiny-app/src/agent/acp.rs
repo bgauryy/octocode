@@ -168,6 +168,7 @@ impl App {
             ),
             build_semaphore: Some(sem),
             external_mcp_servers: acp_slots::external_mcp_from_config(&self.config.mcp),
+            env: Vec::new(),
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         match AcpClient::spawn(options, Box::new(bridge), move |ev| {

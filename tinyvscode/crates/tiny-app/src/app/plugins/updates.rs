@@ -27,6 +27,8 @@ pub(crate) struct Updates {
     running: HashSet<String>,
     waiting: HashMap<String, VecDeque<UpdateJob>>,
     pub(crate) last_stamp: u128,
+    /// Agent calls that wait for a rediscovery in flight, so they see the plugins as they are.
+    pub(crate) after_rescan: Vec<crate::agent::Call>,
 }
 
 /// What an update did, for the UI thread.

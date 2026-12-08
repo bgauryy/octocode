@@ -238,9 +238,8 @@ fn cmd_install(
     );
     match state {
         PluginRuntimeState::PendingTrigger | PluginRuntimeState::Active => {
-            if let Some((store, mut grant)) = existing {
-                grant.manifest_sha256 = manifest_sha;
-                let _ = store.set_plugin_grant(&manifest.id, &grant);
+            if let Some((store, grant)) = existing {
+                save_updated_grant(&store, grant, &manifest.id, manifest_sha, &dest)?;
             }
             println!(
                 "Installed and enabled `{}` at {}",
@@ -263,6 +262,24 @@ fn cmd_install(
         }
     }
     Ok(())
+}
+
+/// Keeps an approved plugin approved across a reinstall: its grant names the new manifest.
+fn save_updated_grant(
+    store: &Store,
+    mut grant: tiny_config::Grant,
+    id: &str,
+    manifest_sha256: String,
+    dest: &Path,
+) -> Result<()> {
+    grant.manifest_sha256 = manifest_sha256;
+    store.set_plugin_grant(id, &grant).with_context(|| {
+        format!(
+            "installed `{id}` to {}, but could not save its updated grant \
+             (it asks for approval again on the next start)",
+            dest.display()
+        )
+    })
 }
 
 #[expect(

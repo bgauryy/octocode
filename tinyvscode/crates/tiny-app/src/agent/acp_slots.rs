@@ -75,6 +75,12 @@ impl App {
             ),
             build_semaphore: Some(sem),
             external_mcp_servers: external_mcp_from_config(&self.config.mcp),
+            // The sandbox's own ports, temp folder and build output, for the agent and its commands.
+            env: sandbox
+                .env_vars()
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let client = AcpClient::spawn(options, Box::new(bridge), move |ev: AcpEvent| {

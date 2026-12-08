@@ -124,6 +124,8 @@ pub enum Msg {
         diagnostics: Vec<tiny_lsp::Diagnostic>,
     },
     Definition(Result<Option<tiny_lsp::Location>>),
+    /// A language server missed an edit to this file: send it the whole text again.
+    LspResync(PathBuf),
     /// An editor's question for its file's language server, or the server's answer.
     Lsp(PathBuf, crate::lsp::Event),
     /// A file read from disk, to show in a tab.
@@ -156,6 +158,10 @@ pub enum Msg {
     Agent(crate::agent::Request),
     /// A streamed event from the running `ACP` v1 agent child process.
     Acp(tiny_agent::acp::AcpEvent),
+    /// A Replace All finished writing the files no tab has open.
+    Replaced(super::dispatch::replace::ReplaceTally),
+    /// A worker finished an agent changeset's Review or Revert.
+    AgentChangeset(Box<crate::agent::revert::ChangesetWork>),
     /// The grouped language-server offer planned for this folder.
     LspPlan(Vec<Plan>),
     /// A file's key has no server: the offer for it, or `None` when there is nothing to offer.

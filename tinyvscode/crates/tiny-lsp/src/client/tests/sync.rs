@@ -192,3 +192,28 @@ fn a_reopened_file_keeps_counting_its_versions_up() {
         ])
     );
 }
+
+#[test]
+fn a_change_the_server_missed_is_healed_by_the_whole_text_never_by_range_edits() {
+    let Some(mut synced) = synced("stale", &json!({ "openClose": true, "change": 2 })) else {
+        return;
+    };
+    let file = synced.file.clone();
+    synced.server.open_zero_copy(&file, "rust", EDITS[0]).unwrap();
+    // As when a change could not be queued: the server's copy is behind the editor's.
+    synced.server.documents.get_mut(&file).unwrap().stale = true;
+    let delta = crate::EditDelta {
+        range: crate::features::Range::default(),
+        replacement: "x".into(),
+    };
+    assert!(synced.server.change_delta(&file, std::slice::from_ref(&delta), None).is_err());
+    assert!(synced.server.needs_full_text(&file));
+    synced
+        .server
+        .change_delta(&file, &[delta], Some(EDITS[1]))
+        .unwrap();
+    assert!(!synced.server.needs_full_text(&file));
+    let (text, log) = synced.state();
+    assert_eq!(text.as_deref(), Some(EDITS[1]));
+    assert_eq!(log, json!([["open", 1], ["change", 2, "full"]]));
+}

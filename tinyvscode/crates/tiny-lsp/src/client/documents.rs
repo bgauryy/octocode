@@ -28,6 +28,9 @@ pub(super) struct Document {
     /// Retained document text when needed (`ChangeKind::Full`, `ChangeKind::None`, `save.include_text`,
     /// or legacy [`Server::change`] callers); `None` on zero-copy incremental `change_delta` streams.
     pub(super) text: Option<String>,
+    /// A change could not be queued, so the server's copy misses it: the next change sends
+    /// the whole text, and a range edit alone cannot be sent until then.
+    pub(super) stale: bool,
 }
 
 fn range_json(range: Range) -> Value {
@@ -126,6 +129,7 @@ impl Server {
             Document {
                 version,
                 text: retained,
+                stale: false,
             },
         );
         Ok(())
@@ -153,6 +157,7 @@ impl Server {
             Document {
                 version,
                 text: Some(text.to_owned()),
+                stale: false,
             },
         );
         Ok(())
@@ -168,6 +173,16 @@ impl Server {
         let Some(document) = self.documents.get(path) else {
             bail!("{} is not open in the language server", path.display());
         };
+        if document.stale {
+            // Range edits would apply to text the server never got; only the whole text fixes it.
+            return match fallback_text {
+                Some(text) => self.change(path, text),
+                None => bail!(
+                    "{} needs its whole text sent to the language server again",
+                    path.display()
+                ),
+            };
+        }
         if deltas.is_empty() {
             return match fallback_text {
                 Some(text) if document.text.as_deref() != Some(text) => self.change(path, text),
@@ -198,13 +213,14 @@ impl Server {
             .map(|d| json!({ "range": range_json(d.range), "text": &*d.replacement }))
             .collect();
         let version = document.version.saturating_add(1);
-        self.notify(
+        let sent = self.notify(
             "textDocument/didChange",
             json!({
                 "textDocument": { "uri": uri(path), "version": version },
                 "contentChanges": changes,
             }),
-        )?;
+        );
+        self.mark_stale_on_error(path, sent)?;
         let keep_text = self.needs_retained_text();
         if let Some(doc) = self.documents.get_mut(path) {
             doc.version = version;
@@ -223,7 +239,7 @@ impl Server {
         let Some(document) = self.documents.get(path) else {
             bail!("{} is not open in the language server", path.display());
         };
-        if document.text.as_deref() == Some(text) {
+        if !document.stale && document.text.as_deref() == Some(text) {
             return Ok(());
         }
         let change = match self.capabilities.text_sync.change {
@@ -234,6 +250,7 @@ impl Server {
                 return Ok(());
             }
             ChangeKind::Full => json!({ "text": text }),
+            ChangeKind::Incremental if document.stale => json!({ "text": text }),
             ChangeKind::Incremental => match document.text.as_deref() {
                 Some(prev) => {
                     let (range, replacement) = edit_between(prev, text);
@@ -243,15 +260,17 @@ impl Server {
             },
         };
         let version = document.version.saturating_add(1);
-        self.notify(
+        let sent = self.notify(
             "textDocument/didChange",
             json!({
                 "textDocument": { "uri": uri(path), "version": version },
                 "contentChanges": [change]
             }),
-        )?;
+        );
+        self.mark_stale_on_error(path, sent)?;
         if let Some(doc) = self.documents.get_mut(path) {
             doc.version = version;
+            doc.stale = false;
             let slot = doc.text.get_or_insert_with(String::new);
             text.clone_into(slot);
         }
@@ -293,6 +312,21 @@ impl Server {
 
     pub fn is_open(&self, path: &Path) -> bool {
         self.documents.contains_key(path)
+    }
+
+    /// Whether `path` missed a change and waits for its whole text ([`Server::change`]).
+    pub fn needs_full_text(&self, path: &Path) -> bool {
+        self.documents.get(path).is_some_and(|doc| doc.stale)
+    }
+
+    /// Passes `sent` through; a change that was not queued leaves the server's copy behind.
+    fn mark_stale_on_error(&mut self, path: &Path, sent: Result<()>) -> Result<()> {
+        if sent.is_err()
+            && let Some(doc) = self.documents.get_mut(path)
+        {
+            doc.stale = true;
+        }
+        sent
     }
 
     pub fn version(&self, path: &Path) -> Option<i32> {

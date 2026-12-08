@@ -22,6 +22,15 @@ pub(crate) fn handle(app: &mut App, request: Request) {
         return;
     }
     match request.call {
+        // Both depend on the installed plugins, which the CLI may just have changed.
+        call @ (Call::Context { .. } | Call::PluginTool(_)) => app.after_plugin_rescan(call),
+        call => handle_call(app, call),
+    }
+}
+
+/// Answers a call whose request was taken.
+pub(crate) fn handle_call(app: &mut App, call: Call) {
+    match call {
         Call::Text { full, reply } => {
             let text = editor_at(app, &full).and_then(|index| match &app.tabs[index] {
                 Tab::Editor(editor) => Some((editor.text.clone(), editor.dirty)),
@@ -87,7 +96,6 @@ pub(crate) fn handle(app: &mut App, request: Request) {
             }
         }
         Call::Context { reply } => {
-            app.reconcile_plugins_if_changed(true);
             let _ = reply.send(context(app));
         }
         Call::Diagnostics { query, reply } => {
@@ -111,10 +119,7 @@ pub(crate) fn handle(app: &mut App, request: Request) {
             posted,
             answer,
         } => post_agent_notice(app, notice, client, &posted, answer),
-        Call::PluginTool(call) => {
-            app.reconcile_plugins_if_changed(true);
-            app.start_agent_plugin_tool(call);
-        }
+        Call::PluginTool(call) => app.start_agent_plugin_tool(call),
         Call::Record(event) => app.agent.activity.record(event),
     }
 }

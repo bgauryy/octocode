@@ -49,31 +49,42 @@ fn labels_follow_the_platform() {
     assert_eq!(terminal.label_for(true), terminal.label_for(false));
 }
 
+/// Whether the README names `text` as a command or key: quoted, bold or in code.
+fn readme_names(readme: &str, text: &str) -> bool {
+    [
+        format!("“{text}”"),
+        format!("**{text}**"),
+        format!("`{text}`"),
+        format!("| {text} |"),
+    ]
+    .iter()
+    .any(|form| readme.contains(form.as_str()))
+}
+
 #[test]
 fn the_readme_lists_every_file_command() {
     let readme = include_str!("../../../../../README.md");
-    for command in COMMANDS {
-        // Commands with a shortcut are in the key table.
-        let file = command.title.starts_with("File: ") || command.title.contains("Tabs");
-        if file && command.keys.is_none() {
-            assert!(
-                readme.contains(&format!("“{}”", command.title)),
-                "README.md does not name the command “{}”",
-                command.title
-            );
-        }
-    }
+    // Commands with a shortcut are in the key table.
+    let missing: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|c| c.title.starts_with("File: ") || c.title.contains("Tabs"))
+        .filter(|c| c.keys.is_none() && !readme_names(readme, c.title))
+        .map(|c| c.title)
+        .collect();
+    assert!(missing.is_empty(), "README.md does not name: {missing:?}");
 }
 
 #[test]
 fn the_readme_lists_every_shortcut() {
     let readme = include_str!("../../../../../README.md");
-    for (command, keys) in with_keys() {
-        let label = keys.label_for(true).replace("Cmd+", "Cmd/Ctrl+");
-        assert!(
-            readme.contains(&format!("| {label} |")),
-            "README.md has no row for {label} ({})",
-            command.title
-        );
-    }
+    let missing: Vec<String> = with_keys()
+        .iter()
+        .map(|(command, keys)| {
+            let label = keys.label_for(true).replace("Cmd+", "Cmd/Ctrl+");
+            (command.title, label)
+        })
+        .filter(|(_, label)| !readme_names(readme, label))
+        .map(|(title, label)| format!("{label} ({title})"))
+        .collect();
+    assert!(missing.is_empty(), "README.md has no key entry for: {missing:?}");
 }

@@ -108,11 +108,8 @@ impl App {
                 result,
             } => self.on_branch_switched(&branch, notice, result),
             Msg::Committed(result) => self.on_committed(result),
-            Msg::Quiet(result) => {
-                if let Err(err) = result {
-                    self.fail(err);
-                }
-            }
+            Msg::Quiet(Err(err)) => self.fail(err),
+            Msg::Quiet(Ok(())) => {}
             Msg::PluginWork {
                 plugin,
                 generation,
@@ -167,6 +164,7 @@ impl App {
             | Msg::LspExited { .. }
             | Msg::Diagnostics { .. }
             | Msg::Definition(_)
+            | Msg::LspResync(_)
             | Msg::Lsp(_, _)
             | Msg::LspPlan(_)
             | Msg::LspChosen { .. }
@@ -188,6 +186,8 @@ impl App {
             Msg::Plugins(plugins, errors) => self.on_plugins(plugins, &errors),
             Msg::Agent(request) => crate::agent::handle(self, request),
             Msg::Acp(event) => self.on_acp_event(event),
+            Msg::AgentChangeset(work) => self.on_changeset_work(*work),
+            Msg::Replaced(tally) => self.on_replaced(tally),
             msg @ (Msg::PickedPath { .. }
             | Msg::HandoffOpen { .. }
             | Msg::RootTreeLoaded { .. }
@@ -256,6 +256,7 @@ impl App {
                 Err(err) => self.fail(err),
             },
             Msg::Lsp(path, event) => self.on_lsp_event(path, event),
+            Msg::LspResync(path) => self.lsp_resync(&path),
             Msg::LspPlan(offers) => self.on_lsp_plan(offers),
             Msg::LspChosen { key, command } => self.on_lsp_chosen(key, command),
             Msg::LspFileOffer { key, offer } => self.on_lsp_file_offer(&key, offer),

@@ -17,6 +17,17 @@ use super::servers::{Applied, Running, ServerId};
 use super::tabs::Tab;
 
 impl App {
+    /// Sends an open file's whole text to its server again, after the server missed an edit.
+    pub(super) fn lsp_resync(&mut self, path: &std::path::Path) {
+        let text = self.tabs.iter().find_map(|tab| match tab {
+            Tab::Editor(ed) if ed.path == path => Some(ed.text.clone()),
+            _ => None,
+        });
+        if let Some(text) = text {
+            self.lsp_sync_ref(path, &text, false);
+        }
+    }
+
     /// A server of generation `generation` started (or did not). One no longer wanted (a
     /// restart or a settings change replaced it, or no open file uses it) is dropped; else
     /// each open document it serves is sent to it once.

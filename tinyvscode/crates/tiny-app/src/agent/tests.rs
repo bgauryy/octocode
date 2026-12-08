@@ -379,7 +379,7 @@ fn dirty_tab_guard_changeset_revert_path_lease_and_warm_slot_mcp_routing() {
         "fn agent_v2() {}\n"
     );
     app.revert_agent_changeset("claude-code");
-    assert_eq!(std::fs::read_to_string(&file_a).unwrap(), "fn v1() {}\n");
+    super::revert::tests::pump_until(&mut app, |_| std::fs::read(&file_a).unwrap() == b"fn v1() {}\n");
 
     let ws1_tx = app.tx.clone();
     app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(

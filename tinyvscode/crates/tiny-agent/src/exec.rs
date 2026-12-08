@@ -157,6 +157,8 @@ pub(crate) struct GovernorInner {
     pub(crate) stopped: AtomicBool,
     pub(crate) idle_timeout: Duration,
     pub(crate) build_sem: Arc<BuildSemaphore>,
+    /// Variables every command gets before its own `env` (a sandbox's isolation variables).
+    base_env: Vec<(String, String)>,
     sessions: Mutex<HashMap<String, Arc<ManagedSession>>>,
 }
 
@@ -168,12 +170,23 @@ impl ExecGovernor {
 
     /// Creates a governor sharing `semaphore` with other windows or `ACP` sessions.
     pub fn with_semaphore(semaphore: Arc<BuildSemaphore>, idle_timeout: Duration) -> Self {
+        Self::with_env(semaphore, idle_timeout, Vec::new())
+    }
+
+    /// Like [`Self::with_semaphore`], and every command gets `base_env` before its own `env`,
+    /// which may override it (a sandbox's `PORT_BASE`, `TMPDIR` and `CARGO_TARGET_DIR`).
+    pub fn with_env(
+        semaphore: Arc<BuildSemaphore>,
+        idle_timeout: Duration,
+        base_env: Vec<(String, String)>,
+    ) -> Self {
         Self {
             inner: Arc::new(GovernorInner {
                 next_id: AtomicU64::new(1),
                 stopped: AtomicBool::new(false),
                 idle_timeout: idle_timeout.max(Duration::from_millis(50)),
                 build_sem: semaphore,
+                base_env,
                 sessions: Mutex::new(HashMap::new()),
             }),
         }
@@ -226,6 +239,10 @@ impl ExecGovernor {
         map.insert(id.clone(), Arc::clone(&session));
         drop(map);
 
+        let spec = ExecSpec {
+            env: self.inner.base_env.iter().cloned().chain(spec.env).collect(),
+            ..spec
+        };
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
             .name(format!("agent-exec-{id}"))

@@ -327,3 +327,31 @@ fn acp_terminal_methods_serve_trusted_and_refuse_restricted() {
     }
     assert_eq!(rchunks.lock().expect("lock").as_str(), "DENIED");
 }
+
+#[test]
+fn every_command_gets_the_base_env_and_its_own_env_overrides_it() {
+    let scratch = ScratchDir::new("gov-env");
+    let base = vec![
+        ("PORT_BASE".to_owned(), "41000".to_owned()),
+        ("TMPDIR".to_owned(), "/sandbox/tmp".to_owned()),
+    ];
+    let gov = ExecGovernor::with_env(
+        crate::exec::BuildSemaphore::new(1),
+        Duration::from_secs(5),
+        base,
+    );
+    let tid = gov
+        .create(ExecSpec {
+            command: "printf '%s:%s' \"$PORT_BASE\" \"$TMPDIR\"".into(),
+            args: None,
+            cwd: scratch.0.clone(),
+            env: vec![("TMPDIR".to_owned(), "/own/tmp".to_owned())],
+            output_byte_limit: None,
+            wall_timeout: None,
+        })
+        .expect("create env session");
+    gov.wait_for_exit(&tid, Duration::from_secs(5))
+        .expect("env wait");
+    assert_eq!(gov.output(&tid).expect("env output").output, "41000:/own/tmp");
+    gov.release(&tid).expect("release env");
+}

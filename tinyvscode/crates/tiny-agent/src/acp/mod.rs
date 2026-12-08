@@ -54,6 +54,9 @@ pub struct SpawnOptions {
     pub build_semaphore: Option<Arc<BuildSemaphore>>,
     /// Additional external `MCP` servers appended after `"tinyeditor"` in `session/new` & `session/load`.
     pub external_mcp_servers: Vec<ExternalMcpServer>,
+    /// Variables for the agent process and every `terminal/*` command it runs (a worktree
+    /// sandbox's `PORT_BASE`, `TMPDIR` and `CARGO_TARGET_DIR`); a command's own `env` wins.
+    pub env: Vec<(String, String)>,
 }
 
 impl SpawnOptions {
@@ -69,6 +72,7 @@ impl SpawnOptions {
             exec_idle_timeout: Duration::from_mins(2),
             build_semaphore: None,
             external_mcp_servers: Vec::new(),
+            env: Vec::new(),
         }
     }
 }
@@ -101,6 +105,7 @@ impl AcpClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        cmd.envs(options.env.iter().map(|(k, v)| (k, v)));
         if let Some(sock) = &options.socket {
             cmd.env("TINYEDITOR_SOCKET", sock);
         }
@@ -113,9 +118,11 @@ impl AcpClient {
 
         let governor = options
             .allow_terminal
-            .then(|| match options.build_semaphore {
-                Some(sem) => ExecGovernor::with_semaphore(sem, options.exec_idle_timeout),
-                None => ExecGovernor::new(options.max_concurrent_builds, options.exec_idle_timeout),
+            .then(|| {
+                let sem = options
+                    .build_semaphore
+                    .unwrap_or_else(|| BuildSemaphore::new(options.max_concurrent_builds));
+                ExecGovernor::with_env(sem, options.exec_idle_timeout, options.env.clone())
             });
 
         let shared = Arc::new(Mutex::new(Shared {

@@ -225,7 +225,13 @@ impl Worker {
         fallback_text: Option<&str>,
     ) -> Result<()> {
         if self.server.is_open(path) {
-            self.server.change_delta(path, deltas, fallback_text)
+            let result = self.server.change_delta(path, deltas, fallback_text);
+            if result.is_err() && self.server.needs_full_text(path) {
+                // The server missed an edit; the window has the whole text to send again.
+                let _ = self.tx.send(Msg::LspResync(path.to_owned()));
+                self.ctx.request_repaint();
+            }
+            result
         } else if let Some(text) = fallback_text {
             self.server
                 .open_zero_copy(path, &self.catalog.language_id(path), text)

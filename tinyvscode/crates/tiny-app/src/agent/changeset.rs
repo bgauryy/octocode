@@ -32,6 +32,9 @@ pub(crate) struct OriginalFile {
     pub full: PathBuf,
     /// `Some(SnapshotRef)` when modifying an existing file, `None` when newly created.
     pub before: Option<SnapshotRef>,
+    /// The `FileRevision` the agent last wrote, once its write has landed: Revert keeps a file
+    /// whose content no longer matches it.
+    pub after: Option<String>,
 }
 
 impl OriginalFile {
@@ -96,6 +99,7 @@ impl State {
                 root_rel: resolved.root_rel.clone(),
                 full: resolved.full.clone(),
                 before,
+                after: None,
             });
         }
     }
@@ -160,6 +164,45 @@ impl ChangesetTracker {
             st.push_original(client, resolved, Some(blob_ref));
         }
         lease_warning
+    }
+
+    /// Notes that `client`'s write to `full` landed as `revision`.
+    pub(crate) fn record_after(&self, client: &str, full: &Path, revision: &str) {
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(file) = st
+            .changesets
+            .iter_mut()
+            .find(|cs| cs.client == client)
+            .and_then(|cs| cs.files.iter_mut().find(|f| f.full == full))
+        {
+            file.after = Some(revision.to_owned());
+        }
+    }
+
+    /// Returns files a Revert kept to `client`'s changeset; a file the agent has touched again
+    /// since keeps its newer record.
+    pub(crate) fn put_back(&self, client: &str, files: Vec<OriginalFile>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !st.changesets.iter().any(|cs| cs.client == client) {
+            if st.changesets.len() >= MAX_CHANGESETS {
+                st.changesets.pop_front();
+            }
+            st.changesets.push_back(ClientChangeset {
+                client: client.to_owned(),
+                files: Vec::new(),
+            });
+        }
+        let Some(cs) = st.changesets.iter_mut().find(|cs| cs.client == client) else {
+            return;
+        };
+        for file in files {
+            if cs.files.len() < MAX_FILES_PER_CHANGESET && !cs.files.iter().any(|f| f.full == file.full) {
+                cs.files.push(file);
+            }
+        }
     }
 
     /// Summary rows `(client_name, touched_file_count)` for the `Activity` panel header.
@@ -298,69 +341,4 @@ fn read_git_blob(repo_root: &Path, oid: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn v6_large_snapshots_spill_to_git_blobs_with_zero_inline_heap() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let init = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .arg("init")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .unwrap();
-        assert!(init.status.success(), "git init failed");
-
-        let tracker = ChangesetTracker::default();
-        let payload_len = 512 * 1024;
-        let mut expected_first = String::new();
-        let mut expected_last = String::new();
-
-        for i in 0..20usize {
-            let header = format!("// file {i:02}\n");
-            let mut body = String::with_capacity(payload_len);
-            body.push_str(&header);
-            body.extend(std::iter::repeat_n('x', payload_len - header.len()));
-            if i == 0 {
-                expected_first.clone_from(&body);
-            }
-            if i == 19 {
-                expected_last.clone_from(&body);
-            }
-            tracker.record_for_path(
-                "claude-code",
-                root,
-                &format!("src/big_{i:02}.rs"),
-                Some(&body),
-                true,
-            );
-        }
-
-        assert_eq!(tracker.inline_heap_bytes(), 0);
-        let cs = tracker.peek_client("claude-code").expect("tracked client");
-        assert_eq!(cs.files.len(), 20);
-        assert!(matches!(
-            cs.files[0].before,
-            Some(SnapshotRef::GitBlob { .. })
-        ));
-        assert_eq!(
-            cs.files[0].read_before_text().as_deref(),
-            Some(expected_first.as_str())
-        );
-        assert_eq!(
-            cs.files[19].read_before_text().as_deref(),
-            Some(expected_last.as_str())
-        );
-
-        // Small files stay inline and report exact heap bytes until taken.
-        let small = "fn inline_ok() {}\n";
-        tracker.record_for_path("codex", root, "src/small.rs", Some(small), true);
-        assert_eq!(tracker.inline_heap_bytes(), small.len());
-        let small_cs = tracker.take_client("codex").expect("small client");
-        assert_eq!(small_cs.files[0].read_before_text().as_deref(), Some(small));
-        assert_eq!(tracker.inline_heap_bytes(), 0);
-    }
-}
+mod tests;

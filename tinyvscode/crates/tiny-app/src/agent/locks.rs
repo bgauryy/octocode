@@ -70,6 +70,7 @@ pub(super) fn write_disk_locked(
     crate::editor::fileops::write_file(&resolved.root, &resolved.root_rel, content.as_bytes())?;
     crate::editor::timeline::record_local_save(home, &resolved.full, content);
     let next_rev = file_revision(content.as_bytes());
+    changesets.record_after(client, &resolved.full, &next_rev);
     let msg = match warning {
         Some(w) => format!("revision={next_rev}\n{w}"),
         None => format!("revision={next_rev}"),
@@ -103,6 +104,7 @@ pub(super) fn edit_disk_locked(
     crate::editor::fileops::write_file(&resolved.root, &resolved.root_rel, next_text.as_bytes())?;
     crate::editor::timeline::record_local_save(home, &resolved.full, &next_text);
     let next_rev = file_revision(next_text.as_bytes());
+    changesets.record_after(client, &resolved.full, &next_rev);
     Ok(match warning {
         Some(w) => format!("revision={next_rev}\n{w}"),
         None => format!("revision={next_rev}"),
