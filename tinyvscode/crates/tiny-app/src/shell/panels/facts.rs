@@ -211,7 +211,7 @@ impl App {
                     .size(design::SMALL)
                     .color(self.theme.weak_text),
             );
-            ui.separator();
+            design::menu_separator(ui);
             super::menu_command(
                 ui,
                 "Language Server: Restart",

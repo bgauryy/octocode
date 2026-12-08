@@ -3,7 +3,10 @@
 mod credentials;
 mod executable;
 mod mcp;
+mod pi_import;
+pub(crate) mod pi_source;
 mod settings;
+mod shortcuts;
 mod vault;
 
 #[cfg(test)]
@@ -18,6 +21,8 @@ use url::{Host, Url};
 pub use credentials::CredentialState;
 pub use executable::codex_executable;
 pub use mcp::{McpConfig, McpServerSpec, McpTransport};
+pub use pi_import::{PiImportNotice, PiImportPlan, PiImportReport, PiProfileSummary};
+pub use pi_source::PiModelsSource;
 pub use settings::PersonalSettings;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -47,6 +52,9 @@ pub enum AuthKind {
     External,
     Env,
     Keychain,
+    /// Resolved only from a linked personal Pi source at dispatch.
+    #[serde(skip_deserializing)]
+    PiFile,
     Oauth,
 }
 
@@ -65,12 +73,22 @@ pub struct AgentProfile {
     pub models: Vec<String>,
     pub mcp_servers: Vec<String>,
     pub default_model: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive_thinking: bool,
+    /// Non-secret source identity. Only the linked personal file can supply this field.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub pi_source_id: Option<String>,
     #[doc(hidden)]
     pub approved_executable: Option<String>,
 }
 
 impl AgentProfile {
     pub fn validate(&self) -> Result<()> {
+        if self.adaptive_thinking
+            && (self.kind != AgentKind::Api || self.wire != Some(ApiWire::AnthropicMessages))
+        {
+            bail!("adaptive thinking requires the Anthropic Messages dialect");
+        }
         let mut selected = BTreeSet::new();
         for id in &self.mcp_servers {
             validate_id(id)?;
@@ -236,7 +254,9 @@ fn validate_auth(auth: AuthKind, reference: Option<&str>, var: Option<&str>) -> 
     let valid = match auth {
         AuthKind::Env => reference.is_none() && var.is_some_and(valid_env_name),
         AuthKind::Keychain | AuthKind::Oauth => var.is_none() && reference.is_none_or(valid_ref),
-        AuthKind::External | AuthKind::None => reference.is_none() && var.is_none(),
+        AuthKind::External | AuthKind::None | AuthKind::PiFile => {
+            reference.is_none() && var.is_none()
+        }
     };
     if !valid {
         bail!("configure only the credential source selected by auth");

@@ -18,7 +18,15 @@ pub struct ListStep {
 /// Consumes `ArrowUp`, `ArrowDown`, `Home`, `End`, `Enter`, `ArrowLeft`, and `ArrowRight`
 /// when `len > 0` and no text field currently owns keyboard input.
 pub fn consume_vertical_nav(ctx: &Context, len: usize, cursor: &mut usize) -> Option<ListStep> {
-    if len == 0 || ctx.egui_wants_keyboard_input() {
+    if ctx.egui_wants_keyboard_input() {
+        return None;
+    }
+    consume_list_keys(ctx, len, cursor)
+}
+
+/// Navigation for a list whose caller has verified it owns keyboard focus.
+pub(super) fn consume_list_keys(ctx: &Context, len: usize, cursor: &mut usize) -> Option<ListStep> {
+    if len == 0 {
         return None;
     }
     *cursor = (*cursor).min(len - 1);

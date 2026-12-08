@@ -63,7 +63,13 @@ impl Form {
                         "agent profile"
                     }
                 ));
-                ui.label(format!("Destination · {destination}"));
+                if destination.starts_with("https://") || destination.starts_with("http://") {
+                    ui.push_id(id.as_str(), |ui| {
+                        ui.collapsing("Show host", |ui| ui.label(destination.as_str()))
+                    });
+                } else {
+                    ui.label(format!("Destination · {destination}"));
+                }
                 ui.label(format!("Source · {auth:?}"));
                 ui.label(format!("Binding · {binding}"));
                 if ui.button("Check credential state").clicked() {
@@ -78,8 +84,13 @@ impl Form {
                 if let Some(input) = secret {
                     super::layout::caption(ui, "New credential");
                     ui.add(egui::TextEdit::singleline(input).password(true));
+                    let label = if binding == "Unbound" {
+                        "Store API key"
+                    } else {
+                        "Store replacement"
+                    };
                     if ui
-                        .add_enabled(!input.is_empty(), egui::Button::new("Store replacement"))
+                        .add_enabled(!input.is_empty(), egui::Button::new(label))
                         .clicked()
                     {
                         return Some(Change::Secret(id.clone(), *server, secret.take()));
@@ -92,7 +103,7 @@ impl Form {
                 }
                 removal(ui, true, remove).then(|| Change::Secret(id.clone(), *server, None))
             }
-            Self::Profile { .. } | Self::Server { .. } => None,
+            Self::Linked(_) | Self::Profile { .. } | Self::Server { .. } => None,
         }
     }
 }

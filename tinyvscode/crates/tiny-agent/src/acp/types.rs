@@ -14,6 +14,7 @@ pub struct AcpCapabilities {
     pub agent_version: Option<String>,
     pub can_load_session: bool,
     pub can_list_sessions: bool,
+    pub can_compact_session: bool,
     /// Provider-owned authentication methods (wire ID and display name).
     pub auth_methods: Vec<(String, String)>,
 }
@@ -42,6 +43,7 @@ pub struct ToolUpdate {
     pub outcome: Outcome,
     pub locations: Vec<(String, Option<u32>)>,
     pub has_diff: bool,
+    pub output: Option<std::sync::Arc<str>>,
 }
 
 /// Streamed events delivered from the `ACP` reader thread to the window.
@@ -53,7 +55,24 @@ pub enum AcpEvent {
     SessionReady {
         session_id: String,
     },
-    SessionsListed(Vec<SessionSummary>),
+    SessionsListed {
+        sessions: Vec<SessionSummary>,
+        unreadable: u64,
+    },
+    SessionListError(String),
+    Models {
+        session_id: String,
+        options: Option<super::ModelOptions>,
+        ack: bool,
+    },
+    ContextCompacted {
+        session_id: String,
+        result: Result<Value, String>,
+    },
+    ModelError {
+        session_id: String,
+        message: String,
+    },
     UserChunk {
         session_id: String,
         text: String,
@@ -79,6 +98,7 @@ pub enum AcpEvent {
     TurnFinished {
         session_id: String,
         stop_reason: String,
+        cache_read: Option<(u64, u64, u64)>,
     },
     Error(String),
     Exited(Option<String>),
@@ -124,6 +144,7 @@ pub(super) fn parse_capabilities(result: &Value) -> AcpCapabilities {
         agent_version,
         can_load_session,
         can_list_sessions,
+        can_compact_session: caps.is_some_and(|c| c["_meta"]["tinyeditor/sessionCompact"] == true),
         auth_methods: result["authMethods"]
             .as_array()
             .into_iter()
@@ -139,38 +160,6 @@ pub(super) fn parse_capabilities(result: &Value) -> AcpCapabilities {
     }
 }
 
-pub(super) fn parse_sessions(result: &Value) -> Vec<SessionSummary> {
-    let Some(items) = result.get("sessions").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            let id = item
-                .get("sessionId")
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())?
-                .to_owned();
-            let title = item
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_owned();
-            let updated_at = item
-                .get("updatedAt")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            Some(SessionSummary {
-                id,
-                title,
-                updated_at,
-            })
-        })
-        .collect()
-}
-
 pub(super) fn parse_session_update(params: &Value, root: &Path) -> Option<AcpEvent> {
     let session_id = params
         .get("sessionId")
@@ -180,6 +169,7 @@ pub(super) fn parse_session_update(params: &Value, root: &Path) -> Option<AcpEve
     let update = params.get("update")?;
     let kind = update.get("sessionUpdate").and_then(Value::as_str)?;
     match kind {
+        "config_option_update" => super::models::update(session_id, update, false),
         "user_message_chunk" => {
             chunk_text(update).map(|text| AcpEvent::UserChunk { session_id, text })
         }
@@ -199,12 +189,13 @@ pub(super) fn parse_session_update(params: &Value, root: &Path) -> Option<AcpEve
 }
 
 fn chunk_text(update: &Value) -> Option<String> {
-    update
-        .get("content")
-        .and_then(|c| c.get("text").or(Some(c)))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let content = update.get("content")?;
+    let text = if content.get("type").and_then(Value::as_str) == Some("text") {
+        content.get("text")?.as_str()?
+    } else {
+        content.as_str()?
+    };
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 fn parse_tool_update(update: &Value, root: &Path) -> Option<ToolUpdate> {
@@ -261,12 +252,23 @@ fn parse_tool_update(update: &Value, root: &Path) -> Option<ToolUpdate> {
             }
         }
     }
+    // ACP content blocks are displayable. rawInput, rawOutput and non-text payloads are opaque.
+    let output = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "content" && block["content"]["type"] == "text")
+        .filter_map(|block| block["content"]["text"].as_str())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     Some(ToolUpdate {
         id,
         title,
         outcome,
         locations,
         has_diff,
+        output: (!output.is_empty()).then(|| output.into()),
     })
 }
 
@@ -320,4 +322,22 @@ pub(super) fn relativize(raw: &str, root: &Path) -> String {
         return stripped.to_string_lossy().replace('\\', "/");
     }
     raw.replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Value, chunk_text};
+    use serde_json::json;
+
+    #[test]
+    fn only_text_content_is_displayed() {
+        let text = |content: Value| chunk_text(&json!({"content": content}));
+        assert_eq!(
+            text(json!({"type":"text","text":"public"})).as_deref(),
+            Some("public")
+        );
+        assert_eq!(text(json!("legacy")).as_deref(), Some("legacy"));
+        assert!(text(json!({"type":"thinking","text":"private"})).is_none());
+        assert!(text(json!({"text":"unknown"})).is_none());
+    }
 }

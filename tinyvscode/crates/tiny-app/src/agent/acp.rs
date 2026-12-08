@@ -1,6 +1,7 @@
 //! Window integration for `Cmd+L` (`"Agent: Open"`) and the `ACP` v1 client.
 
 use super::connections::Launch;
+use crate::agent::inline_review::ChatReviews;
 use tiny_agent::acp::{
     AcpCapabilities, AcpClient, AcpEvent, PermissionOption, SessionSummary, SpawnOptions,
     ToolUpdate,
@@ -8,7 +9,6 @@ use tiny_agent::acp::{
 
 use crate::app::{App, BottomView, Msg};
 use crate::markdown::view::MdView;
-use crate::scm::diff::multi_buffer::MultiBufferReview;
 
 #[path = "acp_slots.rs"]
 pub(crate) mod acp_slots;
@@ -37,13 +37,14 @@ pub(crate) enum ChatEntry {
         view: MdView,
     },
     Tool(ToolUpdate),
-    Permission {
-        request_id: u64,
-        title: String,
-        options: Vec<PermissionOption>,
-        chosen: Option<String>,
-    },
+
     Note(String),
+}
+
+pub(super) struct Permission {
+    pub request_id: u64,
+    pub title: String,
+    pub options: Vec<PermissionOption>,
 }
 
 /// Lifecycle phase of the `ACP` child session.
@@ -55,6 +56,8 @@ pub(crate) enum AcpPhase {
     LoadingSaved,
     NeedsAuthentication,
     Authenticating,
+    Configuring,
+    Cancelling,
     Busy,
 }
 
@@ -63,9 +66,11 @@ pub(crate) enum AcpPhase {
 pub(crate) struct AcpSession {
     pub(crate) client: Option<AcpClient>,
     pub(crate) capabilities: AcpCapabilities,
+    pub(super) models: Option<tiny_agent::acp::ModelOptions>,
     pub(crate) session_id: Option<String>,
     pub(crate) sessions: Vec<SessionSummary>,
     pub(super) browser: super::sessions_view::SessionBrowser,
+    pub(super) pending: Vec<Permission>,
     pub(crate) entries: Vec<ChatEntry>,
     pub(crate) draft: String,
     pub(crate) submitted: Option<String>,
@@ -79,7 +84,7 @@ pub(crate) struct AcpSession {
     pub(crate) active_slot: usize,
     pub(crate) worktree_slots: Vec<acp_slots::WorktreeAgentSlot>,
     /// Inline multi-file hunk review toggled inside the Agent panel (`panel.rs`).
-    pub(crate) inline_review: Option<MultiBufferReview>,
+    pub(super) reviews: ChatReviews,
     next_rev: u64,
 }
 
@@ -87,8 +92,10 @@ pub(crate) struct AcpSession {
 pub(super) struct SlotMut<'a> {
     pub client: &'a mut Option<AcpClient>,
     pub capabilities: &'a mut AcpCapabilities,
+    pub models: &'a mut Option<tiny_agent::acp::ModelOptions>,
     pub session_id: &'a mut Option<String>,
     pub sessions: &'a mut Vec<SessionSummary>,
+    pub pending: &'a mut Vec<Permission>,
     pub entries: &'a mut Vec<ChatEntry>,
     pub submitted: &'a mut Option<String>,
     pub draft: &'a mut String,
@@ -115,8 +122,10 @@ impl AcpSession {
             return Some(SlotMut {
                 client: &mut self.client,
                 capabilities: &mut self.capabilities,
+                models: &mut self.models,
                 session_id: &mut self.session_id,
                 sessions: &mut self.sessions,
+                pending: &mut self.pending,
                 entries: &mut self.entries,
                 submitted: &mut self.submitted,
                 draft: &mut self.draft,
@@ -130,8 +139,10 @@ impl AcpSession {
         Some(SlotMut {
             client: &mut wt.client,
             capabilities: &mut wt.capabilities,
+            models: &mut wt.models,
             session_id: &mut wt.session_id,
             sessions: &mut wt.sessions,
+            pending: &mut wt.pending,
             entries: &mut wt.entries,
             submitted: &mut wt.submitted,
             draft: &mut wt.draft,
@@ -181,7 +192,7 @@ impl App {
         }
     }
 
-    fn ensure_acp_started(&mut self, launch: Launch) {
+    pub(super) fn ensure_acp_started(&mut self, launch: Launch) {
         let Launch::Structured {
             program,
             args,
@@ -231,6 +242,7 @@ impl App {
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let generation = self.agent.connections.next_generation();
+        self.agent.acp.reviews = ChatReviews::default();
         self.agent.acp.connection_id = generation;
         match AcpClient::spawn(options, Box::new(bridge), move |ev| {
             let _ = tx.send(Msg::Acp(generation, ev));
@@ -271,17 +283,34 @@ impl App {
                 return;
             };
             let Some(sid) = s.session_id.clone() else {
-                if s.client.is_some() {
+                if s.client.is_some() && *s.phase != AcpPhase::Idle {
                     *s.submitted = Some(trimmed.to_owned());
                 }
                 return;
             };
+            if *s.phase != AcpPhase::Idle {
+                return;
+            }
             let Some(client) = s.client.as_ref() else {
                 if slot > 0 {
                     self.notify("Worktree ACP agent has exited", true);
                 }
                 return;
             };
+            if s.capabilities.can_compact_session
+                && trimmed.split_whitespace().next() == Some("/compact")
+            {
+                let summary = trimmed.trim_start_matches("/compact").trim();
+                if summary.is_empty() {
+                    s.push_entry(ChatEntry::Note("Add a summary after /compact with decisions, open work and constraints to retain.".to_owned()));
+                } else {
+                    match client.compact(&sid, summary) {
+                        Ok(()) => *s.phase = AcpPhase::Configuring,
+                        Err(err) => self.fail(err),
+                    }
+                }
+                return;
+            }
             let out = client.prompt(&sid, trimmed);
             if out.is_ok() {
                 s.push_entry(ChatEntry::User(trimmed.to_owned()));
@@ -297,46 +326,13 @@ impl App {
     /// Cancels an in-flight turn on the active `ACP` slot.
     pub(crate) fn cancel_active_acp(&mut self) {
         let slot = self.agent.acp.clamp_active_slot();
-        if let Some(s) = self.agent.acp.slot_mut(slot)
+        if let Some(mut s) = self.agent.acp.slot_mut(slot)
+            && *s.phase == AcpPhase::Busy
             && let (Some(client), Some(sid)) = (s.client.as_ref(), s.session_id.as_deref())
+            && client.cancel(sid).is_ok()
         {
-            let _ = client.cancel(sid);
-            *s.phase = AcpPhase::Idle;
-        }
-    }
-
-    /// Records the user's permission choice and sends the reply to the active `ACP` slot.
-    pub(crate) fn answer_active_acp_permission(
-        &mut self,
-        entry_idx: usize,
-        req_id: u64,
-        opt_id: &str,
-        opt_label: String,
-    ) {
-        let slot = self.agent.acp.clamp_active_slot();
-        let Some(s) = self.agent.acp.slot_mut(slot) else {
-            return;
-        };
-        let Some(ChatEntry::Permission {
-            request_id,
-            options,
-            chosen,
-            ..
-        }) = s.entries.get_mut(entry_idx)
-        else {
-            return;
-        };
-        if *request_id != req_id
-            || chosen.is_some()
-            || !options.iter().any(|option| option.option_id == opt_id)
-        {
-            return;
-        }
-        if let Some(client) = s.client.as_ref() {
-            match client.answer_permission(req_id, Some(opt_id)) {
-                Ok(()) => *chosen = Some(opt_label),
-                Err(err) => self.fail(err),
-            }
+            s.close_permissions();
+            *s.phase = AcpPhase::Cancelling;
         }
     }
 
@@ -350,6 +346,7 @@ impl App {
             s.switch_draft(None);
             let client = s.client.as_ref()?;
             s.entries.clear();
+            *s.models = None;
             *s.session_id = None;
             *s.phase = AcpPhase::Starting;
             *s.submitted = None;
@@ -370,6 +367,7 @@ impl App {
             s.switch_draft(Some(session_id));
             let client = s.client.as_ref()?;
             s.entries.clear();
+            *s.models = None;
             *s.session_id = Some(session_id.to_owned());
             *s.phase = AcpPhase::LoadingSaved;
             *s.submitted = None;

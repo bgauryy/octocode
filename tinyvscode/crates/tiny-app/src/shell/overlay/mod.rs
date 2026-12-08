@@ -35,7 +35,7 @@ pub enum OverlayKind {
     Deleted,
     /// One line of text: a name for a new file or folder, or a new name.
     Prompt(NameFor),
-    /// Fuzzy recent project & warm workspace switcher (`Cmd/Ctrl+Alt+P`).
+    /// Fuzzy recent project & warm workspace switcher (`File: Open Recent…`).
     Recent,
     /// Path input + native OS dialog fallback for opening/saving folders & workspace files.
     OpenPath(crate::app::workspace::PathPurpose),

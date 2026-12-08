@@ -290,6 +290,15 @@ impl App {
             text.append(&format!("\u{2009}{name}\u{2009}"), 0.0, chip);
             subject_gap = 1.5 * design::UNIT;
         }
+        let mut left = rect.left() + CHILD_TEXT;
+        let right = hash_left - 2.0 * design::UNIT;
+        if !text.is_empty() {
+            let prefix = design::one_line(ui, text, (right - left) * 0.4);
+            let width = prefix.size().x;
+            design::paint_left(ui, rect, left, prefix);
+            left += width;
+        }
+        let mut text = egui::text::LayoutJob::default();
         text.append(
             &commit.subject,
             subject_gap,
@@ -300,12 +309,11 @@ impl App {
             2.0 * design::UNIT,
             TextFormat::simple(FontId::proportional(design::SMALL), self.theme.weak_text),
         );
-        let left = rect.left() + CHILD_TEXT;
-        let galley = design::one_line(ui, text, hash_left - 2.0 * design::UNIT - left);
+        let galley = design::one_line(ui, text, right - left);
         design::paint_left(ui, rect, left, galley);
         let tip = format!(
-            "{} · {} · {}\nClick to see what it changed",
-            commit.hash, commit.author, commit.date
+            "{} · {} · {}\n{}\n{}\nClick to see what it changed",
+            commit.hash, commit.author, commit.date, commit.refs, commit.subject
         );
         if response.on_hover_text(tip).clicked() {
             actions.push(Action::ShowCommit {
@@ -352,4 +360,36 @@ fn change_buttons(
         actions.push(Action::OpenFile(change.path.clone()));
     }
     buttons.right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_decorations_leave_commit_subject_visible() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        app.commits = vec![tiny_git::Commit {
+            refs: format!("HEAD -> {}", "long/".repeat(40)),
+            subject: "Fix".into(),
+            hash: "76d9cf1".into(),
+            ..Default::default()
+        }];
+        let ctx = app.ctx.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 100.0))),
+                ..Default::default()
+            },
+            |ui| app.commit_row(ui, 0, &mut Vec::new()),
+        );
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.rows.iter().any(|row| {
+                row.glyphs.iter().map(|g| g.chr).collect::<String>().contains("Fix")
+            }))
+        }));
+    }
 }

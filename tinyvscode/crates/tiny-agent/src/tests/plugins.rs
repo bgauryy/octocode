@@ -168,3 +168,49 @@ fn proxy_hides_tools_of_a_plugin_whose_folder_is_gone() {
         assert!(reply.get("error").is_some(), "{reply}");
     }
 }
+
+#[test]
+fn discovery_tracks_the_live_workspace_catalog_and_restores_offline_index() {
+    use crate::{LocalListener, mcp::serve_local};
+
+    let home = TempDir::new("live-plugin-catalog");
+    let cwd = TempDir::new("live-plugin-catalog-cwd");
+    let spec = sample_plugin_tool(home.path());
+    write_index_atomic(home.path(), std::slice::from_ref(&spec)).unwrap();
+    let plugin = spec.mcp_name();
+    let endpoint = home.path().join("workspace.endpoint");
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
+    let reports_plugin = |value: &Value| {
+        value["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == plugin)
+    };
+    let mut proxy = Proxy::new(home.path(), cwd.path(), Some(endpoint.clone()));
+    assert!(reports_plugin(&proxy.answer(&list).unwrap()));
+
+    let headless = LocalListener::bind_loopback_token(&endpoint).unwrap();
+    let socket_thread = std::thread::spawn(move || {
+        let mut window = FakeWindow::with_files(&[]);
+        serve_local(headless.accept().unwrap(), &mut window).unwrap();
+    });
+    assert!(!reports_plugin(&proxy.answer(&list).unwrap()));
+    socket_thread.join().unwrap();
+    // A stale endpoint must not permanently hide the offline catalog.
+    assert!(reports_plugin(&proxy.answer(&list).unwrap()));
+    std::fs::remove_file(&endpoint).unwrap();
+
+    let gui = LocalListener::bind_loopback_token(&endpoint).unwrap();
+    let socket_thread = std::thread::spawn(move || {
+        let mut window = FakeWindow::with_files(&[]);
+        window.dynamic_tools = vec![spec];
+        serve_local(gui.accept().unwrap(), &mut window).unwrap();
+    });
+    let mut stdout = Vec::new();
+    proxy
+        .run_concurrent(std::io::Cursor::new(format!("{list}\n")), &mut stdout)
+        .unwrap();
+    assert!(reports_plugin(&serde_json::from_slice(&stdout).unwrap()));
+    socket_thread.join().unwrap();
+}

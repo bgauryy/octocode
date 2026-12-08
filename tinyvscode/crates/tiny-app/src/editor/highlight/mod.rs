@@ -44,17 +44,15 @@ pub struct CodeColors {
 
 impl CodeColors {
     pub fn of(theme: &Theme) -> Self {
-        let ansi = |index: usize| {
-            let color = theme.terminal.ansi[index];
-            Color32::from_rgb(color.r, color.g, color.b)
-        };
+        // `theme.code` is the palette's red..cyan at the text floor: green strings, yellow
+        // numbers, magenta keywords.
         Self {
             plain: theme.text,
             comment: theme.weak_text,
-            string: ansi(2),
-            number: ansi(3),
-            keyword: ansi(5),
-            ansi: [ansi(1), ansi(2), ansi(3), ansi(4), ansi(5), ansi(6)],
+            string: theme.code[1],
+            number: theme.code[2],
+            keyword: theme.code[4],
+            ansi: theme.code,
         }
     }
 

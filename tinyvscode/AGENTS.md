@@ -12,7 +12,11 @@ Standalone Rust Cargo workspace (`edition = "2024"`, `rust-version = "1.95"`, in
 | Plugin manifest, WebAssembly ABI, and host operations | [`docs/PLUGINS.md`](docs/PLUGINS.md) |
 | Plugin scaffolding, Zod v4 schemas, and signing CLI | [`skills/create-plugin/SKILL.md`](skills/create-plugin/SKILL.md) |
 | Multi-agent lane coordination | [`skills/agents-working-together/SKILL.md`](skills/agents-working-together/SKILL.md) |
-| VS Code benchmark playbook and measured results | [`benchmark/VSCODE_COMPARISSON.md`](benchmark/VSCODE_COMPARISSON.md) · [`benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md`](benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md) |
+| VS Code benchmark hub, playbook, and measured results | [`benchmark/README.md`](benchmark/README.md) · [`benchmark/VSCODE_COMPARISSON.md`](benchmark/VSCODE_COMPARISSON.md) · [`benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md`](benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md) |
+
+## Reuse and ownership
+
+Before adding a crate, protocol client or UI widget, check the workspace dependencies and the owning crate for an existing implementation. Route new entry points through the same validation, permissions and state transitions as their existing callers. Document the capability gap and measure release size or latency when a new runtime dependency is necessary.
 
 ## Runtime modes and crate graph
 

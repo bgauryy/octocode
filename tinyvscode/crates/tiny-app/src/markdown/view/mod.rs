@@ -1,5 +1,5 @@
 //! Markdown drawn natively: the documentation in language-server pop-ups (hover, completion,
-//! signature help) and, later, the agent messages list.
+//! signature help) and the agent chat transcript.
 //!
 //! The text is parsed by `pulldown-cmark` into blocks (paragraphs, headings, list items,
 //! quotes, rules and code) once, and the blocks are laid out into galleys once per width.
@@ -7,6 +7,9 @@
 //! the caller looks up, so plugin languages work too. Links are drawn as text; hovering one
 //! shows where it goes. Tables are drawn as plain rows.
 
+mod diagram;
+#[cfg(test)]
+mod diagram_tests;
 mod layout;
 mod paint;
 mod parse;
@@ -189,6 +192,7 @@ enum Kind {
 /// A block of the text, ready to lay out at any width.
 struct Block {
     kind: Kind,
+    diagram: Option<diagram::Diagram>,
     /// Its text, in pieces drawn one under the other: one for text, one per [`CODE_CHUNK`]
     /// lines for code, none for a rule.
     jobs: Vec<LayoutJob>,
@@ -212,4 +216,5 @@ struct Laid {
     indent: f32,
     top: f32,
     height: f32,
+    diagram: bool,
 }

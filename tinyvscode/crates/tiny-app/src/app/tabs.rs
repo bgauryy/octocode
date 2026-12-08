@@ -1,5 +1,6 @@
 //! The editor area's tabs: what each shows, opening, switching and closing them.
 
+mod chat;
 use std::path::Path;
 
 use crate::editor::files::{Editor, Viewer};
@@ -9,7 +10,6 @@ use crate::shell::web::WebTab;
 use super::App;
 use super::actions::{Action, OnActive};
 use super::file_ops::Unsaved;
-use super::msg::Msg;
 
 #[expect(
     clippy::large_enum_variant,
@@ -139,47 +139,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// Shows a file as text in a tab, at `line` (1-based) when given. The file is read on a
-    /// background thread; `activate` switches to its tab when it arrives.
-    pub(crate) fn open_text(&mut self, full: &Path, line: Option<u32>, activate: bool) {
-        let full = full.to_owned();
-        let existing = self.tabs.iter().position(|tab| {
-            matches!(tab, Tab::Editor(_) | Tab::Viewer(_))
-                && tab.path().is_some_and(|open| open == full)
-        });
-        if let Some(index) = existing {
-            match &mut self.tabs[index] {
-                Tab::Editor(editor) => editor.scroll_to_line = line.or(editor.scroll_to_line),
-                Tab::Viewer(viewer) => viewer.scroll_to_line = line.or(viewer.scroll_to_line),
-                Tab::Diff
-                | Tab::Output { .. }
-                | Tab::Web(_)
-                | Tab::Commit(_)
-                | Tab::MultiReview(_)
-                | Tab::Chat
-                | Tab::Settings(_)
-                | Tab::Welcome => {}
-            }
-            if activate {
-                self.active_tab = index;
-                self.ui_state.record_active(index, self.tabs.len());
-            }
-            return;
-        }
-        // Asked again before the first read came back: one tab is enough.
-        if !self.opening_paths.insert(full.clone()) {
-            return;
-        }
-        self.opening += 1;
-        let language = self.languages.shared(&full);
-        self.spawn(move || Msg::Opened {
-            result: crate::editor::files::open(&full, language),
-            path: full,
-            line,
-            activate,
-        });
     }
 
     /// Points the tabs of a renamed file, or of the files in a renamed folder, at the new
@@ -320,9 +279,7 @@ impl App {
             self.diff = None;
             self.watch_selected();
         }
-        if matches!(&self.tabs[index], Tab::Settings(editor) if editor.return_focus_to_chat) {
-            self.agent.acp.focus_input = true;
-        }
+        self.close_chat_presentation(index);
         if let Tab::Editor(editor) = self.tabs.remove(index) {
             let closed_path = editor.path.clone();
             self.lsp_close(&closed_path);

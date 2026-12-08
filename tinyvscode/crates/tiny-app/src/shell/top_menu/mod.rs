@@ -27,21 +27,35 @@ const AUTO_COMPACT_BELOW: f32 = 960.0;
 
 impl App {
     /// Whether the inline `File | Edit | … | Help` row should appear on the left of the top bar.
-    pub(crate) fn show_inline_menu_bar(&self, available_width: f32) -> bool {
+    pub(crate) fn show_inline_menu_bar(&self, available_width: f32, inline_fits: bool) -> bool {
         match self.config.menu_bar {
-            MenuBarMode::Top => true,
-            MenuBarMode::Auto => available_width >= AUTO_COMPACT_BELOW,
+            MenuBarMode::Top => inline_fits,
+            MenuBarMode::Auto => inline_fits && available_width >= AUTO_COMPACT_BELOW,
             MenuBarMode::Compact | MenuBarMode::Off => false,
         }
     }
 
     /// Whether the compact `☰` button should appear on the left of the top bar.
-    pub(crate) fn show_compact_menu_button(&self, available_width: f32) -> bool {
-        match self.config.menu_bar {
-            MenuBarMode::Compact => true,
-            MenuBarMode::Auto => available_width < AUTO_COMPACT_BELOW,
-            MenuBarMode::Top | MenuBarMode::Off => false,
-        }
+    pub(crate) fn show_compact_menu_button(&self, show_inline: bool) -> bool {
+        self.config.menu_bar != MenuBarMode::Off && !show_inline
+    }
+
+    pub(crate) fn inline_top_menu_width(&self, ui: &Ui) -> f32 {
+        TOP_MENUS
+            .iter()
+            .map(|section| {
+                design::label_galley(
+                    ui,
+                    section,
+                    design::STATUS_TEXT,
+                    self.theme.text,
+                    f32::INFINITY,
+                )
+                .size()
+                .x + 2.0 * f32::from(design::PAD)
+                    + 2.0
+            })
+            .sum()
     }
 
     /// Draws the inline `File | Edit | Selection | View | Go | Run | Terminal | Window | Help` strip.

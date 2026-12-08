@@ -25,15 +25,21 @@ pub(super) fn header(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
         ui.visuals().strong_text_color(),
         rect.width() / 2.0,
     );
+    let title_end = rect.left() + title.size().x + 2.0 * design::UNIT;
     design::paint_left(ui, rect, rect.left(), title);
-    let tools = Rect::from_min_max(Pos2::new(rect.center().x, rect.top()), rect.max);
+    let tools = Rect::from_min_max(Pos2::new(title_end, rect.top()), rect.max);
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(tools)
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 2.0 * design::UNIT;
-            actions(ui);
+            if rect.width() < design::DIALOG_WIDTH {
+                let menu = design::toolbar::icon(ui, icons::MORE, "Settings actions");
+                egui::Popup::menu(&menu).show(actions);
+            } else {
+                actions(ui);
+            }
         },
     );
 }
@@ -82,8 +88,21 @@ pub(super) fn group(ui: &mut Ui, name: &str) {
 }
 
 /// A section of the navigation: a list row, filled while `selected`.
-pub(super) fn nav_row(ui: &mut Ui, name: &str, selected: bool) -> Response {
+pub(super) fn nav_row(ui: &mut Ui, name: &str, selected: bool, popup: bool) -> Response {
     let (rect, response) = design::list_row(ui, selected);
+    response.widget_info(|| {
+        if popup {
+            egui::WidgetInfo::selected(egui::Role::MenuItemRadio, ui.is_enabled(), selected, name)
+        } else {
+            egui::WidgetInfo::labeled(egui::Role::Tab, ui.is_enabled(), name)
+        }
+    });
+    if !popup {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_selected(selected);
+        });
+    }
+    design::focus_ring(ui, &response);
     let color = if selected {
         ui.visuals().strong_text_color()
     } else {
@@ -99,6 +118,14 @@ pub(super) fn nav_row(ui: &mut Ui, name: &str, selected: bool) -> Response {
 /// a chevron at the right that says it opens. Returns whether it was clicked.
 pub(super) fn entry_row(ui: &mut Ui, name: &str, detail: &str) -> bool {
     let (rect, response) = design::list_row(ui, false);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            format!("{name} {detail}"),
+        )
+    });
+    design::focus_ring(ui, &response);
     let pad = f32::from(design::PAD);
     let weak = ui.visuals().weak_text_color();
     let chevron = design::label_galley(ui, icons::COLLAPSED, design::SMALL, weak, f32::INFINITY);
@@ -116,13 +143,14 @@ pub(super) const FORM_WIDTH: f32 = 520.0;
 /// Gives `ui` a form's measures: fields as wide as the form, controls as high as a dialog
 /// button, and a little more room between rows than a list has.
 pub(super) fn form_style(ui: &mut Ui) {
-    let width = FORM_WIDTH.min(ui.available_width());
+    // Short of the pane's edge, where the scroll bar floats over full-width fields.
+    let width = (ui.available_width() - design::SCROLL_BAR - design::UNIT).clamp(0.0, FORM_WIDTH);
     ui.set_max_width(width);
     let spacing = ui.spacing_mut();
     spacing.item_spacing.y = 1.5 * design::UNIT;
     spacing.interact_size.y = design::BUTTON;
     // Short of the form's edge, where the scroll bar floats.
-    spacing.text_edit_width = width - design::SCROLL_BAR - 4.0 * design::UNIT;
+    spacing.text_edit_width = (width - design::SCROLL_BAR - 4.0 * design::UNIT).max(0.0);
 }
 
 /// The caption above a field.

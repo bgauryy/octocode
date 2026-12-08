@@ -88,4 +88,5 @@ release_stage_licenses() {
   cp "$root/crates/tiny-app/assets/fonts/LICENSE-Hack.txt" "$dest/fonts/LICENSE-Hack.txt"
   cp "$root/crates/tiny-app/assets/fonts/LICENSE-Inter.txt" "$dest/fonts/LICENSE-Inter.txt"
   cp "$root/crates/tiny-app/assets/fonts/LICENSE-codicons.txt" "$dest/fonts/LICENSE-codicons.txt"
+  cp "$root/crates/tiny-app/assets/fonts/LICENSE-providers.txt" "$dest/fonts/LICENSE-providers.txt"
 }

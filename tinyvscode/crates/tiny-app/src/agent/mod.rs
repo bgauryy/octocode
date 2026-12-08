@@ -3,15 +3,17 @@
 
 mod acp;
 mod acp_auth;
+pub(crate) mod agent_mcp;
 mod bridge;
 pub(crate) mod changeset;
 mod composer;
-mod empty_chat;
-mod context_files;
 pub(crate) mod connect_cli;
 mod connect_cli_stdio;
 pub(crate) mod connections;
+mod context_files;
+mod empty_chat;
 mod fs_access;
+mod inline_review;
 mod listen;
 pub(crate) mod locks;
 pub(crate) mod login;
@@ -23,9 +25,12 @@ mod panel_chat;
 mod remote_mcp;
 pub(crate) mod revert;
 pub(crate) mod roots;
+mod session_model;
 mod sessions_view;
 mod transcript;
 mod ui;
+pub(crate) mod workspace_mcp_cli;
+pub(crate) mod workspace_providers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -171,9 +176,10 @@ pub(crate) enum Call {
     Notify {
         notice: Notice,
         client: String,
-        posted: Sender<()>,
+        posted: Sender<String>,
         answer: Sender<Option<String>>,
     },
+    WithdrawNotice(String),
     PluginTool(crate::host::worker::ToolCall),
     Record(AgentEvent),
 }
@@ -187,7 +193,7 @@ pub(crate) struct Agent {
     pub(crate) changesets: ChangesetTracker,
     pub(crate) diag_pulse: Arc<DiagPulse>,
     pub(crate) build_semaphore: Option<Arc<tiny_agent::exec::BuildSemaphore>>,
-    bridge_meta: Option<(PathBuf, Sender<Msg>, egui::Context)>,
+    bridge_meta: Option<(PathBuf, Sender<Msg>, egui::Context, bool)>,
     pub(crate) waiting: HashMap<String, Sender<Option<String>>>,
     pub(crate) next: u64,
     pub(crate) activity: ActivityLog,
@@ -204,45 +210,38 @@ impl Agent {
         roots: WorkspaceRoots,
         tx: Sender<Msg>,
         ctx: egui::Context,
+        has_plugin_host: bool,
     ) -> Result<Self> {
+        let mut agent = Self::default();
+        agent.start_socket(home, roots, tx, ctx, has_plugin_host)?;
+        Ok(agent)
+    }
+
+    /// Binds listeners to the workspace state also used by chat, Activity and hunk reviews.
+    pub(crate) fn start_socket(
+        &mut self,
+        home: &Path,
+        roots: WorkspaceRoots,
+        tx: Sender<Msg>,
+        ctx: egui::Context,
+        has_plugin_host: bool,
+    ) -> Result<()> {
         let socket_roots = roots.socket_roots();
-        let shared_roots = Arc::new(RwLock::new(roots));
-        let locks = FileLocks::default();
-        let changesets = ChangesetTracker::default();
-        let diag_pulse = Arc::new(DiagPulse::default());
-        let bridge = Bridge {
-            home: home.to_owned(),
-            roots: Arc::clone(&shared_roots),
-            locks: locks.clone(),
-            changesets: changesets.clone(),
-            diag_pulse: Arc::clone(&diag_pulse),
-            tx: tx.clone(),
-            ctx: ctx.clone(),
-        };
+        self.update_roots(roots);
+        let mut bridge = self.make_bridge(home.to_owned(), tx.clone(), ctx.clone());
+        bridge.has_plugin_host = has_plugin_host;
         let mut listener = ListenerHandle::default();
         listener.ensure_bound(home, &socket_roots, &bridge)?;
-        Ok(Self {
-            listener,
-            roots: shared_roots,
-            locks,
-            changesets,
-            diag_pulse,
-            build_semaphore: None,
-            bridge_meta: Some((home.to_owned(), tx, ctx)),
-            waiting: HashMap::new(),
-            next: 0,
-            activity: ActivityLog::default(),
-            tab: AgentTab::default(),
-            terminal_id: None,
-            acp: AcpSession::default(),
-            connections: connections::Connections::default(),
-        })
+        self.listener = listener;
+        self.bridge_meta = Some((home.to_owned(), tx, ctx, has_plugin_host));
+        Ok(())
     }
 
     /// Builds a [`Bridge`] sharing this workspace's live roots, locks, and changeset tracker.
     pub(crate) fn make_bridge(&self, home: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Bridge {
         Bridge {
             home,
+            has_plugin_host: true,
             roots: Arc::clone(&self.roots),
             locks: self.locks.clone(),
             changesets: self.changesets.clone(),
@@ -264,6 +263,7 @@ impl Agent {
         let sb_roots = WorkspaceRoots::single(worktree_root, exclude_globs);
         Bridge {
             home,
+            has_plugin_host: true,
             roots: Arc::new(RwLock::new(sb_roots)),
             locks: FileLocks::default(),
             changesets: self.changesets.clone(),
@@ -295,10 +295,11 @@ impl Agent {
         let socket_roots = next.socket_roots();
         *self.roots.write().unwrap_or_else(PoisonError::into_inner) = next;
         if self.listener.primary_socket().is_some()
-            && let Some((home, tx, ctx)) = &self.bridge_meta
+            && let Some((home, tx, ctx, has_plugin_host)) = &self.bridge_meta
         {
             let bridge = Bridge {
                 home: home.clone(),
+                has_plugin_host: *has_plugin_host,
                 roots: Arc::clone(&self.roots),
                 locks: self.locks.clone(),
                 changesets: self.changesets.clone(),
@@ -313,16 +314,6 @@ impl Agent {
     /// Closes all MCP sockets and stops their accept threads while preserving Activity and ACP state.
     pub(crate) fn stop_socket(&mut self) {
         self.listener.stop();
-    }
-
-    /// Adopts a newly bound MCP listener while keeping existing Activity, changesets, and ACP state.
-    pub(crate) fn adopt_socket(&mut self, mut started: Self) {
-        self.stop_socket();
-        self.listener = std::mem::take(&mut started.listener);
-        self.roots = started.roots;
-        self.locks = started.locks;
-        self.diag_pulse = started.diag_pulse;
-        self.bridge_meta = started.bridge_meta.take();
     }
 
     /// Primary socket path for `TINYEDITOR_SOCKET` in terminals and ACP sessions.

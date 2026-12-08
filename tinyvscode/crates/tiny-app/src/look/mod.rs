@@ -6,3 +6,5 @@ pub(crate) mod fonts;
 pub(crate) mod icons;
 pub(crate) mod theme;
 pub(crate) mod typeface;
+
+pub(crate) mod providers;

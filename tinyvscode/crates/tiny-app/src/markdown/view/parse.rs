@@ -41,9 +41,18 @@ pub(super) fn parse(
     };
     let (markdown, left_out) = shown_part(markdown);
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    for event in Parser::new_ext(markdown, options) {
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
             Event::Start(tag) => builder.start(tag),
+            Event::End(TagEnd::CodeBlock) => {
+                let diagram = builder.code.as_ref().and_then(|(tag, text)| {
+                    super::diagram::Diagram::from_fence(tag, text, &markdown[range])
+                });
+                builder.end_code();
+                if let Some(block) = builder.blocks.last_mut() {
+                    block.diagram = diagram;
+                }
+            }
             Event::End(tag) => builder.end(tag),
             Event::Text(text) => match &mut builder.code {
                 Some((_, code)) => code.push_str(&text),
@@ -259,7 +268,7 @@ impl Builder<'_> {
                 self.lists.pop();
                 self.in_list &= !self.lists.is_empty();
             }
-            TagEnd::CodeBlock => self.end_code(),
+
             TagEnd::Emphasis => self.emphasis = self.emphasis.saturating_sub(1),
             TagEnd::Strong => self.strong = self.strong.saturating_sub(1),
             TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
@@ -323,6 +332,7 @@ impl Builder<'_> {
         });
         self.blocks.push(Block {
             kind,
+            diagram: None,
             jobs,
             marker,
             links,

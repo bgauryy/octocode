@@ -56,45 +56,49 @@ release binary, all **398 workspace unit/integration tests** plus **2 real langu
 (`gopls`, `rust-analyzer`) passed (`400/400`, 0 failures), `cargo clippy --workspace --all-targets -- -D warnings`
 reported 0 warnings, and `scripts/check-structure.sh` passed.
 
-## Idle workspace (December 8, 2026 — VS Code 1.149.0 vs tinyeditor `33afd2e2`)
+## Idle workspace (December 8, 2026 — VS Code 1.149.0 vs tinyeditor `aa4b6f6e` Tiny Agent release)
 
-Measured on macOS arm64 (`Darwin 25.6.0`, 14 CPUs, `normal` memory pressure) against `tinyeditor`
-(`10,132,336` bytes / `9.66 MiB`, SHA-256 `33afd2e26339ef6b7bc223dda1c49b29f3316467b6729a723ea42e607f45874c`)
-and `/Applications/Visual Studio Code.app` (`1.149.0`, commit `fd90a6deb021003d28f232fd2199a70348aa3d28`,
-`1.54 GiB` bundle on disk). Each round opened the same Git workspace (`500` Rust/TypeScript files,
-`2,000` gitignored files in `venv/` and `node_modules/`, a `100,000`-line `4.4 MiB` `src/big.rs`, and a
-`16,388`-byte single-line `wide.log`) with a fresh isolated profile. Both **macOS physical footprint**
-(`top` MEM / `vmmap` — no shared-library double-counting) and **summed process-tree RSS** were recorded:
+Measured on macOS arm64 (`Darwin 25.6.0`, 14 CPUs, `normal` memory pressure) against the Tiny Agent +
+`opt-level = "z"` release binary (`9,984,640` bytes / `9.52 MiB`, SHA-256
+`aa4b6f6e9549140fd334fe5f5350fd7511bb6cca07a32491bfe8d7a7b3f15193` — `144.2 KiB` smaller than the
+same-day `33afd2e2` build while embedding `tiny-agent`, `--agents`, `--agent-api`, `--agent-mcp`,
+`--share-skills` and `providers.ttf`) and `/Applications/Visual Studio Code.app` (`1.149.0`, commit
+`fd90a6deb021003d28f232fd2199a70348aa3d28`, `1.54 GiB` bundle on disk). Each round opened the same Git
+workspace (`500` Rust/TypeScript files, `2,000` gitignored files in `venv/` and `node_modules/`, a
+`100,000`-line `4.4 MiB` `src/big.rs`, and a `16,388`-byte single-line `wide.log`) with a fresh isolated
+profile and isolated `ZDOTDIR`. Both **macOS physical footprint** (`top` MEM / `vmmap` — no
+shared-library double-counting) and **summed process-tree RSS** were recorded
+([full protocol & tables](../benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md)):
 
 | Configuration | Rounds | Median physical footprint | Median summed tree RSS | Processes / Threads / Open FDs | `vmmap` runtime heap (`DefaultMalloc` vs V8 + PartitionAlloc) |
 |---|---:|---:|---:|---:|---|
-| `tinyeditor --headless` | 3 | **2.67 MiB** (`2.61 / 2.67 / 2.70`) | **11.61 MiB** (`11.55 / 11.61 / 11.64`) | `1` / `2` / `8` | `320 KiB` dirty `malloc`; `0` V8 / GPU |
-| `tinyeditor` GUI + PTY shell | 3 | **158.09 MiB** (`157.42 / 159.72 / 158.09`) | **155.22 MiB** (`150.05 / 156.63 / 155.22`) | `7` / `48` / `205` | `18.4 MiB` live Rust `malloc` (`89.9 MiB` Metal `IOSurface` + `IOAccelerator`) |
-| VS Code 1.149.0 (`chat.disableAIFeatures: true`) | 3 | **783.09 MiB** (`783.09 / 780.13 / 821.05`) | **1,420.08 MiB** (`1,420.08 / 1,390.75 / 1,459.20`) | `7` / `153` / `427` | Renderer alone: `194.6 MiB` V8 (`Tag 255`) + `173.5 MiB` PartitionAlloc (`Tag 253`) |
-| VS Code 1.149.0 (default AI, `--disable-extensions`) | 2 | **1,225.28 MiB** (`1,214.34 / 1,236.22`) | **1,980.56 MiB** (`1,976.17 / 1,984.95`) | `10` / `221` / `567` | Adds `copilot-runtime` + extra `Code Helper` workers |
+| `tinyeditor --headless` | 3 | **2.59 MiB** (`2.59 / 2.58 / 2.64`) | **12.06 MiB** (`12.06 / 12.05 / 12.09`) | `1` / `2` / `8` | `265 KiB` live / `544 KiB` dirty `malloc`; `0` V8 / GPU |
+| `tinyeditor` GUI + PTY shell | 3 | **129.39 MiB** (`129.38 / 151.44 / 129.39`) | **137.67 MiB** (`137.34 / 137.75 / 137.67`) | `3` / `18` / `79` | `15.0 MiB` live / `17.1 MiB` dirty Rust `malloc` (`62.7 MiB` Metal `IOSurface`) |
+| VS Code 1.149.0 (`chat.disableAIFeatures: true`) | 3 | **821.02 MiB** (`1,020.08 / 742.97 / 821.02`) | **1,411.91 MiB** (`1,409.86 / 1,415.86 / 1,411.91`) | `7` / `157` / `425` | Renderer alone: `177.7 MiB` dirty V8 (`Tag 255`) + `133.6 MiB` dirty PartitionAlloc (`Tag 253`) |
+| VS Code 1.149.0 (default AI, `--disable-extensions`) | 2 | **1,019.66 MiB** (`1,078.22 / 961.11`) | **1,929.43 MiB** (`1,922.91 / 1,935.94`) | `10` / `275` / `566` | Adds `copilot-runtime` + extra `Code Helper` workers |
 
 Alternating workload runs (`compare-runs.mjs --rounds 5 --warmup 1`):
-- **Cold CLI dispatch (`code --version` vs `tinyeditor --keys`):** `109.41 ms` vs **`21.61 ms`** wall (`-80.3%`, `verdict: lower`) and `83 ms` vs **`5 ms`** CPU (`-94.0%`, `verdict: lower`).
-- **100,000-file search (`50k` tracked + `50k` ignored `venv/`):** `50/50` matches in every round; `1,081.37 ms` (`rg`) vs `1,183.36 ms` (`tinyeditor --mcp` over JSON-RPC + socket, `verdict: within-spread`).
-- **2,000-file rewrite burst (`400` tracked + `1,600` ignored, `8.2 s` window):** **`40 ms`** tree CPU in `tinyeditor` GUI vs **`240 ms`** in VS Code 1.149.0 with AI off (`6.0×` lower).
-- **Tail-line MCP edit scaling (`1k`, `10k`, `50k`, `100k` lines):** `40.90 → 67.05 → 67.24 → 65.49 ms` median (`exponent = 0.10`, `nearestPower = 0`).
-- **24-cycle `--headless` retention (`search` + `100k`-line `read` + `wasm_eval`):** `16.27 MiB` (`c1`) → `17.64 MiB` (`c10`) → **`17.66 MiB` flat across `c15..c24`** (`latePerCycle = 0.002 MiB/cycle`).
+- **Cold CLI dispatch (`code --version` vs `tinyeditor --keys` & `tinyeditor --agents list`):** `97.82 ms` vs **`27.19 ms`** (`--keys`, `-72.2%`) and `96.57 ms` vs **`17.94 ms`** (`--agents list`, `-81.4%`, `5.38×` faster), with `74–76 ms` vs **`5 ms`** CPU (`-93.2%` to `-93.4%`).
+- **100,000-file search (`50k` tracked + `50k` ignored `venv/`):** `50/50` matches in every round; `1,018.23 ms` (`rg`) vs **`786.23 ms`** (`tinyeditor --mcp` over JSON-RPC + socket, `-22.8%`, `verdict: lower`).
+- **2,000-file rewrite burst (`400` tracked + `1,600` ignored, `8.2 s` window):** **`50 ms`** tree CPU in `tinyeditor` GUI vs **`230 ms`** in VS Code 1.149.0 with AI off (`4.6×` lower).
+- **Tail-line MCP edit scaling (`1k`, `10k`, `50k`, `100k` lines):** `41.49 → 44.93 → 48.16 → 47.72 ms` median (`exponent = 0.03`, `r2 = 0.963`, `nearestPower = 0`).
+- **24-cycle `--headless` retention (`search` + `100k`-line `read` + executing `wasm_eval`):** `15.59 MiB` (`c1`) → `16.06 MiB` (`c10`) → **`16.20 MiB`** (`c24`, `latePerCycle = 0.012 MiB/cycle`; `12.69 → 13.14 MiB` without `wasmi`).
 
 ### Terminal scaling, 800k-line ANSI flood & heavy process load (December 8, 2026)
 
 Measured with an isolated `ZDOTDIR` (`/bin/zsh -f -i` on real `/dev/ttys*` PTYs) across `tinyeditor` GUI +
-`--pty-daemon` and VS Code `1.149.0` (`chat.disableAIFeatures: true`, `--disable-extensions`) + `pty-host`:
+`--pty-daemon` (`aa4b6f6e`) and VS Code `1.149.0` (`chat.disableAIFeatures: true`, `--disable-extensions`) + `pty-host`:
 
 | Terminal / process workload | `tinyeditor` GUI + `--pty-daemon` | VS Code 1.149.0 (AI off) + `pty-host` | Ratio / delta |
 |---|---:|---:|---|
-| `1` live interactive `/bin/zsh` PTY (footprint / RSS / FDs) | **149.38 MiB** / **135.73 MiB** / `79` (`0.0%` CPU) | 1,125.99 MiB / 1,546.94 MiB / `495` (`17.6%` CPU) | **7.54×** lower footprint (**11.40×** lower RSS) |
-| `5` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **136.33 MiB** / **149.30 MiB** / `171` (`0.0%` CPU) | 1,113.20 MiB / 1,601.47 MiB / `540` (`11.1%` CPU) | **8.17×** lower footprint (**10.73×** lower RSS) |
-| `10` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **146.22 MiB** / **161.03 MiB** / `286` (`0.0%` CPU) | 1,197.44 MiB / 1,652.56 MiB / `603` (`12.2%` CPU) | **8.19×** lower footprint (**10.26×** lower RSS) |
-| `20` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **172.59 MiB** / **196.45 MiB** / `516` (`0.0%` CPU) | 1,439.95 MiB / 1,800.38 MiB / `725` (`13.6%` CPU) | **8.34×** lower footprint (**+1.22** vs **+16.52 MiB/PTY**) |
-| `8 × 100,000`-line (`81.63 MiB`) 24-bit ANSI RGB + Unicode flood | **2,307.5 ms** (`346,696` lines/s, `7,300 ms` CPU, **156.41 MiB** settled RSS) | 3,310.1 ms (`241,685` lines/s, `9,420 ms` CPU, 2,595.83 MiB settled RSS) | **1.43×** faster drain; **+22.1 MiB** vs **+942.8 MiB** retained RSS |
-| `64` concurrent ticking child workers across `8` PTYs | **449.25 MiB** footprint / `123` threads / **4.3% CPU** | 1,499.00 MiB footprint / `268` threads / 73.1% CPU | **3.34×** lower footprint; **17.0×** lower CPU |
-| `1,600` rapid fork+exec spawns across `8` PTYs | `2,501.4 ms` (`640/s`), **550 ms** editor+PTY CPU, `0` zombies | `2,376.8 ms` (`673/s`), 1,420 ms editor+PTY CPU, `0` zombies | **2.58×** lower editor+PTY CPU; **`0/5` grandchild survivors** on `TAG_KILL` |
-| Keystroke-to-frame under `54,382`-chunk PTY flood + `200`-file search | **5.71 ms median**, **13.45 ms p95**, **15.08 ms slowest** (`50` keys) | — | Every frame inside `16.67 ms` (60 Hz) budget |
+| `1` live interactive `/bin/zsh` PTY (footprint / RSS / FDs) | **144.39 MiB** / **136.98 MiB** / `79` (`0.0%` CPU) | 1,056.99 MiB / 1,534.66 MiB / `490` (`9.3%` CPU) | **7.32×** lower footprint (**11.20×** lower RSS) |
+| `5` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **152.31 MiB** / **149.95 MiB** / `171` (`0.5%` CPU) | 1,170.11 MiB / 1,641.36 MiB / `540` (`9.8%` CPU) | **7.68×** lower footprint (**10.95×** lower RSS) |
+| `10` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **285.05 MiB** / **165.63 MiB** / `286` (`0.0%` CPU) | 1,210.50 MiB / 1,672.92 MiB / `601` (`16.6%` CPU) | **4.25×** lower footprint (**10.10×** lower RSS) |
+| `20` live interactive `/bin/zsh` PTYs (footprint / RSS / FDs) | **297.28 MiB** / **196.61 MiB** / `516` (`0.0%` CPU) | 1,414.66 MiB / 1,780.13 MiB / `727` (`12.2%` CPU) | **4.76×** lower footprint (**+3.14** vs **+12.92 MiB RSS/PTY**) |
+| `8 × 100,000`-line (`81.64 MiB`) 24-bit ANSI RGB + Unicode flood | **2,177.5 ms** (`367,394` lines/s, `7,910 ms` CPU, **159.20 MiB** settled RSS) | 2,850.3 ms (`280,672` lines/s, `8,530 ms` CPU, 2,898.92 MiB settled RSS) | **1.31×** faster drain; **+23.95 MiB** vs **+1,243.45 MiB** retained RSS |
+| `64` concurrent ticking child workers across `8` PTYs | **439.27 MiB** footprint / `123` threads / **2.0% CPU** | 1,428.39 MiB footprint / `264` threads / 63.4% CPU | **3.25×** lower footprint; **31.7×** lower CPU |
+| `1,600` rapid fork+exec spawns across `8` PTYs | **2,250.1 ms** (`711/s`), **560 ms** editor+PTY CPU, `0` zombies | 2,418.2 ms (`662/s`), 1,810 ms editor+PTY CPU, `0` zombies | **3.23×** lower editor+PTY CPU; **`0/5` grandchild survivors** on `TAG_KILL` |
+| Keystroke-to-frame under `51,496`-chunk PTY flood + `5` searches | **5.35 ms median**, **13.60 ms p95**, **14.18 ms slowest** (`50` keys) | — | Every frame inside `16.67 ms` (60 Hz) budget |
 
 ## Idle workspace (December 7 baseline)
 
@@ -146,13 +150,13 @@ remain untested in this comparison. [Implementation details and platform scope](
 The project's budget check opens a small scratch Git repository with a shell. Its RSS and CPU readings
 cover the **editor PID**. The comparison above sums the **process tree**. [Budget script](../scripts/budget.sh)
 
-| Metric | Dec 7 release | Dec 7 Lean-native | Dec 8 Rust & Wasm efficiency | Dec 8 frozen RFC verification | Budget ceiling |
-|---|---:|---:|---:|---:|---:|
-| Executable | 10,403,792 bytes | 10,536,176 bytes | 10,867,552 bytes | **9,944,176 bytes** | 11,010,048 bytes |
-| First frame (UI entry) | 187 ms | 194 ms | 170 ms | **181 ms** | 200 ms |
-| Editor CPU over 6 idle seconds | 0 ms | 0 ms | 0 ms | **0 ms** | 50 ms |
-| Editor RSS with a shell open | 116,096 KiB | 120,496 KiB | 121,520 KiB | **121,088 KiB** | 153,600 KiB |
-| Leaked non-daemon child processes | — | — | 0 | **0** | 0 |
+| Metric | Dec 7 release | Dec 7 Lean-native | Dec 8 Rust & Wasm efficiency | Dec 8 frozen RFC verification | Dec 8 Tiny Agent (`aa4b6f6e`) | Budget ceiling |
+|---|---:|---:|---:|---:|---:|---:|
+| Executable | 10,403,792 bytes | 10,536,176 bytes | 10,867,552 bytes | 9,944,176 bytes | **9,984,640 bytes** | 11,010,048 bytes |
+| First frame (UI entry) | 187 ms | 194 ms | 170 ms | 181 ms | **198 ms** (`176 ms` median) | 200 ms |
+| Editor CPU over 6 idle seconds | 0 ms | 0 ms | 0 ms | 0 ms | **0 ms** | 50 ms |
+| Editor RSS with a shell open | 116,096 KiB | 120,496 KiB | 121,520 KiB | 121,088 KiB | **125,440 KiB** | 153,600 KiB |
+| Leaked non-daemon child processes | — | — | 0 | 0 | **0** | 0 |
 
 The December 8 Rust & Wasm efficiency release binary (`10,867,552` bytes, SHA-256
 `85bb3a7a1a4ee7d68cc50b7508b9e237762a236366eaec8cbd7adc7596c68126`) added multi-root workspaces,

@@ -330,3 +330,12 @@ fn copy_into_dir_copies_files_and_folders_with_numbered_disambiguation() {
     ));
     assert!(cycle.contains("into itself"), "{cycle}");
 }
+
+#[test]
+fn create_only_publishes_once_and_preserves_existing_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = Path::new("nested/note");
+    save_content(dir.path(), file, b"original", true).unwrap();
+    assert!(save_content(dir.path(), file, b"replacement", true).is_err());
+    assert_eq!(std::fs::read(dir.path().join(file)).unwrap(), b"original");
+}

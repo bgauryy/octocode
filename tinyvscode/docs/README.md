@@ -11,4 +11,4 @@
 | [Plugin platform (`manifest_version = 1`)](PLUGINS.md) | Package layout, Ed25519 signing, permissions, WebAssembly ABI, `tiny.call` host operations, UI slots, events, and MCP plugin tools. |
 | [Quick start and shortcuts](../README.md) | Launch flags, keyboard shortcuts, and home directory overview. |
 | [Contributor and agent engineering rules](../AGENTS.md) | Crate ownership, build-slot commands, release ceilings, and code rules. |
-| [VS Code comparison runbook and results](../benchmark/VSCODE_COMPARISSON.md) | Apples-to-apples memory, VM, CLI, 100k-file search, multi-terminal PTY scaling, ANSI flood, and process-storm benchmarks ([2026-12-08 results](../benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md)). |
+| [VS Code benchmarks and results](../benchmark/README.md) | All-workload candlestick benchmark, [2026-12-08 measured results](../benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md), [reproducible runbook](../benchmark/VSCODE_COMPARISSON.md), [budget history](PERFORMANCE_RUNS.md), and [resource bounds](RESOURCE_DESIGN.md). |

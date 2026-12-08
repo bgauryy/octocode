@@ -92,6 +92,7 @@ impl App {
             Action::OpenBrowser(address) => self.open_browser(&address),
             Action::OpenSettings => self.open_settings(None),
             Action::OpenSettingsToml => self.open_settings_toml(),
+            Action::OpenKeyboardShortcuts => self.open_keyboard_shortcuts(),
             Action::ProfileSettings(id) => self.open_settings(Some(id)),
             Action::ConnectSavedProfile {
                 id,

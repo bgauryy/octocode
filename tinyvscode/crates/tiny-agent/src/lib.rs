@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod acp;
-pub mod codex;
 pub mod child_env;
+pub mod codex;
 pub mod direct;
 pub mod event;
 pub mod exec;
@@ -18,9 +18,11 @@ pub mod proxy;
 mod read_stream;
 pub mod rpc;
 pub mod search;
+pub mod skills;
 pub mod socket;
 pub mod tools;
 pub mod window;
+pub mod workspace_mcp;
 
 pub use crate::local_ipc::{LocalListener, LocalStream};
 

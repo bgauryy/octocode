@@ -11,7 +11,6 @@ use std::time::Instant;
 use tiny_config::{Config, ConfigFile, Store};
 use tiny_notify::Source;
 
-use crate::agent::Agent;
 use crate::look::theme::Themes;
 use crate::shell::notify_view::NeverChoices;
 
@@ -47,7 +46,7 @@ pub(super) const CONFIG_TEMPLATE: &str = "\
 
 # [agent]                 # Coding agents.
 # mcp = true              # Let agents reach this window through `tinyeditor --mcp`; false: no socket.
-# command = \"claude\"      # The agent Cmd+L starts.
+# command = \"claude\"      # The agent that Agent: Open starts.
 # protocol = \"terminal\"   # terminal: it runs in a terminal tab; acp: it talks to a panel (ACP).
 # max_concurrent_builds = 2    # Max simultaneous heavy builds (`cargo`, `tsc`, `pytest`) in ACP.
 # exec_idle_timeout_secs = 120 # Kill silent ACP `terminal/*` subprocesses after this many seconds.
@@ -178,19 +177,19 @@ impl App {
             return;
         }
         self.agent.stop_socket();
-        match Agent::start_with_roots(&self.home, roots, self.tx.clone(), self.ctx.clone()) {
-            Ok(agent) => self.agent.adopt_socket(agent),
-            Err(err) => {
-                let why = tiny_notify::Notification::new(
-                    "agent.socket",
-                    "Coding agents cannot reach this window",
-                    tiny_notify::Level::Warning,
-                    Source::App,
-                )
-                .body(format!("{err:#}"));
-                let never = NeverChoices(self.store.as_deref());
-                self.notifications.center.record(why, &never);
-            }
+        if let Err(err) =
+            self.agent
+                .start_socket(&self.home, roots, self.tx.clone(), self.ctx.clone(), true)
+        {
+            let why = tiny_notify::Notification::new(
+                "agent.socket",
+                "Coding agents cannot reach this window",
+                tiny_notify::Level::Warning,
+                Source::App,
+            )
+            .body(format!("{err:#}"));
+            let never = NeverChoices(self.store.as_deref());
+            self.notifications.center.record(why, &never);
         }
     }
 

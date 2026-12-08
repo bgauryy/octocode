@@ -35,7 +35,7 @@ impl Host {
             .as_ref()
             .filter(|(root, _)| root == Path::new(&session.cwd))
             .map(|(_, socket)| socket.clone());
-        if socket.is_none() && session.external.is_empty() {
+        if socket.is_none() && session.external.is_empty() && session.history.is_empty() {
             return None;
         }
         let can_bash =
@@ -45,6 +45,7 @@ impl Host {
         let requests = self.events.clone();
         let updates = self.events.clone();
         Some(ToolScope {
+            harness: Some(self.harness.clone()),
             cwd: session.cwd.clone(),
             socket,
             external: session.external.clone(),
@@ -67,6 +68,11 @@ impl Host {
             .and_then(|s| s.pending.as_ref());
         if pending.is_none_or(|p| p.cancelled) && request.method != "terminal/release" {
             let _ = request.reply.send(Err(anyhow::anyhow!("Turn cancelled")));
+            return Ok(());
+        }
+        if request.method == crate::direct::compact::METHOD {
+            let result = self.compact(&request.sid, &request.params, true);
+            let _ = request.reply.send(result);
             return Ok(());
         }
         self.next_request += 1;

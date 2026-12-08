@@ -1,7 +1,10 @@
 mod approval;
+pub(super) mod display;
+mod models;
 use super::sessions::{Sessions, ThreadLock, replay};
 use crate::rpc;
 use anyhow::{Context, Result, ensure};
+use models::Selection;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -13,7 +16,7 @@ pub(super) enum To {
 pub(super) type Output = Vec<(To, Value)>;
 enum Pending {
     Thread(Value),
-    Resume(Value, String, Option<ThreadLock>),
+    Resume(Value, String, Option<ThreadLock>, Option<Selection>),
     List(Value),
     Turn(String),
     Interrupt,
@@ -22,6 +25,10 @@ struct Turn {
     id: Value,
     remote: Option<String>,
     cancel: bool,
+}
+struct Bound {
+    _lock: ThreadLock,
+    selection: Selection,
 }
 struct Approval {
     id: Value,
@@ -32,12 +39,13 @@ struct Approval {
 pub(super) struct Bridge {
     root: PathBuf,
     model: String,
+    pub(super) catalog: std::collections::BTreeMap<String, String>,
     secret: String,
     next: u64,
     initialized: bool,
     requests: HashMap<u64, Pending>,
     sessions: Sessions,
-    threads: HashMap<String, ThreadLock>,
+    threads: HashMap<String, Bound>,
     turns: HashMap<String, Turn>,
     approvals: HashMap<u64, Approval>,
 }
@@ -47,7 +55,7 @@ fn reply(id: &Value, result: Value) -> Output {
 fn fail(id: &Value, msg: &str) -> Output {
     vec![(
         To::Editor,
-        rpc::error_response(id.clone(), &rpc::RpcError::new(-32000, msg)),
+        rpc::error_response(id.clone(), &rpc::RpcError::new(rpc::INTERNAL_ERROR, msg)),
     )]
 }
 
@@ -56,6 +64,7 @@ impl Bridge {
         Self {
             root,
             model: model.into(),
+            catalog: std::collections::BTreeMap::new(),
             secret,
             next: 5,
             initialized: false,
@@ -101,8 +110,9 @@ impl Bridge {
         }
         let rows = match method {
             "session/new" | "session/load" | "session/list" => self.session(id, method, p)?,
+            "session/set_config_option" => self.set_model(id, thread, p),
             "session/prompt" => {
-                if !self.threads.contains_key(thread) || self.turns.contains_key(thread) {
+                if !self.threads.contains_key(thread) || self.busy(thread) {
                     return Ok(fail(id, "Unknown or busy Codex thread"));
                 }
                 let Some(blocks) = p["prompt"].as_array() else {
@@ -134,11 +144,12 @@ impl Bridge {
                         cancel: false,
                     },
                 );
-                self.ask(
-                    Pending::Turn(thread.into()),
-                    "turn/start",
-                    &json!({"threadId":thread,"input":input}),
-                )
+                let mut params = json!({"threadId":thread,"input":input});
+                let chosen = &self.threads[thread].selection.current;
+                if !chosen.is_empty() {
+                    params["model"] = json!(chosen);
+                }
+                self.ask(Pending::Turn(thread.into()), "turn/start", &params)
             }
             "session/cancel" => self.cancel(thread),
             _ if id.is_null() => Vec::new(),
@@ -163,12 +174,15 @@ impl Bridge {
                 &json!({"cwd":self.root,"modelProviders":["openai"],"cursor":p["cursor"]}),
             ));
         }
-        let mut params = json!({"model":self.model,"modelProvider":"openai","cwd":self.root,"sandbox":"read-only","approvalPolicy":"on-request","config":self.sessions.config(&p["mcpServers"])?});
+        let mut params = json!({"modelProvider":"openai","cwd":self.root,"sandbox":"read-only","approvalPolicy":"on-request","config":self.sessions.config(&p["mcpServers"])?});
         if method == "session/new" {
+            if !self.model.is_empty() {
+                params["model"] = json!(self.model);
+            }
             return Ok(self.ask(Pending::Thread(id.clone()), "thread/start", &params));
         }
         let key = p["sessionId"].as_str().unwrap_or_default();
-        if self.turns.contains_key(key) || !self.sessions.bound(key) {
+        if self.busy(key) || !self.sessions.bound(key) {
             return Ok(fail(id, "Unknown or busy Codex thread"));
         }
         let lock = if self.threads.contains_key(key) {
@@ -179,9 +193,15 @@ impl Bridge {
             };
             Some(file)
         };
+        let Ok(selection) = self.resume_choice(key) else {
+            return Ok(fail(id, "Could not restore the selected Codex model"));
+        };
+        if let Some(choice) = &selection {
+            params["model"] = json!(choice.current);
+        }
         params["threadId"] = json!(key);
         Ok(self.ask(
-            Pending::Resume(id.clone(), key.to_owned(), lock),
+            Pending::Resume(id.clone(), key.to_owned(), lock, selection),
             "thread/resume",
             &params,
         ))
@@ -216,13 +236,24 @@ impl Bridge {
                 else {
                     return Ok(fail(&acp, "Codex did not create the thread"));
                 };
+                let model = r["model"].as_str().unwrap_or(&self.model);
+                if !self.model.is_empty() && model != self.model {
+                    return Ok(fail(&acp, "Codex did not start with the requested model"));
+                }
                 let Ok(binding) = self.sessions.lock(key, true) else {
                     return Ok(fail(&acp, "Could not bind the new Codex thread"));
                 };
-                self.threads.insert(key.into(), binding);
-                reply(&acp, json!({"sessionId":key}))
+                let options = self.options(model);
+                self.threads.insert(
+                    key.into(),
+                    Bound {
+                        _lock: binding,
+                        selection: Selection::confirmed(model),
+                    },
+                );
+                reply(&acp, json!({"sessionId":key,"configOptions":options}))
             }
-            Pending::Resume(acp, key, lock) => {
+            Pending::Resume(acp, key, lock, selected) => {
                 if r["thread"]["id"] != key
                     || r["thread"]["cwd"].as_str().map(std::path::Path::new)
                         != Some(self.root.as_path())
@@ -233,11 +264,25 @@ impl Bridge {
                         "Codex did not resume the bound workspace thread",
                     ));
                 }
+                let model = r["model"].as_str().unwrap_or(&self.model);
+                if selected.as_ref().is_some_and(|s| s.current != model) {
+                    return Ok(fail(&acp, "Codex did not restore the selected model"));
+                }
+                let options = self.options(model);
+                let selection = selected.unwrap_or_else(|| Selection::confirmed(model));
                 if let Some(lock) = lock {
-                    self.threads.insert(key.clone(), lock);
+                    self.threads.insert(
+                        key.clone(),
+                        Bound {
+                            _lock: lock,
+                            selection,
+                        },
+                    );
+                } else if let Some(bound) = self.threads.get_mut(&key) {
+                    bound.selection = selection;
                 }
                 let mut rows = replay(&r["thread"], &key, &self.secret);
-                rows.extend(reply(&acp, json!({})));
+                rows.extend(reply(&acp, json!({"configOptions":options})));
                 rows
             }
             Pending::List(acp) => {
@@ -257,8 +302,11 @@ impl Bridge {
                         .turns
                         .remove(&thread)
                         .context("Missing pending Codex turn")?;
-                    return Ok(fail(&turn.id, "Codex refused to start the turn"));
+                    let mut out = self.settle_model(&thread, false)?;
+                    out.extend(fail(&turn.id, "Codex refused to start the turn"));
+                    return Ok(out);
                 };
+                self.settle_model(&thread, true)?;
                 let turn = self
                     .turns
                     .get_mut(&thread)
@@ -298,15 +346,9 @@ impl Bridge {
             return Ok(Vec::new());
         };
         let rows = match method {
-            "item/agentMessage/delta" if !turn.cancel && p["turnId"] == remote => {
-                let text = p["delta"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace(&self.secret, "[redacted]");
-                vec![(
-                    To::Editor,
-                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":thread,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}}),
-                )]
+            method if !turn.cancel && p["turnId"] == remote && method.starts_with("item/") => {
+                display::live(method, p, &self.secret)
+                    .map_or_else(Vec::new, |update| vec![display::notify(thread, &update)])
             }
             "turn/completed" if p["turn"]["id"] == remote => {
                 let prompt = self

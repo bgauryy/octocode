@@ -27,6 +27,7 @@ use crate::editor::sticky::show_sticky_bar;
 use crate::look::design;
 use bar::{conflict_bar, unsaved_bar};
 use conflicts::tint_conflicts;
+pub(crate) use selection::set_cursor;
 use selection::trim_widget_undo;
 pub use selection::{copy_selection, put_cursor, replace, select};
 use text_area::{Text, gutter_width, text_area};

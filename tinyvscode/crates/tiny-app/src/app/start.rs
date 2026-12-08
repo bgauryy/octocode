@@ -292,7 +292,7 @@ impl App {
             plugins: Vec::new(),
             disk_checked: Instant::now(),
             opening: 0,
-            opening_paths: HashSet::new(),
+            opening_paths: BTreeMap::new(),
             restore_order: Vec::new(),
             lsp: super::servers::Servers::default(),
             diagnostics: BTreeMap::new(),

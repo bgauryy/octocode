@@ -53,7 +53,7 @@ pub const TOOLS: [ToolSpec; 10] = [
         name: "write",
         description: "Create or replace a whole file through the editor, creating missing parent folders inside the \
                       open folder. Refuses to clobber an open tab with unsaved user edits unless `expectedRevision` \
-                      matches the tab's current `revision`. Prefer `edit` to change part of an existing file.",
+                      matches the tab's current `revision`. Pass `absent` as expectedRevision for create-only. Prefer `edit` for partial changes.",
         read_only: false,
         destructive: true,
         open_world: false,

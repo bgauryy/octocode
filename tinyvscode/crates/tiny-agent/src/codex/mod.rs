@@ -4,6 +4,14 @@ mod sessions;
 #[cfg(test)]
 mod tests;
 use crate::rpc;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The initial choice and optional user-approved subset of the vendor catalog.
+#[derive(Clone, Copy)]
+pub struct ModelProfile<'a> {
+    pub default: &'a str,
+    pub allowed: &'a [String],
+}
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -47,7 +55,11 @@ fn call(
     bail!("Codex disconnected during {method}")
 }
 
-fn handshake(to: &mut impl Write, from: &mut impl BufRead, secret: &str) -> Result<()> {
+fn handshake(
+    to: &mut impl Write,
+    from: &mut impl BufRead,
+    secret: &str,
+) -> Result<BTreeMap<String, String>> {
     call(
         to,
         from,
@@ -72,9 +84,42 @@ fn handshake(to: &mut impl Write, from: &mut impl BufRead, secret: &str) -> Resu
         account.pointer("/account/type").and_then(Value::as_str) == Some("apiKey"),
         "Codex account is not using the configured API key"
     );
-    let models = call(to, from, 4, "model/list", &json!({}))?;
-    ensure!(models["data"].is_array(), "Invalid Codex model catalog");
-    Ok(())
+    let mut models = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut page = json!({});
+    loop {
+        let response = call(to, from, 4, "model/list", &page)?;
+        for entry in response["data"]
+            .as_array()
+            .context("Invalid Codex model catalog")?
+        {
+            if entry["hidden"] == true {
+                continue;
+            }
+            let model = entry["model"]
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .context("Invalid Codex model ID")?;
+            let name = entry["displayName"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                .unwrap_or(model);
+            ensure!(
+                !model.contains(secret) && !name.contains(secret),
+                "Invalid Codex model metadata"
+            );
+            models.insert(model.to_owned(), name.to_owned());
+        }
+        let Some(cursor) = response["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+            break;
+        };
+        ensure!(
+            seen.insert(cursor.to_owned()),
+            "Repeated Codex model catalog cursor"
+        );
+        page = json!({"cursor":cursor});
+    }
+    Ok(models)
 }
 
 enum Event {
@@ -98,7 +143,7 @@ fn pump(reader: &mut impl BufRead, tx: &SyncSender<Event>, event: fn(Value) -> E
 pub fn serve(
     program: &Path,
     args: &[String],
-    model: &str,
+    model: ModelProfile<'_>,
     secret: String,
     journal_dir: &Path,
     approved_mcp: &[crate::acp::ExternalMcpServer],
@@ -129,7 +174,7 @@ fn run(
     program: &Path,
     sessions: sessions::Sessions,
     secret: String,
-    model: &str,
+    model: ModelProfile<'_>,
     mut input: impl BufRead + Send + 'static,
     editor: &mut impl Write,
     revalidate: impl Fn() -> Result<Option<String>>,
@@ -169,7 +214,10 @@ fn run(
     );
     let mut to = process.0.stdin.take().expect("piped Codex stdin");
     let mut from = BufReader::new(process.0.stdout.take().expect("piped Codex stdout"));
-    handshake(&mut to, &mut from, &secret)?;
+    let mut catalog = handshake(&mut to, &mut from, &secret)?;
+    if !model.allowed.is_empty() {
+        catalog.retain(|id, _| model.allowed.contains(id));
+    }
     let (tx, rx) = sync_channel(4);
     let server_tx = tx.clone();
     std::thread::Builder::new()
@@ -178,7 +226,8 @@ fn run(
     std::thread::Builder::new()
         .name("codex-editor-input".into())
         .spawn(move || pump(&mut input, &tx, Event::Editor))?;
-    let mut bridge = bridge::Bridge::new(root, model, secret, sessions);
+    let mut bridge = bridge::Bridge::new(root, model.default, secret, sessions);
+    bridge.catalog = catalog;
     while let Ok(event) = rx.recv() {
         let responses = match event {
             Event::End => break,
@@ -186,7 +235,13 @@ fn run(
             Event::Editor(msg) => {
                 if matches!(
                     msg["method"].as_str(),
-                    Some("session/new" | "session/load" | "session/list" | "session/prompt")
+                    Some(
+                        "session/new"
+                            | "session/load"
+                            | "session/list"
+                            | "session/prompt"
+                            | "session/set_config_option"
+                    )
                 ) || msg
                     .pointer("/result/outcome/optionId")
                     .and_then(Value::as_str)

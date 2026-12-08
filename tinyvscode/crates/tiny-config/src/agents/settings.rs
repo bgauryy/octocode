@@ -15,11 +15,23 @@ pub struct PersonalSettings {
     pub config: Config,
     pub(super) home: PathBuf,
     revision: Option<String>,
+    pub pi_source_error: Option<String>,
 }
 
 impl PersonalSettings {
     /// Load configuration only. This never starts a provider or opens a credential store.
     pub fn load(home: &Path) -> Result<Self> {
+        Self::load_with_key(home, None).map(|(snapshot, _)| snapshot)
+    }
+
+    pub(super) fn load_with_key(home: &Path, id: Option<&str>) -> Result<(Self, Option<String>)> {
+        let mut settings = Self::load_native(home)?;
+        let linked = super::pi_source::Projection::apply(&mut settings.config, id);
+        settings.pi_source_error = linked.error;
+        Ok((settings, linked.key))
+    }
+
+    pub(super) fn load_native(home: &Path) -> Result<Self> {
         let home = match home.canonicalize() {
             Ok(home) => home,
             Err(err) if err.kind() == ErrorKind::NotFound => std::path::absolute(home)?,
@@ -28,6 +40,7 @@ impl PersonalSettings {
         let revision = read_config(&home)?;
         let config = Config::parse(revision.as_deref().unwrap_or_default())?.0;
         Ok(Self {
+            pi_source_error: None,
             config,
             home,
             revision,
@@ -41,6 +54,12 @@ impl PersonalSettings {
         make_default: bool,
     ) -> Result<()> {
         validate_id(id)?;
+        anyhow::ensure!(
+            !self.is_pi_profile(id)
+                && profile.auth != super::AuthKind::PiFile
+                && profile.pi_source_id.is_none(),
+            "Linked Pi profiles are managed in models.json. Import a personal copy to edit it."
+        );
         let mut profile = profile.clone();
         if profile.kind != AgentKind::Codex {
             profile.approved_executable = None;
@@ -64,6 +83,10 @@ impl PersonalSettings {
 
     pub fn remove_profile(&mut self, id: &str) -> Result<()> {
         validate_id(id)?;
+        anyhow::ensure!(
+            !self.is_pi_profile(id),
+            "Remove the linked profile in Pi models.json or disable the source"
+        );
         self.edit(|doc| {
             let agent = ensure_table(doc.as_table_mut(), "agent")?;
             ensure_table(agent, "profiles")?.remove(id);
@@ -120,7 +143,10 @@ impl PersonalSettings {
         })
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+    pub(super) fn edit(
+        &mut self,
+        change: impl FnOnce(&mut DocumentMut) -> Result<()>,
+    ) -> Result<()> {
         let _lock = self.lock_for_edit()?;
         self.apply_edit(change)
     }
@@ -160,9 +186,11 @@ impl PersonalSettings {
             .map_err(|_| anyhow!("invalid personal settings TOML"))?;
         change(&mut doc)?;
         let next = doc.to_string();
-        let config = Config::parse(&next)?.0;
+        let mut config = Config::parse(&next)?.0;
+        let linked = super::pi_source::Projection::apply(&mut config, None);
         self.check_revision()?;
         persist(&self.home, "config.toml", next.as_bytes())?;
+        self.pi_source_error = linked.error;
         self.config = config;
         self.revision = Some(next);
         self.reclaim_credentials();
@@ -199,7 +227,10 @@ pub(super) fn persist(home: &Path, name: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn ensure_table<'a>(table: &'a mut dyn TableLike, name: &str) -> Result<&'a mut dyn TableLike> {
+pub(super) fn ensure_table<'a>(
+    table: &'a mut dyn TableLike,
+    name: &str,
+) -> Result<&'a mut dyn TableLike> {
     if !table.contains_key(name) {
         let mut child = Table::new();
         child.set_implicit(true);
@@ -237,6 +268,7 @@ pub(super) fn set_entry(
             "api_key_env",
             "models",
             "default_model",
+            "adaptive_thinking",
             "mcp_servers",
             "approved_executable",
         ][..],

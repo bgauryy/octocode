@@ -27,6 +27,13 @@ mod draw;
 use draw::{fit_count, on_toast};
 use draw::{history_row, toast};
 
+/// On short windows a project setup card can cover the editor and terminal together.
+fn offer_in_bell(ctx: &Context, notice: &tiny_notify::Notification) -> bool {
+    const COMPACT_HEIGHT: f32 = 480.0;
+    ctx.content_rect().height() <= COMPACT_HEIGHT
+        && notice.key == crate::lsp::offer::PROJECT_OFFER_KEY
+}
+
 /// The most toasts on screen at once; the rest wait.
 const TOASTS: usize = 3;
 /// The most notifications the history keeps.
@@ -176,7 +183,13 @@ impl Notifications {
         let shown = Popup::menu(bell).align(RectAlign::TOP_END).show(|ui| {
             ui.set_min_width(design::DIALOG_WIDTH);
             let total = center.history().len();
-            if total == 0 {
+            if let Some(offer) = center.visible().find(|n| offer_in_bell(ui.ctx(), n)) {
+                ScrollArea::vertical()
+                    .id_salt("project-setup-notification")
+                    .max_height(ui.ctx().content_rect().height() * 0.45)
+                    .show(ui, |ui| toast(ui, theme, offer, &mut self.events));
+            }
+            if total == 0 && center.visible().next().is_none() {
                 ui.label(
                     RichText::new("No notifications")
                         .size(design::SMALL)
@@ -223,8 +236,18 @@ impl Notifications {
 
     /// The toasts, oldest at the top, above the status bar at the right of the central editor
     /// area (inset by `right_inset` when the Right Panel is open so toasts never cover it).
-    pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme, right_inset: f32) {
-        if self.history_open || self.center.visible().next().is_none() {
+    pub(crate) fn toasts(
+        &mut self,
+        ctx: &Context,
+        theme: &Theme,
+        right_inset: f32,
+        overlay_open: bool,
+    ) {
+        if overlay_open
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.history_open
+            || self.center.visible().all(|n| offer_in_bell(ctx, n))
+        {
             self.last_toast_rect = None;
             return;
         }
@@ -244,7 +267,7 @@ impl Notifications {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
-                for notification in center.visible() {
+                for notification in center.visible().filter(|n| !offer_in_bell(ctx, n)) {
                     toast(ui, theme, notification, events);
                 }
             });

@@ -1,11 +1,21 @@
 //! Personal settings writes, local vault access and explicit executable probes run off the UI thread.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, ensure};
-use tiny_config::{AgentProfile, McpServerSpec, PersonalSettings};
+use tiny_config::{AgentProfile, McpServerSpec, PersonalSettings, PiImportPlan};
+
+use super::pi_import::Outcome;
 
 pub(super) enum Change {
     Reload,
+    WorkspaceMcp(PathBuf),
+    PreviewWorkspace(PathBuf),
+    ImportWorkspace(PathBuf, String),
+    PiSource(tiny_config::PiModelsSource),
+    DefaultProfile(String),
+    PickPi(PathBuf),
+    PreviewPi(PathBuf),
+    ImportPi(PiImportPlan),
     Profile(String, AgentProfile, bool, bool),
     Server(String, McpServerSpec, bool),
     RemoveProfile(String),
@@ -17,6 +27,9 @@ pub(super) enum Change {
     Version(String),
     State(String, bool),
     Secret(String, bool, Option<String>),
+    /// A command's shortcut: the chord for `[keys]` (`None`: back to the default), and
+    /// what to say once it is saved.
+    Shortcut(String, Option<String>, String),
 }
 
 pub(super) struct Reply {
@@ -24,22 +37,84 @@ pub(super) struct Reply {
     pub status: String,
     pub close_form: bool,
     pub models: Vec<String>,
+    pub pi_import: Option<Outcome>,
 }
 
 impl Change {
-    pub(super) fn run(self, home: &Path, mut settings: Option<PersonalSettings>) -> Reply {
-        let close_form = !matches!(
+    fn closes_form(&self) -> bool {
+        !matches!(
             self,
             Self::Version(_)
+                | Self::PickPi(_)
+                | Self::PreviewPi(_)
+                | Self::PreviewWorkspace(_)
+                | Self::WorkspaceMcp(_)
                 | Self::State(..)
                 | Self::TestServer(..)
                 | Self::Discover(..)
                 | Self::TestPrompt(..)
-        );
+        )
+    }
+
+    pub(super) fn run(self, home: &Path, mut settings: Option<PersonalSettings>) -> Reply {
+        let close_form = self.closes_form();
         let mut models = Vec::new();
+        let mut pi_import = None;
         let result = match self {
+            Self::PreviewWorkspace(root) => settings
+                .as_ref()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|snapshot| crate::agent::workspace_providers::preview(snapshot, &root))
+                .map(|plan| {
+                    pi_import = Some(Outcome::Preview(plan));
+                    String::new()
+                }),
+            Self::ImportWorkspace(root, reviewed) => settings
+                .as_mut()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|snapshot| {
+                    crate::agent::workspace_providers::import(snapshot, &root, &reviewed)
+                })
+                .map(|report| {
+                    let count = report.profiles.len();
+                    pi_import = Some(Outcome::Imported(report));
+                    format!("Imported {count} personal provider profiles")
+                }),
+            Self::PickPi(path) => {
+                let dir = path.ancestors().find(|dir| dir.is_dir()).unwrap_or(home);
+                pi_import = crate::shell::dialog_os::run_platform_picker(
+                    crate::app::workspace::PathPurpose::OpenFileOrFolder,
+                    dir,
+                    None,
+                )
+                .map(Outcome::Picked);
+                Ok(String::new())
+            }
+            Self::PreviewPi(path) => settings
+                .as_ref()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|settings| settings.preview_pi_import(&path))
+                .map(|plan| {
+                    pi_import = Some(Outcome::Preview(plan));
+                    String::new()
+                }),
+            Self::ImportPi(plan) => settings
+                .as_mut()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|settings| settings.apply_pi_import(plan))
+                .map(|report| {
+                    let status = format!("Imported {} Pi profiles", report.profiles.len());
+                    pi_import = Some(Outcome::Imported(report));
+                    status
+                }),
             Self::TestServer(id, spec) => super::probe::server(home, &id, &spec),
             Self::Discover(id, spec) => model_request(home, &id, &spec, false).map(|catalog| {
+                if settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.is_pi_profile(&id))
+                {
+                    return format!("Advertised models · {}", catalog.join(", "));
+                }
                 models = catalog;
                 format!(
                     "Discovered {} models. Save to keep these IDs.",
@@ -72,11 +147,38 @@ impl Change {
             settings,
             close_form: close_form && result.is_ok(),
             status: result.unwrap_or_else(|err| format!("{err:#}")),
+            pi_import,
         }
     }
 
     fn apply(self, settings: &mut PersonalSettings) -> Result<String> {
         match self {
+            Self::WorkspaceMcp(root) => {
+                let catalog = tiny_agent::workspace_mcp::inspect(&root)?;
+                let mut rows: Vec<_> = catalog
+                    .servers
+                    .into_iter()
+                    .map(|server| server.id)
+                    .collect();
+                rows.extend(catalog.notices);
+                return Ok(if rows.is_empty() {
+                    "No workspace MCP servers declared.".into()
+                } else {
+                    rows.join("\n")
+                });
+            }
+            Self::PiSource(source) => {
+                settings.set_pi_models(&source)?;
+                return Ok(settings
+                    .pi_source_error
+                    .clone()
+                    .unwrap_or_else(|| "Pi model source saved".into()));
+            }
+            Self::Shortcut(command, chord, saved) => {
+                settings.set_shortcut(&command, chord.as_deref())?;
+                return Ok(saved);
+            }
+            Self::DefaultProfile(id) => settings.set_default_profile(&id)?,
             Self::Profile(id, spec, default, new) => {
                 ensure!(
                     !new || !settings.config.agent.profiles.contains_key(&id),
@@ -115,10 +217,15 @@ impl Change {
                 (true, None) => settings.remove_server_secret(&id)?,
                 (false, None) => settings.remove_profile_secret(&id)?,
             },
-            Self::TestServer(..)
+            Self::PreviewWorkspace(..)
+            | Self::ImportWorkspace(..)
+            | Self::TestServer(..)
             | Self::Discover(..)
             | Self::TestPrompt(..)
             | Self::Version(_)
+            | Self::PickPi(_)
+            | Self::PreviewPi(_)
+            | Self::ImportPi(_)
             | Self::Reload => {
                 anyhow::bail!("This action requires a settings location")
             }
@@ -128,22 +235,14 @@ impl Change {
 }
 
 fn model_request(home: &Path, id: &str, spec: &AgentProfile, prompt: bool) -> Result<Vec<String>> {
-    use tiny_agent::direct::{self, Message, Request, Wire};
-    use tiny_config::ApiWire;
+    use tiny_agent::direct::{self, Message, Request};
     let settings = PersonalSettings::load(home)?;
     let secret = settings.resolve_profile_secret(id, spec)?;
     let base = spec
         .base_url
         .as_deref()
         .ok_or_else(|| anyhow!("Configure a base URL first"))?;
-    let wire = match spec
-        .wire
-        .ok_or_else(|| anyhow!("Configure an API dialect first"))?
-    {
-        ApiWire::OpenAiChat => Wire::OpenAiChat,
-        ApiWire::AnthropicMessages => Wire::AnthropicMessages,
-        ApiWire::GeminiGenerateContent => Wire::GeminiGenerateContent,
-    };
+    let wire = crate::agent::connect_cli::api_wire(spec)?;
     if !prompt {
         return direct::discover_models(wire, base, secret.as_deref());
     }

@@ -11,6 +11,7 @@ use crate::app::{Action, App};
 use crate::look::design::{self, IconButton};
 use crate::look::icons;
 use crate::look::theme::mix;
+use crate::shell::commands::Keymap;
 use crate::shell::overlay::OverlayKind;
 
 /// Height of the unified top bar (`32 pt`, matching VS Code's custom command-center title bar).
@@ -19,29 +20,50 @@ pub(crate) const TOP_BAR_HEIGHT: f32 = 32.0;
 impl App {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui) {
         let total_w = ui.available_width();
+        let parked = self.parked_summaries();
+        let warm_width = if parked.is_empty() {
+            0.0
+        } else {
+            let label = format!("{} {} warm", icons::ACTIVE_DOT, parked.len());
+            design::label_galley(ui, &label, design::SMALL, self.theme.text, f32::INFINITY)
+                .size()
+                .x
+                + 2.0 * f32::from(design::PAD)
+                + design::UNIT
+                + ui.spacing().item_spacing.x
+        };
+        let fixed_width = 5.0 * (design::ICON_BUTTON + ui.spacing().item_spacing.x)
+            + 2.0 * f32::from(design::PAD)
+            + warm_width
+            + design::UNIT;
+        let inline_fits = self.inline_top_menu_width(ui) + fixed_width + 180.0 <= total_w;
+        let show_inline = self.show_inline_menu_bar(total_w, inline_fits);
         // The line under the bar is the panel's own separator: a second one here doubled it.
 
         ui.horizontal_centered(|ui| {
             ui.add_space(f32::from(design::PAD));
 
             // 1. Left cluster: Menu bar + Back/Forward navigation
-            if self.show_compact_menu_button(total_w) {
+            if self.show_compact_menu_button(show_inline) {
                 self.draw_compact_top_menu(ui);
-            } else if self.show_inline_menu_bar(total_w) {
+            } else if show_inline {
                 self.draw_inline_top_menus(ui);
                 ui.add_space(design::UNIT);
             }
 
             let back_btn = ui.add_enabled(
                 self.jump_history.can_go_back(),
-                IconButton::new(icons::BACK, "Go Back (Cmd/Ctrl+Alt+Left)"),
+                IconButton::new(icons::BACK, &Keymap::hint(ui.ctx(), "Go Back", "Go: Back")),
             );
             if back_btn.clicked() {
                 self.actions.push(Action::JumpBack);
             }
             let fwd_btn = ui.add_enabled(
                 self.jump_history.can_go_forward(),
-                IconButton::new(icons::FORWARD, "Go Forward (Cmd/Ctrl+Alt+Right)"),
+                IconButton::new(
+                    icons::FORWARD,
+                    &Keymap::hint(ui.ctx(), "Go Forward", "Go: Forward"),
+                ),
             );
             if fwd_btn.clicked() {
                 self.actions.push(Action::JumpForward);
@@ -50,14 +72,13 @@ impl App {
             // 2. Right cluster laid out from the right edge, leaving the middle for the Command Pill
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(f32::from(design::PAD));
-                self.draw_top_bar_right(ui);
+                self.draw_top_bar_right(ui, &parked);
 
                 // 3. Center Workspace + Command Search Pill inside remaining width
                 let rem = ui.available_width();
                 if rem >= 180.0 {
-                    let pill_w = rem.min(460.0);
-                    let pad_each = ((rem - pill_w) * 0.5).max(4.0);
-                    ui.add_space(pad_each);
+                    let pill_w = (rem - 2.0 * design::UNIT).min(460.0);
+                    ui.add_space((rem - pill_w) * 0.5);
                     self.draw_center_command_pill(ui, pill_w);
                 }
             });
@@ -78,7 +99,7 @@ impl App {
             egui::StrokeKind::Inside,
         );
 
-        let ws_w = (width * 0.44).clamp(110.0, 210.0);
+        let ws_w = (width * 0.44).clamp(76.0, 210.0);
         let ws_rect = egui::Rect::from_min_max(
             pill_rect.min,
             egui::pos2(pill_rect.left() + ws_w, pill_rect.bottom()),
@@ -109,29 +130,46 @@ impl App {
                 design::hover_fill(ui),
             );
         }
+        design::focus_ring(ui, &ws_resp);
         let ws_icon = match &self.workspace_spec {
             tiny_config::WorkspaceSpec::MultiRoot { .. } => icons::WORKSPACE,
             _ => icons::FOLDER,
         };
-        let ws_label = if self.workspace_spec.is_empty() {
-            format!("{ws_icon} Open Folder… {}", icons::EXPANDED)
+        let name = if self.workspace_spec.is_empty() {
+            "Open Folder…".to_owned()
         } else {
-            format!(
-                "{ws_icon} {} {}",
-                self.workspace_spec.display_name(),
-                icons::EXPANDED
-            )
+            self.workspace_spec.display_name()
         };
+        let accessible = format!("Switch Project or Workspace: {name}");
+        ws_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
+        let pad = f32::from(design::PAD);
+        let arrow = design::label_galley(
+            ui,
+            icons::EXPANDED,
+            design::STATUS_TEXT,
+            self.theme.weak_text,
+            f32::INFINITY,
+        );
+        let arrow_x = ws_rect.right() - pad - arrow.size().x;
+        design::paint_left(ui, ws_rect, arrow_x, arrow);
+        let label = format!("{ws_icon} {name}");
         let ws_gal = design::label_galley(
             ui,
-            &ws_label,
+            &label,
             design::STATUS_TEXT,
             self.theme.text,
-            ws_rect.width() - 2.0 * f32::from(design::PAD),
+            arrow_x - ws_rect.left() - pad - design::UNIT,
         );
-        design::paint_left(ui, ws_rect, ws_rect.left() + f32::from(design::PAD), ws_gal);
+        design::paint_left(ui, ws_rect, ws_rect.left() + pad, ws_gal);
         if ws_resp
-            .on_hover_text("Switch Project or Workspace (Cmd/Ctrl+Alt+P)")
+            .on_hover_text(format!(
+                "{name}\n{}",
+                Keymap::hint(
+                    ui.ctx(),
+                    "Switch Project or Workspace",
+                    "File: Open Recent…"
+                )
+            ))
             .clicked()
         {
             self.actions.push(Action::Open(OverlayKind::Recent));
@@ -152,11 +190,18 @@ impl App {
                 design::hover_fill(ui),
             );
         }
+        design::focus_ring(ui, &search_resp);
         let search_text = if self.workspace_spec.is_empty() {
             format!("{}  Run a command…", icons::SEARCH)
         } else {
             format!("{}  Go to file or > command", icons::SEARCH)
         };
+        let accessible = if self.workspace_spec.is_empty() {
+            "Run a command"
+        } else {
+            "Go to file or run a command"
+        };
+        search_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, accessible));
         let s_gal = design::label_galley(
             ui,
             &search_text,
@@ -171,7 +216,11 @@ impl App {
             s_gal,
         );
         if search_resp
-            .on_hover_text("Go to File (Cmd/Ctrl+P) or Commands (Cmd/Ctrl+Shift+P)")
+            .on_hover_text(format!(
+                "{} or {}",
+                Keymap::hint(ui.ctx(), "Go to File", "Go to File…"),
+                Keymap::hint(ui.ctx(), "Commands", "Show All Commands")
+            ))
             .clicked()
         {
             let kind = if self.workspace_spec.is_empty() {
@@ -183,7 +232,7 @@ impl App {
         }
     }
 
-    fn draw_top_bar_right(&mut self, ui: &mut Ui) {
+    fn draw_top_bar_right(&mut self, ui: &mut Ui, parked: &[crate::app::workspace::ParkedSummary]) {
         if ui
             .add(IconButton::new(
                 icons::PLUGINS,
@@ -194,25 +243,25 @@ impl App {
             self.actions.push(Action::ToggleAgentPanel);
         }
         if ui
-            .add(IconButton::new(
-                icons::COLLAPSE_ALL,
-                "Toggle Bottom Panel (Ctrl+`)",
-            ))
+            .add(IconButton::new(icons::COLLAPSE_ALL, "Toggle Bottom Panel"))
             .clicked()
         {
-            self.actions.push(Action::ToggleTerminal);
+            if self.show_terminal {
+                self.hide_bottom_panel();
+            } else {
+                self.actions.push(Action::ToggleTerminal);
+            }
         }
         if ui
             .add(IconButton::new(
                 icons::FILES,
-                "Toggle Primary Side Bar (Cmd/Ctrl+B)",
+                &Keymap::hint(ui.ctx(), "Toggle Primary Side Bar", "View: Toggle Side Bar"),
             ))
             .clicked()
         {
             self.actions.push(Action::ToggleSidebar);
         }
 
-        let parked = self.parked_summaries();
         if !parked.is_empty() {
             ui.add_space(design::UNIT);
             let has_attn = parked
@@ -242,7 +291,7 @@ impl App {
                     .show(ui, |ui| {
                         crate::shell::panels::heading(ui, "Background Workspaces");
                         ui.add_space(design::UNIT);
-                        for item in &parked {
+                        for item in parked {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&item.name).strong());
                                 let pill = item.status_pill();

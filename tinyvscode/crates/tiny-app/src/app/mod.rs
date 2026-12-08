@@ -208,8 +208,8 @@ pub struct App {
     disk_checked: Instant,
     /// Files being read from disk for a tab.
     opening: usize,
-    /// The same files by path, so that asking twice opens one tab.
-    opening_paths: HashSet<PathBuf>,
+    /// Latest requested line and activation for each in-flight open.
+    opening_paths: BTreeMap<PathBuf, (Option<u32>, bool)>,
     /// The files of the restored session in their saved order, to put their tabs back in it.
     restore_order: Vec<Option<PathBuf>>,
     /// The language servers: by identity (one process per command), with the server each

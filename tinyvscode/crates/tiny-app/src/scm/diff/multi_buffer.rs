@@ -74,6 +74,7 @@ pub(crate) struct MultiBufferReview {
     pub selected_hunk: usize,
     hunks: Vec<Vec<ReviewHunk>>,
     rows: Vec<FlatRow>,
+    longest_row: usize,
     targets: Vec<(usize, usize, usize)>,
     accepted: BTreeSet<(usize, usize)>,
     scroll_to_row: Option<usize>,
@@ -101,6 +102,7 @@ impl MultiBufferReview {
             }
         }
         self.rows.clear();
+        self.longest_row = 0;
         self.targets.clear();
         for (fi, entry) in self.files.iter().enumerate() {
             self.rows.push(FlatRow::File(fi));
@@ -111,7 +113,14 @@ impl MultiBufferReview {
                 let gi = self.targets.len();
                 self.targets.push((fi, hi, self.rows.len()));
                 self.rows.push(FlatRow::Hunk(fi, hi, gi));
-                for li in 0..h.lines.len() {
+                for (li, (_, number, text)) in h.lines.iter().enumerate() {
+                    let columns = number
+                        .checked_ilog10()
+                        .map_or(1, |log| log as usize + 1)
+                        .max(5)
+                        + 3
+                        + text.chars().count();
+                    self.longest_row = self.longest_row.max(columns);
                     self.rows.push(FlatRow::Line(fi, hi, li));
                 }
             }
@@ -190,12 +199,15 @@ impl MultiBufferReview {
         let (scroll_to, prev) = (self.scroll_to_row.take(), ui.spacing().item_spacing);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut toggled = None;
-        let area = ScrollArea::vertical().id_salt("mbr").auto_shrink(false);
+        let viewport = ui.available_rect_before_wrap();
+        let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        let content = super::points(self.longest_row) * char_w + 2.0 * design::UNIT;
+        let area = ScrollArea::both().id_salt("mbr").auto_shrink(false);
         area.show_rows(ui, row_h, self.rows.len(), |ui, range| {
             if let Some(target) = scroll_to {
                 design::motion::reveal_row(ui, range.start, target, row_h, false);
             }
-            let w = ui.available_width();
+            let w = (viewport.right() - ui.cursor().left()).max(content);
             for idx in range {
                 let Some(&row) = self.rows.get(idx) else {
                     break;
@@ -204,16 +216,17 @@ impl MultiBufferReview {
                 if !r.intersects(ui.clip_rect()) {
                     continue;
                 }
+                let header = Rect::from_x_y_ranges(viewport.x_range(), r.y_range());
                 let ev = match row {
                     FlatRow::File(fi) => {
-                        let (tog, ev) = self.paint_file(ui, r, fi, &c);
+                        let (tog, ev) = self.paint_file(ui, header, fi, &c);
                         if tog {
                             toggled = Some(fi);
                         }
                         ev
                     }
                     FlatRow::Hunk(fi, hi, gi) => {
-                        self.paint_hunk(ui, r, resp.clicked(), [fi, hi, gi], &c)
+                        self.paint_hunk(ui, header, resp.clicked(), [fi, hi, gi], &c)
                     }
                     FlatRow::Line(fi, hi, li) => {
                         let (kind, line, text) = &self.hunks[fi][hi].lines[li];
@@ -228,7 +241,8 @@ impl MultiBufferReview {
                         }
                         let pos = Pos2::new(r.left() + design::UNIT, r.top() + cr.inset);
                         let msg = format!("{line:>5} {ch} {text}");
-                        p.text(pos, Align2::LEFT_TOP, msg, font.clone(), fg);
+                        let painted = p.text(pos, Align2::LEFT_TOP, msg, font.clone(), fg);
+                        ui.set_min_width(painted.width() + 2.0 * design::UNIT);
                         resp.clicked().then(|| MultiReviewAction::OpenFile {
                             full_path: self.files[fi].full_path.clone(),
                             line: *line,

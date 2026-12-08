@@ -65,6 +65,10 @@ impl App {
         self.replace_overlay(Overlay::new(OverlayKind::Prompt(what)));
     }
 
+    pub(crate) fn has_active_overlay(&self) -> bool {
+        self.overlay.is_some() || self.menu.is_some()
+    }
+
     /// Opens `overlay` in place of the one on show. A theme picker that goes this way chose
     /// nothing, as with Escape: the theme it was previewing gives way to the one in effect.
     pub(crate) fn replace_overlay(&mut self, overlay: Overlay) {

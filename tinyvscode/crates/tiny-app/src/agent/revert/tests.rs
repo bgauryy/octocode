@@ -8,7 +8,7 @@ use crate::agent::changeset::{OriginalFile, SnapshotRef};
 use crate::app::App;
 
 /// Takes the window's messages until `done` holds; panics after 10 s.
-pub(in crate::agent) fn pump_until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
+pub(in crate::agent) fn pump_until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(app) {
         assert!(
@@ -89,4 +89,33 @@ fn a_file_without_a_recorded_write_is_restored_as_before() {
         "v1\n"
     );
     assert!(outcome.kept.is_empty());
+}
+
+#[test]
+fn desktop_socket_edits_feed_the_workspace_inline_review() {
+    use serde_json::json;
+    use tiny_agent::proxy::Proxy;
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.toml"), "[agent]\nmcp=true\n").unwrap();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let socket = app.agent.socket().unwrap().to_owned();
+    let mut proxy = Proxy::new(home.path(), root.path(), Some(socket));
+    let worker = std::thread::spawn(move || {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"review-agent","version":"1"}}});
+        proxy.answer(&init.to_string()).unwrap();
+        let write = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write","arguments":{"path":"review.txt","content":"edited on the socket"}}});
+        proxy.answer(&write.to_string()).unwrap()
+    });
+    pump_until(&mut app, |_| worker.is_finished());
+    let written = worker.join().unwrap();
+    assert_eq!(written["result"]["isError"], false, "{written}");
+    assert_eq!(
+        app.agent.changesets.summaries(),
+        vec![("review-agent".to_owned(), 1)]
+    );
+    app.toggle_inline_review("review-agent");
+    pump_until(&mut app, |app| app.active_inline_review().is_some());
+    let review = app.active_inline_review().unwrap();
+    assert_eq!(review.files[0].after_text, "edited on the socket");
 }

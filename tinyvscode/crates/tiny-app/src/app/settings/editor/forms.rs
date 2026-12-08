@@ -6,6 +6,7 @@ use super::fields::{api, cli, server_form};
 use super::operations::Change;
 
 pub(super) enum Form {
+    Linked(String),
     Profile {
         id: String,
         existing: bool,
@@ -13,6 +14,7 @@ pub(super) enum Form {
         default: bool,
         args: String,
         models: String,
+        reveal_host: bool,
         remove: bool,
     },
     Server {
@@ -59,6 +61,23 @@ pub(super) fn new_profile(api: bool) -> AgentProfile {
 }
 
 impl Form {
+    pub(super) fn saved_profile(
+        settings: &tiny_config::PersonalSettings,
+        id: &str,
+        profile: &AgentProfile,
+    ) -> Self {
+        if settings.is_pi_profile(id) {
+            Self::Linked(id.to_owned())
+        } else {
+            Self::profile(
+                id.to_owned(),
+                profile.clone(),
+                true,
+                settings.config.agent.default_profile.as_deref() == Some(id),
+            )
+        }
+    }
+
     pub(super) fn profile(id: String, spec: AgentProfile, existing: bool, default: bool) -> Self {
         let args = spec.args.join("\n");
         let models = spec.models.join("\n");
@@ -69,6 +88,7 @@ impl Form {
             default,
             args,
             models,
+            reveal_host: false,
             remove: false,
         }
     }
@@ -97,9 +117,30 @@ impl Form {
             auth,
             destination: destination.into(),
             binding: binding.unwrap_or("Unbound").into(),
-            secret: None,
+            secret: (binding.is_none() && auth == AuthKind::Keychain).then(String::new),
             remove: false,
         }
+    }
+
+    pub(super) fn new_api_credential(&self) -> Option<Self> {
+        let Self::Profile {
+            existing: false,
+            id,
+            spec,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (spec.kind == AgentKind::Api && spec.auth == AuthKind::Keychain).then(|| {
+            Self::credential(
+                id,
+                false,
+                spec.auth,
+                spec.base_url.as_deref().unwrap_or_default(),
+                None,
+            )
+        })
     }
 
     pub(super) fn connect_button(
@@ -154,6 +195,7 @@ impl Form {
         config: &tiny_config::Config,
     ) -> Option<Change> {
         match self {
+            Self::Linked(id) => linked_profile(ui, id, config),
             Self::Profile {
                 id,
                 existing,
@@ -161,26 +203,15 @@ impl Form {
                 default,
                 args,
                 models,
+                reveal_host,
                 remove,
             } => {
                 name(ui, id, *existing);
                 if spec.kind == AgentKind::Api {
-                    api(ui, spec, models);
+                    api(ui, spec, models, reveal_host);
                     spec.models = lines(models);
-                    if *existing {
-                        if ui
-                            .button("Test connection / discover models")
-                            .on_hover_text("Read the saved endpoint’s model catalog")
-                            .clicked()
-                        {
-                            return Some(Change::Discover(id.clone(), spec.clone()));
-                        }
-                        if let Some(model) = &spec.default_model {
-                            ui.label(format!("Test inference sends “Reply with OK.” to {model} using this API account. Provider charges may apply."));
-                            if ui.button("Send test prompt").clicked() {
-                                return Some(Change::TestPrompt(id.clone(), spec.clone()));
-                            }
-                        }
+                    if *existing && let Some(change) = connection_actions(ui, id, spec) {
+                        return Some(change);
                     }
                 } else {
                     cli(ui, spec, args);
@@ -285,6 +316,44 @@ pub(super) fn optional(ui: &mut Ui, label: &str, text: &mut Option<String>) {
 
 fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::to_owned).collect()
+}
+
+fn linked_profile(ui: &mut Ui, id: &str, config: &tiny_config::Config) -> Option<Change> {
+    let spec = config.agent.profiles.get(id)?;
+    ui.label(format!("Pi profile · {id}"));
+    ui.push_id(id, |ui| {
+        ui.collapsing("Show host", |ui| {
+            ui.label(spec.base_url.as_deref().unwrap_or_default())
+        })
+    });
+    ui.label(spec.models.join(", "));
+    ui.label("Edit these models in the linked Pi file.");
+    if let Some(change) = connection_actions(ui, id, spec) {
+        return Some(change);
+    }
+    ui.add_enabled(
+        config.agent.default_profile.as_deref() != Some(id),
+        egui::Button::new("Use as default profile"),
+    )
+    .clicked()
+    .then(|| Change::DefaultProfile(id.to_owned()))
+}
+
+fn connection_actions(ui: &mut Ui, id: &str, spec: &AgentProfile) -> Option<Change> {
+    if ui
+        .button("Test connection / discover models")
+        .on_hover_text("Read the saved endpoint’s model catalog")
+        .clicked()
+    {
+        return Some(Change::Discover(id.to_owned(), spec.clone()));
+    }
+    if let Some(model) = &spec.default_model {
+        ui.label(format!("Test inference sends “Reply with OK.” to {model} using this API account. Provider charges may apply."));
+        if ui.button("Send test prompt").clicked() {
+            return Some(Change::TestPrompt(id.to_owned(), spec.clone()));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

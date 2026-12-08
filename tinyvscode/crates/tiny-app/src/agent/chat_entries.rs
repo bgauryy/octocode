@@ -3,7 +3,106 @@ use super::{ChatEntry, MAX_CHAT_ENTRIES, MAX_ENTRY_BYTES, SlotMut};
 use crate::markdown::view::MdView;
 use tiny_agent::acp::ToolUpdate;
 
+fn activity_id(generation: u64, slot: usize, session: Option<&str>, tool: &str) -> String {
+    serde_json::json!(["acp", generation, slot, session, tool]).to_string()
+}
+
 impl SlotMut<'_> {
+    pub(in crate::agent) fn request_permission(&mut self, request: super::Permission) {
+        if *self.phase == super::AcpPhase::Cancelling {
+            if let Some(client) = self.client.as_ref() {
+                let _ = client.answer_permission(request.request_id, None);
+            }
+        } else if !self
+            .pending
+            .iter()
+            .any(|r| r.request_id == request.request_id)
+        {
+            self.pending.push(request);
+        }
+    }
+
+    pub(in crate::agent) fn finish_turn(
+        &mut self,
+        reason: &str,
+        cache_read: Option<(u64, u64, u64)>,
+    ) {
+        if reason == "cancelled" {
+            self.push_entry(ChatEntry::Note("Stopped.".to_owned()));
+        }
+        self.close_permissions();
+        *self.phase = super::AcpPhase::Idle;
+        if let Some((tokens, reports, responses)) = cache_read {
+            let mut note = format!("{tokens} input tokens read from cache");
+            if reports < responses {
+                use std::fmt::Write as _;
+                let _ = write!(note, " · {reports} of {responses} responses reported");
+            }
+            self.push_entry(ChatEntry::Note(note));
+        }
+    }
+
+    pub(in crate::agent) fn close_tool_cards(
+        &mut self,
+        generation: u64,
+        slot: usize,
+        activity: &mut tiny_agent::event::ActivityLog,
+    ) {
+        use tiny_agent::event::Outcome;
+        for entry in self
+            .entries
+            .iter_mut()
+            .rev()
+            .take_while(|e| !matches!(e, ChatEntry::User(_)))
+        {
+            if let ChatEntry::Tool(tool) = entry
+                && tool.outcome == Outcome::Running
+            {
+                tool.outcome = Outcome::Unconfirmed;
+                activity.mark_unconfirmed(&activity_id(
+                    generation,
+                    slot,
+                    self.session_id.as_deref(),
+                    &tool.id,
+                ));
+            }
+        }
+    }
+
+    pub(in crate::agent) fn close_permissions(&mut self) {
+        for request in std::mem::take(self.pending) {
+            if let Some(client) = self.client.as_ref() {
+                let _ = client.answer_permission(request.request_id, None);
+            }
+            self.push_entry(ChatEntry::Note(format!(
+                "{} · Request closed",
+                request.title
+            )));
+        }
+    }
+
+    pub(in crate::agent) fn failed_load(&mut self, error: &str) {
+        if let Some(mut queued) = self.submitted.take() {
+            if !self.draft.is_empty() {
+                queued.push_str("\n\n");
+                queued.push_str(self.draft);
+            }
+            *self.draft = queued;
+        }
+        if let Some(id) = self.session_id.take()
+            && !self.draft.is_empty()
+        {
+            self.drafts.insert(id, self.draft.clone());
+        }
+        *self.models = None;
+        *self.phase = super::AcpPhase::Idle;
+        self.close_permissions();
+        self.entries.clear();
+        self.push_entry(ChatEntry::Note(format!(
+            "Could not reopen this chat. Choose a session or start a new chat. {error}"
+        )));
+    }
+
     pub(in crate::agent) fn switch_draft(&mut self, next: Option<&str>) {
         let draft = std::mem::take(self.draft);
         if let Some(old) = self.session_id.as_ref() {
@@ -69,6 +168,8 @@ impl SlotMut<'_> {
         if let Some(ChatEntry::Tool(existing)) = self
             .entries
             .iter_mut()
+            .rev()
+            .take_while(|e| !matches!(e, ChatEntry::User(_)))
             .find(|e| matches!(e, ChatEntry::Tool(t) if t.id == update.id))
         {
             if update.title.is_empty() {
@@ -76,6 +177,9 @@ impl SlotMut<'_> {
             }
             if update.locations.is_empty() {
                 update.locations.clone_from(&existing.locations);
+            }
+            if update.output.is_none() {
+                update.output.clone_from(&existing.output);
             }
             update.has_diff |= existing.has_diff;
             existing.clone_from(&update);
@@ -86,8 +190,7 @@ impl SlotMut<'_> {
             self.push_entry(ChatEntry::Tool(update.clone()));
         }
         // ACP tool IDs are local to a session and different providers can return the same ID.
-        let id =
-            serde_json::json!(["acp", generation, slot, self.session_id, update.id]).to_string();
+        let id = activity_id(generation, slot, self.session_id.as_deref(), &update.id);
         let name = self.capabilities.agent_name.as_str();
         let name = if name.is_empty() { "acp" } else { name };
         let source = self

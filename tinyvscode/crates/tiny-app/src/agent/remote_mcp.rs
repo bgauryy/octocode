@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
+mod modern;
 mod pump;
 use pump::Process;
 
@@ -14,6 +15,7 @@ const LIMIT: usize = 16 * 1024 * 1024;
 struct Session {
     id: Option<String>,
     protocol: Option<String>,
+    mirror: modern::Mirror,
 }
 
 pub(super) fn run(url: &str, secret: impl Fn() -> Result<Option<String>>) -> Result<()> {
@@ -88,22 +90,32 @@ impl Session {
             );
             option(&mut config, "header", &format!("Authorization: Bearer {k}"))?;
         }
-        if let Some(session_id) = &self.id {
-            option(
-                &mut config,
-                "header",
-                &format!("Mcp-Session-Id: {session_id}"),
-            )?;
-        }
-        if let Some(version) = &self.protocol {
-            option(
-                &mut config,
-                "header",
-                &format!("MCP-Protocol-Version: {version}"),
-            )?;
+        let modern = modern::version(message);
+        if let Some(version) = modern {
+            self.mirror.headers(message, version, &mut config)?;
+        } else {
+            if let Some(session_id) = &self.id {
+                option(
+                    &mut config,
+                    "header",
+                    &format!("Mcp-Session-Id: {session_id}"),
+                )?;
+            }
+            if let Some(version) = &self.protocol {
+                option(
+                    &mut config,
+                    "header",
+                    &format!("MCP-Protocol-Version: {version}"),
+                )?;
+            }
         }
         option(&mut config, "data-raw", &message.to_string())?;
-        let data = request(&config, process)?;
+        let limit = if message["method"] == "resources/read" {
+            tiny_agent::mcp::version::SKILL_RESOURCE_FRAME_BYTES
+        } else {
+            LIMIT
+        };
+        let data = request(&config, process, limit)?;
         let (headers, body) = data
             .split_once("\r\n\r\n")
             .context("Invalid HTTP response")?;
@@ -113,10 +125,9 @@ impl Session {
             .and_then(|s| s.split_whitespace().nth(1))
             .and_then(|s| s.parse::<u16>().ok())
             .context("Missing HTTP status")?;
-        ensure!(
-            (200..300).contains(&status),
-            "MCP server returned HTTP {status}"
-        );
+        if !(200..300).contains(&status) {
+            return modern::http_failure(status, body, message);
+        }
         let header = |key: &str| {
             headers
                 .lines()
@@ -125,13 +136,23 @@ impl Session {
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                 .map(|(_, v)| v.trim())
         };
-        let replies = if body.trim().is_empty() {
+        let mut replies = if body.trim().is_empty() {
             Vec::new()
         } else if header("content-type").is_some_and(|s| s.starts_with("text/event-stream")) {
             sse(body)?
         } else {
             vec![serde_json::from_str(body).context("Invalid MCP response")?]
         };
+        if modern.is_some() && message.get("id").is_some() {
+            ensure!(
+                replies.iter().any(|r| r.get("id") == message.get("id")
+                    && (r.get("result").is_some() || r.get("error").is_some())),
+                "Missing MCP HTTP response"
+            );
+            if message["method"] == "tools/list" {
+                self.mirror.catalog(message, &mut replies)?;
+            }
+        }
         if message["method"] == "initialize" {
             self.id = header("mcp-session-id").map(str::to_owned);
             self.protocol = replies.iter().find_map(|val| {
@@ -174,7 +195,7 @@ fn option(buf: &mut String, name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn request(config: &str, process: &Process) -> Result<String> {
+fn request(config: &str, process: &Process, limit: usize) -> Result<String> {
     #[cfg(unix)]
     let program = "/usr/bin/curl";
     #[cfg(windows)]
@@ -206,8 +227,8 @@ fn request(config: &str, process: &Process) -> Result<String> {
         input.write_all(config.as_bytes())?;
         drop(input);
         let mut data = Vec::new();
-        output.take((LIMIT + 1) as u64).read_to_end(&mut data)?;
-        ensure!(data.len() <= LIMIT, "MCP reply exceeds transport limit");
+        output.take((limit + 1) as u64).read_to_end(&mut data)?;
+        ensure!(data.len() <= limit, "MCP reply exceeds transport limit");
         String::from_utf8(data).context("MCP response is not UTF-8")
     })();
     process.finish(result)

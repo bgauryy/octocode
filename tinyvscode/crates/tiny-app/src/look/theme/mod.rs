@@ -56,6 +56,11 @@ pub struct Theme {
     /// yellow.
     pub modified: Color32,
     pub terminal: Palette,
+    /// The terminal's red, green, yellow, blue, magenta and cyan as code is drawn in them
+    /// (strings, numbers, keywords, brackets, file icons): held to the text floor on the
+    /// editor's background, which a terminal palette's yellow on white is not. Set by
+    /// [`Theme::with_code`].
+    pub code: [Color32; 6],
 }
 
 fn rgb(color: Color32) -> Rgb {
@@ -103,7 +108,9 @@ impl Theme {
             removed: Color32::from_rgb(0xf8, 0x51, 0x49),
             modified: Color32::from_rgb(0xe2, 0xc0, 0x8d),
             terminal: Palette::DARK,
+            code: [Color32::TRANSPARENT; 6],
         }
+        .with_code()
     }
 
     pub fn light() -> Self {
@@ -121,7 +128,9 @@ impl Theme {
             removed: Color32::from_rgb(0xcf, 0x22, 0x2e),
             modified: Color32::from_rgb(0x9a, 0x67, 0x00),
             terminal: Palette::LIGHT,
+            code: [Color32::TRANSPARENT; 6],
         }
+        .with_code()
     }
 
     fn base(dark: bool) -> Self {

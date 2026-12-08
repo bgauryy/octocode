@@ -133,6 +133,16 @@ pub fn create_folder(root: &Path, parent: &Path, name: &str) -> Result<PathBuf> 
 /// editor saves ([`crate::editor::files::write_file`]): a reader never sees half of it, and the file
 /// keeps its permissions.
 pub(crate) fn write_file(root: &Path, relative: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    save_content(root, relative, bytes, false)
+}
+
+/// A create-only write stages all bytes before publishing the name without replacement.
+pub(crate) fn save_content(
+    root: &Path,
+    relative: &Path,
+    bytes: &[u8],
+    create_only: bool,
+) -> Result<PathBuf> {
     let full = confined(root, relative)?;
     for part in relative.components() {
         if let Some(problem) = name_problem(&part.as_os_str().to_string_lossy()) {
@@ -151,7 +161,22 @@ pub(crate) fn write_file(root: &Path, relative: &Path, bytes: &[u8]) -> Result<P
     std::fs::create_dir_all(parent)
         .with_context(|| format!("could not create {}", parent.display()))?;
     // The editor's save: whole or not at all, and the file keeps its permissions.
-    crate::editor::files::write_file(&full, bytes)?;
+    if create_only {
+        use std::io::Write as _;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let mut temp = builder.prefix(".tinyeditor-create-").tempfile_in(parent)?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&full)
+            .with_context(|| format!("could not create {}", relative.display()))?;
+    } else {
+        crate::editor::files::write_file(&full, bytes)?;
+    }
     Ok(full)
 }
 

@@ -379,7 +379,7 @@ impl App {
             })
             .collect();
         if !panel_menus.is_empty() {
-            ui.separator();
+            design::menu_separator(ui);
             for (cid, ctitle) in panel_menus {
                 if design::menu_item(ui, &ctitle, String::new(), true).clicked() {
                     actions.push(Action::RunPlugin {

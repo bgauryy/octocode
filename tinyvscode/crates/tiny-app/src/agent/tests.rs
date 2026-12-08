@@ -15,7 +15,27 @@ use super::acp::ChatEntry;
 use super::{Call, Request, Ticket};
 use crate::app::App;
 
-const MOCK_WT_ACP_PY: &str = "import json,os,sys\nfor l in sys.stdin:\n m=json.loads(l);mt,i=m.get('method'),m.get('id')\n if mt=='initialize':r={'protocolVersion':1,'agentInfo':{'name':'mock-wt'},'agentCapabilities':{}}\n elif mt=='session/new':r={'sessionId':'wt-sess-1'}\n elif mt=='session/prompt':\n  t=m['params']['prompt'][0]['text'];s=os.environ.get('TINYEDITOR_SOCKET','')\n  sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'wt-sess-1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':f'ECHO:{t}|SOCK:{s}'}}}})+'\\n');r={'stopReason':'end_turn'}\n else:continue\n sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':i,'result':r})+'\\n');sys.stdout.flush()\n";
+const MOCK_WT_ACP_PY: &str = r#"
+import json,os,sys
+model="default"
+def options():
+ return [dict(type="select",category="model",id="wt-model",name="Model",currentValue=model,options=[dict(value=x,name=x) for x in ["default","second"]])]
+def send(**kw):
+ print(json.dumps(dict(jsonrpc="2.0",**kw)),flush=True)
+for line in sys.stdin:
+ msg=json.loads(line); method=msg.get("method")
+ if method=="initialize": result=dict(protocolVersion=1,agentInfo=dict(name="mock-wt"),agentCapabilities={})
+ elif method=="session/new": result=dict(sessionId="wt-sess-1",configOptions=options())
+ elif method=="session/set_config_option":
+  assert msg["params"]["configId"]=="wt-model" and msg["params"]["sessionId"]=="wt-sess-1"
+  model=msg["params"]["value"];result=dict(configOptions=options())
+ elif method=="session/prompt":
+  prompt=msg["params"]["prompt"][0]["text"];sock=os.environ.get("TINYEDITOR_SOCKET","")
+  send(method="session/update",params=dict(sessionId="wt-sess-1",update=dict(sessionUpdate="agent_message_chunk",content=dict(type="text",text=f"ECHO:{prompt}|SOCK:{sock}|MODEL:{model}"))))
+  result=dict(stopReason="end_turn")
+ else:continue
+ send(id=msg["id"],result=result)
+"#;
 
 fn req(call: Call) -> Request {
     Request {
@@ -95,7 +115,7 @@ fn acp_chunks_coalesce_and_tool_calls_feed_both_chat_and_activity_panel() {
             .clear();
     };
     run(super::AgentTab::Chat);
-    assert!(crate::shell::smoke::button_rect(&ctx, "acp-perm:Allow once").is_some());
+    assert!(crate::shell::smoke::button_rect(&ctx, "acp-perm:Allow once").is_none());
     assert!(crate::shell::smoke::button_rect(&ctx, "acp-tool:tc-1").is_some());
     run(super::AgentTab::Activity);
     assert!(crate::shell::smoke::button_rect(&ctx, "activity:0").is_some());
@@ -135,6 +155,7 @@ fn mcp_cancellation_and_disconnect_stop_bridge_search_workers() {
     let roots = super::roots::WorkspaceRoots::from_single(wp, false).unwrap();
     let bridge = super::bridge::Bridge {
         home: home.path().into(),
+        has_plugin_host: true,
         roots: Arc::new(std::sync::RwLock::new(roots)),
         locks: super::locks::FileLocks::default(),
         changesets: super::changeset::ChangesetTracker::default(),
@@ -232,14 +253,11 @@ fn dirty_tab_guard_changeset_revert_path_lease_and_warm_slot_mcp_routing() {
 
     app.toggle_inline_review("claude-code");
     super::revert::tests::pump_until(&mut app, |app| {
-        app.agent
-            .acp
-            .inline_review
-            .as_ref()
+        app.active_inline_review()
             .is_some_and(|r| r.files.len() == 1)
     });
     app.toggle_inline_review("claude-code");
-    assert!(app.agent.acp.inline_review.is_none());
+    assert!(app.active_inline_review().is_none());
 
     app.revert_agent_changeset("claude-code");
     super::revert::tests::pump_until(&mut app, |_| read(&f).unwrap() == b"fn v1() {}\n");
@@ -285,7 +303,8 @@ fn worktree_slot_isolates_mcp_socket_and_routes_events_and_prompts_per_slot() {
     let mut app = App::for_test(home.path().into(), repo.path().into(), true);
     let r = super::roots::WorkspaceRoots::from_single(repo.path(), false).unwrap();
     app.agent =
-        super::Agent::start_with_roots(home.path(), r, app.tx.clone(), app.ctx.clone()).unwrap();
+        super::Agent::start_with_roots(home.path(), r, app.tx.clone(), app.ctx.clone(), true)
+            .unwrap();
     app.config.agent.command = Some(format!("python3 \"{}\"", script.display()));
 
     let main_sock = app.agent.socket().unwrap().to_path_buf();
@@ -316,7 +335,7 @@ fn worktree_slot_isolates_mcp_socket_and_routes_events_and_prompts_per_slot() {
     assert_eq!(got_main, "pub fn v() -> u32 { 1 }\n");
 
     let dl = Instant::now() + Duration::from_secs(5);
-    while app.agent.acp.worktree_slots[0].session_id.is_none() && Instant::now() < dl {
+    while app.agent.acp.worktree_slots[0].models.is_none() && Instant::now() < dl {
         app.drain_worktree_acp_events();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -324,6 +343,18 @@ fn worktree_slot_isolates_mcp_socket_and_routes_events_and_prompts_per_slot() {
     assert_eq!(sid, Some("wt-sess-1"));
     assert!(app.agent.acp.session_id.is_none() && app.agent.acp.entries.is_empty());
 
+    app.choose_chat_model(1, "second");
+    let dl = Instant::now() + Duration::from_secs(5);
+    while app.agent.acp.worktree_slots[0]
+        .models
+        .as_ref()
+        .is_none_or(|m| m.current != "second")
+        && Instant::now() < dl
+    {
+        app.drain_worktree_acp_events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.agent.acp.models.is_none());
     app.send_acp_prompt("hello worktree");
     let dl = Instant::now() + Duration::from_secs(5);
     while app.agent.acp.worktree_slots[0].entries.len() < 2 && Instant::now() < dl {
@@ -335,7 +366,7 @@ fn worktree_slot_isolates_mcp_socket_and_routes_events_and_prompts_per_slot() {
     let exp = wt_sock.to_string_lossy().into_owned();
     assert!(matches!(&wt_e[0], ChatEntry::User(u) if u == "hello worktree"));
     assert!(
-        matches!(&wt_e[1], ChatEntry::Agent { text, .. } if text.contains("ECHO:hello worktree") && text.contains(&exp))
+        matches!(&wt_e[1], ChatEntry::Agent { text, .. } if text.contains("ECHO:hello worktree") && text.contains(&exp) && text.contains("MODEL:second"))
     );
 
     app.close_worktree_acp_slot(0);

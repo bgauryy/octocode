@@ -2,6 +2,7 @@
 
 use eframe::egui::Color32;
 
+use crate::editor::highlight::CodeColors;
 use crate::look::theme::{TEXT_CONTRAST, Theme, contrast, mix};
 
 /// The diff's colors, mixed from the theme so the tints read on any background: a line's
@@ -22,6 +23,10 @@ pub(super) struct Colors {
     pub(super) hunk: Color32,
     pub(super) empty: Color32,
     pub(super) number: Color32,
+    /// A hunk header's range, on the hunk's tint.
+    pub(super) hunk_text: Color32,
+    /// Code colors that read on the added and removed tints as well as on the background.
+    pub(super) code: CodeColors,
     pub(super) text: Color32,
     pub(super) accent: Color32,
     pub(super) line: Color32,
@@ -56,7 +61,26 @@ impl Colors {
                 .find(|color| contrast(*color, fill) >= TEXT_CONTRAST)
                 .unwrap_or(theme.text)
         };
+        let hunk = over(theme.accent, if theme.dark { 0.10 } else { 0.07 });
+        let (added_fill, removed_fill) = (
+            over(theme.added, tint * added),
+            over(theme.removed, tint * removed),
+        );
+        // Each code color is moved toward the text until it reaches the text floor on both
+        // tints: a keyword that reads on the background can fall short on a removed line.
+        let on_tints =
+            |color: Color32| theme.text_on(theme.text_on(color, added_fill), removed_fill);
+        let base = CodeColors::of(theme);
+        let code = CodeColors {
+            comment: on_tints(base.comment),
+            string: on_tints(base.string),
+            number: on_tints(base.number),
+            keyword: on_tints(base.keyword),
+            ..base
+        };
         Self {
+            hunk_text: theme.text_on(theme.weak_text, hunk),
+            code,
             added: over(theme.added, tint * added),
             removed: over(theme.removed, tint * removed),
             added_gutter,
@@ -68,7 +92,7 @@ impl Colors {
             added_sign: theme.added,
             removed_sign: theme.removed,
             gutter: mix(under, theme.panel, 0.6),
-            hunk: over(theme.accent, if theme.dark { 0.10 } else { 0.07 }),
+            hunk,
             empty: mix(under, theme.panel, 0.8),
             number: theme.weak_text,
             text: theme.text,

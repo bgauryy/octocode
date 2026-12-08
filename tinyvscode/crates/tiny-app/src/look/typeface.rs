@@ -26,6 +26,10 @@ pub fn definitions() -> FontDefinitions {
     });
     for (name, data) in [
         ("codicons", icons),
+        (
+            "CLI providers",
+            FontData::from_static(include_bytes!("../../assets/fonts/providers.ttf")),
+        ),
         ("Inter", FontData::from_static(INTER)),
         ("Hack", FontData::from_static(HACK)),
     ] {
@@ -34,7 +38,7 @@ pub fn definitions() -> FontDefinitions {
     let family = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     fonts.families.insert(
         FontFamily::Proportional,
-        family(&["codicons", "Inter", "Hack"]),
+        family(&["codicons", "Inter", "CLI providers", "Hack"]),
     );
     fonts
         .families

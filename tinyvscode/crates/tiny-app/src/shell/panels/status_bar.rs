@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{Align, Color32, Id, Layout, Popup, RectAlign, Sense, Ui, Vec2};
+use eframe::egui::{
+    Align, Color32, Id, Layout, Popup, RectAlign, Role, Sense, Ui, Vec2, WidgetInfo,
+};
 use tiny_git::SyncVerb;
 use tiny_plugin::manifest::{StatusAlign, StatusClick};
 use tiny_plugin::{MenuPlace, ViewItem, ViewNode};
@@ -57,12 +59,13 @@ impl App {
         ui.painter()
             .rect_filled(rect, 0.0, mix(self.theme.panel, warn, amount));
         design::paint_left(ui, rect, rect.left() + f32::from(design::PAD), galley);
-        if response
-            .on_hover_text("This folder is not trusted. Click to see what that means.")
-            .clicked()
-        {
-            self.show_sidebar = true;
-        }
+        design::focus_ring(ui, &response);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Restricted mode"));
+        let response = response.on_hover_text("Review workspace trust");
+        Popup::menu(&response).show(|ui| {
+            ui.set_width(design::PLUGIN_PANEL_WIDTH);
+            self.trust_banner(ui);
+        });
     }
 
     fn git_items(&mut self, ui: &mut Ui, text: Color32) {

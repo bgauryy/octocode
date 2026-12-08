@@ -1,9 +1,42 @@
 //! User-initiated authentication on the same ACP connection that requested it.
 use super::acp::{AcpPhase, ChatEntry};
 use crate::app::App;
-use egui::{Button, Ui};
+use crate::look::design::toolbar;
+use egui::Ui;
 
 impl App {
+    /// Records the user's permission choice and sends the reply to the active `ACP` slot.
+    pub(crate) fn answer_active_acp_permission(&mut self, req_id: u64, opt_id: &str) {
+        let slot = self.agent.acp.clamp_active_slot();
+        let Some(mut s) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        let Some(index) = s
+            .pending
+            .iter()
+            .position(|request| request.request_id == req_id)
+        else {
+            return;
+        };
+        let Some(option) = s.pending[index]
+            .options
+            .iter()
+            .find(|option| option.option_id == opt_id)
+        else {
+            return;
+        };
+        if let Some(client) = s.client.as_ref() {
+            match client.answer_permission(req_id, Some(opt_id)) {
+                Ok(()) => {
+                    let label = option.name.clone();
+                    let request = s.pending.remove(index);
+                    s.push_entry(ChatEntry::Note(format!("{} · {label}", request.title)));
+                }
+                Err(err) => self.fail(err),
+            }
+        }
+    }
+
     pub(super) fn require_agent_auth(&mut self, slot: usize, message: String) {
         if let Some(mut s) = self.agent.acp.slot_mut(slot) {
             *s.phase = AcpPhase::NeedsAuthentication;
@@ -15,6 +48,59 @@ impl App {
                 }
             }
             s.push_entry(ChatEntry::Note(message));
+        }
+    }
+
+    pub(super) fn on_slot_initialized(
+        &mut self,
+        slot: usize,
+        caps: tiny_agent::acp::AcpCapabilities,
+    ) {
+        let can_load = slot == 0 && caps.can_load_session;
+        let can_list = caps.can_list_sessions;
+        let saved: Option<String> = if can_load {
+            match self
+                .store
+                .as_ref()
+                .map(|store| store.choice(&self.agent_session_key()))
+                .transpose()
+            {
+                Ok(saved) => saved.flatten(),
+                Err(error) => {
+                    if let Some(mut state) = self.agent.acp.slot_mut(slot) {
+                        *state.capabilities = caps;
+                        state.failed_load(&format!("Could not read the last open chat. {error}"));
+                        if can_list && let Some(client) = state.client.as_ref() {
+                            let _ = client.list_sessions();
+                        }
+                    }
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let res = {
+            let Some(s) = self.agent.acp.slot_mut(slot) else {
+                return;
+            };
+            *s.capabilities = caps;
+            let Some(client) = s.client.as_ref() else {
+                return;
+            };
+            if can_list {
+                let _ = client.list_sessions();
+            }
+            if let Some(sid) = saved {
+                *s.phase = AcpPhase::LoadingSaved;
+                *s.session_id = Some(sid.clone());
+                client.load_session(&sid)
+            } else {
+                client.new_session()
+            }
+        };
+        if let Err(err) = res {
+            self.fail(err);
         }
     }
 
@@ -40,30 +126,49 @@ impl App {
             return false;
         };
         if *state.phase == AcpPhase::NeedsAuthentication {
-            if state.capabilities.auth_methods.is_empty() {
-                ui.label("Sign in using the provider CLI.");
-            }
-            for (id, name) in &state.capabilities.auth_methods {
-                let button =
-                    ui.add_enabled(!self.restricted, Button::new(format!("Sign in · {name}")));
-                if button.clicked()
-                    && let Some(client) = state.client.as_ref()
-                {
-                    match client.authenticate(id) {
-                        Ok(()) => *state.phase = AcpPhase::Authenticating,
-                        Err(err) => {
-                            self.fail(err);
-                            return true;
-                        }
-                    }
-                    break;
+            let sign_in = toolbar::control(
+                ui,
+                "Sign in",
+                "Provider sign-in options",
+                false,
+                f32::INFINITY,
+            );
+            let mut error = None;
+            egui::Popup::menu(&sign_in).show(|ui| {
+                if state.capabilities.auth_methods.is_empty() {
+                    ui.label("Sign in using the provider CLI.");
                 }
+                for (id, name) in &state.capabilities.auth_methods {
+                    if ui
+                        .add_enabled(!self.restricted, egui::Button::new(name))
+                        .clicked()
+                        && let Some(client) = state.client.as_ref()
+                    {
+                        match client.authenticate(id) {
+                            Ok(()) => *state.phase = AcpPhase::Authenticating,
+                            Err(err) => error = Some(err),
+                        }
+                        ui.close();
+                        break;
+                    }
+                }
+            });
+            if let Some(err) = error {
+                self.fail(err);
             }
             return true;
         }
         if *state.phase == AcpPhase::Authenticating {
-            ui.label("Waiting for sign-in…");
-            if slot == 0 && ui.button("Disconnect").clicked() {
+            let waiting = toolbar::control(
+                ui,
+                "Signing in…",
+                "Waiting for provider sign-in",
+                false,
+                f32::INFINITY,
+            );
+            let disconnect = egui::Popup::menu(&waiting)
+                .show(|ui| slot == 0 && ui.button("Disconnect").clicked());
+            if disconnect.is_some_and(|response| response.inner) {
                 state.client.take();
                 *state.phase = AcpPhase::Idle;
                 self.agent.acp.connection_id = self.agent.connections.next_generation();

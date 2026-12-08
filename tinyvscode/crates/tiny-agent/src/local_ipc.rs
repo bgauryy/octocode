@@ -16,7 +16,7 @@ const TOKEN_HEX_LEN: usize = 64;
 const MAX_AUTH_LINE_BYTES: usize = 128;
 const MAX_ENDPOINT_FILE_BYTES: usize = 512;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(2);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Bidirectional local IPC byte stream (Unix domain socket or authenticated loopback TCP).
 #[derive(Debug)]

@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod agents;
+mod config_file;
+pub use config_file::ConfigFile;
 mod profiles;
 mod store;
 #[cfg(test)]
@@ -11,14 +13,14 @@ mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub use agents::{
     AgentKind, AgentProfile, ApiWire, AuthKind, CredentialState, McpConfig, McpServerSpec,
-    McpTransport, PersonalSettings, canonical_endpoint, codex_executable,
+    McpTransport, PersonalSettings, PiImportNotice, PiImportPlan, PiImportReport, PiModelsSource,
+    PiProfileSummary, canonical_endpoint, codex_executable,
 };
 pub use profiles::{
     DEFAULT_EXCLUDE_GLOBS, RECOMMENDED_MAX_PLUGINS, create_profile, list_profiles,
@@ -71,6 +73,7 @@ pub struct AgentConfig {
     pub exec_idle_timeout_secs: u64,
     pub default_profile: Option<String>,
     pub profiles: BTreeMap<String, AgentProfile>,
+    pub pi_models: PiModelsSource,
 }
 
 impl Default for AgentConfig {
@@ -83,6 +86,7 @@ impl Default for AgentConfig {
             exec_idle_timeout_secs: 120,
             default_profile: None,
             profiles: BTreeMap::new(),
+            pi_models: PiModelsSource::default(),
         }
     }
 }
@@ -113,6 +117,7 @@ impl AgentConfig {
     pub fn validate(&self) -> Result<()> {
         if let Some(default) = &self.default_profile
             && !self.profiles.contains_key(default)
+            && !(default.starts_with("pi-") && self.pi_models.enabled)
         {
             bail!("the default agent profile must reference a configured profile");
         }
@@ -306,43 +311,5 @@ impl Default for Config {
             plugins: PluginsConfig::default(),
             keys: BTreeMap::new(),
         }
-    }
-}
-
-/// The settings file on disk, re-read when it changes.
-pub struct ConfigFile {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-}
-
-impl ConfigFile {
-    pub fn new(home: &Path) -> Self {
-        Self {
-            path: home.join("config.toml"),
-            modified: None,
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn poll(&mut self) -> Option<Result<(Config, Vec<String>)>> {
-        let modified = std::fs::metadata(&self.path)
-            .and_then(|meta| meta.modified())
-            .ok();
-        let seen = modified.or(Some(SystemTime::UNIX_EPOCH));
-        if self.modified == seen {
-            return None;
-        }
-        self.modified = seen;
-        if modified.is_none() {
-            return Some(Ok((Config::default(), Vec::new())));
-        }
-        let parsed = std::fs::read_to_string(&self.path)
-            .map_err(anyhow::Error::from)
-            .and_then(|text| Config::parse(&text))
-            .with_context(|| format!("{} was not loaded", self.path.display()));
-        Some(parsed)
     }
 }

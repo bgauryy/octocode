@@ -11,6 +11,16 @@ use super::tabs::Tab;
 use super::{ADD_HIGHLIGHTING, App, HIGHLIGHT_OFFER};
 
 impl App {
+    pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
+        let overlay_open = self.overlay.is_some() || self.menu.is_some();
+        self.notifications.toasts(
+            ctx,
+            &self.theme,
+            self.ui_state.right_panel_width,
+            overlay_open,
+        );
+    }
+
     /// Shows a notification a plugin or worker sent, honoring "Don't ask again".
     pub(super) fn post_notification(&mut self, notification: Notification) {
         let never = NeverChoices(self.store.as_deref());

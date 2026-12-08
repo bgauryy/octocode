@@ -158,7 +158,7 @@ impl App {
                 .corner_radius(CornerRadius::same(design::RADIUS))
                 .inner_margin(Margin::same(design::PAD))
                 .show(ui, |ui| {
-                    ui.set_width(width - 2.0 * f32::from(design::PAD));
+                    ui.set_width((width - 2.0 * (f32::from(design::PAD) + 1.0)).max(0.0));
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("{} {}", icons::ACTIVE_DOT, item.name))
@@ -201,7 +201,8 @@ pub(super) fn welcome_link_row(
     cmd_title: &str,
     accent: egui::Color32,
 ) -> bool {
-    let size = Vec2::new(width, design::ROW + 2.0);
+    // As high as a row of the empty editor's command list, with the same keycaps.
+    let size = Vec2::new(width, design::ROW + design::UNIT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     crate::shell::smoke::publish_button(ui.ctx(), &format!("welcome:{label}"), rect);
     if response.hovered() {
@@ -213,28 +214,37 @@ pub(super) fn welcome_link_row(
     }
     let pad = f32::from(design::PAD);
     let keys = crate::shell::commands::find(cmd_title)
-        .and_then(|c| c.keys)
-        .map(crate::shell::commands::Keys::label)
+        .map(|command| crate::shell::commands::Keymap::label_in(ui.ctx(), command))
         .unwrap_or_default();
-    let keys_gal = design::label_galley(
+    let keys_left = design::keycaps(
         ui,
+        rect.right() - pad,
+        rect.center().y,
+        rect.width() * 0.4,
         &keys,
-        design::SMALL,
-        ui.visuals().weak_text_color(),
-        width * 0.4,
     );
     let left_gal = design::label_galley(
         ui,
         &format!("{icon}  {label}"),
         design::TEXT,
         accent,
-        width - keys_gal.size().x - 3.0 * pad,
+        keys_left - rect.left() - 2.0 * pad,
     );
+    let elided = left_gal.elided;
     design::paint_left(ui, rect, rect.left() + pad, left_gal);
-    if !keys.is_empty() {
-        design::paint_left(ui, rect, rect.right() - pad - keys_gal.size().x, keys_gal);
+    design::focus_ring(ui, &response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if elided || (!keys.is_empty() && (keys_left - (rect.right() - pad)).abs() < f32::EPSILON) {
+        response
+            .on_hover_text(if keys.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} ({keys})")
+            })
+            .clicked()
+    } else {
+        response.clicked()
     }
-    response.clicked()
 }
 
 pub(super) fn welcome_card(
@@ -252,7 +262,7 @@ pub(super) fn welcome_card(
         .corner_radius(CornerRadius::same(design::RADIUS))
         .inner_margin(Margin::same(design::PAD))
         .show(ui, |ui| {
-            ui.set_width(width - 2.0 * f32::from(design::PAD));
+            ui.set_width((width - 2.0 * (f32::from(design::PAD) + 1.0)).max(0.0));
             ui.label(RichText::new(title).size(design::TEXT).strong());
             ui.add_space(2.0);
             ui.label(

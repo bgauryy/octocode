@@ -5,7 +5,6 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, Vec2};
 use tiny_git::{DiffKind, LineKind, PatchAction};
 
 use super::colors::Colors;
-use super::points;
 use super::{DiffAction, DiffState, NUMBER_CHARS};
 use crate::editor::highlight::{self, CodeColors, Language};
 use crate::look::design::{self, IconButton};
@@ -90,7 +89,7 @@ impl Geometry {
         state: &DiffState,
         hunk: usize,
         line: usize,
-    ) {
+    ) -> f32 {
         let text = &state.diff.hunks[hunk].lines[line].text;
         let start = state
             .starts
@@ -100,7 +99,9 @@ impl Geometry {
         let mut job = LayoutJob::default();
         highlight::append_line(&mut job, self.language, text, start, &self.font, &self.code);
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let width = galley.size().x;
         painter.galley(pos, galley, self.colors.text);
+        width
     }
 
     fn number(
@@ -191,9 +192,9 @@ impl Geometry {
         rect: Rect,
         state: &DiffState,
         (hunk, line): (usize, usize),
-        is_left: bool,
-        hovered: bool,
-    ) {
+        (is_left, hovered): (bool, bool),
+        offset: f32,
+    ) -> f32 {
         let data = &state.diff.hunks[hunk].lines[line];
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let (fill, gutter_fill) = self.fills(state, hunk, line, hovered);
@@ -222,16 +223,24 @@ impl Geometry {
         let (sign, color) = self.sign(data.kind);
         self.text(&painter, Pos2::new(rect.left() + number_w, y), sign, color);
         let at = Pos2::new(gutter.right() + self.char_w / 2.0, y);
-        self.code(ui, &painter, at, state, hunk, line);
-        // The pane does not scroll sideways: a line cut at its edge fades out there, so the
-        // cut is seen, not read as the line's end.
+        let code_rect = Rect::from_min_max(Pos2::new(at.x, rect.top()), rect.max);
+        let code_painter = painter.with_clip_rect(code_rect.intersect(painter.clip_rect()));
+        let width = self.code(
+            ui,
+            &code_painter,
+            at - Vec2::new(offset, 0.0),
+            state,
+            hunk,
+            line,
+        );
         let room = rect.right() - at.x;
-        if points(data.text.chars().count()) * self.char_w > room {
+        if width > room + offset && room > 0.0 {
             let under = fill.unwrap_or(self.colors.background);
             let width = (3.0 * self.char_w).min(room);
             let band = Rect::from_min_max(Pos2::new(rect.right() - width, rect.top()), rect.max);
             fade_right(&painter, band, under);
         }
+        at.x - rect.left() + width + self.char_w
     }
 
     /// A hunk's header: its range and section at the left, its actions at the right edge of
@@ -279,7 +288,7 @@ impl Geometry {
                 rect.top() + self.inset,
             ),
             &title,
-            self.colors.number,
+            self.colors.hunk_text,
         );
     }
 }

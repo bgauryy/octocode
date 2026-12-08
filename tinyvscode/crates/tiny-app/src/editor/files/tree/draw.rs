@@ -179,14 +179,24 @@ fn draw_row(
     }
     attach_menu(ui, &response, node);
     dnd::inspect_row(ui, root_path, node, rect, &response, drag_frame);
-    let indent = points(depth) * design::INDENT;
-    // A thin guide per level, so deep trees stay readable.
+    let chevron_start = rect.left() + 3.5 * design::UNIT;
+    let label_offset = 1.5 * design::ICON + 2.0 * design::UNIT;
+    let label_space = (rect.width() * 0.45).min(design::TAB_MAX / 2.0);
+    let max_indent =
+        (rect.right() - chevron_start - label_offset - label_space - f32::from(design::PAD))
+            .max(0.0);
+    let indent = (points(depth) * design::INDENT).min(max_indent);
+    // Keep room for the row's name even after the indentation reaches the sidebar limit.
     for level in 0..depth {
-        let x = rect.left() + 2.5 * design::UNIT + design::UNIT + points(level) * design::INDENT;
+        let offset = points(level) * design::INDENT;
+        if offset >= indent {
+            break;
+        }
+        let x = chevron_start + offset;
         ui.painter()
             .vline(x, rect.y_range(), egui::Stroke::new(1.0, look.guide));
     }
-    let chevron_x = rect.left() + 2.5 * design::UNIT + design::UNIT + indent;
+    let chevron_x = chevron_start + indent;
     if node.is_dir {
         let chevron = if node.expanded {
             icons::EXPANDED
@@ -208,7 +218,7 @@ fn draw_row(
     if look.open.as_ref() == Some(&node.path) && !marked && !response.hovered() {
         ui.painter().rect_filled(rect, 0.0, design::hover_fill(ui));
     }
-    let left = icon_x + design::ICON / 2.0 + 1.5 * design::UNIT;
+    let left = chevron_x + label_offset;
     let galley = design::label_galley(
         ui,
         &node.name,
@@ -216,7 +226,15 @@ fn draw_row(
         look.text,
         rect.right() - left - f32::from(design::PAD),
     );
+    let elided = galley.elided;
     design::paint_left(ui, rect, left, galley);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, marked, &node.name));
+    let response = if elided {
+        response.on_hover_text(node.path.display().to_string())
+    } else {
+        response
+    };
     // The second click of a double-click is a click too: it renames, and does not open or
     // fold again.
     let double = response.double_clicked() || look.scripted.as_ref() == Some(&node.path);

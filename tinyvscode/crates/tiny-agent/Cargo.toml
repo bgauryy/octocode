@@ -9,6 +9,9 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+hex = "0.4.3"
+base64 = "0.22.1"
+yaml-rust2 = { version = "0.13.0", default-features = false }
 serde_json = "1.0.154"
 url = "2.5.9"
 sha2 = "0.11.3"
@@ -17,3 +20,6 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }

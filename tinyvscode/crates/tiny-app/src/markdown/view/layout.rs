@@ -6,8 +6,8 @@ use super::{CODE_PAD, Kind, Laid, MARKER, MdView, QUOTE, RULE};
 use crate::look::design::UNIT;
 
 impl MdView {
-    pub(super) fn lay_out(&mut self, ui: &Ui, width: f32) {
-        let painter = ui.painter();
+    pub(super) fn lay_out(&mut self, ui: &mut Ui, width: f32) {
+        let painter = ui.painter().clone();
         let markers: Vec<_> = self
             .blocks
             .iter()
@@ -24,7 +24,7 @@ impl MdView {
         let (mut top, mut widest) = (0.0_f32, 0.0_f32);
         self.laid = self
             .blocks
-            .iter()
+            .iter_mut()
             .zip(markers)
             .enumerate()
             .map(|(index, (block, marker))| {
@@ -48,7 +48,7 @@ impl MdView {
                         painter.layout_job(job)
                     })
                     .collect();
-                let size = if block.kind == Kind::Rule {
+                let mut size = if block.kind == Kind::Rule {
                     Vec2::new(0.0, RULE)
                 } else {
                     let content = galleys.iter().fold(Vec2::ZERO, |size, galley| {
@@ -56,6 +56,16 @@ impl MdView {
                     });
                     content + Vec2::splat(2.0 * pad)
                 };
+                let mut rendered = false;
+                if let Some(diagram) = &mut block.diagram
+                    && let Some(diagram_size) = diagram.measure(ui, index, wrap)
+                {
+                    if !diagram.source_visible {
+                        rendered = true;
+                        size = diagram_size + Vec2::splat(2.0 * pad);
+                    }
+                    size.y += ui.spacing().interact_size.y;
+                }
                 widest = widest.max(indent + size.x);
                 let laid = Laid {
                     galleys,
@@ -63,6 +73,7 @@ impl MdView {
                     indent,
                     top,
                     height: size.y,
+                    diagram: rendered,
                 };
                 top += size.y;
                 laid

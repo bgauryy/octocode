@@ -177,10 +177,13 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
 
     // Session list + load + cancel.
     client.list_sessions().expect("list sessions");
-    let listed = recv_until(&rx, |ev| matches!(ev, AcpEvent::SessionsListed(_)));
+    client
+        .list_sessions()
+        .expect("coalesce overlapping refresh");
+    let listed = recv_until(&rx, |ev| matches!(ev, AcpEvent::SessionsListed { .. }));
     assert!(matches!(
         listed.last(),
-        Some(AcpEvent::SessionsListed(s)) if s.len() == 1 && s[0].id == "sess-old"
+        Some(AcpEvent::SessionsListed {sessions:s,unreadable:2}) if s.len() == 2 && s[0].id == "sess-new" && s[1].id == "sess-old"
     ));
 
     client.load_session("sess-old").expect("load session");

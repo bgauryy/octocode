@@ -1,0 +1,102 @@
+//! ACP select options classified by the server as its session model selector.
+use super::{AcpClient, AcpEvent, PendingKind};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelOptions {
+    pub config_id: String,
+    pub current: String,
+    pub choices: Vec<(String, String)>,
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)?.as_str().filter(|s| !s.is_empty())
+}
+
+fn parse(option: &Value) -> Option<ModelOptions> {
+    if option["category"] != "model" || option["type"] != "select" {
+        return None;
+    }
+    let mut choices = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |v: &Value| -> Option<()> {
+        let value = field(v, "value")?;
+        let name = field(v, "name")?;
+        if !seen.insert(value.to_owned()) {
+            return None;
+        }
+        choices.push((value.to_owned(), name.to_owned()));
+        Some(())
+    };
+    for item in option["options"].as_array()? {
+        if let Some(group) = item.get("options") {
+            field(item, "group")?;
+            for item in group.as_array()? {
+                add(item)?;
+            }
+        } else {
+            add(item)?;
+        }
+    }
+    let current = field(option, "currentValue")?;
+    if !seen.contains(current) {
+        return None;
+    }
+    Some(ModelOptions {
+        config_id: field(option, "id")?.to_owned(),
+        current: current.to_owned(),
+        choices,
+    })
+}
+
+pub(super) fn update(session_id: String, frame: &Value, ack: bool) -> Option<AcpEvent> {
+    let options = frame["configOptions"].as_array()?;
+    Some(AcpEvent::Models {
+        session_id,
+        options: options.iter().find_map(parse),
+        ack,
+    })
+}
+
+impl AcpClient {
+    pub fn set_model(&self, session: &str, options: &ModelOptions, value: &str) -> Result<()> {
+        ensure!(
+            options.choices.iter().any(|(id, _)| id == value),
+            "Model is unavailable in this session"
+        );
+        let params = json!({"sessionId":session,"configId":options.config_id,"value":value});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut state| state.send_request(
+                    "session/set_config_option",
+                    &params,
+                    PendingKind::SetModel {
+                        session_id: session.to_owned()
+                    }
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn model_controls_require_an_advertised_select_and_exact_current_value() {
+        let mut setting = json!({"id":"custom-model","name":"Pick a model","category":"mode","type":"select","currentValue":"one","options":[{"value":"one","name":"One"}]});
+        assert!(parse(&setting).is_none());
+        setting["category"] = json!("model");
+        assert_eq!(parse(&setting).unwrap().current, "one");
+        setting["currentValue"] = json!("unknown");
+        assert!(parse(&setting).is_none());
+        setting["currentValue"] = json!("one");
+        let duplicate = setting["options"][0].clone();
+        setting["options"].as_array_mut().unwrap().push(duplicate);
+        assert!(parse(&setting).is_none());
+    }
+}

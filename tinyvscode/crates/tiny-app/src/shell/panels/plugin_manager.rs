@@ -230,7 +230,7 @@ impl App {
                             }
                         }
                         if !plugin.commands().is_empty() {
-                            ui.separator();
+                            design::menu_separator(ui);
                         }
                         if design::menu_item(ui, "Uninstall", String::new(), true).clicked() {
                             actions.push(Action::PluginUninstall {

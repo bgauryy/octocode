@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 
 /// Invalid JSON, or a line that is not UTF-8.
 pub const PARSE_ERROR: i64 = -32700;
+/// A request reached the service but execution failed.
+pub const INTERNAL_ERROR: i64 = -32603;
 /// JSON that is not a JSON-RPC 2.0 request, notification or response.
 pub const INVALID_REQUEST: i64 = -32600;
 /// No such method.

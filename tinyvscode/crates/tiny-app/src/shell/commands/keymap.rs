@@ -5,9 +5,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use eframe::egui::{Context, Id};
+use eframe::egui::{Context, Id, Key, Modifiers};
 
-use super::{COMMANDS, Command, Keys, find};
+use super::{COMMANDS, Command, Keys, Scope, find};
+
+/// One key press: its modifiers and its key.
+pub type Press = (Modifiers, Key);
 
 /// The shortcuts in effect.
 #[derive(Default)]
@@ -58,7 +61,7 @@ impl Keymap {
             .collect();
         keymap
             .ordered
-            .sort_by_key(|(_, keys)| std::cmp::Reverse(keys.specificity()));
+            .sort_by_key(|(command, keys)| super::order(command, *keys));
         (keymap, problems)
     }
 
@@ -82,7 +85,7 @@ impl Keymap {
             }
             chosen.push((title, keys));
             for command in COMMANDS {
-                let default = command.keys.filter(|k| same(*k, keys));
+                let default = command.keys.filter(|k| clash(*k, keys));
                 if default.is_some()
                     && command.title != title
                     && !self.overrides.contains_key(command.title)
@@ -135,12 +138,98 @@ impl Keymap {
     }
 }
 
+impl Keymap {
+    /// Says that the Keyboard Shortcuts page waits for keys this frame, so the next frame's
+    /// shortcut handling leaves them to it.
+    pub fn set_recording(ctx: &Context) {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(recording_id(), frame));
+    }
+
+    /// Whether the Keyboard Shortcuts page waited for keys in the last frame.
+    pub fn recording(ctx: &Context) -> bool {
+        let last = ctx.data(|d| d.get_temp::<u64>(recording_id()));
+        last.is_some_and(|last| last + 1 >= ctx.cumulative_frame_nr())
+    }
+
+    /// `text` followed by the shortcut in effect of the command `title` in brackets, for a
+    /// tooltip: `Go Back (Alt+⏴)`.
+    pub fn hint(ctx: &Context, text: &str, title: &str) -> String {
+        match find(title).map(|command| Self::label_in(ctx, command)) {
+            Some(keys) if !keys.is_empty() => format!("{text} ({keys})"),
+            _ => text.to_owned(),
+        }
+    }
+
+    /// The other command that `keys` would be taken from, by title: one in the same place
+    /// (`scope`) with these keys, or with a two-key shortcut that starts with them.
+    pub fn owner(&self, keys: Keys, scope: Scope, except: &str) -> Option<&'static str> {
+        self.ordered
+            .iter()
+            .find(|(command, k)| {
+                clash(*k, keys)
+                    && command.title != except
+                    && (command.scope == scope
+                        || command.scope == Scope::Any
+                        || scope == Scope::Any)
+            })
+            .map(|(command, _)| command.title)
+    }
+
+    /// The first key press of a two-key shortcut that waits for its second.
+    pub fn pending(ctx: &Context) -> Option<Press> {
+        ctx.data(|d| d.get_temp::<Option<Press>>(pending_id()))
+            .flatten()
+    }
+
+    /// Sets or clears the first key press that waits for its second.
+    pub fn set_pending(ctx: &Context, press: Option<Press>) {
+        ctx.data_mut(|d| d.insert_temp(pending_id(), press));
+    }
+}
+
 fn id() -> Id {
     Id::unique("tinyeditor-keymap")
 }
 
+fn pending_id() -> Id {
+    Id::unique("tinyeditor-keymap-pending")
+}
+
+fn recording_id() -> Id {
+    Id::unique("tinyeditor-keymap-recording")
+}
+
+/// The modifiers of a key press as the platform tells them apart: outside macOS Ctrl and
+/// the command key are one key, so `ctrl+k` and `cmd+k` are too.
+fn held(m: Modifiers) -> (bool, bool, bool, bool) {
+    if cfg!(target_os = "macos") {
+        (m.ctrl, m.command, m.alt, m.shift)
+    } else {
+        (false, m.ctrl || m.command, m.alt, m.shift)
+    }
+}
+
+/// Whether two key presses are one.
+pub fn same_press(a: Press, b: Press) -> bool {
+    a.1 == b.1 && held(a.0) == held(b.0)
+}
+
+/// Whether two shortcuts are the same key presses.
 fn same(a: Keys, b: Keys) -> bool {
-    a.key == b.key && a.modifiers == b.modifiers
+    same_press((a.modifiers, a.key), (b.modifiers, b.key))
+        && match (a.then, b.then) {
+            (Some(a), Some(b)) => same_press(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// Whether two shortcuts cannot both work: they are the same, or one is the first key
+/// press of the other.
+fn clash(a: Keys, b: Keys) -> bool {
+    same_press((a.modifiers, a.key), (b.modifiers, b.key))
+        && (same(a, b) || a.then.is_none() || b.then.is_none())
 }
 
 #[cfg(test)]

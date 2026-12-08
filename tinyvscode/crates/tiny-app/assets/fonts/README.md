@@ -38,3 +38,5 @@ python3 -m fontTools.subset codicon.ttf --output-file=codicon-ui.ttf \
 A new icon needs its code point from `dist/codicon.csv` of the same package, a constant in `icons.rs` or
 `file_icons.rs`, and the codicon command above run again. The `every_icon_has_a_glyph_in_the_bundled_fonts`
 tests fail until the font has the glyph.
+
+The CLI picker uses four monochrome provider marks from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a). Rebuild `providers.ttf` with `python3 build-provider-font.py` from this folder with fontTools and curl installed. The renderer uses the existing egui font atlas. See `LICENSE-providers.txt`.

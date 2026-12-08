@@ -16,12 +16,13 @@ mod menu;
 pub mod motion;
 mod paint;
 mod tab;
+pub(crate) mod toolbar;
 
 pub use controls::{
     IconButton, button, chosen_fill, danger_button, keycaps, pill, primary_button, segment,
     title_bar,
 };
-pub use menu::{menu_entry, menu_item, submenu};
+pub use menu::{menu_entry, menu_item, menu_separator, submenu};
 pub use motion::Spring;
 pub use paint::{
     focus_outline, focus_ring, hover_fill, label_galley, line_color, list_row, list_row_draggable,
@@ -104,7 +105,7 @@ pub const PLUGIN_PANEL_HEIGHT: f32 = 180.0;
 pub const PLUGIN_PANEL_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 80.0..=600.0;
 /// The divider between two editor panes, and the narrowest a pane gets.
 pub const SPLIT_DIVIDER: f32 = 6.0;
-pub const SPLIT_MIN_PANE: f32 = 120.0;
+pub const SPLIT_MIN_PANE: f32 = 6.0 * toolbar::TARGET;
 /// The agent chat's prompt box: its height, and how tall its text gets before it scrolls.
 pub const COMPOSER_HEIGHT: f32 = 84.0;
 pub const COMPOSER_TEXT_MAX: f32 = COMPOSER_HEIGHT - BUTTON - 5.0 * UNIT;

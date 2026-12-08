@@ -302,6 +302,9 @@ impl App {
     fn on_files(&mut self, result: Result<Vec<PathBuf>>) {
         match result {
             Ok(files) => {
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.files_replaced();
+                }
                 self.files = files
                     .iter()
                     .map(|path| path.to_string_lossy().into_owned())

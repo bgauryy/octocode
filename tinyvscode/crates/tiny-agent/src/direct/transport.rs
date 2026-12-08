@@ -1,4 +1,4 @@
-use super::{MAX_CONTEXT_BYTES, MAX_RESPONSE_BYTES, Request, State, Wire};
+use super::{MAX_CONTEXT_BYTES, MAX_RESPONSE_BYTES, Message, Request, State, Wire};
 use anyhow::{Context, Result, anyhow, ensure};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -38,7 +38,7 @@ fn endpoint(request: &Request) -> Result<Url> {
         Wire::OpenAiChat => {
             path.extend(["chat", "completions"]);
         }
-        Wire::AnthropicMessages => {
+        Wire::AnthropicMessages { .. } => {
             path.push("messages");
         }
         Wire::GeminiGenerateContent => {
@@ -61,19 +61,21 @@ fn option(config: &mut String, name: &str, value: &str) {
     config.push_str("\"\n");
 }
 
-fn config(request: &Request) -> Result<String> {
+fn config(request: &Request, instructions: &str) -> Result<String> {
     ensure!(
         request
             .messages
             .iter()
-            .map(|m| m.parts().1.len())
+            .map(Message::context_bytes)
             .sum::<usize>()
             <= MAX_CONTEXT_BYTES,
         "Conversation exceeds context byte limit"
     );
     body_config(
         request,
-        &request.wire.body(&request.model, &request.messages),
+        &request
+            .wire
+            .body_with_instructions(&request.model, &request.messages, instructions),
     )
 }
 
@@ -93,7 +95,7 @@ pub(super) fn send_tool_step(
     body: &serde_json::Value,
     shared: &Mutex<State>,
 ) -> Result<serde_json::Value> {
-    exchange(&body_config(request, body)?, shared)
+    inference(request.wire, &body_config(request, body)?, shared)
 }
 
 pub(super) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<String> {
@@ -109,7 +111,7 @@ pub(super) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<Str
         option(&mut config, "noproxy", "*");
     }
     option(&mut config, "header", "Content-Type: application/json");
-    if matches!(wire, Wire::AnthropicMessages) {
+    if matches!(wire, Wire::AnthropicMessages { .. }) {
         option(&mut config, "header", "anthropic-version: 2023-06-01");
     }
     if let Some(key) = secret {
@@ -119,7 +121,7 @@ pub(super) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<Str
         );
         let prefix = match wire {
             Wire::OpenAiChat => "Authorization: Bearer ",
-            Wire::AnthropicMessages => "x-api-key: ",
+            Wire::AnthropicMessages { .. } => "x-api-key: ",
             Wire::GeminiGenerateContent => "x-goog-api-key: ",
         };
         option(&mut config, "header", &format!("{prefix}{key}"));
@@ -128,12 +130,57 @@ pub(super) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<Str
 }
 
 pub(super) fn send(request: &Request, shared: &Mutex<State>) -> Result<String> {
-    let data = exchange(&config(request)?, shared)?;
+    send_with_instructions(request, shared, super::instructions::AGENT)
+}
+
+pub(super) fn send_with_instructions(
+    request: &Request,
+    shared: &Mutex<State>,
+    instructions: &str,
+) -> Result<String> {
+    let data = inference(request.wire, &config(request, instructions)?, shared)?;
+    ensure!(
+        request.wire.batch(&data, 0)?.is_none(),
+        "A text-only request returned an unexpected tool call"
+    );
     let text = request.wire.decode(&data)?;
     Ok(request
         .secret
         .as_ref()
         .map_or_else(|| text.clone(), |key| text.replace(key, "[redacted]")))
+}
+
+#[derive(Debug)]
+struct HttpStatus(u16);
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Provider returned HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+// Retry one explicitly rejected inference. Never replay tool execution or an ambiguous disconnect.
+fn inference(wire: Wire, config: &str, shared: &Mutex<State>) -> Result<serde_json::Value> {
+    let response = match exchange(config, shared) {
+        Err(err)
+            if matches!(
+                err.downcast_ref::<HttpStatus>(),
+                Some(HttpStatus(429 | 503))
+            ) =>
+        {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            exchange(config, shared)
+        }
+        result => result,
+    }?;
+    shared
+        .lock()
+        .expect("turn state mutex")
+        .cache
+        .observe(wire, &response);
+    Ok(response)
 }
 
 pub(super) fn exchange(config: &str, shared: &Mutex<State>) -> Result<serde_json::Value> {
@@ -205,9 +252,8 @@ pub(super) fn exchange(config: &str, shared: &Mutex<State>) -> Result<serde_json
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
         .context("Invalid provider status")?;
-    ensure!(
-        (200..300).contains(&status),
-        "Provider returned HTTP {status}"
-    );
+    if !(200..300).contains(&status) {
+        return Err(HttpStatus(status).into());
+    }
     serde_json::from_slice(body).map_err(|_| anyhow!("Provider returned invalid JSON"))
 }

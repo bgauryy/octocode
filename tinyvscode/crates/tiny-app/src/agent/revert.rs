@@ -26,11 +26,6 @@ pub(crate) enum ChangesetWork {
         client: String,
         entries: Vec<ReviewFileEntry>,
     },
-    /// The same, for the review inside the Agent panel.
-    InlineReview {
-        client: String,
-        entries: Vec<ReviewFileEntry>,
-    },
     /// What Revert did.
     Reverted {
         client: String,
@@ -65,15 +60,11 @@ impl App {
         let Some(cs) = self.agent.changesets.take_client(client) else {
             return;
         };
-        if self
-            .agent
-            .acp
-            .inline_review
-            .as_ref()
-            .is_some_and(|r| r.client == client)
-        {
-            self.agent.acp.inline_review = None;
+        self.agent.acp.reviews.remove_client(client);
+        for slot in &mut self.agent.acp.worktree_slots {
+            slot.reviews.remove_client(client);
         }
+        self.agent.connections.remove_reviews(client);
         let unsaved: Vec<PathBuf> = self
             .tabs
             .iter()
@@ -95,9 +86,6 @@ impl App {
             ChangesetWork::Review { client, entries } => self.open_tab(Tab::MultiReview(Box::new(
                 MultiBufferReview::new(client, entries),
             ))),
-            ChangesetWork::InlineReview { client, entries } => {
-                self.agent.acp.inline_review = Some(MultiBufferReview::new(client, entries));
-            }
             ChangesetWork::Reverted { client, outcome } => self.on_reverted(&client, outcome),
         }
     }

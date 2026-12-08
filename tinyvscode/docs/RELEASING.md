@@ -17,7 +17,7 @@ This page is the install and publish guide. It renders on GitHub with the rest o
 | `windows-2022` | `tinyeditor-x86_64-pc-windows-msvc.zip` | Windows x86_64 |
 | `windows-11-arm` | `tinyeditor-aarch64-pc-windows-msvc.zip` | Windows arm64 |
 
-Each file includes the `MIT` license and the Hack, Inter, and Codicons font licenses. The fonts themselves are compiled into the binary. Those notices ship beside the binary because the font licenses require them to travel with the app.
+Each file includes the `MIT` license and the Hack, Inter, Codicons and LobeHub icon licenses. The fonts themselves are compiled into the binary. Those notices ship beside the binary because the font licenses require them to travel with the app.
 
 ## Install a published build
 
@@ -90,6 +90,6 @@ Linux build machines need `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `l
 
 ### What each bundle contains
 
-- macOS: `Tinyeditor.app` with `Contents/MacOS/tinyeditor`, `Info.plist` (bundle id `dev.tinyeditor.Tinyeditor`, minimum macOS 12), the `MIT` license, and the three font licenses, inside a disk image that also links to `/Applications`.
+- macOS: `Tinyeditor.app` with `Contents/MacOS/tinyeditor`, `Info.plist` (bundle id `dev.tinyeditor.Tinyeditor`, minimum macOS 12), the `MIT` license, and the font and icon licenses, inside a disk image that also links to `/Applications`.
 - Linux: `tinyeditor/bin/tinyeditor`, `tinyeditor/share/applications/tinyeditor.desktop`, and the same licenses.
 - Windows: `tinyeditor.exe` and the same licenses.

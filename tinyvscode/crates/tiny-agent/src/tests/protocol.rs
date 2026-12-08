@@ -121,3 +121,47 @@ fn rpc_rejects_bad_json_missing_version_unknown_method_and_scalar_params() {
         .unwrap();
     assert_eq!(ping["result"], json!({}));
 }
+
+#[test]
+fn discovery_and_tool_requests_negotiate_the_version_per_request() {
+    let mut server = Session::default();
+    let mut window = FakeWindow::with_files(&[]);
+    let mut call = |method: &str, params: Value| {
+        server
+            .answer(
+                &json!({"jsonrpc":"2.0","id":"r","method":method,"params":params}).to_string(),
+                &mut window,
+            )
+            .unwrap()
+    };
+    let mut meta = json!({"io.modelcontextprotocol/protocolVersion":crate::mcp::MODERN_VERSION,"io.modelcontextprotocol/clientCapabilities":{}});
+    assert_eq!(call("server/discover", json!({}))["error"]["code"], -32602);
+    let discovery = call("server/discover", json!({"_meta":meta}));
+    assert_eq!(
+        discovery["result"]["supportedVersions"][0],
+        crate::mcp::MODERN_VERSION
+    );
+    assert_eq!(
+        discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        crate::mcp::SERVER_NAME
+    );
+    assert_eq!(
+        call("tools/list", json!({"_meta":meta}))["result"]["resultType"],
+        "complete"
+    );
+    for method in ["server/discover", "tools/list"] {
+        let result = call(method, json!({"_meta":meta}));
+        assert_eq!(result["result"]["cacheScope"], "private");
+        assert_eq!(result["result"]["ttlMs"], 0);
+    }
+    meta["io.modelcontextprotocol/clientInfo"] = json!({"name":"current","version":"1"});
+    assert_eq!(
+        call("tools/call", json!({"name":"context","_meta":meta}))["result"]["resultType"],
+        "complete"
+    );
+    meta["io.modelcontextprotocol/protocolVersion"] = json!("other");
+    let failure = call("tools/list", json!({"_meta":meta}));
+    assert_eq!(failure["error"]["code"], -32022);
+    assert_eq!(failure["error"]["data"]["requested"], "other");
+    assert_eq!(window.calls.last().unwrap().1.as_deref(), Some("current"));
+}

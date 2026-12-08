@@ -5,7 +5,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-fn request(base: String, wire: Wire) -> Request {
+pub(super) fn request(base: String, wire: Wire) -> Request {
     Request {
         wire,
         base_url: base,
@@ -25,7 +25,9 @@ fn all_wires_deliver_the_bound_prompt_and_hide_credentials() {
             json!({"choices":[{"message":{"content":"answer fixture-secret"}}]}),
         ),
         (
-            Wire::AnthropicMessages,
+            Wire::AnthropicMessages {
+                adaptive_thinking: false,
+            },
             "/v1/messages",
             "x-api-key: fixture-secret",
             json!({"content":[{"type":"text","text":"answer fixture-secret"}]}),
@@ -101,7 +103,11 @@ fn cancellation_terminates_a_connected_request() {
     );
 }
 
-fn model_turn(listener: &TcpListener, reply: &Value) -> Value {
+pub(super) fn model_turn(listener: &TcpListener, reply: &Value) -> Value {
+    model_response(listener, reply, "200 OK")
+}
+
+fn model_response(listener: &TcpListener, reply: &Value, status: &str) -> Value {
     let (mut socket, _) = listener.accept().unwrap();
     let mut reader = BufReader::new(socket.try_clone().unwrap());
     let mut length = None;
@@ -121,7 +127,7 @@ fn model_turn(listener: &TcpListener, reply: &Value) -> Value {
     assert!(!payload.to_string().contains("fixture-secret"));
     write!(
         socket,
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}"
+        "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{reply}"
     )
     .unwrap();
     payload
@@ -133,6 +139,21 @@ fn call(id: &str, name: &str, args: &Value) -> Value {
 
 #[test]
 fn direct_tools_read_live_buffers_and_only_apply_approved_edits() {
+    for wire in [
+        Wire::OpenAiChat,
+        Wire::AnthropicMessages {
+            adaptive_thinking: false,
+        },
+        Wire::AnthropicMessages {
+            adaptive_thinking: true,
+        },
+        Wire::GeminiGenerateContent,
+    ] {
+        run_workspace_turn(wire);
+    }
+}
+
+fn run_workspace_turn(wire: Wire) {
     use crate::{LocalListener, mcp::serve_local, tests::FakeWindow};
 
     let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -148,13 +169,14 @@ fn direct_tools_read_live_buffers_and_only_apply_approved_edits() {
         send_editor.send(window).unwrap();
     });
     let model = TcpListener::bind("127.0.0.1:0").unwrap();
-    let pending = request(
-        format!("http://{}/v1", model.local_addr().unwrap()),
-        Wire::OpenAiChat,
-    );
-    let model = std::thread::spawn(move || exercise_tool_model(&model));
+    let pending = request(format!("http://{}/v1", model.local_addr().unwrap()), wire);
+    let model = std::thread::spawn(move || match wire {
+        Wire::OpenAiChat => exercise_tool_model(&model),
+        _ => native_tools::exercise_native_tool_model(&model, wire),
+    });
     let (approvals, decisions) = mpsc::channel();
     let scope = workspace_tools::ToolScope {
+        harness: None,
         cwd: temporary.path().to_str().unwrap().to_owned(),
         socket: Some(socket),
         external: Vec::new(),
@@ -174,10 +196,9 @@ fn direct_tools_read_live_buffers_and_only_apply_approved_edits() {
     };
     let (tx, rx) = mpsc::channel();
     let turn = start_inner(pending, Some(scope), None, move |r| tx.send(r).unwrap()).unwrap();
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(),
-        "Updated the notes."
-    );
+    let (text, exchange) = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(text, "Updated the notes.");
+    check_resumed_request(temporary.path(), wire, text, exchange);
     drop(turn);
     model.join().unwrap();
     editor.join().unwrap();
@@ -190,16 +211,87 @@ fn direct_tools_read_live_buffers_and_only_apply_approved_edits() {
     assert_eq!(
         window.calls,
         [
+            ("context".to_owned(), Some("Tiny Agent".to_owned())),
             ("read".to_owned(), Some("Tiny Agent".to_owned())),
             ("edit".to_owned(), Some("Tiny Agent".to_owned())),
         ]
     );
 }
 
+fn check_resumed_request(root: &std::path::Path, wire: Wire, text: String, exchange: Vec<Value>) {
+    let journal = history::History(root.join("sessions"));
+    journal.prepare().unwrap();
+    let history = vec![
+        Message::User("edit the notes".into()),
+        Message::ToolExchange {
+            rows: exchange,
+            display: Arc::default(),
+        },
+        Message::Assistant(text),
+    ];
+    journal
+        .write("direct-1", "scope", &history, false, "selected")
+        .unwrap();
+    assert!(journal.load("direct-1", "different workspace").is_err());
+    let reopened = history::History(root.join("sessions"));
+    let (mut resumed, interrupted, model) = reopened.load("direct-1", "scope").unwrap();
+    assert!(!interrupted);
+    assert_eq!(model.as_deref(), Some("selected"));
+    resumed.push(Message::User("what changed?".into()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut next = request(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        wire,
+    );
+    next.messages = resumed;
+    let fixture = std::thread::spawn(move || {
+        let rejected = model_response(&listener, &json!({"error":"busy"}), "429 Too Many Requests");
+        let reply = match wire {
+            Wire::OpenAiChat => {
+                json!({"choices":[{"finish_reason":"stop","message":{"content":"resumed"}}]})
+            }
+            _ => native_tools::native_reply(wire, &[], "resumed"),
+        };
+        let accepted = model_turn(&listener, &reply);
+        assert_eq!(rejected, accepted);
+        accepted
+    });
+    let (tx, rx) = mpsc::channel();
+    let _resumed = start(next, move |r| tx.send(r).unwrap()).unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(),
+        "resumed"
+    );
+    let body = fixture.join().unwrap();
+    let rows = body[wire.rows_key()].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.to_string().contains("denied this tool"))
+    );
+    assert!(rows.iter().any(|r| r.to_string().contains("live unsaved")));
+    if let Wire::AnthropicMessages {
+        adaptive_thinking: true,
+    } = wire
+    {
+        assert_eq!(rows[1]["content"][0]["signature"], "signed-fixture");
+    }
+    assert!(rows.last().unwrap().to_string().contains("what changed?"));
+}
+
 fn exercise_tool_model(model: &TcpListener) {
     let reply = json!({"choices":[{"message":{"tool_calls":[call("a","read",&json!({"path":"notes.txt"}))]}}]});
     let begin = model_turn(model, &reply);
+    assert_eq!(begin["messages"][0]["role"], "system");
     let definitions = begin["tools"].as_array().unwrap();
+    for spec in crate::tools::TOOLS {
+        let function = definitions
+            .iter()
+            .map(|d| &d["function"])
+            .find(|f| f["name"] == spec.name)
+            .unwrap();
+        assert_eq!(function["description"], spec.description);
+        assert_eq!(function["parameters"], (spec.schema)());
+    }
     assert!(
         definitions
             .iter()
@@ -215,11 +307,11 @@ fn exercise_tool_model(model: &TcpListener) {
     let reply = json!({"choices":[{"message":{"tool_calls":[
         call("denied","write",&json!({"path":"notes.txt","content":"wrong","expectedRevision":expected_revision})),
         call("approved","edit",&json!({"path":"notes.txt","oldText":"unsaved","newText":"updated","expectedRevision":expected_revision})),
-        call("unsupported","open",&json!({"path":"notes.txt"})),
+        call("unsupported","unknown_editor_action",&json!({"path":"notes.txt"})),
     ]}}]});
     let read = model_turn(model, &reply);
     assert!(
-        read["messages"][2]["content"]
+        read["messages"][3]["content"]
             .as_str()
             .unwrap()
             .contains("live unsaved")
@@ -229,16 +321,18 @@ fn exercise_tool_model(model: &TcpListener) {
     let feedback = model_turn(model, &finish);
     let results = feedback["messages"].as_array().unwrap();
     assert!(
-        results[4]["content"]
+        results[5]["content"]
             .as_str()
             .unwrap()
             .contains("denied this tool")
     );
-    assert!(results[5]["content"].as_str().unwrap().contains("Saved"));
+    assert!(results[6]["content"].as_str().unwrap().contains("Saved"));
     assert!(
-        results[6]["content"]
+        results[7]["content"]
             .as_str()
             .unwrap()
             .contains("unavailable")
     );
 }
+
+mod native_tools;

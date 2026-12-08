@@ -1,6 +1,6 @@
 //! The direct worker exposes its process-local conversations to the editor's ACP client.
 use super::binding::Binding;
-use super::{MAX_CONTEXT_BYTES, Message, Request, Turn, Wire, start_inner};
+use super::{Message, Turn, Wire};
 use crate::acp::ExternalMcpServer;
 use crate::rpc::{self, Incoming, RpcError};
 use anyhow::{Context, Result, ensure};
@@ -16,36 +16,48 @@ use std::{
     time::SystemTime,
 };
 
+mod compact;
+mod completion;
+mod models;
+mod prompt;
 mod tools;
 use tools::ToolRequest;
 
 enum Event {
     Input(Incoming),
     End(io::Result<()>),
-    Done(String, Result<String>),
+    Done(String, Result<(String, Vec<Value>)>),
     ToolRequest(ToolRequest),
     ToolUpdate(String, Value),
 }
 
 struct Pending {
     id: Value,
-    user: String,
     turn: Turn,
     cancelled: bool,
     _write_lock: std::fs::File,
+    display: Vec<Value>,
 }
 
 struct Session {
+    model: String,
     cwd: String,
     history: Vec<Message>,
     pending: Option<Pending>,
     external: Vec<ExternalMcpServer>,
 }
 
+pub struct HarnessConfig {
+    pub http_servers: Vec<String>,
+    pub default_model: String,
+    pub models: Vec<String>,
+    pub personal_home: PathBuf,
+}
+
 struct Host {
+    harness: Arc<HarnessConfig>,
     wire: Wire,
     base_url: String,
-    model: String,
     secret: Option<String>,
     sessions: BTreeMap<String, Session>,
     events: SyncSender<Event>,
@@ -63,7 +75,25 @@ fn emit(value: &Value) -> Result<()> {
     Ok(rpc::write_message(&mut io::stdout().lock(), value)?)
 }
 
+fn public_update(event: &Value) -> bool {
+    matches!(
+        event["sessionUpdate"].as_str(),
+        Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
+    )
+}
+
 fn chunk(id: &str, message: &Message) -> Result<()> {
+    if matches!(message, Message::Checkpoint { .. }) {
+        return Ok(());
+    }
+    if let Message::ToolExchange { display, .. } = message {
+        for update in display.iter().filter(|event| public_update(event)) {
+            emit(
+                &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":update}}),
+            )?;
+        }
+        return Ok(());
+    }
     let (role, text) = message.parts();
     let kind = if role == "user" {
         "user_message_chunk"
@@ -90,7 +120,7 @@ impl Host {
                 );
                 self.initialized = true;
                 self.terminal_capability = p["clientCapabilities"]["terminal"] == true;
-                json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}},"agentInfo":{"name":"Tiny Agent","version":env!("CARGO_PKG_VERSION")},"authMethods":[]})
+                json!({"protocolVersion":1,"agentCapabilities":{"_meta":{"tinyeditor/sessionCompact":true},"loadSession":true,"sessionCapabilities":{"list":{}}},"agentInfo":{"name":"Tiny Agent","version":env!("CARGO_PKG_VERSION")},"authMethods":[]})
             }
             "session/new" => {
                 let cwd = super::history::workspace(p)?;
@@ -104,52 +134,54 @@ impl Host {
                     self.sessions.len()
                 );
                 let _lock = self.journal.lock(&key)?;
-                self.journal.write(&key, &cwd, &[], false)?;
+                let model = self.harness.default_model.clone();
+                self.journal.write(&key, &cwd, &[], false, &model)?;
                 self.sessions.insert(
                     key.clone(),
                     Session {
+                        model: model.clone(),
                         cwd,
                         history: Vec::new(),
                         pending: None,
                         external,
                     },
                 );
-                json!({"sessionId":key})
+                json!({"sessionId":key, "configOptions":self.harness.model_options(&model)})
             }
             "session/list" => {
                 let cwd = super::history::workspace(p)?;
-                json!({"sessions":self.journal.list(&cwd)?})
+                self.journal.list(&cwd)?
             }
             "session/load" => {
                 let cwd = super::history::workspace(p)?;
                 let external = self.select_external(p);
                 let _lock = self.journal.lock(sid)?;
-                let (history, interrupted) = self.journal.load(sid, &cwd)?;
+                let (history, interrupted, model) = self.journal.load(sid, &cwd)?;
+                let model = model.unwrap_or_else(|| self.harness.default_model.clone());
                 let session = self
                     .sessions
                     .entry(sid.to_owned())
                     .or_insert_with(|| Session {
+                        model: model.clone(),
                         cwd,
                         history: Vec::new(),
                         pending: None,
                         external: Vec::new(),
                     });
                 ensure!(session.pending.is_none(), "Session has an active turn");
+                session.model.clone_from(&model);
                 session.history = history;
                 session.external = external;
                 for message in &session.history {
                     chunk(sid, message)?;
                 }
                 if interrupted {
-                    chunk(
-                        sid,
-                        &Message::Assistant(
-                            "The preceding request was interrupted. Its outcome is unknown.".into(),
-                        ),
-                    )?;
+                    chunk(sid, &Message::Assistant(super::compact::INTERRUPTED.into()))?;
                 }
-                json!({})
+                json!({"configOptions":self.harness.model_options(&model)})
             }
+            super::compact::METHOD => self.compact(sid, p, false)?,
+            "session/set_config_option" => self.set_model(sid, p)?,
             "session/prompt" => {
                 self.prompt(sid, id, p)?;
                 return Ok(None);
@@ -163,110 +195,12 @@ impl Host {
         };
         Ok(Some(rpc::response(id.clone(), result)))
     }
-
-    fn prompt(&mut self, sid: &str, id: &Value, p: &Value) -> Result<()> {
-        let scope = self
-            .sessions
-            .get(sid)
-            .and_then(|session| self.scope(sid, session));
-        let session = self.sessions.get_mut(sid).context("Unknown session")?;
-        ensure!(session.pending.is_none(), "Session has an active turn");
-        let mut text = String::new();
-        for block in p["prompt"]
-            .as_array()
-            .context("Prompt must contain text blocks")?
-        {
-            ensure!(block["type"] == "text", "Only text prompts are supported");
-            text.push_str(block["text"].as_str().context("Missing text")?);
-        }
-        ensure!(!text.trim().is_empty(), "Empty prompt");
-        ensure!(
-            self.secret.as_ref().is_none_or(|key| !text.contains(key)),
-            "The prompt contains the provider credential"
-        );
-        ensure!(
-            text.len()
-                + session
-                    .history
-                    .iter()
-                    .map(|m| m.parts().1.len())
-                    .sum::<usize>()
-                <= MAX_CONTEXT_BYTES,
-            "Conversation exceeds context byte limit"
-        );
-        let write_lock = self.journal.lock(sid)?;
-        let (committed, _) = self.journal.load(sid, &session.cwd)?;
-        ensure!(
-            committed.len() == session.history.len(),
-            "Chat changed in another client. Reload before sending."
-        );
-        self.journal
-            .write(sid, &session.cwd, &session.history, true)?;
-        let mut messages = session.history.clone();
-        messages.push(Message::User(text.clone()));
-        let events = self.events.clone();
-        let key = sid.to_owned();
-        let turn = start_inner(
-            Request {
-                wire: self.wire,
-                base_url: self.base_url.clone(),
-                model: self.model.clone(),
-                secret: self.secret.clone(),
-                messages,
-            },
-            scope,
-            Some(self.binding.clone()),
-            move |result| {
-                let _ = events.send(Event::Done(key, result));
-            },
-        )?;
-        session.pending = Some(Pending {
-            id: id.clone(),
-            user: text,
-            turn,
-            cancelled: false,
-            _write_lock: write_lock,
-        });
-        Ok(())
-    }
-
-    fn finish(&mut self, key: &str, result: Result<String>) -> Result<()> {
-        self.tool_requests.retain(|_, request| request.sid != key);
-        let session = self
-            .sessions
-            .get_mut(key)
-            .context("Unknown completed session")?;
-        let pending = session.pending.take().context("Missing completed turn")?;
-        if pending.cancelled {
-            return emit(&rpc::response(
-                pending.id,
-                json!({"stopReason":"cancelled"}),
-            ));
-        }
-        match result {
-            Ok(text) => {
-                let message = Message::Assistant(text);
-
-                session
-                    .history
-                    .extend([Message::User(pending.user), message.clone()]);
-                self.journal
-                    .write(key, &session.cwd, &session.history, false)?;
-                chunk(key, &message)?;
-                emit(&rpc::response(pending.id, json!({"stopReason":"end_turn"})))
-            }
-            Err(error) => emit(&rpc::error_response(
-                pending.id,
-                &RpcError::new(-32000, error.to_string()),
-            )),
-        }
-    }
 }
 
 pub fn serve(
     wire: Wire,
     base_url: String,
-    model: String,
+    harness: HarnessConfig,
     secret: Option<String>,
     directory: PathBuf,
     approved_mcp: Vec<ExternalMcpServer>,
@@ -290,7 +224,7 @@ pub fn serve(
     let mut host = Host {
         wire,
         base_url,
-        model,
+        harness: Arc::new(harness),
         secret,
         sessions: BTreeMap::new(),
         events: tx.clone(),
@@ -326,9 +260,16 @@ pub fn serve(
             Event::Done(key, result) => host.finish(&key, result)?,
             Event::ToolRequest(request) => host.forward_tool(request)?,
             Event::ToolUpdate(sid, update) => {
-                emit(
-                    &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":update}}),
-                )?;
+                if let Some(pending) = host.sessions.get_mut(&sid).and_then(|s| s.pending.as_mut())
+                    && !pending.cancelled
+                {
+                    emit(
+                        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":update}}),
+                    )?;
+                    if public_update(&update) && update["status"] != "in_progress" {
+                        pending.display.push(update);
+                    }
+                }
             }
             Event::Input(Incoming::Response(response)) => host.tool_response(&response),
             Event::Input(Incoming::Request { id, method, params }) => {

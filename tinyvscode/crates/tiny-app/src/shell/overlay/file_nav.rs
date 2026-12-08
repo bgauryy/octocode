@@ -267,3 +267,31 @@ fn active_editor_symbols(app: &App) -> Option<(std::path::PathBuf, FileSymbolLis
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::files::Editor;
+
+    #[test]
+    fn timeline_loads_the_focused_split_file() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        let secondary = root.path().join("right.txt");
+        for path in [root.path().join("left.txt"), secondary.clone()] {
+            std::fs::write(&path, "example").unwrap();
+            app.tabs.push(Tab::Editor(Editor::open(&path).unwrap()));
+        }
+        app.active_tab = 0;
+        app.ui_state.split_tab = Some(1);
+        app.ui_state.focused_pane = 1;
+        let mut overlay = Overlay::new(OverlayKind::Timeline);
+        let ctx = app.ctx.clone();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            overlay.show(&ctx, &mut app);
+        });
+        output.textures_delta.clear();
+        assert_eq!(overlay.timeline_cache.unwrap().0, secondary);
+    }
+}

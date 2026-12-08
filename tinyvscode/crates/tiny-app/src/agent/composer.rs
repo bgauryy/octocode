@@ -13,10 +13,9 @@ pub(super) const HEIGHT: f32 =
     design::COMPOSER_TEXT_MAX + design::UNIT + design::BUTTON + 2.0 * (INNER_Y as f32 + LINE);
 
 impl App {
-    pub(super) fn draw_acp_composer(&mut self, ui: &mut Ui) {
-        let slot = self.agent.acp.clamp_active_slot();
+    fn configured_chat_label(&self) -> Option<String> {
         let profile = self.current_profile_name().map(str::to_owned);
-        let label = profile.as_deref().and_then(|id| {
+        profile.as_deref().and_then(|id| {
             let profile = self.config.agent.profiles.get(id)?;
             let model = matches!(profile.kind, AgentKind::Api | AgentKind::Codex)
                 .then(|| {
@@ -27,17 +26,41 @@ impl App {
                 })
                 .flatten();
             Some(model.map_or_else(|| id.to_owned(), |model| format!("{id} · {model}")))
-        });
+        })
+    }
+
+    fn model_picker_source(&self, slot: usize) -> Option<(std::path::PathBuf, String)> {
+        let profile_id = self.current_profile_name()?;
+        let root = match slot.checked_sub(1) {
+            Some(index) => {
+                &self
+                    .agent
+                    .acp
+                    .worktree_slots
+                    .get(index)?
+                    .sandbox
+                    .worktree_path
+            }
+            None => &self.root,
+        };
+        Some((root.clone(), profile_id.to_owned()))
+    }
+
+    pub(super) fn draw_acp_composer(&mut self, ui: &mut Ui) {
+        let slot = self.agent.acp.clamp_active_slot();
+        let label = self.configured_chat_label();
         let trusted = !self.restricted && !self.workspace_spec.is_empty();
         let connection = self.agent.acp.connection_id;
         let focus = std::mem::take(&mut self.agent.acp.focus_input);
-        let (draft, phase, agent) = if slot == 0 {
-            let acp = &mut self.agent.acp;
-            (&mut acp.draft, acp.phase, &acp.capabilities.agent_name)
-        } else {
-            let acp = &mut self.agent.acp.worktree_slots[slot - 1];
-            (&mut acp.draft, acp.phase, &acp.capabilities.agent_name)
-        };
+        let workspace_profile = self.model_picker_source(slot);
+        let state = self.agent.acp.slot_mut(slot).expect("clamped slot");
+        let (draft, phase, agent, model) = (
+            state.draft,
+            *state.phase,
+            &state.capabilities.agent_name,
+            state.models.as_ref(),
+        );
+        let can_start_prompt = state.session_id.is_some() || state.client.is_none();
         let input_id = ui.make_persistent_id(("chat-draft", connection, slot));
         let focused = ui.memory(|memory| memory.has_focus(input_id));
         let submit = focused
@@ -48,19 +71,16 @@ impl App {
             self.theme.border
         };
         let fill = theme::mix(self.theme.panel, self.theme.text, 0.085);
-        let inset = if ui.available_width() < design::TAB_MAX {
-            design::PAD
-        } else {
-            design::PAD + 4
-        };
+        let margin = composer_margin(ui);
         let mut sent = false;
         let mut cancelled = false;
+        let mut selection = None;
         let mut context = None;
         egui::Frame::NONE
             .fill(fill)
             .stroke(Stroke::new(LINE, border))
             .corner_radius(design::RADIUS * 3)
-            .inner_margin(egui::Margin::symmetric(inset, INNER_Y))
+            .inner_margin(margin)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = design::UNIT;
@@ -70,10 +90,12 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .frame(egui::Frame::NONE)
                     .hint_text("Ask about this workspace…");
+                let input_height = (ui.available_height() - design::BUTTON - design::UNIT)
+                    .clamp(0.0, design::COMPOSER_TEXT_MAX);
                 let input = ScrollArea::vertical()
                     .id_salt(("draft-scroll", connection, slot))
-                    .min_scrolled_height(design::COMPOSER_TEXT_MAX)
-                    .max_height(design::COMPOSER_TEXT_MAX)
+                    .min_scrolled_height(0.0)
+                    .max_height(input_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| ui.add(edit))
                     .inner;
@@ -81,13 +103,27 @@ impl App {
                 if focus {
                     input.request_focus();
                 }
-                let can_send = trusted && phase == AcpPhase::Idle && !draft.trim().is_empty();
+                let can_send = trusted
+                    && can_start_prompt
+                    && phase == AcpPhase::Idle
+                    && !draft.trim().is_empty();
                 sent = submit && can_send;
                 let busy = phase == AcpPhase::Busy;
                 let (clicked, add_file) = action_row(
                     ui,
                     &self.theme,
-                    label.as_deref().unwrap_or(agent),
+                    |ui| {
+                        selection = super::session_model::picker(
+                            ui,
+                            model,
+                            label.as_deref().unwrap_or(agent),
+                            self.theme.weak_text,
+                            trusted && phase == AcpPhase::Idle,
+                            workspace_profile
+                                .as_ref()
+                                .map(|(root, id)| (root.as_path(), id.as_str())),
+                        );
+                    },
                     busy,
                     can_send,
                     trusted && slot == 0,
@@ -104,16 +140,35 @@ impl App {
         } else if cancelled {
             self.cancel_active_acp();
         }
+        if let Some(value) = selection {
+            self.choose_chat_model(slot, &value);
+        }
         if let Some(button) = context {
             self.open_file_reference_menu(&button, input_id);
         }
     }
 }
 
+fn composer_margin(ui: &Ui) -> egui::Margin {
+    let inset = if ui.available_width() < 2.0 * design::TAB_MIN {
+        design::PAD / 2
+    } else if ui.available_width() < design::TAB_MAX {
+        design::PAD
+    } else {
+        design::PAD + 4
+    };
+    let margin_y = if ui.available_height() < HEIGHT {
+        0
+    } else {
+        INNER_Y
+    };
+    egui::Margin::symmetric(inset, margin_y)
+}
+
 fn action_row(
     ui: &mut Ui,
     colors: &theme::Theme,
-    caption: &str,
+    caption: impl FnOnce(&mut Ui),
     busy: bool,
     can_send: bool,
     allow_file: bool,
@@ -123,7 +178,15 @@ fn action_row(
         Layout::right_to_left(Align::Center),
         |ui| {
             let action = if busy { "Stop" } else { "Send" };
-            let text = if busy {
+            let narrow = ui.available_width() < 3.0 * design::TAB_MIN;
+            ui.spacing_mut().item_spacing.x = if narrow {
+                design::UNIT
+            } else {
+                2.0 * design::UNIT
+            };
+            let text = if narrow && !busy {
+                icons::AHEAD.to_owned()
+            } else if busy {
                 action.to_owned()
             } else {
                 format!("{action} {}", icons::AHEAD)
@@ -134,7 +197,11 @@ fn action_row(
                     .fill(fill)
                     .corner_radius(design::RADIUS * 2)
                     .min_size(Vec2::new(
-                        design::TAB_MIN - 2.0 * design::UNIT,
+                        if narrow {
+                            design::BUTTON
+                        } else {
+                            design::TAB_MIN - 2.0 * design::UNIT
+                        },
                         design::BUTTON,
                     ));
             let response = ui
@@ -144,6 +211,9 @@ fn action_row(
                 } else {
                     "Send (Cmd/Ctrl+Enter)"
                 });
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, busy || can_send, action)
+            });
             publish_button(ui.ctx(), action, response.rect);
             let context = ui
                 .with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -155,17 +225,7 @@ fn action_row(
                         publish_button(ui.ctx(), "Reference an open file", button.rect);
                         button
                     });
-                    if !caption.is_empty() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(caption)
-                                    .size(design::SMALL)
-                                    .color(colors.weak_text),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(caption);
-                    }
+                    caption(ui);
                     add
                 })
                 .inner;

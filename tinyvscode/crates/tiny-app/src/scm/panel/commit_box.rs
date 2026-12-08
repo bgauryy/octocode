@@ -133,7 +133,7 @@ impl App {
             if stage_btn.clicked() {
                 stage_all = true;
             }
-            ui.separator();
+            design::menu_separator(ui);
             if ui
                 .add(design::menu_entry(
                     "Amend Last Commit",

@@ -56,7 +56,7 @@ impl Sessions {
         );
         Ok(Self { home, allowed })
     }
-    fn path(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn path(&self, id: &str) -> Result<PathBuf> {
         ensure!(
             !id.is_empty()
                 && id.len() <= 128
@@ -139,7 +139,23 @@ pub(super) fn replay(thread: &Value, key: &str, secret: &str) -> super::bridge::
                         }
                     }
                 }
-                _ => {}
+                Some("reasoning") => {
+                    let text = item["summary"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if !text.is_empty() {
+                        chunk("agent_thought_chunk", &text);
+                    }
+                }
+                _ => {
+                    if let Some(update) = super::bridge::display::tool(item, true, secret) {
+                        messages.push(super::bridge::display::notify(key, &update));
+                    }
+                }
             }
         }
     }

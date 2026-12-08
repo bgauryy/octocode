@@ -14,7 +14,7 @@ use super::{NameFor, Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_out
 use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols_with_meta};
 use crate::app::tasks_runner::discover_tasks;
 use crate::app::{Action, App, Msg, Tab};
-use crate::editor::files::best_matches;
+use crate::editor::files::ranked_matches;
 use crate::editor::timeline::{TimelineSource, collect_timeline};
 use crate::look::design;
 
@@ -130,7 +130,7 @@ impl Overlay {
     pub(super) fn show_timeline(&mut self, ctx: &Context, app: &mut App) -> bool {
         let active_path = app
             .tabs
-            .get(app.active_tab)
+            .get(app.focused_tab_index())
             .and_then(Tab::path)
             .map(Path::to_path_buf);
         let Some(file_path) = active_path else {
@@ -264,11 +264,14 @@ impl Overlay {
         let indices: Vec<usize> = if wanted.is_empty() {
             (0..all_rows.len().min(VISIBLE_ROWS)).collect()
         } else {
-            let keys: Vec<&str> = all_rows.iter().map(|r| r.key.as_str()).collect();
-            best_matches(wanted, keys.iter().copied(), VISIBLE_ROWS)
-                .into_iter()
-                .filter_map(|m| keys.iter().position(|&k| k == m))
-                .collect()
+            ranked_matches(
+                wanted,
+                all_rows.iter().map(|r| r.key.as_str()),
+                VISIBLE_ROWS,
+            )
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
         };
 
         let len = indices.len();

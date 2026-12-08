@@ -25,6 +25,8 @@ pub(crate) struct UiState {
     pub(crate) sidebar_spring: crate::look::design::Spring,
     pub(crate) terminal_spring: crate::look::design::Spring,
     pub(crate) right_panel_width: f32,
+    pub(crate) preferred_right_panel_width: Option<f32>,
+    pub(crate) preferred_plugin_panel_height: Option<f32>,
     pub(crate) right_panel_focus: RightPanelFocus,
     pub(crate) split_tab: Option<usize>,
     pub(crate) split_ratio: f32,
@@ -38,6 +40,7 @@ pub(crate) struct UiState {
     /// its row is outlined; a click hides it again.
     pub(crate) scm_keyboard: Option<bool>,
     pub(crate) problems_cursor: usize,
+    pub(crate) focus_problems: bool,
     pub(crate) activity_cursor: usize,
     pub(crate) blame: super::blame::BlameState,
     /// A worker is looking at the open files on disk.
@@ -52,6 +55,8 @@ impl Default for UiState {
             sidebar_spring: crate::look::design::Spring::default(),
             terminal_spring: crate::look::design::Spring::default(),
             right_panel_width: 0.0,
+            preferred_right_panel_width: None,
+            preferred_plugin_panel_height: None,
             right_panel_focus: RightPanelFocus::Plugin,
             split_tab: None,
             split_ratio: 0.5,
@@ -63,6 +68,7 @@ impl Default for UiState {
             scm_cursor: 0,
             scm_keyboard: None,
             problems_cursor: 0,
+            focus_problems: false,
             activity_cursor: 0,
             blame: super::blame::BlameState::default(),
             disk_looking: false,

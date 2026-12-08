@@ -81,6 +81,8 @@ pub enum Action {
     OpenBrowser(String),
     OpenSettings,
     OpenSettingsToml,
+    /// Open Settings on its Keyboard Shortcuts page.
+    OpenKeyboardShortcuts,
     ProfileSettings(String),
     ConnectSavedProfile {
         id: String,
@@ -215,7 +217,7 @@ pub enum Action {
         source: String,
         dev_link: bool,
     },
-    /// Open or focus the configured coding agent (`Cmd/Ctrl+L`).
+    /// Open or focus the configured coding agent (`Agent: Open`).
     OpenAgent,
     OpenChatEditor,
     MoveChatToPanel,

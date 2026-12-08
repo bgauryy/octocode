@@ -52,6 +52,7 @@ fn clip_keys(key: egui::Key) -> String {
         modifiers: egui::Modifiers::COMMAND,
         key,
         shell_first: false,
+        then: None,
     }
     .label()
 }
@@ -80,7 +81,7 @@ impl App {
         cmd_item(ui, "File: New File…", "New File…", has_ws, out);
         cmd_item(ui, "File: New Folder…", "New Folder…", has_ws, out);
         cmd_item(ui, "File: New Window", "New Window", true, out);
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "File: Open…", "Open…", true, out);
         cmd_item(ui, "File: Open Folder…", "Open Folder…", true, out);
         cmd_item(
@@ -91,7 +92,7 @@ impl App {
             out,
         );
         self.submenu_open_recent(ui, out);
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(
             ui,
             "File: Add Folder to Workspace…",
@@ -113,7 +114,7 @@ impl App {
             has_ws,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "File: Save", "Save", has_editor, out);
         cmd_item(ui, "File: Save As…", "Save As…", has_editor, out);
         cmd_item(ui, "File: Save All", "Save All", !self.tabs.is_empty(), out);
@@ -125,8 +126,15 @@ impl App {
             Action::ToggleAutoSave,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "Preferences: Open Settings", "Settings…", true, out);
+        cmd_item(
+            ui,
+            "Preferences: Open Keyboard Shortcuts",
+            "Keyboard Shortcuts…",
+            true,
+            out,
+        );
         cmd_item(
             ui,
             "Preferences: Open Settings (TOML)",
@@ -134,7 +142,7 @@ impl App {
             true,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "File: Revert File", "Revert File", has_editor, out);
         cmd_item(
             ui,
@@ -163,7 +171,7 @@ impl App {
                 .and_then(|s| s.recent_entries().ok())
                 .unwrap_or_default();
             if !recent.is_empty() {
-                ui.separator();
+                design::menu_separator(ui);
                 for entry in recent.iter().take(10) {
                     let prefix = if entry.pinned {
                         format!("{} {}", icons::PIN, entry.label)
@@ -178,7 +186,7 @@ impl App {
                         ui.close();
                     }
                 }
-                ui.separator();
+                design::menu_separator(ui);
                 if design::menu_item(ui, "Clear Recently Opened", String::new(), true).clicked() {
                     out.push(Action::ClearRecent);
                     ui.close();
@@ -191,7 +199,7 @@ impl App {
         let has_editor = matches!(self.tabs.get(self.active_tab), Some(Tab::Editor(_)));
         cmd_item(ui, "Edit: Undo", "Undo", true, out);
         cmd_item(ui, "Edit: Redo", "Redo", true, out);
-        ui.separator();
+        design::menu_separator(ui);
         if ui
             .add_enabled(
                 has_editor,
@@ -222,7 +230,7 @@ impl App {
             out.push(Action::Clipboard(Clip::Paste));
             ui.close();
         }
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "Search: Find in Files", "Find in Files…", true, out);
         cmd_item(
             ui,

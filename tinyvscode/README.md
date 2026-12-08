@@ -10,6 +10,7 @@ Native single-binary code editor, line/hunk Git client, persistent multi-pane te
 | Coding agents (MCP, ACP, build QoS, and sandboxes) | [Coding agents guide](docs/AGENTS.md) · [Quick setup](#coding-agents-mcp-and-acp) |
 | Plugins | [Plugin platform](docs/PLUGINS.md) · [`create-plugin` skill](skills/create-plugin/SKILL.md) · [CLI quick reference](#plugins) |
 | Contributor and agent engineering rules | [Workspace engineering rules](AGENTS.md) |
+| Benchmarks (`tinyeditor` vs VS Code) | [Candlestick overview](#benchmarks-vs-visual-studio-code) · [Benchmark hub](benchmark/README.md) · [2026-12-08 results](benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md) · [Methodology](benchmark/VSCODE_COMPARISSON.md) |
 | Install and publish | [Release tinyeditor](docs/RELEASING.md) |
 
 ## Build and run
@@ -37,17 +38,49 @@ target/release/tinyeditor --headless [FOLDER]    # headless workspace daemon (no
 target/release/tinyeditor --welcome              # Welcome screen
 target/release/tinyeditor -r [PATH]              # reuse open window
 target/release/tinyeditor --mcp [FOLDER]         # stdio MCP server for coding agents
+target/release/tinyeditor --agents <subcommand>  # list | use | save-profile | save-server | set-key | import-pi
+target/release/tinyeditor --agent-api <ID>       # run named Tiny Agent / Codex profile over ACP stdio
+target/release/tinyeditor --agent-mcp <ID>       # expose named profile chat tools over MCP stdio
+target/release/tinyeditor --share-skills <DIR>   # serve local skill bundles as MCP skill:// resources
 target/release/tinyeditor --pty-daemon           # background PTY persistence host
 target/release/tinyeditor --plugin <subcommand>  # list | install | uninstall | keygen | sign | check
 target/release/tinyeditor --sandbox <subcommand> # create [--name ID] | list | remove <ID>
 target/release/tinyeditor --install <path>       # import color themes from VS Code folder or .vsix
 ```
 
+## Benchmarks vs Visual Studio Code
+
+Measured on Apple silicon (`Darwin 25.6.0`, 14 CPUs, isolated profiles and clean `ZDOTDIR`, `0` swap activity) comparing `tinyeditor` (`aa4b6f6e`, `9.52 MiB` single binary) against Visual Studio Code `1.149.0` (`fd90a6de`, `1.54 GiB` `.app` bundle, `--disable-extensions`). Candlesticks plot observed `min–max` wicks, spread/state bodies, and medians across repeated rounds:
+
+![tinyeditor vs Visual Studio Code 1.149.0 all-workload candlestick benchmark](./benchmark/assets/vscode-comparison-candles.svg)
+
+| Workload | `tinyeditor` (`aa4b6f6e`) | VS Code `1.149.0` (`fd90a6de`) | Measured advantage |
+|---|---:|---:|---|
+| **Release size on disk** | **`9.52 MiB`** (`9,984,640 B`, `1` binary) | `1,580.85 MiB` (`1.54 GiB` bundle) | **`166.0×` smaller** |
+| **Headless MCP workspace daemon (`--headless`)** | **`2.59 MiB`** (`2.58–2.64` footprint · `12.06 MiB` RSS) | Not supported without GUI / tunnel host | **`265 KiB` live `malloc` heap** |
+| **Settled GUI + 1 PTY (`176 ms` median Frame 1)** | **`129.39 MiB`** (`129.38–151.44` footprint · `137.67 MiB` RSS) | `821.02 MiB` AI-off / `1,019.66 MiB` default AI | **`6.35×` (AI off) to `7.88×` (default) lower RAM** |
+| **Application heap (`vmmap --summary`)** | **`15.0 MiB`** live / `17.1 MiB` dirty Rust `malloc` | `177.7 MiB` V8 + `133.6 MiB` PartitionAlloc (`Renderer` alone) | **`20.8×` smaller runtime heap** |
+| **Cold CLI (`--agents list` / `--keys` vs `code --version`)** | **`17.94 ms`** (`17.69–28.10`) / **`27.19 ms`** · **`5 ms` CPU** | `96.57 ms` (`91.28–121.84`) · `74 ms` CPU | **`3.60×–5.38×` faster · `15×` lower CPU** |
+| **`100,000`-file search (`50k` tracked + `50k` `venv/`)** | **`786.23 ms`** (`736.65–872.46`, `50/50` hits over `--mcp`) | `1,018.23 ms` (`895.66–1,077.61`, standalone `rg`) | **`1.30×` faster (`exceedsSpread`)** |
+| **Tail-line edit scaling (`1k → 100k` lines)** | **`41.49 → 47.72 ms`** (`exponent = 0.03`, `r2 = 0.963`) | — | **Constant-time `O(1)` (`PieceBuffer` + checkpoints)** |
+| **`2,000`-file rewrite storm (`8.2 s` window)** | **`50 ms`** tree CPU (`+0.72 MiB` RSS) | `230 ms` tree CPU (`+25.78 MiB` RSS, AI off) | **`4.60×` lower file-watcher/Git CPU** |
+| **`1 → 20` live interactive `/bin/zsh` PTYs** | **`136.98 → 196.61 MiB`** RSS (`297.28 MiB` fp, `0.0%` CPU) | `1,534.66 → 1,780.13 MiB` RSS (`1,414.66 MiB` fp, `12.2%` CPU) | **`9.05×` lower RSS (`4.76×` lower footprint) at 20 PTYs** |
+| **`8 × 100k`-line (`81.64 MiB`) 24-bit ANSI RGB flood** | **`2,177.5 ms`** (`367,394` lines/s · **`+23.95 MiB`** RSS) | `2,850.3 ms` (`280,672` lines/s · `+1,243.45 MiB` RSS) | **`1.31×` faster · `51.9×` less flood RAM retained** |
+| **`64` concurrent ticking child workers (`8` PTYs)** | **`439.27 MiB`** footprint · `123` threads · **`2.0%` CPU** | `1,428.39 MiB` footprint · `264` threads · `63.4%` CPU | **`3.25×` lower footprint · `31.7×` lower CPU** |
+| **`1,600` rapid subprocess spawns (`8 × 200`)** | **`2,250.1 ms`** (`711/s`) · **`560 ms` CPU** · `0` zombies | `2,418.2 ms` (`662/s`) · `1,810 ms` CPU · `0` zombies | **`3.23×` lower editor+PTY CPU · `0/5` grandchild leaks** |
+| **Typing under `51,496`-chunk PTY flood (`50` keys)** | **`5.35 ms` median · `13.60 ms` p95 · `14.18 ms` max** | — | **100% of frames inside `16.67 ms` (`60 Hz`) budget** |
+
+Full benchmark suite and reproduction guides:
+- **[Benchmark hub](benchmark/README.md)** — quick summary, charts, and reproduction commands.
+- **[2026-12-08 head-to-head results](benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md)** — per-round raw measurements, `vmmap` tables, 24-cycle retention, and live workbench captures.
+- **[Comparison methodology and fairness controls](benchmark/VSCODE_COMPARISSON.md)** — isolated `ZDOTDIR`, AI-off vs default AI controls, and automated multi-PTY harness steps.
+- **[Release budget history](docs/PERFORMANCE_RUNS.md)** · **[Resource design](docs/RESOURCE_DESIGN.md)** · **[Release gate script](scripts/budget.sh)**.
+
 ## What it does
 
 | Area | Capabilities |
 |---|---|
-| Source Control | Staged and working-tree changes; literal-path stage, unstage, and discard per file, hunk, or selected lines (`F7` / `Shift+F7`); commit, amend, branches, stash/pop, fast-forward pull, push, and recent commit diffs. |
+| Source Control | Staged and working-tree changes; literal-path stage, unstage, and discard per file, hunk, or selected lines (`Alt+F5` / `Alt+Shift+F5`); commit, amend, branches, stash/pop, fast-forward pull, push, and recent commit diffs. |
 | Terminals | Persistent PTY tabs (`--pty-daemon` + `state.redb` scrollback), splits, 256/true color, Unicode/RTL/CJK/emoji/IME, procedural box/Braille/Powerline glyphs, Kitty and iTerm2 inline images, `OSC 8` links, `OSC 133` prompt marks, `OSC 7501` status telemetry, and terminal search. |
 | Search | Streaming in-process `ripgrep` search across workspace roots and unsaved open buffers (`5,000`-match cap with overflow disclosure); smart case, whole word, and regular expressions. |
 | Editor and files | Table-driven syntax coloring (~30 built-in + plugin languages), `<= 16 MiB` `PieceBuffer` editable UTF-8 tabs, `<= 64 MiB` virtualized read-only viewer, one-click merge-conflict resolution, Markdown/HTML/SVG/image/PDF `WebTab` previews, and multi-root `.code-workspace` support. |
@@ -59,7 +92,7 @@ target/release/tinyeditor --install <path>       # import color themes from VS C
 
 Open **File → Settings** to configure installed CLIs, API providers and models, MCP servers and credentials. Choose a profile in the right panel. **Open Chat as Editor** moves the conversation into an editor tab. [Connection setup and headless commands](docs/AGENTS.md#connect-from-settings)
 
-Press `Cmd/Ctrl+L` (**Agent: Open**) to start or focus `[agent] command` (default `claude`):
+Run **Agent: Open** (`Ctrl+Cmd+I` on macOS, `Ctrl+Alt+I` elsewhere) to start or focus `[agent] command` (default `claude`):
 - `protocol = "terminal"` (default): starts the agent in a PTY tab with `TINYEDITOR_SOCKET` set alongside the **Activity** panel and changeset revert controls.
 - `protocol = "acp"`: connects over Agent Client Protocol v1 to the native **Agent** panel (streamed Markdown, tool calls, session resume, permission prompts, and non-PTY `ExecGovernor` command execution).
 
@@ -88,79 +121,96 @@ Untrusted folders open in **restricted mode**:
 
 ## Keys
 
-Run `tinyeditor --keys` or press `Cmd/Ctrl+Shift+P` for the full Command Palette.
+Run `tinyeditor --keys` or open the Command Palette (`Cmd+Shift+P` on macOS, `Ctrl+Shift+P` on Windows and Linux) for the full list.
 
-| Key | Action |
-|---|---|
-| Cmd/Ctrl+Shift+P | Show all commands |
-| Cmd/Ctrl+P | Go to file (`app.rs:120` opens at line `120`) |
-| Cmd/Ctrl+T | Go to symbol in workspace |
-| Cmd/Ctrl+Alt+P | Switch project or `.code-workspace` in this window |
-| Cmd/Ctrl+D | Select word or add next matching occurrence |
-| Tab / Shift+Tab | Indent / outdent the selected lines (one level at the caret with no selection) |
-| Cmd/Ctrl+] | Indent line |
-| Cmd/Ctrl+[ | Outdent line |
-| Cmd/Ctrl+/ | Toggle line comment |
-| Alt+Shift+A | Toggle block comment |
-| Alt+⏶ | Move line up |
-| Alt+⏷ | Move line down |
-| Alt+Shift+⏶ | Copy line up |
-| Alt+Shift+⏷ | Copy line down |
-| Cmd/Ctrl+Shift+K | Delete line |
-| Alt+Shift+F | Format document through the language server (**Format Selection** in the palette) |
-| Cmd/Ctrl+Alt+[ | Fold the region at the caret (**Fold All** in the palette) |
-| Cmd/Ctrl+Alt+] | Unfold the region at the caret (**Unfold All** in the palette) |
-| Alt+click | Add a cursor (click a cursor again to remove it) |
-| Shift+F10 | Open the context menu of the focused row, tab or editor |
-| Cmd/Ctrl+N | New file in the open folder |
-| Cmd/Ctrl+Shift+N | Open a new `tinyeditor` window |
-| Cmd/Ctrl+O | Open a file, folder, or `.code-workspace` |
-| Cmd/Ctrl+Alt+O | Open a folder in this window |
-| Cmd/Ctrl+Shift+F | Search in files |
-| Cmd/Ctrl+Shift+H | Replace in files |
-| Cmd/Ctrl+F | Find in active editor (or terminal while focused) |
-| Cmd/Ctrl+Alt+F | Find and replace in active editor |
-| Cmd/Ctrl+Shift+O | Go to symbol in active editor (`@` in Quick Open) |
-| Ctrl+G | Go to `:line[:column]` in active editor |
-| Cmd/Ctrl+Shift+B | Run task (`[tasks]`, `.vscode/tasks.json`, or auto-detected CLI tasks) |
-| Cmd/Ctrl+Shift+T | Run active file or workspace tests |
-| Cmd/Ctrl+Shift+V | Preview Markdown, HTML, or SVG |
-| Cmd/Ctrl+S | Save active file |
-| Cmd/Ctrl+Shift+S | Save active file as a new path |
-| Cmd/Ctrl+Alt+S | Save all open files |
-| Cmd/Ctrl+Z | Undo (editor text, or last file operation in Files view) |
-| Cmd/Ctrl+Shift+Z | Redo in editor (`Cmd/Ctrl+Y` too) |
-| Cmd/Ctrl+W | Close tab |
-| Cmd/Ctrl+Shift+W | Close window |
-| Ctrl+Tab | Next tab |
-| Ctrl+Shift+Tab | Previous tab |
-| Cmd/Ctrl+Alt+⏴ | Go back across files and workspaces |
-| Cmd/Ctrl+Alt+⏵ | Go forward |
-| F2 | Rename selected entry in Files view |
-| F7 | Next diff hunk |
-| Shift+F7 | Previous diff hunk |
-| F12 | Go to definition |
-| Shift+F12 | Find references |
-| Cmd/Ctrl+. | Quick fixes and code actions |
-| Alt+Z | Toggle soft word wrap |
-| Cmd/Ctrl+Alt+\ | Split active editor side by side |
-| Ctrl+Space | Trigger language-server completions |
-| Cmd/Ctrl+Enter | Commit (in Source Control message box) |
-| Ctrl+Shift+G | Show Source Control |
-| Cmd/Ctrl+Shift+E | Show Files |
-| Cmd/Ctrl+Shift+X | Show Plugins |
-| Cmd/Ctrl+L | Open or focus coding agent |
-| Cmd/Ctrl+B | Toggle sidebar |
-| Ctrl+` | Toggle terminal |
-| Ctrl+Shift+` | New terminal |
-| Cmd/Ctrl+\ | Split active terminal side by side |
-| Cmd/Ctrl+1 … 9 | Switch to terminal `1`–`9` |
-| Cmd/Ctrl+, | Open `config.toml` |
-| Cmd/Ctrl+= | Zoom in |
-| Cmd/Ctrl+− | Zoom out |
-| Cmd/Ctrl+0 | Reset zoom |
+The defaults are VS Code's for each platform, where VS Code has a single key for the command. Two-key shortcuts work as in VS Code: press `Cmd+K` (`Ctrl+K`), then the second key.
 
-Palette file and tab commands without default shortcuts: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Close Folder`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, `File: Copy Relative Path`, `File: Reveal in Finder`, `View: Close Other Tabs`, and `View: Close All Tabs`.
+To change a shortcut, run **Preferences: Open Keyboard Shortcuts** (also **File ▸ Keyboard Shortcuts…**), click the command, press the new keys (one press, or two for a two-key shortcut) and press Enter. The page says which command the keys would be taken from before you save, and lists the shortcuts of enabled plugins too. The choice is saved in `[keys]` of `config.toml`. A shortcut you give one command is taken from the command that had it.
+
+| Action | macOS | Windows / Linux |
+|---|---|---|
+| Show all commands | Cmd+Shift+P | Ctrl+Shift+P |
+| Go to file (`app.rs:120` opens at line `120`) | Cmd+P | Ctrl+P |
+| Go to symbol in workspace | Cmd+T | Ctrl+T |
+| Open recent: switch project or `.code-workspace` in this window | Ctrl+R | Ctrl+R |
+| Select word or add next matching occurrence | Cmd+D | Ctrl+D |
+| Indent / outdent the selected lines (one level at the caret with no selection) | Tab / Shift+Tab | Tab / Shift+Tab |
+| Indent line | Cmd+] | Ctrl+] |
+| Outdent line | Cmd+[ | Ctrl+[ |
+| Toggle line comment | Cmd+/ | Ctrl+/ |
+| Toggle block comment | Alt+Shift+A | Alt+Shift+A |
+| Move line up | Alt+⏶ | Alt+⏶ |
+| Move line down | Alt+⏷ | Alt+⏷ |
+| Copy line up | Alt+Shift+⏶ | Alt+Shift+⏶ |
+| Copy line down | Alt+Shift+⏷ | Alt+Shift+⏷ |
+| Delete line | Cmd+Shift+K | Ctrl+Shift+K |
+| Format document through the language server | Alt+Shift+F | Alt+Shift+F |
+| Format selection | Cmd+K Cmd+F | Ctrl+K Ctrl+F |
+| Fold the region at the caret | Cmd+Alt+[ | Ctrl+Shift+[ |
+| Unfold the region at the caret | Cmd+Alt+] | Ctrl+Shift+] |
+| Fold all | Cmd+K Cmd+0 | Ctrl+K Ctrl+0 |
+| Unfold all | Cmd+K Cmd+J | Ctrl+K Ctrl+J |
+| Add a cursor (click a cursor again to remove it) | Alt+click | Alt+click |
+| Open the context menu of the focused row, tab or editor | Shift+F10 | Shift+F10 |
+| New file in the open folder | Cmd+N | Ctrl+N |
+| Open a new `tinyeditor` window | Cmd+Shift+N | Ctrl+Shift+N |
+| Open a file, folder, or `.code-workspace` | Cmd+O | Ctrl+O |
+| Open a folder in this window | Cmd+K Cmd+O | Ctrl+K Ctrl+O |
+| Close the folder | Cmd+K F | Ctrl+K F |
+| Reveal the active file in the OS file manager | Cmd+Alt+R | Alt+Shift+R |
+| Search in files | Cmd+Shift+F | Ctrl+Shift+F |
+| Replace in files | Cmd+Shift+H | Ctrl+Shift+H |
+| Find in active editor (or terminal while focused) | Cmd+F | Ctrl+F |
+| Find and replace in active editor | Cmd+Alt+F | Ctrl+H |
+| Go to symbol in active editor (`@` in Quick Open) | Cmd+Shift+O | Ctrl+Shift+O |
+| Go to `:line[:column]` in active editor | Ctrl+G | Ctrl+G |
+| Run task (`[tasks]`, `.vscode/tasks.json`, or auto-detected CLI tasks) | Cmd+Shift+B | Ctrl+Shift+B |
+| Run active file or workspace tests | Cmd+; A | Ctrl+; A |
+| Show errors and warnings (Problems) | Cmd+Shift+M | Ctrl+Shift+M |
+| Preview Markdown, HTML, or SVG | Cmd+Shift+V | Ctrl+Shift+V |
+| Save active file | Cmd+S | Ctrl+S |
+| Save active file as a new path | Cmd+Shift+S | Ctrl+Shift+S |
+| Save all open files | Cmd+Alt+S | Ctrl+K S |
+| Undo (editor text, or last file operation in Files view) | Cmd+Z | Ctrl+Z |
+| Redo in editor (the other platform's key works too) | Cmd+Shift+Z | Ctrl+Y |
+| Close tab | Cmd+W | Ctrl+W |
+| Close other tabs | Cmd+Alt+T | — |
+| Close all tabs | Cmd+K Cmd+W | Ctrl+K Ctrl+W |
+| Close window | Cmd+Shift+W | Ctrl+Shift+W |
+| Next tab | Ctrl+Tab | Ctrl+Tab |
+| Previous tab | Ctrl+Shift+Tab | Ctrl+Shift+Tab |
+| Go back across files and workspaces | Ctrl+− | Alt+⏴ |
+| Go forward | Ctrl+Shift+− | Alt+⏵ |
+| Rename the selected entry in the Files view, or the symbol at the caret in the editor | F2 | F2 |
+| Next change (diff hunk) | Alt+F5 | Alt+F5 |
+| Previous change | Alt+Shift+F5 | Alt+Shift+F5 |
+| Go to definition | F12 | F12 |
+| Find references | Shift+F12 | Shift+F12 |
+| Quick fixes and code actions | Cmd+. | Ctrl+. |
+| Toggle soft word wrap | Alt+Z | Alt+Z |
+| Split active editor side by side | Cmd+\ | Ctrl+\ |
+| Trigger language-server completions | Ctrl+Space | Ctrl+Space |
+| Commit (in Source Control message box) | Cmd+Enter | Ctrl+Enter |
+| Show Source Control | Ctrl+Shift+G | Ctrl+Shift+G |
+| Show Files | Cmd+Shift+E | Ctrl+Shift+E |
+| Show Plugins | Cmd+Shift+X | Ctrl+Shift+X |
+| Open or focus coding agent | Ctrl+Cmd+I | Ctrl+Alt+I |
+| Toggle agent panel | Cmd+Alt+B | Ctrl+Alt+B |
+| Toggle sidebar | Cmd+B | Ctrl+B |
+| Toggle terminal | Ctrl+` | Ctrl+` |
+| New terminal | Ctrl+Shift+` | Ctrl+Shift+` |
+| Split active terminal side by side (while a terminal has focus) | Cmd+\ | Ctrl+Shift+5 |
+| Find in terminal (while a terminal has focus) | Cmd+F | Ctrl+Shift+F |
+| Clear terminal (while a terminal has focus) | Cmd+K | Ctrl+Shift+K |
+| Switch to terminal `1`–`9` | Cmd+1 … 9 | Ctrl+1 … 9 |
+| Open Settings | Cmd+, | Ctrl+, |
+| Keyboard shortcuts | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
+| Color theme | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
+| Zoom in | Cmd+= | Ctrl+= |
+| Zoom out | Cmd+− | Ctrl+− |
+| Reset zoom | Cmd+0 | Ctrl+0 |
+
+Palette file and tab commands without default shortcuts: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, and `File: Copy Relative Path`.
 
 ## Saving and undo
 
@@ -211,4 +261,4 @@ Bundled examples under [`examples/`](examples):
 | [`crates/tiny-lsp`](crates/tiny-lsp) | Language-server JSON-RPC client, catalog, and installer. |
 | [`crates/tiny-plugin`](crates/tiny-plugin) | `wasmi` plugin host, Ed25519 signing, SSRF-guarded `net.fetch`, and staged installer. |
 | [`crates/tiny-notify`](crates/tiny-notify) | Bounded notification queue, progress tracking, eviction resolution, and history. |
-| [`crates/tiny-agent`](crates/tiny-agent) | MCP server/proxy (10 built-in tools + plugin tools), streaming file reader, ACP v1 client, and `ExecGovernor`. |
+| [`crates/tiny-agent`](crates/tiny-agent) | Direct-API Tiny Agent loop, MCP server/proxy (10 built-in tools + plugin tools), `--share-skills` resource server, streaming file reader, ACP v1 client, and `ExecGovernor`. |

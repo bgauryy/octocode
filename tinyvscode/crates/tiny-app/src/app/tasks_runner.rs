@@ -1,5 +1,5 @@
 //! Integrated Tasks (`tasks.json` + `config.toml` `[tasks]` + auto-detected CLI hooks)
-//! and Native Test Runner (`Testing: Run Tests`, `Cmd/Ctrl+Shift+T`).
+//! and Native Test Runner (`Testing: Run Tests`).
 //! Replaces GUI wrapper extensions for Cargo, pytest, Ruff, Biome, `ESLint`, npm/yarn/pnpm and Go.
 
 use std::collections::BTreeMap;

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::editor::highlight::Language;
 pub use editor::{DiskCheck, DiskSeen, Editor};
+pub(crate) use quick_open::ranked_matches;
 pub use quick_open::{best_matches, parse_goto_line, split_line};
 pub use save::write_file;
 pub use tree::{

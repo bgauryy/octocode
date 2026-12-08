@@ -35,7 +35,8 @@ pub(crate) fn spawn_os_picker(
         });
 }
 
-fn run_platform_picker(
+/// Blocking native dialog. Call only from a worker.
+pub(crate) fn run_platform_picker(
     purpose: PathPurpose,
     start_dir: &Path,
     default_name: Option<&str>,

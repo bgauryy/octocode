@@ -1,7 +1,8 @@
 //! `tinyeditor --mcp`: the stdio MCP server an agent starts, which forwards tool calls to the window.
 //!
-//! It answers `initialize`, `ping` and `tools/list` itself, and checks each `tools/call` against
-//! the tool table, so none of that needs a window. A valid call goes to the window socket found
+//! It answers `initialize` and `ping` itself. The live workspace answers `tools/list`; the
+//! personal tool index also supports discovery while no workspace host is listening. The proxy
+//! checks every `tools/call` against the tool table. A valid call goes to the window socket found
 //! for the current folder at that call, as the same request with one addition: the client the
 //! agent named in `initialize` (`clientInfo`) under `params._meta["tinyeditor/client"]`
 //! ([`CLIENT_META_KEY`]), so the window can show who acts. The proxy always sets or removes that
@@ -13,7 +14,8 @@
 //! another socket (a newer window), the proxy connects to it. A socket that refuses the
 //! connection, or is gone, is skipped for the next candidate ([`socket::candidates`]: same folder,
 //! then folders above, newest first): a window killed without cleanup leaves its file. Nothing is
-//! deleted, and no connection is opened except to send the call. A call is sent again only when it
+//! deleted. Catalog discovery uses a separate connection so it does not lose cached search pages.
+//! A call is sent again only when it
 //! could not be written to a kept connection; once written, a lost reply is reported, never
 //! retried, since the window may have applied it.
 
@@ -30,6 +32,7 @@ use crate::socket::{self, SOCKET_ENV};
 use crate::tools::{self, error_result};
 use crate::window::{CLIENT_META_KEY, ClientInfo};
 
+mod catalog;
 mod concurrent;
 
 /// Runs the proxy on `stdin` and `stdout` until the agent closes `stdin`, watching `stdin` while a
@@ -107,6 +110,9 @@ impl Proxy {
     /// The reply to one line from the agent, if any.
     pub fn answer(&mut self, line: &str) -> Option<Value> {
         let message = rpc::parse(line);
+        if let Some(catalog) = self.live_catalog(&message, line) {
+            return Some(catalog);
+        }
         if let Some(client) = initialize_client(&message) {
             self.client = client;
         }

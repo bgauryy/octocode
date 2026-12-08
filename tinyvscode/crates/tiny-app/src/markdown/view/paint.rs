@@ -24,7 +24,7 @@ impl MdView {
             .map_or(line, |(_, look)| look.code_fill);
         let text = ui.visuals().text_color();
         let mut quote_above = 0;
-        for (index, (block, laid)) in self.blocks.iter().zip(&self.laid).enumerate() {
+        for (index, (block, laid)) in self.blocks.iter_mut().zip(&self.laid).enumerate() {
             let area = Rect::from_min_size(
                 rect.min + Vec2::new(laid.indent, laid.top),
                 Vec2::new(rect.width() - laid.indent, laid.height),
@@ -61,6 +61,19 @@ impl MdView {
                     at += Vec2::splat(CODE_PAD);
                 }
                 Kind::Text => {}
+            }
+            if let Some(diagram) = &mut block.diagram
+                && diagram.valid == Some(true)
+            {
+                let mut region = area.shrink(CODE_PAD);
+                if diagram.toggle(ui, response.id.with((index, "diagram-toggle")), &mut region) {
+                    self.laid_at = None;
+                }
+                at.y = region.top();
+                if laid.diagram {
+                    diagram.paint(ui, response.id.with((index, "diagram")), region);
+                    continue;
+                }
             }
             for (piece, galley) in laid.galleys.iter().enumerate() {
                 let place = Rect::from_min_size(at, galley.size());

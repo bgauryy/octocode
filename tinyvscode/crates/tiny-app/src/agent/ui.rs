@@ -119,6 +119,10 @@ pub(crate) fn handle_call(app: &mut App, call: Call) {
             posted,
             answer,
         } => post_agent_notice(app, notice, client, &posted, answer),
+        Call::WithdrawNotice(key) => {
+            app.notifications.center.dismiss(&key);
+            app.agent.answered(&key, None);
+        }
         Call::PluginTool(call) => app.start_agent_plugin_tool(call),
         Call::Record(event) => app.agent.activity.record(event),
     }
@@ -128,7 +132,7 @@ fn post_agent_notice(
     app: &mut App,
     notice: tiny_agent::window::Notice,
     client: String,
-    posted: &std::sync::mpsc::Sender<()>,
+    posted: &std::sync::mpsc::Sender<String>,
     answer: std::sync::mpsc::Sender<Option<String>>,
 ) {
     let key = format!("agent.{}", app.agent.next);
@@ -142,8 +146,8 @@ fn post_agent_notice(
     app.notifications
         .center
         .post(notification, &NeverChoices(None));
-    app.agent.waiting.insert(key, answer);
-    let _ = posted.send(());
+    app.agent.waiting.insert(key.clone(), answer);
+    let _ = posted.send(key);
 }
 
 fn editor_at(app: &App, full: &Path) -> Option<usize> {

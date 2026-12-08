@@ -118,9 +118,9 @@ impl App {
         };
         let avail = ui.available_rect_before_wrap();
         let divider_w = design::SPLIT_DIVIDER;
-        let min = design::SPLIT_MIN_PANE;
-        let left_w = ((avail.width() - divider_w) * self.ui_state.split_ratio)
-            .clamp(min, (avail.width() - divider_w - min).max(min));
+        let pane_width = (avail.width() - divider_w).max(0.0);
+        let min = design::SPLIT_MIN_PANE.min(pane_width * 0.5);
+        let left_w = (pane_width * self.ui_state.split_ratio).clamp(min, pane_width - min);
         let left_rect = egui::Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
         let div_rect = egui::Rect::from_min_size(
             egui::pos2(left_rect.max.x, avail.min.y),
@@ -131,7 +131,7 @@ impl App {
         let _ = ui.allocate_rect(avail, Sense::hover());
 
         ui.scope_builder(UiBuilder::new().max_rect(left_rect), |ui| {
-            ui.set_clip_rect(left_rect);
+            ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
             if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(left_rect) {
                 self.ui_state.focused_pane = 0;
             }
@@ -147,8 +147,8 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         let mut ratio = self.ui_state.split_ratio;
-        if div_resp.dragged() && avail.width() > 2.0 * min {
-            ratio += div_resp.drag_delta().x / avail.width();
+        if div_resp.dragged() && pane_width > 2.0 * min {
+            ratio += div_resp.drag_delta().x / pane_width;
         }
         // With the keyboard on the divider, Left and Right move it.
         if div_resp.has_focus() {
@@ -172,7 +172,7 @@ impl App {
             Stroke::new(width, color),
         );
         ui.scope_builder(UiBuilder::new().max_rect(right_rect), |ui| {
-            ui.set_clip_rect(right_rect);
+            ui.set_clip_rect(ui.clip_rect().intersect(right_rect));
             if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(right_rect) {
                 self.ui_state.focused_pane = 1;
             }
@@ -321,60 +321,79 @@ impl App {
             .collect();
         let height =
             design::points(entries.len()) * WELCOME_ROW + design::HERO + 10.0 * design::UNIT;
-        ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
-        let folder = self.workspace_spec.display_name();
-        ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(
-                RichText::new("tinyeditor")
-                    .size(design::HERO)
-                    .color(self.theme.weak_text),
-            );
-            ui.add_space(design::UNIT);
-            note(ui, &folder);
-            let parked_len = self.parked_count();
-            if parked_len > 0 {
-                ui.add_space(design::UNIT);
-                let warm_label = format!(
-                    "{} {parked_len} active in background — Switch",
-                    icons::ACTIVE_DOT,
-                );
-                let btn = egui::Button::new(
-                    RichText::new(warm_label)
-                        .size(design::SMALL)
-                        .color(self.theme.link),
-                )
-                .frame(false);
-                if ui.add(btn).clicked() {
-                    self.actions.push(Action::Open(OverlayKind::Recent));
-                }
-            }
-            ui.add_space(5.0 * design::UNIT);
-            for command in entries {
-                let size = Vec2::new(design::WELCOME_WIDTH, WELCOME_ROW);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                if response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(design::RADIUS),
-                        design::hover_fill(ui),
+        ScrollArea::vertical()
+            .id_salt("empty-workbench")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(
+                        RichText::new("tinyeditor")
+                            .size(design::HERO)
+                            .color(self.theme.weak_text),
                     );
-                }
-                let pad = 2.0 * design::UNIT;
-                let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
-                let keys_left = design::keycaps(ui, rect.right() - pad, rect.center().y, &keys);
-                let title = design::label_galley(
-                    ui,
-                    command.title,
-                    design::TEXT,
-                    self.theme.link,
-                    keys_left - rect.left() - 2.0 * pad,
-                );
-                design::paint_left(ui, rect, rect.left() + pad, title);
-                if response.clicked() {
-                    self.actions.push((command.action)());
-                }
-            }
-        });
+                    ui.add_space(design::UNIT);
+                    note(ui, "By Octocode");
+                    let parked_len = self.parked_count();
+                    if parked_len > 0 {
+                        ui.add_space(design::UNIT);
+                        let warm_label = format!(
+                            "{} {parked_len} active in background — Switch",
+                            icons::ACTIVE_DOT,
+                        );
+                        let btn = egui::Button::new(
+                            RichText::new(warm_label)
+                                .size(design::SMALL)
+                                .color(self.theme.link),
+                        )
+                        .frame(false);
+                        if ui.add(btn).clicked() {
+                            self.actions.push(Action::Open(OverlayKind::Recent));
+                        }
+                    }
+                    ui.add_space(5.0 * design::UNIT);
+                    for command in entries {
+                        let width = (ui.available_width() - 2.0 * f32::from(design::PAD))
+                            .clamp(0.0, design::WELCOME_WIDTH);
+                        let size = Vec2::new(width, WELCOME_ROW);
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(design::RADIUS),
+                                design::hover_fill(ui),
+                            );
+                        }
+                        let pad = 2.0 * design::UNIT;
+                        let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
+                        let keys_left = design::keycaps(
+                            ui,
+                            rect.right() - pad,
+                            rect.center().y,
+                            width * 0.4,
+                            &keys,
+                        );
+                        let title = design::label_galley(
+                            ui,
+                            command.title,
+                            design::TEXT,
+                            self.theme.link,
+                            keys_left - rect.left() - 2.0 * pad,
+                        );
+                        design::paint_left(ui, rect, rect.left() + pad, title);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, command.title)
+                        });
+                        design::focus_ring(ui, &response);
+                        if response
+                            .on_hover_text(format!("{} ({keys})", command.title))
+                            .clicked()
+                        {
+                            self.actions.push((command.action)());
+                        }
+                    }
+                });
+            });
     }
 }

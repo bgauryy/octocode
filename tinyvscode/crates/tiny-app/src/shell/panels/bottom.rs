@@ -2,16 +2,16 @@
 //! is hidden, compact terminal tabs) and its Problems view.
 
 use eframe::egui::{
-    self, Align, CornerRadius, Key, Layout, Popup, Pos2, Rect, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, Vec2,
+    self, Align, CornerRadius, Key, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+    Vec2,
 };
 
 use super::glyphs::{
     paint_chevron_glyph, paint_split_glyph, procedural_icon_button, terminal_row_tooltip,
 };
 use super::terminal::RenameEnd;
-use super::{menu_command, with_shortcut};
-use crate::app::{Action, App, BottomView, TerminalDo};
+use super::with_shortcut;
+use crate::app::{Action, App, BottomView};
 use crate::look::design::{self, IconButton, TabKind};
 use crate::look::icons;
 use crate::look::theme::mix;
@@ -38,7 +38,15 @@ impl App {
 
         let on_terminal = self.bottom_view == BottomView::Terminal;
         let pills_right = self.view_pills(ui, rect);
-        let tools = self.header_tools(ui, rect, on_terminal && can_use_shells);
+        let has_terminal_tools = on_terminal && can_use_shells;
+        let show_shortcuts = !show_horiz_tabs || rect.width() >= 400.0;
+        let tools = self.header_tools(
+            ui,
+            rect,
+            has_terminal_tools,
+            show_shortcuts,
+            show_horiz_tabs,
+        );
 
         // Double-clicking empty space in the header toggles Maximize/Restore.
         let blank_rect = Rect::from_min_max(
@@ -56,7 +64,9 @@ impl App {
         if !on_terminal || !can_use_shells || !show_horiz_tabs {
             return;
         }
-        self.horizontal_terminal_tabs(ui, blank_rect);
+        if blank_rect.width() > design::ICON_BUTTON {
+            self.horizontal_terminal_tabs(ui, blank_rect);
+        }
     }
 
     /// The rounded view pills at the left (`Terminal`, `Problems`). Returns where the empty
@@ -116,6 +126,8 @@ impl App {
                     design::hover_fill(ui),
                 );
             }
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
+            design::focus_ring(ui, &resp);
             design::paint_left(ui, pill_rect, pill_rect.left() + 2.0 * design::UNIT, galley);
             if let Some(bg) = badge_galley {
                 let bw = (bg.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
@@ -140,7 +152,9 @@ impl App {
                 if view == BottomView::Terminal {
                     self.focus_terminal = true;
                 } else {
+                    self.focus_terminal = false;
                     self.terminal_focused = false;
+                    self.ui_state.focus_problems = true;
                 }
             }
             cursor_x = pill_rect.right() + design::UNIT;
@@ -150,8 +164,22 @@ impl App {
 
     /// The action toolbar at the right: `[+]  [Split]  […]  [^/v]  [×]`; the terminal actions
     /// only with `terminal_tools`. Returns the toolbar's rectangle.
-    fn header_tools(&mut self, ui: &mut Ui, rect: Rect, terminal_tools: bool) -> Rect {
-        let tools_width = 5.5 * (design::ICON_BUTTON + design::UNIT) + 2.0 * design::UNIT;
+    fn header_tools(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        terminal_tools: bool,
+        show_shortcuts: bool,
+        show_sessions: bool,
+    ) -> Rect {
+        let count = if !terminal_tools {
+            2.0
+        } else if show_shortcuts {
+            5.0
+        } else {
+            3.0
+        };
+        let tools_width = count * (design::ICON_BUTTON + design::UNIT * 0.5) + 2.0 * design::UNIT;
         let tools = Rect::from_min_max(
             Pos2::new(rect.right() - tools_width, rect.top()),
             Pos2::new(rect.right() - 1.5 * design::UNIT, rect.bottom()),
@@ -162,9 +190,10 @@ impl App {
                 .layout(Layout::right_to_left(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = design::UNIT * 0.5;
-                let hide = with_shortcut(ui.ctx(), "Hide panel", "View: Toggle Terminal");
-                if ui.add(IconButton::new(icons::CLOSE, &hide)).clicked() {
-                    self.actions.push(Action::ToggleTerminal);
+                let hide = ui.add(IconButton::new(icons::CLOSE, "Hide bottom panel"));
+                crate::shell::smoke::publish_button(ui.ctx(), "Hide bottom panel", hide.rect);
+                if hide.clicked() {
+                    self.hide_bottom_panel();
                 }
 
                 let max_tip = if self.terminal_maximized {
@@ -182,8 +211,9 @@ impl App {
                 }
 
                 if terminal_tools {
-                    self.terminal_more_menu(ui);
-
+                    self.terminal_more_menu(ui, show_sessions);
+                }
+                if terminal_tools && show_shortcuts {
                     let split_tip =
                         with_shortcut(ui.ctx(), "Split terminal", "Terminal: Split Terminal");
                     if procedural_icon_button(ui, &split_tip, false, paint_split_glyph).clicked() {
@@ -202,91 +232,14 @@ impl App {
         tools
     }
 
-    /// The `…` menu of the terminal actions.
-    fn terminal_more_menu(&mut self, ui: &mut Ui) {
-        let more = ui.add(IconButton::new(icons::MORE, "More terminal actions"));
-        let show_list = self.show_terminal_list;
-        let mut menu_actions = Vec::new();
-        Popup::menu(&more).show(|ui| {
-            ui.set_min_width(design::MENU_WIDTH);
-            menu_command(
-                ui,
-                "Terminal: New Terminal",
-                "New Terminal",
-                true,
-                &mut menu_actions,
-            );
-            menu_command(
-                ui,
-                "Terminal: Split Terminal",
-                "Split Terminal",
-                true,
-                &mut menu_actions,
-            );
-            ui.separator();
-            let find_shortcut = if cfg!(target_os = "macos") {
-                "Cmd+F"
-            } else {
-                "Ctrl+Shift+H"
-            };
-            if ui
-                .add(design::menu_entry(
-                    "Find in Terminal",
-                    find_shortcut.into(),
-                    false,
-                ))
-                .clicked()
-            {
-                menu_actions.push(Action::Terminal(TerminalDo::Find));
-            }
-            let clear_shortcut = if cfg!(target_os = "macos") {
-                "Cmd+K"
-            } else {
-                "Ctrl+Shift+K"
-            };
-            if ui
-                .add(design::menu_entry(
-                    "Clear Terminal",
-                    clear_shortcut.into(),
-                    false,
-                ))
-                .clicked()
-            {
-                menu_actions.push(Action::Terminal(TerminalDo::Clear));
-            }
-            menu_command(
-                ui,
-                "Terminal: Rename Terminal…",
-                "Rename Terminal…",
-                true,
-                &mut menu_actions,
-            );
-            ui.separator();
-            let toggle_lbl = if show_list {
-                "Hide Terminal List"
-            } else {
-                "Show Terminal List"
-            };
-            if design::menu_item(ui, toggle_lbl, String::new(), true).clicked() {
-                menu_actions.push(Action::ToggleTerminalList);
-            }
-            menu_command(
-                ui,
-                "Terminal: Close Terminal",
-                "Kill Terminal",
-                true,
-                &mut menu_actions,
-            );
-        });
-        self.actions.extend(menu_actions);
-    }
-
     /// Compact fallback horizontal tabs when the right-side terminal list is hidden or narrow.
     fn horizontal_terminal_tabs(&mut self, ui: &mut Ui, blank_rect: Rect) {
         let (mut select, mut close, mut rename) = (None, None, None);
         ui.scope_builder(UiBuilder::new().max_rect(blank_rect), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(blank_rect));
             ScrollArea::horizontal()
                 .id_salt("terminal-tabs-horiz")
+                .min_scrolled_width(0.0)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
@@ -295,10 +248,10 @@ impl App {
                             if let Some((renamed, text)) = &mut self.renaming
                                 && *renamed == index
                             {
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(text)
-                                        .desired_width(design::TAB_MAX / 2.0),
-                                );
+                                let edit =
+                                    ui.add(egui::TextEdit::singleline(text).desired_width(
+                                        blank_rect.width().min(design::TAB_MAX / 2.0),
+                                    ));
                                 if !edit.has_focus() && !edit.lost_focus() {
                                     edit.request_focus();
                                 }

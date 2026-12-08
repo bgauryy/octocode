@@ -1,0 +1,177 @@
+//! Follow session/list continuations within one workspace and publish a single coherent refresh.
+use super::types::{AcpEvent, SessionSummary};
+use super::worker::{PendingKind, Shared};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{collections::HashSet, path::Path};
+
+#[derive(Default)]
+pub(super) struct Listing {
+    cwd: String,
+    rows: Vec<SessionSummary>,
+    ids: HashSet<String>,
+    cursors: HashSet<String>,
+    unreadable: u64,
+}
+
+impl Shared {
+    pub(super) fn start_listing(&mut self, root: &Path) -> bool {
+        if self.listing.is_some() {
+            return true;
+        }
+        let cwd = root.to_string_lossy().into_owned();
+        if !self.send_request(
+            "session/list",
+            &json!({"cwd":cwd}),
+            PendingKind::SessionList,
+        ) {
+            return false;
+        }
+        self.listing = Some(Listing {
+            cwd,
+            ..Listing::default()
+        });
+        true
+    }
+
+    pub(super) fn list_page(&mut self, body: &Value) -> Option<AcpEvent> {
+        let mut list = self.listing.take()?;
+        if let Some(error) = body.get("error") {
+            return Some(AcpEvent::SessionListError(
+                error["message"]
+                    .as_str()
+                    .unwrap_or("The agent could not list this workspace's chats")
+                    .into(),
+            ));
+        }
+        match list.accept(&body["result"]) {
+            Ok(Some(cursor)) => {
+                if self.send_request(
+                    "session/list",
+                    &json!({"cwd":list.cwd,"cursor":cursor}),
+                    PendingKind::SessionList,
+                ) {
+                    self.listing = Some(list);
+                    None
+                } else {
+                    Some(AcpEvent::SessionListError(
+                        "The agent disconnected while loading older chats".into(),
+                    ))
+                }
+            }
+            Ok(None) => Some(AcpEvent::SessionsListed {
+                sessions: list.rows,
+                unreadable: list.unreadable,
+            }),
+            Err(err) => Some(AcpEvent::SessionListError(err.to_string())),
+        }
+    }
+}
+
+impl Listing {
+    fn accept(&mut self, result: &Value) -> Result<Option<String>> {
+        let sessions = result["sessions"]
+            .as_array()
+            .context("Invalid session/list response: missing sessions")?;
+        if let Some(unreadable) = result.pointer("/_meta/tinyeditor~1unreadableJournals") {
+            self.unreadable = self.unreadable.saturating_add(
+                unreadable
+                    .as_u64()
+                    .context("Invalid unreadable-journal count")?,
+            );
+        }
+        for item in sessions {
+            if let Some(root) = item.get("cwd")
+                && !root.is_null()
+            {
+                let Some(root) = root.as_str() else {
+                    self.unreadable = self.unreadable.saturating_add(1);
+                    continue;
+                };
+                if Path::new(root) != Path::new(&self.cwd) {
+                    continue;
+                }
+            }
+            // Earlier ACP implementations omit the per-row cwd and scope the whole list to the request.
+            let Some(id) = item
+                .get("sessionId")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                self.unreadable = self.unreadable.saturating_add(1);
+                continue;
+            };
+            if self.ids.insert(id.to_owned()) {
+                self.rows.push(SessionSummary {
+                    id: id.into(),
+                    title: item["title"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id)
+                        .into(),
+                    updated_at: item["updatedAt"].as_str().map(str::to_owned),
+                });
+            }
+        }
+        match &result["nextCursor"] {
+            Value::Null => Ok(None),
+            Value::String(cursor) if !cursor.is_empty() => {
+                ensure!(
+                    self.cursors.insert(cursor.clone()),
+                    "The agent repeated a session-list cursor; the list is incomplete"
+                );
+                Ok(Some(cursor.clone()))
+            }
+            _ => bail!("The agent returned an invalid session-list cursor"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_cursor_cycle_and_an_invalid_page_never_replace_the_previous_snapshot() {
+        let mut list = Listing::default();
+        for cursor in ["first", "second"] {
+            assert_eq!(
+                list.accept(&json!({"sessions":[],"nextCursor":cursor}))
+                    .unwrap()
+                    .as_deref(),
+                Some(cursor)
+            );
+        }
+        assert!(
+            list.accept(&json!({"sessions":[],"nextCursor":"first"}))
+                .unwrap_err()
+                .to_string()
+                .contains("incomplete")
+        );
+        assert!(
+            list.accept(&json!({"sessions":[],"nextCursor":false}))
+                .is_err()
+        );
+        assert!(list.accept(&json!({})).is_err());
+    }
+    #[test]
+    fn overlapping_refreshes_share_one_inflight_list_and_failed_refresh_can_retry() {
+        let mut shared = Shared {
+            stdin: None,
+            next_id: 1,
+            pending: Default::default(),
+            permissions: Default::default(),
+            next_perm: 0,
+            stderr_tail: Default::default(),
+            listing: Some(Listing::default()),
+        };
+        assert!(shared.start_listing(Path::new("/ws")));
+        assert!(shared.pending.is_empty());
+        assert!(matches!(
+            shared.list_page(&json!({"error":{"message":"page unavailable"}})),
+            Some(AcpEvent::SessionListError(_))
+        ));
+        assert!(shared.listing.is_none());
+        assert!(!shared.start_listing(Path::new("/ws")));
+    }
+}

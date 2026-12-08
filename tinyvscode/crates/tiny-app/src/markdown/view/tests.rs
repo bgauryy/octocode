@@ -39,7 +39,7 @@ fn text(block: &Block) -> String {
 }
 
 /// One frame drawing `view` in a column `width` wide; the rectangle it took.
-fn frame(ctx: &egui::Context, view: &mut MdView, markdown: &str, width: f32) -> Rect {
+pub(super) fn frame(ctx: &egui::Context, view: &mut MdView, markdown: &str, width: f32) -> Rect {
     frame_clipped(ctx, view, markdown, width, None)
 }
 

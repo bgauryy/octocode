@@ -8,6 +8,7 @@ use super::{facts, note};
 use crate::app::{Action, App, Tab};
 use crate::look::design;
 use crate::look::icons;
+use crate::shell::commands::Keymap;
 use crate::shell::overlay::OverlayKind;
 
 impl App {
@@ -52,26 +53,50 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(design::ROW);
             ui.spacing_mut().item_spacing.x = 0.0;
-            // The first name starts where the tab titles start.
             ui.add_space(2.5 * design::UNIT - CRUMB_PAD);
+            let widths = BreadcrumbWidths::new(ui, &crumbs, symbol.as_deref(), weak);
+            if widths.first_visible > 0 {
+                let more = crumb(ui, "…", weak, "Show parent folders", widths.more);
+                egui::Popup::menu(&more).show(|ui| {
+                    ScrollArea::vertical()
+                        .max_height(ui.ctx().content_rect().height() * 0.6)
+                        .show(ui, |ui| {
+                            for (at, name) in crumbs.iter().take(widths.first_visible).enumerate() {
+                                if ui
+                                    .add(egui::Button::new(name.as_ref()).truncate())
+                                    .clicked()
+                                {
+                                    clicked = Some(Crumb::Path(at));
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
+                chevron(ui, weak);
+            }
             let last = crumbs.len().saturating_sub(1);
-            for (at, name) in crumbs.iter().enumerate() {
-                if at > 0 {
+            let open_tip = Keymap::hint(ui.ctx(), "Quick Open file", "Go to File…");
+            for (at, name) in crumbs.iter().enumerate().skip(widths.first_visible) {
+                if at > widths.first_visible {
                     chevron(ui, weak);
                 }
-                let (color, tip) = if at == last {
-                    (text, "Quick Open file (Cmd/Ctrl+P)")
+                let (color, tip, width) = if at == last {
+                    (text, open_tip.as_str(), widths.file)
                 } else {
-                    (weak, "Reveal in Files view")
+                    (weak, "Reveal in Files view", f32::INFINITY)
                 };
-                if crumb(ui, name, color, tip).clicked() {
+                if crumb(ui, name, color, tip, width).clicked() {
                     clicked = Some(Crumb::Path(at));
                 }
             }
             if let Some(symbol) = &symbol {
                 chevron(ui, weak);
-                let tip = "Go to Symbol in Editor (Cmd/Ctrl+Shift+O)";
-                if crumb(ui, symbol, text, tip).clicked() {
+                let tip = Keymap::hint(
+                    ui.ctx(),
+                    "Go to Symbol in Editor",
+                    "Go to Symbol in Editor…",
+                );
+                if crumb(ui, symbol, text, &tip, widths.symbol).clicked() {
                     clicked = Some(Crumb::Symbol);
                 }
             }
@@ -103,6 +128,7 @@ impl App {
 
     pub(super) fn problems_panel_view(&mut self, ui: &mut Ui) {
         self.terminal_focused = false;
+        let focused = self.problems_keyboard_focus(ui);
         let flat: Vec<(&Path, &tiny_lsp::Diagnostic)> = self
             .diagnostics
             .iter()
@@ -123,18 +149,20 @@ impl App {
             return;
         }
         self.ui_state.problems_cursor = self.ui_state.problems_cursor.min(flat.len() - 1);
-        let mut open_at = None;
-        if ui.ui_contains_pointer()
-            && let Some(step) = crate::shell::list_nav::consume_vertical_nav(
-                ui.ctx(),
-                flat.len(),
-                &mut self.ui_state.problems_cursor,
-            )
-            && step.activated
-        {
-            let (p, d) = flat[self.ui_state.problems_cursor];
-            open_at = Some((p.to_path_buf(), d.line));
-        }
+        let step = focused
+            .then(|| {
+                crate::shell::list_nav::consume_list_keys(
+                    ui.ctx(),
+                    flat.len(),
+                    &mut self.ui_state.problems_cursor,
+                )
+            })
+            .flatten();
+        let mut open_at = step.filter(|step| step.activated).map(|_| {
+            let (path, diagnostic) = flat[self.ui_state.problems_cursor];
+            (path.to_path_buf(), diagnostic.line)
+        });
+        let reveal = step.is_some_and(|step| step.moved);
         let cur = self.ui_state.problems_cursor;
         let mut clicked_idx = None;
         ui.add_space(design::UNIT);
@@ -142,37 +170,20 @@ impl App {
             .id_salt("bottom-problems")
             .auto_shrink(false)
             .show_rows(ui, design::ROW, flat.len(), |ui, range| {
+                if reveal {
+                    let row_y = ui.max_rect().top()
+                        + (design::points(cur) - design::points(range.start)) * design::ROW;
+                    let row = egui::Rect::from_min_size(
+                        egui::pos2(ui.max_rect().left(), row_y),
+                        egui::vec2(ui.available_width(), design::ROW),
+                    );
+                    ui.scroll_to_rect(row, None);
+                }
                 design::tight(ui, |ui| {
                     for idx in range {
                         let (path, item) = flat[idx];
                         let rel = path.strip_prefix(&self.root).unwrap_or(path);
-                        let (rect, resp) = design::list_row(ui, idx == cur);
-                        let dot_col = match item.severity {
-                            tiny_lsp::Severity::Error => ui.visuals().error_fg_color,
-                            tiny_lsp::Severity::Warning => ui.visuals().warn_fg_color,
-                            tiny_lsp::Severity::Information | tiny_lsp::Severity::Hint => {
-                                self.theme.accent
-                            }
-                        };
-                        ui.painter().circle_filled(
-                            Pos2::new(rect.left() + 3.0 * design::UNIT, rect.center().y),
-                            3.2,
-                            dot_col,
-                        );
-                        let loc = format!("{}:{}:{}", rel.display(), item.line, item.column);
-                        let clean_msg = item.message.replace('\n', " ");
-                        let job = design::row_text(
-                            ui,
-                            &[(&clean_msg, self.theme.text), (&loc, self.theme.weak_text)],
-                        );
-                        let x = rect.left() + 5.5 * design::UNIT;
-                        design::paint_left(
-                            ui,
-                            rect,
-                            x,
-                            design::one_line(ui, job, (rect.right() - x - 8.0).max(20.0)),
-                        );
-                        if resp.on_hover_text(&clean_msg).clicked() {
+                        if problem_row(ui, &self.theme, rel, item, idx == cur, focused) {
                             clicked_idx = Some(idx);
                             open_at = Some((path.to_path_buf(), item.line));
                         }
@@ -186,6 +197,83 @@ impl App {
             self.actions.push(Action::OpenFileAt(path, line));
         }
     }
+
+    fn problems_keyboard_focus(&mut self, ui: &mut Ui) -> bool {
+        let rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let id = ui.make_persistent_id("problems-list-focus");
+        let response = ui.interact(rect, id, Sense::focusable_noninteractive());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, "Problems list"));
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        if std::mem::take(&mut self.ui_state.focus_problems)
+            || (pressed && ui.rect_contains_pointer(rect))
+        {
+            response.request_focus();
+        } else if pressed {
+            response.surrender_focus();
+        }
+        if response.has_focus() {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+        response.has_focus() && !self.has_active_overlay() && !self.question_open()
+    }
+}
+
+fn problem_row(
+    ui: &mut Ui,
+    theme: &crate::look::theme::Theme,
+    rel: &Path,
+    item: &tiny_lsp::Diagnostic,
+    selected: bool,
+    focused: bool,
+) -> bool {
+    let (rect, resp) = design::list_row(ui, selected);
+    let dot_col = match item.severity {
+        tiny_lsp::Severity::Error => ui.visuals().error_fg_color,
+        tiny_lsp::Severity::Warning => ui.visuals().warn_fg_color,
+        tiny_lsp::Severity::Information | tiny_lsp::Severity::Hint => theme.accent,
+    };
+    ui.painter().circle_filled(
+        Pos2::new(rect.left() + 3.0 * design::UNIT, rect.center().y),
+        3.2,
+        dot_col,
+    );
+    let loc = format!("{}:{}:{}", rel.display(), item.line, item.column);
+    let clean_msg = item.message.replace('\n', " ");
+    let job = design::row_text(ui, &[(&clean_msg, theme.text), (&loc, theme.weak_text)]);
+    let x = rect.left() + 5.5 * design::UNIT;
+    design::paint_left(
+        ui,
+        rect,
+        x,
+        design::one_line(ui, job, (rect.right() - x - 8.0).max(20.0)),
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::ListItem,
+            true,
+            selected,
+            format!("{clean_msg}, {loc}"),
+        )
+    });
+    if selected && focused {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            design::RADIUS,
+            egui::Stroke::new(1.0, ui.visuals().selection.stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        design::focus_ring(ui, &resp);
+    }
+    resp.on_hover_text(&clean_msg).clicked()
 }
 
 /// The padding at each side of a crumb's name, inside its hover fill.
@@ -197,10 +285,70 @@ enum Crumb {
     Symbol,
 }
 
+/// Keeps the file and symbol visible, fitting the nearest parent folders into the rest of the row.
+struct BreadcrumbWidths {
+    file: f32,
+    symbol: f32,
+    more: f32,
+    first_visible: usize,
+}
+
+impl BreadcrumbWidths {
+    fn new(
+        ui: &Ui,
+        crumbs: &[std::sync::Arc<str>],
+        symbol: Option<&str>,
+        color: egui::Color32,
+    ) -> Self {
+        let name_width = |name: &str| {
+            design::label_galley(ui, name, design::TEXT, color, f32::INFINITY)
+                .size()
+                .x
+                + 2.0 * CRUMB_PAD
+        };
+        let gap = design::label_galley(ui, icons::COLLAPSED, design::SMALL, color, f32::INFINITY)
+            .size()
+            .x;
+        let parent_count = crumbs.len().saturating_sub(1);
+        let file_natural = crumbs.last().map_or(0.0, |name| name_width(name));
+        let symbol_natural = symbol.map_or(0.0, name_width);
+        let available = ui.available_width() - symbol.map_or(0.0, |_| gap);
+        let all_parents: f32 = crumbs
+            .iter()
+            .take(parent_count)
+            .map(|name| name_width(name) + gap)
+            .sum();
+        let overflow = parent_count > 0 && all_parents + file_natural + symbol_natural > available;
+        let more = if overflow { name_width("…") } else { 0.0 };
+        let tail = (available - if overflow { more + gap } else { 0.0 }).max(2.0 * CRUMB_PAD);
+        let file = file_natural.min(tail - symbol_natural.min(tail * 0.45));
+        let symbol = symbol_natural.min(tail - file);
+        let mut first_visible = parent_count;
+        let mut remaining = tail - file - symbol;
+        for name in crumbs.iter().take(parent_count).rev() {
+            remaining -= name_width(name) + gap;
+            if remaining < 0.0 {
+                break;
+            }
+            first_visible -= 1;
+        }
+        if !overflow {
+            first_visible = 0;
+        }
+        Self {
+            file,
+            symbol,
+            more,
+            first_visible,
+        }
+    }
+}
+
 /// One crumb: its name, filled under the pointer.
-fn crumb(ui: &mut Ui, name: &str, color: egui::Color32, tip: &str) -> egui::Response {
-    let galley = design::label_galley(ui, name, design::TEXT, color, f32::INFINITY);
-    let size = Vec2::new(galley.size().x + 2.0 * CRUMB_PAD, design::ROW);
+fn crumb(ui: &mut Ui, name: &str, color: egui::Color32, tip: &str, width: f32) -> egui::Response {
+    let galley = design::label_galley(ui, name, design::TEXT, color, width - 2.0 * CRUMB_PAD);
+    let elided = galley.elided;
+    let size = Vec2::new((galley.size().x + 2.0 * CRUMB_PAD).min(width), design::ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if response.hovered() {
         let fill = egui::Rect::from_center_size(
@@ -213,8 +361,20 @@ fn crumb(ui: &mut Ui, name: &str, color: egui::Color32, tip: &str) -> egui::Resp
             design::hover_fill(ui),
         );
     }
+    design::focus_ring(ui, &response);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            if name == "…" { tip } else { name },
+        )
+    });
     design::paint_left(ui, rect, rect.left() + CRUMB_PAD, galley);
-    response.on_hover_text(tip)
+    if elided {
+        response.on_hover_text(format!("{name}\n{tip}"))
+    } else {
+        response.on_hover_text(tip)
+    }
 }
 
 /// The chevron between two crumbs.

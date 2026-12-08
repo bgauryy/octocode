@@ -38,15 +38,12 @@ for raw in sys.stdin:
         assert len(mcp) == 1 and mcp[0]["name"] == "tinyeditor"
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
     elif method == "session/list":
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "sessions": [
-                    {"sessionId": "sess-old", "title": "Fix parser", "updatedAt": "12:00"}
-                ]
-            }
-        })
+        if "cursor" not in params:
+            directory = params["cwd"]
+            send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new","cwd":directory},{"sessionId":"other","cwd":directory+"/other"}],"nextCursor":"older"}})
+        else:
+            assert params["cwd"] == directory and params["cursor"] == "older"
+            send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new"},{"title":"bad"},{"sessionId":"sess-old","title":"Fix parser","updatedAt":"12:00"}],"_meta":{"tinyeditor/unreadableJournals":1}}})
     elif method == "session/load":
         sid = params["sessionId"]
         send({

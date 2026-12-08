@@ -18,9 +18,10 @@ impl App {
             self.active_tab = index;
             self.ui_state.record_active(index, self.tabs.len());
         } else {
+            self.clear_dock_profile();
             self.open_tab(Tab::Chat);
         }
-        if self.agent.tab == AgentTab::Chat {
+        if self.agent.tab == AgentTab::Chat && self.dock_profile().is_none() {
             self.show_agent_panel = false;
         }
         self.agent.acp.focus_input = true;
@@ -59,22 +60,28 @@ impl App {
 
     pub(super) fn chat_editor(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            let dock = ui.add(design::IconButton::new(icons::FORWARD, DOCK_CHAT));
-            dock.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, DOCK_CHAT));
-            crate::shell::smoke::publish_button(ui.ctx(), DOCK_CHAT, dock.rect);
-            if dock.clicked() {
-                self.actions.push(Action::MoveChatToPanel);
-            }
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), design::ROW),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = design::UNIT;
-                    self.agent_panel_toolbar_buttons(ui, AgentTab::Chat, width);
-                },
-            );
-        });
+        // A split editor can be narrower than its dock. Give placement actions their own row there.
+        if width < 10.0 * design::toolbar::TARGET {
+            design::toolbar::row(ui, |ui| {
+                self.agent_panel_toolbar_buttons(ui, AgentTab::Chat, width);
+            });
+            design::toolbar::row(ui, |ui| {
+                design::toolbar::remaining(ui, |ui| self.chat_placement_actions(ui));
+            });
+        } else {
+            design::toolbar::row(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.chat_placement_actions(ui);
+                    ui.allocate_ui_with_layout(
+                        ui.available_size(),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            self.agent_panel_toolbar_buttons(ui, AgentTab::Chat, width);
+                        },
+                    );
+                });
+            });
+        }
         ui.separator();
         if self.structured_profile_selected() || self.agent.acp.client.is_some() {
             self.agent_chat_body(ui);
@@ -84,6 +91,52 @@ impl App {
                 self.actions.push(Action::OpenSettings);
             }
         }
+    }
+    fn chat_placement_actions(&mut self, ui: &mut Ui) {
+        let dock = design::toolbar::icon(ui, icons::FORWARD, DOCK_CHAT);
+        crate::shell::smoke::publish_button(ui.ctx(), DOCK_CHAT, dock.rect);
+        if dock.clicked() {
+            self.actions.push(Action::MoveChatToPanel);
+        }
+        self.split_chat_menu(ui);
+    }
+
+    fn split_chat_menu(&mut self, ui: &mut Ui) {
+        let current = self.current_profile_name();
+        let profiles: Vec<_> = self
+            .config
+            .agent
+            .profiles
+            .iter()
+            .filter(|(id, profile)| {
+                Some(id.as_str()) != current && profile.kind != tiny_config::AgentKind::Terminal
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if profiles.is_empty() {
+            return;
+        }
+        let response = design::toolbar::icon(ui, icons::FILES, "Open another chat in Right Panel");
+        crate::shell::smoke::publish_button(
+            ui.ctx(),
+            "Open another chat in Right Panel",
+            response.rect,
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            ui.weak("Chat in Right Panel");
+            for id in profiles {
+                let item = ui.selectable_label(self.dock_profile() == Some(&id), &id);
+                crate::shell::smoke::publish_button(
+                    ui.ctx(),
+                    &format!("Dock chat: {id}"),
+                    item.rect,
+                );
+                if item.clicked() {
+                    self.split_chat(&id);
+                    ui.close();
+                }
+            }
+        });
     }
 }
 
@@ -149,6 +202,54 @@ fn short_title(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dock_actions_stay_on_one_centerline_at_every_supported_width() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        let name = "A deliberately long provider profile for this workspace";
+        app.config
+            .agent
+            .profiles
+            .insert(name.into(), tiny_config::AgentProfile::default());
+        app.config.agent.default_profile = Some(name.into());
+        let ctx = app.ctx.clone();
+        for width in [
+            *design::PLUGIN_PANEL_WIDTH_RANGE.start(),
+            250.0,
+            320.0,
+            640.0,
+        ] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                let left = ui.cursor().left();
+                design::toolbar::row(ui, |ui| {
+                    app.agent_panel_toolbar_buttons(ui, AgentTab::Chat, width);
+                });
+                let boxes = [
+                    "Chat profile",
+                    "Connect chat",
+                    "ACP sessions",
+                    "Agent settings",
+                ]
+                .map(|name| crate::shell::smoke::button_rect(ui.ctx(), name).unwrap());
+                assert!(boxes[0].left() >= left + f32::from(design::PAD));
+                for pair in boxes.windows(2) {
+                    assert!(
+                        pair[0].right() + design::toolbar::GAP <= pair[1].left() + 0.1,
+                        "width {width}: {boxes:?}"
+                    );
+                    assert!(
+                        (pair[0].center().y - pair[1].center().y).abs() < 0.1,
+                        "width {width}: {boxes:?}"
+                    );
+                }
+                assert!((boxes[3].right() - (left + width - f32::from(design::PAD))).abs() < 0.1);
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn moving_chat_preserves_the_shared_draft_and_single_editor() {
         let home = tempfile::tempdir().unwrap();

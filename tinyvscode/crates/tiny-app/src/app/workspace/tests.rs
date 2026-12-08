@@ -285,3 +285,49 @@ fn parked_workspace_terminal_exit_clamps_active_index_and_eviction_persists_term
     assert_eq!(app.active_terminal, 0);
     app.force_close_terminal(0);
 }
+
+#[test]
+fn tool_location_places_the_caret_on_new_and_existing_editor_tabs() {
+    let home = tempfile::TempDir::new().unwrap();
+    let root = tempfile::TempDir::new().unwrap();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    for (name, lines, targets) in [("small.txt", 9, [7, 3]), ("window.txt", 4000, [3200, 2700])] {
+        let path = root.path().join(name);
+        std::fs::write(&path, "é🦀\n".repeat(lines)).unwrap();
+        // A tool target may arrive while a background tab restore is still reading.
+        app.open_text(&path, None, false);
+        for line in targets {
+            app.actions
+                .push(crate::app::Action::OpenFileAt(path.clone(), line));
+            app.run_actions();
+            while app.opening > 0 {
+                let msg = app
+                    .rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                app.take(msg);
+            }
+            let Tab::Editor(editor) = &mut app.tabs[app.active_tab] else {
+                panic!("expected file in editor");
+            };
+            assert_eq!(editor.path, path);
+            let expected = editor.buf.line_start_offsets((line - 1) as usize).1;
+            assert_eq!(editor.cursor, Some(expected), "open {name}:{line}");
+            let mut output = app.ctx.run_ui(Default::default(), |ui| {
+                crate::editor::view::show(ui, editor);
+            });
+            output.textures_delta.clear();
+            let state = egui::text_edit::TextEditState::load(&app.ctx, editor.view.widget.unwrap())
+                .unwrap();
+            let caret = state.cursor.char_range().unwrap();
+            assert!(caret.is_empty());
+            assert_eq!(
+                usize::from(caret.primary.index) + editor.view.sel_offset,
+                expected
+            );
+            assert_eq!(editor.cursor, Some(expected));
+            app.open_text(&path, None, true);
+            assert_eq!(app.current_jump_entry().unwrap().line, line);
+        }
+    }
+}

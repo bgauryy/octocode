@@ -18,6 +18,7 @@ impl App {
         if self.restricted && ui.button("Review workspace trust in Settings").clicked() {
             self.actions.push(crate::app::Action::OpenSettings);
         }
+        self.pending_permissions(ui);
         if self.session_navigation(ui) {
             return;
         }
@@ -34,7 +35,6 @@ impl App {
         let colors = (self.theme.text, self.theme.weak_text, self.theme.added);
 
         let mut clicked_target: Option<(String, Option<u32>, bool)> = None;
-        let mut perm_choice: Option<(usize, u64, String, String)> = None;
 
         let show_starters = self.agent.acp.slot_mut(active_slot).is_some_and(|s| {
             *s.phase == AcpPhase::Idle && s.entries.is_empty() && s.draft.is_empty()
@@ -72,23 +72,13 @@ impl App {
                     }
                 }
                 for (idx, entry) in entries.iter_mut().enumerate() {
-                    draw_chat_entry(
-                        ui,
-                        idx,
-                        entry,
-                        &language_of,
-                        colors,
-                        &mut clicked_target,
-                        &mut perm_choice,
-                    );
+                    draw_chat_entry(ui, idx, entry, &language_of, colors, &mut clicked_target);
                     ui.add_space(design::UNIT * 3.0);
                 }
-                if phase == AcpPhase::Busy
-                    && matches!(entries.last(), Some(super::ChatEntry::User(_)))
-                {
+                if phase == AcpPhase::Busy {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(design::TEXT));
-                        ui.weak("Waiting for response…");
+                        ui.weak("Working…");
                     });
                 }
             });
@@ -99,9 +89,6 @@ impl App {
             *s.draft = prompt;
             self.agent.acp.focus_input = true;
         }
-        if let Some((entry_idx, req_id, opt_id, opt_label)) = perm_choice {
-            self.answer_active_acp_permission(entry_idx, req_id, &opt_id, opt_label);
-        }
         if let Some((path, line, prefer_diff)) = clicked_target {
             self.open_chat_target(active_slot, &path, line, prefer_diff);
         }
@@ -110,6 +97,37 @@ impl App {
         footer.shrink_clip_rect(composer);
         self.draw_acp_composer(&mut footer);
         ui.advance_cursor_after_rect(bounds);
+    }
+
+    fn pending_permissions(&mut self, ui: &mut Ui) {
+        let slot = self.agent.acp.clamp_active_slot();
+        let Some(state) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        if state.pending.is_empty() {
+            return;
+        }
+        let mut choice = None;
+        ScrollArea::vertical()
+            .id_salt(("pending-permissions", slot))
+            .max_height(ui.available_height() * 0.45)
+            .min_scrolled_height(0.0)
+            .show(ui, |ui| {
+                for request in state.pending.iter() {
+                    ui.push_id(request.request_id, |ui| {
+                        super::transcript::draw_permission_card(
+                            ui,
+                            request.request_id,
+                            &request.title,
+                            &request.options,
+                            &mut choice,
+                        );
+                    });
+                }
+            });
+        if let Some((id, option)) = choice {
+            self.answer_active_acp_permission(id, &option);
+        }
     }
 
     fn chat_scroll_id(&self, ui: &Ui, slot: usize) -> egui::Id {
@@ -212,5 +230,42 @@ mod tests {
             assert!((bounds.bottom() - composer.bottom() - 8.0).abs() < f32::EPSILON);
             assert!(composer.width() <= 800.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+    use crate::shell::smoke::button_rect;
+    use tiny_agent::acp::ModelOptions;
+
+    #[test]
+    fn short_composer_fits_send_and_the_selected_model() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        app.agent.acp.models = Some(ModelOptions {
+            config_id: "model".into(),
+            current: "long".into(),
+            choices: vec![("long".into(), "Long model name ".repeat(32))],
+        });
+        let ctx = crate::look::typeface::test_context();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 55.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| {
+                app.agent_chat_body(ui);
+            },
+        )
+        .textures_delta
+        .clear();
+        let send = button_rect(&ctx, "Send").unwrap();
+        let model = button_rect(&ctx, "Session model").unwrap();
+        assert!(bounds.contains_rect(send), "{send:?}");
+        assert!(bounds.contains_rect(model), "{model:?}");
+        assert!(model.right() <= send.left(), "{model:?} overlaps {send:?}");
     }
 }

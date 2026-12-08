@@ -137,6 +137,10 @@ impl App {
 
     /// Draws the unified Right Panel (`Agent` | `Activity` | `Placement::Right` plugin views).
     pub(crate) fn right_panel(&mut self, ui: &mut Ui) {
+        self.with_dock_chat(|app| app.draw_right_panel(ui));
+    }
+
+    fn draw_right_panel(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         ui.painter().vline(
             rect.left() + 0.5,
@@ -144,7 +148,7 @@ impl App {
             Stroke::new(1.0, design::line_color(ui)),
         );
         let acp_mode = self.structured_profile_selected() || self.agent.acp.client.is_some();
-        if !acp_mode || self.chat_editor_index().is_some() {
+        if !acp_mode || (self.chat_editor_index().is_some() && !self.in_split_dock()) {
             self.agent.tab = AgentTab::Activity;
         }
         let plugin_tabs = self.right_plugin_tabs();
@@ -162,6 +166,8 @@ impl App {
             .unwrap_or(0);
 
         let mut actions = Vec::new();
+        let space = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
         self.draw_right_panel_header(
             ui,
             acp_mode,
@@ -170,6 +176,7 @@ impl App {
             active_plugin_idx,
             &mut actions,
         );
+        ui.spacing_mut().item_spacing.y = space;
         ui.painter().hline(
             rect.x_range(),
             ui.cursor().top(),
@@ -243,7 +250,7 @@ impl App {
                 .max_rect(bar_rect.shrink2(Vec2::new(design::UNIT * 1.5, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                if acp_mode && self.chat_editor_index().is_none() {
+                if acp_mode && (self.chat_editor_index().is_none() || self.in_split_dock()) {
                     let sel = showing_agent && self.agent.tab == AgentTab::Chat;
                     let resp = design::tab(
                         ui,
@@ -291,7 +298,7 @@ impl App {
                         self.show_plugin_right = false;
                     }
                     if showing_agent || plugin_tabs.is_empty() {
-                        if acp_mode && self.agent.tab == AgentTab::Chat {
+                        if acp_mode && self.agent.tab == AgentTab::Chat && !self.in_split_dock() {
                             let open = ui.add(IconButton::new(icons::OPEN, "Open Chat as Editor"));
                             publish_button(ui.ctx(), "Open Chat as Editor", open.rect);
                             if open.clicked() {
@@ -311,7 +318,9 @@ impl App {
         );
         if showing_agent || plugin_tabs.is_empty() {
             let width = ui.available_width();
-            ui.horizontal_wrapped(|ui| self.agent_panel_toolbar_buttons(ui, self.agent.tab, width));
+            design::toolbar::row(ui, |ui| {
+                self.agent_panel_toolbar_buttons(ui, self.agent.tab, width);
+            });
         }
     }
 }

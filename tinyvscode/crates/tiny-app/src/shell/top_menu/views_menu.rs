@@ -10,7 +10,7 @@ use crate::shell::overlay::OverlayKind;
 impl App {
     pub(super) fn menu_view(&self, ui: &mut Ui, out: &mut Vec<Action>) {
         cmd_item(ui, "Show All Commands", "Command Palette…", true, out);
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "View: Show Files", "Explorer", true, out);
         cmd_item(ui, "Search: Find in Files", "Search", true, out);
         cmd_item(ui, "View: Show Source Control", "Source Control", true, out);
@@ -22,7 +22,7 @@ impl App {
             true,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         check_item(
             ui,
             self.show_sidebar,
@@ -47,7 +47,7 @@ impl App {
             Action::ToggleAgentPanel,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "Preferences: Color Theme", "Color Theme…", true, out);
         cmd_item(ui, "Preferences: Larger Text", "Zoom In", true, out);
         cmd_item(ui, "Preferences: Smaller Text", "Zoom Out", true, out);
@@ -63,7 +63,7 @@ impl App {
             self.jump_history.can_go_forward(),
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(
             ui,
             "Go to File…",
@@ -72,7 +72,7 @@ impl App {
             out,
         );
         cmd_item(ui, "File: Open Recent…", "Switch Workspace…", true, out);
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(ui, "Go to Definition", "Go to Definition", true, out);
         cmd_item(ui, "Go to Next Change", "Next Change", true, out);
         cmd_item(ui, "Go to Previous Change", "Previous Change", true, out);
@@ -87,7 +87,7 @@ impl App {
             true,
             out,
         );
-        ui.separator();
+        design::menu_separator(ui);
         if self.config.tasks.is_empty() {
             if design::menu_item(ui, "Configure Tasks in Settings…", String::new(), true).clicked()
             {
@@ -125,7 +125,7 @@ impl App {
                 }
             });
         }
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(
             ui,
             "Terminal: Find in Terminal",
@@ -161,7 +161,7 @@ impl App {
         cmd_item(ui, "File: Open Recent…", "Switch Workspace…", true, out);
         let parked = self.parked_summaries();
         if !parked.is_empty() {
-            ui.separator();
+            design::menu_separator(ui);
             for item in parked {
                 let pill = item.status_pill();
                 let label = if pill.is_empty() {
@@ -175,7 +175,7 @@ impl App {
                 }
             }
         }
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(
             ui,
             "View: Next Tab",
@@ -196,7 +196,7 @@ impl App {
     pub(super) fn menu_help(ui: &mut Ui, out: &mut Vec<Action>) {
         cmd_item(ui, "Help: Welcome", "Welcome", true, out);
         cmd_item(ui, "Show All Commands", "Show All Commands", true, out);
-        ui.separator();
+        design::menu_separator(ui);
         cmd_item(
             ui,
             "Language Server: Restart",

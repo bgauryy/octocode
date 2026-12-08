@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use eframe::egui;
 use serde_json::json;
-use tiny_agent::window::{check_revision, file_revision};
+use tiny_agent::window::{ABSENT_REVISION, check_revision, file_revision};
 use tiny_config::{Config, Store};
 
 use self::headless_lsp::HeadlessLspManager;
@@ -79,7 +79,7 @@ fn run_headless_until(
 
     let (tx, rx) = channel::<Msg>();
     let dummy_ctx = egui::Context::default();
-    let mut agent = Agent::start_with_roots(home, ws_roots.clone(), tx, dummy_ctx)?;
+    let mut agent = Agent::start_with_roots(home, ws_roots.clone(), tx, dummy_ctx, false)?;
     if let Some(sock) = agent.socket()
         && crate::env("HEADLESS_READY").is_some()
     {
@@ -183,7 +183,7 @@ fn serve_headless_call(
             );
             let _ = reply.send(Some(res));
         }
-        Call::Wrote { .. } => {}
+        Call::Wrote { .. } | Call::WithdrawNotice(_) => {}
         Call::Context { reply } => {
             let _ = reply.send(json!({
                 "root": root.to_string_lossy(),
@@ -208,7 +208,7 @@ fn serve_headless_call(
             let _ = reply.send(Ok(format!("headless: noted {shown}")));
         }
         Call::Notify { posted, answer, .. } => {
-            let _ = posted.send(());
+            let _ = posted.send(String::new());
             let _ = answer.send(None);
         }
         Call::PluginTool(tc) => {
@@ -260,10 +260,15 @@ fn apply_headless_write(
             .with_context(|| format!("reading `{shown}`"))?;
         let rev = file_revision(cur.as_bytes());
         check_revision(&rev, expected_revision, shown)?;
-    } else if let Some(exp) = expected_revision {
+    } else if let Some(exp) = expected_revision.filter(|value| *value != ABSENT_REVISION) {
         bail!("revision mismatch on `{shown}`: expected `{exp}`, but file does not exist yet");
     }
-    crate::editor::fileops::write_file(&resolved.root, &resolved.root_rel, content.as_bytes())?;
+    crate::editor::fileops::save_content(
+        &resolved.root,
+        &resolved.root_rel,
+        content.as_bytes(),
+        expected_revision == Some(ABSENT_REVISION),
+    )?;
     let new_rev = file_revision(content.as_bytes());
     lsp.sync_file(full, Some(&content), true, true);
     mem_buffers.insert(full.to_path_buf(), content);

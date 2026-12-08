@@ -4,7 +4,8 @@ use egui::Ui;
 use tiny_config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec, McpTransport};
 
 pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
-    egui::ComboBox::from_label("CLI preset")
+    super::layout::caption(ui, "CLI preset");
+    egui::ComboBox::from_id_salt("cli-preset")
         .selected_text("Select executable…")
         .show_ui(ui, |ui| {
             for (label, program, argv, kind) in [
@@ -12,12 +13,20 @@ pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
                 ("Codex (terminal)", "codex", "", AgentKind::Terminal),
                 ("Codex app-server (API key)", "codex", "", AgentKind::Codex),
                 ("Antigravity", "agy", "acp", AgentKind::Acp),
+                ("Gemini CLI", "gemini", "", AgentKind::Terminal),
                 ("FreeHand", "freehand", "acp", AgentKind::Acp),
-                ("Cursor", "agent", "acp", AgentKind::Acp),
+                ("Cursor (ACP)", "agent", "acp", AgentKind::Acp),
+                ("Cursor (terminal)", "agent", "", AgentKind::Terminal),
                 ("Grok Build", "grok", "agent\nstdio", AgentKind::Acp),
                 ("Custom executable", "", "", AgentKind::Terminal),
             ] {
-                if ui.selectable_label(false, label).clicked() {
+                if ui
+                    .selectable_label(
+                        false,
+                        crate::look::providers::cli_label(label, Some(program)).as_ref(),
+                    )
+                    .clicked()
+                {
                     spec.program = Some(program.into());
                     *args = argv.into();
                     spec.kind = kind;
@@ -74,7 +83,12 @@ pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
     }
 }
 
-pub(super) fn api(ui: &mut Ui, spec: &mut AgentProfile, models: &mut String) {
+pub(super) fn api(
+    ui: &mut Ui,
+    spec: &mut AgentProfile,
+    models: &mut String,
+    reveal_host: &mut bool,
+) {
     super::layout::caption(ui, "API dialect");
     ui.horizontal_wrapped(|ui| {
         for (value, label) in [
@@ -85,7 +99,17 @@ pub(super) fn api(ui: &mut Ui, spec: &mut AgentProfile, models: &mut String) {
             ui.selectable_value(&mut spec.wire, Some(value), label);
         }
     });
-    optional(ui, "Base URL", &mut spec.base_url);
+    super::layout::caption(ui, "API host / base URL");
+    let url = spec.base_url.get_or_insert_default();
+    ui.add(
+        egui::TextEdit::singleline(url)
+            .password(!*reveal_host)
+            .hint_text("https://…"),
+    );
+    ui.checkbox(reveal_host, "Show host");
+    if url.trim().is_empty() {
+        spec.base_url = None;
+    }
     auth_source(
         ui,
         &mut spec.auth,
@@ -116,7 +140,7 @@ fn auth_source(
         *env = None;
     }
     if *auth == AuthKind::Keychain {
-        ui.label("Save, then open Credentials to provision the key.");
+        ui.label("Store the API key in Credentials after saving.");
     } else if *auth == AuthKind::Oauth {
         ui.label("This server specifies OAuth. Choose a supported credential source to connect.");
     } else {

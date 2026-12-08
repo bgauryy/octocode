@@ -4,7 +4,7 @@ use crate::app::{Action, App};
 use crate::look::design::{self, IconButton};
 use crate::look::icons;
 use crate::shell::smoke::publish_button;
-use egui::{Align, Button, Layout, Panel, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
+use egui::{Align, Layout, Panel, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -18,10 +18,22 @@ pub(super) struct SessionBrowser {
     slot: usize,
 }
 
+pub(super) const SESSIONS_LABEL: &str = "Sessions";
 const SIDE_BY_SIDE: f32 = 580.0;
 
 impl App {
-    pub(super) fn session_controls(&mut self, ui: &mut Ui, width: f32) {
+    pub(super) fn connect_chat_in_place(&mut self) {
+        if self.restricted {
+            return;
+        }
+        match self.agent_launch() {
+            Ok(launch) => self.ensure_acp_started(launch),
+            Err(err) => self.fail(err),
+        }
+    }
+
+    pub(super) fn session_controls(&mut self, ui: &mut Ui, width: f32, compact: bool) {
+        use design::toolbar::{TARGET, control, icon};
         let slot = self.agent.acp.clamp_active_slot();
         if self.authentication_controls(ui, slot) {
             return;
@@ -32,16 +44,27 @@ impl App {
         let connected = state.client.is_some();
         let idle = *state.phase == AcpPhase::Idle;
         if !connected && slot == 0 {
-            let connect = ui.add_enabled(
-                !self.restricted,
-                Button::new("Connect").frame_when_inactive(false),
-            );
+            let connect = ui
+                .add_enabled_ui(!self.restricted, |ui| {
+                    if compact {
+                        icon(ui, icons::OPEN, "Connect chat")
+                    } else {
+                        control(ui, "Connect", "Connect chat", false, f32::INFINITY)
+                    }
+                })
+                .inner;
             publish_button(ui.ctx(), "Connect chat", connect.rect);
             if connect.clicked() {
-                self.actions.push(Action::OpenAgent);
+                if self.in_split_dock() {
+                    self.connect_chat_in_place();
+                } else {
+                    self.actions.push(Action::OpenAgent);
+                }
             }
         } else {
-            let new = ui.add_enabled(connected && idle, IconButton::new(icons::NEW, "New Chat"));
+            let new = ui
+                .add_enabled_ui(connected && idle, |ui| icon(ui, icons::NEW, "New Chat"))
+                .inner;
             new.widget_info(|| WidgetInfo::labeled(Role::Button, connected && idle, "New Chat"));
             publish_button(ui.ctx(), "New Chat", new.rect);
             if new.clicked() {
@@ -49,22 +72,26 @@ impl App {
             }
         }
         let show = self.agent.acp.browser.is_open(width);
-        let label = format!("{} Sessions", icons::FILES);
-        let list = ui.add(Button::selectable(show, label));
+        let label = if compact {
+            icons::FILES
+        } else {
+            SESSIONS_LABEL
+        };
+        let list = control(
+            ui,
+            label,
+            "Show or hide chat sessions",
+            show,
+            if compact { TARGET } else { f32::INFINITY },
+        );
         list.widget_info(|| WidgetInfo::selected(Role::Button, true, show, "Sessions"));
-        let list = list.on_hover_text("Show or hide chat sessions");
         publish_button(ui.ctx(), "ACP sessions", list.rect);
         if list.clicked() {
             self.agent.acp.browser.open = Some(!show);
         }
         if !self.restricted
             && self.agent.acp.worktree_slots.len() < tiny_git::MAX_SANDBOXES_PER_REPO
-            && ui
-                .add(IconButton::new(
-                    icons::BRANCH,
-                    "New agent in an isolated worktree",
-                ))
-                .clicked()
+            && icon(ui, icons::BRANCH, "New agent in an isolated worktree").clicked()
             && let Err(err) = self.spawn_worktree_acp_slot()
         {
             self.fail(err);
@@ -78,11 +105,26 @@ impl App {
             return false;
         }
         if wide {
-            Panel::right("chat-session-browser")
-                .default_size(224.0)
-                .size_range(180.0..=300.0)
-                .show(ui, |ui| self.session_list(ui, false));
+            Panel::right(
+                ui.make_persistent_id(("chat-session-browser", self.agent.acp.connection_id)),
+            )
+            .default_size(224.0)
+            .size_range(180.0..=300.0)
+            .show(ui, |ui| self.session_list(ui, false));
         } else {
+            let slot = self.agent.acp.clamp_active_slot();
+            if self
+                .agent
+                .acp
+                .slot_mut(slot)
+                .is_some_and(|s| *s.phase == AcpPhase::Busy)
+            {
+                let stop = ui.button("Stop").on_hover_text("Stop this response");
+                publish_button(ui.ctx(), "Stop", stop.rect);
+                if stop.clicked() {
+                    self.cancel_active_acp();
+                }
+            }
             self.session_list(ui, true);
         }
         !wide
@@ -183,7 +225,7 @@ impl SessionBrowser {
             egui::vec2(ui.available_width(), design::ROW),
             Layout::right_to_left(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = design::UNIT / 2.0;
+                ui.spacing_mut().item_spacing.x = design::UNIT;
                 if ui
                     .add(IconButton::new(icons::CLOSE, "Close sessions"))
                     .clicked()
@@ -222,8 +264,9 @@ impl SessionBrowser {
         source: &Source<'_>,
         narrow: bool,
     ) -> anyhow::Result<Option<Selection>> {
+        ui.spacing_mut().item_spacing.y = design::UNIT;
+        ui.spacing_mut().interact_size.y = design::ROW;
         let mut selection = self.heading(ui, source, narrow);
-        ui.add_space(design::UNIT);
         let search = ui.add(
             TextEdit::singleline(&mut self.query)
                 .hint_text("Search sessions")
@@ -231,16 +274,20 @@ impl SessionBrowser {
         );
         publish_button(ui.ctx(), "Search sessions", search.rect);
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.archived, false, "Recent");
+            ui.spacing_mut().item_spacing.x = design::UNIT;
+            let recent = ui.selectable_value(&mut self.archived, false, "Recent");
+            publish_button(ui.ctx(), "Recent sessions", recent.rect);
             let archive = ui.selectable_value(&mut self.archived, true, "Archived");
             publish_button(ui.ctx(), "Archived sessions", archive.rect);
         });
+        ui.add_space(design::UNIT);
         let query = self.query.trim().to_lowercase();
         let mut displayed = 0;
         ScrollArea::vertical()
             .auto_shrink([false, true])
             .id_salt(("sessions", self.slot))
             .show(ui, |ui| -> anyhow::Result<()> {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in source.rows {
                     if !query.is_empty() && !row.title.to_lowercase().contains(&query) {
                         continue;
@@ -261,7 +308,7 @@ impl SessionBrowser {
                         continue;
                     }
                     displayed += 1;
-                    let (clicked, toggle) = session_row(ui, source, row, flag);
+                    let (clicked, toggle) = row::session_row(ui, source, row, flag);
                     if clicked {
                         if source.current != Some(&row.id) {
                             selection = Some(Selection::Open(row.id.clone()));
@@ -304,47 +351,6 @@ impl Source<'_> {
     }
 }
 
-fn session_row(
-    ui: &mut Ui,
-    source: &Source<'_>,
-    row: &tiny_agent::acp::SessionSummary,
-    archived: bool,
-) -> (bool, bool) {
-    ui.push_id(&row.id, |ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), design::ROW),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                let (label, action) = if archived {
-                    ("Restore", "Restore session")
-                } else {
-                    ("Archive", "Archive session")
-                };
-                let toggle = ui
-                    .add_enabled(
-                        source.store.is_some(),
-                        Button::new(label).small().frame_when_inactive(false),
-                    )
-                    .on_hover_text(action);
-                publish_button(ui.ctx(), action, toggle.rect);
-                let active = source.current == Some(&row.id);
-                let title = Button::selectable(active, &row.title)
-                    .right_text("")
-                    .truncate()
-                    .min_size(egui::vec2(ui.available_width(), design::ROW));
-                let response = ui.add_enabled(
-                    source.idle && (active || source.caps.can_load_session),
-                    title,
-                );
-                publish_button(ui.ctx(), &format!("session:{}", row.title), response.rect);
-                let detail = row
-                    .updated_at
-                    .as_ref()
-                    .map_or_else(|| row.title.clone(), |at| format!("{} · {at}", row.title));
-                (response.on_hover_text(detail).clicked(), toggle.clicked())
-            },
-        )
-        .inner
-    })
-    .inner
-}
+mod row;
+#[cfg(test)]
+mod tests;

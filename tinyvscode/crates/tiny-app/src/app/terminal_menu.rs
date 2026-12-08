@@ -81,6 +81,12 @@ impl App {
         }
     }
 
+    pub(crate) fn hide_bottom_panel(&mut self) {
+        self.show_terminal = false;
+        self.focus_terminal = false;
+        self.terminal_focused = false;
+    }
+
     pub(super) fn toggle_terminal(&mut self) {
         if self.show_terminal && self.bottom_view != BottomView::Terminal {
             self.bottom_view = BottomView::Terminal;

@@ -10,6 +10,7 @@ name = "tinyeditor"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22.1"
 tempfile.workspace = true
 anyhow.workspace = true
 sha2 = { version = "0.11.3", default-features = false }
@@ -38,6 +39,8 @@ serde_json = "1.0.154"
 toml = "1.2.3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 tiny-config = { version = "0.1.0", path = "../tiny-config" }
+# Diagrams share the editor's egui; keep our existing Markdown parser.
+egui-mermaid = { version = "0.1.7", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 # Already in the tree through alacritty_terminal (`rustix-openpty`): safe termios & fcntl.

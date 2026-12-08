@@ -90,7 +90,9 @@ impl PieceBuffer {
             }
             // Prefer splitting right after `\n` within +256 bytes for clean line locality.
             if end < text.len()
-                && let Some(nl_rel) = text[end..(end + 256).min(text.len())].find('\n')
+                && let Some(nl_rel) = text.as_bytes()[end..(end + 256).min(text.len())]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
             {
                 end += nl_rel + 1;
             }

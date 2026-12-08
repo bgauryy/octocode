@@ -2,12 +2,12 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
-use tiny_agent::window::{DiagnosticsQuery, LspAction, LspQuery, WasmEvalQuery};
+use tiny_agent::window::{CallContext, DiagnosticsQuery, LspAction, LspQuery, WasmEvalQuery};
 use tiny_lsp::{Diagnostic, Location, Position, Server, Severity};
 
 use super::Call;
@@ -79,10 +79,10 @@ pub(crate) fn execute_lsp_plan(plan: LspPlan) -> Result<Value> {
         } => {
             let raw = match rx.recv_timeout(timeout) {
                 Ok(res) => res?,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     bail!("language server `{server_name}` timed out")
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(RecvTimeoutError::Disconnected) => {
                     bail!("language server `{server_name}` disconnected before answering")
                 }
             };
@@ -140,11 +140,12 @@ pub(super) fn run_open(
 
 pub(super) fn run_notify(
     bridge: &Bridge,
+    call: &CallContext,
     notice: &tiny_agent::window::Notice,
     client: &str,
 ) -> Result<Option<String>> {
     let (answer, answers) = channel();
-    bridge
+    let key = bridge
         .ask(|posted| Call::Notify {
             notice: notice.clone(),
             client: client.to_owned(),
@@ -152,9 +153,17 @@ pub(super) fn run_notify(
             answer,
         })
         .ok_or_else(|| no_answer("the notification was not posted"))?;
-    answers
-        .recv()
-        .map_err(|_| anyhow::anyhow!("the window closed before the user answered"))
+    while !call.is_cancelled() {
+        match answers.recv_timeout(super::ACCEPT_RETRY) {
+            Ok(answer) => return Ok(answer.filter(|_| !call.is_cancelled())),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                bail!("the window closed before the user answered")
+            }
+        }
+    }
+    bridge.tell(Call::WithdrawNotice(key));
+    Ok(None)
 }
 
 pub(super) fn run_plugin_tool(

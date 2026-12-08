@@ -109,6 +109,19 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
             std::env::current_dir()?.canonicalize()?,
         )));
     let servers = profile_servers(&settings, home, &p)?;
+    let http_servers = p
+        .mcp_servers
+        .iter()
+        .filter(|id| {
+            settings
+                .config
+                .mcp
+                .servers
+                .get(*id)
+                .is_some_and(|s| s.transport == McpTransport::StreamableHttp)
+        })
+        .cloned()
+        .collect();
     let bound_profile = p.clone();
     let bound_id = id.to_owned();
     let revalidate = move || settings.resolve_profile_secret(&bound_id, &bound_profile);
@@ -122,25 +135,29 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
         return tiny_agent::codex::serve(
             &program,
             &p.args,
-            model,
+            tiny_agent::codex::ModelProfile {
+                default: model,
+                allowed: &p.models,
+            },
             key.context("Codex API-key profile requires a credential")?,
             &journal,
             &servers,
             revalidate,
         );
     }
-    let wire = match p.wire.context("Missing API dialect")? {
-        ApiWire::OpenAiChat => Wire::OpenAiChat,
-        ApiWire::AnthropicMessages => Wire::AnthropicMessages,
-        ApiWire::GeminiGenerateContent => Wire::GeminiGenerateContent,
-    };
     tiny_agent::direct::serve(
-        wire,
+        api_wire(&p)?,
         p.base_url.clone().context("Missing base URL")?,
-        p.default_model
-            .clone()
-            .or_else(|| p.models.first().cloned())
-            .context("Missing model ID")?,
+        tiny_agent::direct::HarnessConfig {
+            http_servers,
+            default_model: p
+                .default_model
+                .clone()
+                .or_else(|| p.models.first().cloned())
+                .context("Missing model ID")?,
+            models: p.models.clone(),
+            personal_home: home.to_path_buf(),
+        },
         key,
         journal,
         servers,
@@ -148,7 +165,18 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
     )
 }
 
-fn profile_servers(
+/// Select the same wire options for Settings probes, delegation and full agent turns.
+pub(crate) fn api_wire(profile: &tiny_config::AgentProfile) -> Result<Wire> {
+    Ok(match profile.wire.context("Missing API dialect")? {
+        ApiWire::OpenAiChat => Wire::OpenAiChat,
+        ApiWire::AnthropicMessages => Wire::AnthropicMessages {
+            adaptive_thinking: profile.adaptive_thinking,
+        },
+        ApiWire::GeminiGenerateContent => Wire::GeminiGenerateContent,
+    })
+}
+
+pub(super) fn profile_servers(
     settings: &PersonalSettings,
     home: &Path,
     p: &tiny_config::AgentProfile,
@@ -269,7 +297,7 @@ fn start_stdio(
     }
 }
 
-fn replace_process(mut cmd: Command) -> Result<()> {
+pub(super) fn replace_process(mut cmd: Command) -> Result<()> {
     // exec preserves the stdio transport's lifetime and process group.
     #[cfg(unix)]
     {

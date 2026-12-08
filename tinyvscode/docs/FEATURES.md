@@ -16,14 +16,14 @@ User reference for editing, workspaces, Git, search, terminals, language servers
 ## Workspaces, roots, and profiles
 
 - **Single-folder and multi-root (`.code-workspace`):** Open a folder or a JSONC `.code-workspace` file (up to `16` roots). Use **File: Add Folder to Workspace...**, **File: Save Workspace As...**, and **File: Duplicate Workspace** to manage roots live.
-- **Fast project switching:** `Cmd/Ctrl+Alt+P` switches workspaces in the current window while keeping up to `8` recent workspaces warm in memory (`Cmd/Ctrl+Enter` opens in a new window). `Cmd/Ctrl+Alt+Left` and `Cmd/Ctrl+Alt+Right` jump back and forward across files and workspaces.
+- **Fast project switching:** `Ctrl+R` (**File: Open Recent…**) switches workspaces in the current window while keeping up to `8` recent workspaces warm in memory (`Cmd/Ctrl+Enter` opens in a new window). **Go: Back** and **Go: Forward** (`Ctrl+−` / `Ctrl+Shift+−` on macOS, `Alt+Left` / `Alt+Right` elsewhere) jump back and forward across files and workspaces.
 - **Stack profiles:** Bind a workspace to a named profile under `~/.tinyeditor/profiles/<name>/` to load only that stack's `[lsp]`, `[tasks]`, and `plugins/` (recommended cap: `5` plugins per profile).
 - **Restricted mode:** Untrusted roots disable Git hooks, `core.fsmonitor`, `gpg.program`, filters, commit/push/pull, automatic shells, tasks, language servers, local web previews, and mutating plugin tools until trusted (`--trust` or **Trust This Folder**).
 
 ## Source Control and diffs
 
 - **Literal-path safety:** Every single-file Git operation (`diff`, `stage`, `unstage`, `discard`, `file_log`, `show_file_diff`) passes `--literal-pathspecs`, so filenames containing `[1]`, `*`, or `?` never affect sibling files.
-- **Line, hunk, and multi-file review:** Inspect unified or side-by-side diffs, step across hunks and files with `F7` / `Shift+F7`, and stage, unstage, or discard individual selected lines, whole hunks, or entire files.
+- **Line, hunk, and multi-file review:** Inspect unified or side-by-side diffs, step across hunks and files with `Alt+F5` / `Alt+Shift+F5`, and stage, unstage, or discard individual selected lines, whole hunks, or entire files.
 - **Repository actions:** Commit, amend, "stage all and commit", switch or create branches, stash and pop, fetch, fast-forward pull (`--ff-only`), push with ahead/behind counts, and inspect the last `30` commits as read-only diffs.
 
 ## Search and navigation
@@ -35,13 +35,17 @@ User reference for editing, workspaces, Git, search, terminals, language servers
 
 - **Crash- and restart-proof shells:** Terminals run inside `tinyeditor --pty-daemon` and snapshot scrollback into `state.redb`, preserving running processes and split layouts when the window closes and reopens.
 - **Rich rendering:** True color, bold/italic/underline/strikethrough, CJK/RTL/emoji/IME input, pixel-aligned box-drawing/Braille/Powerline glyphs, Kitty and iTerm2 inline images, `OSC 8` clickable links, Kitty keyboard protocol, and terminal find (`Cmd/Ctrl+F`).
-- **Tasks and test runner:** `Cmd/Ctrl+Shift+B` runs commands from `[tasks]`, `.vscode/tasks.json`, or auto-detected Cargo/npm/pytest/Go tasks; `Cmd/Ctrl+Shift+T` runs tests for the active file or workspace.
+- **Tasks and test runner:** `Cmd/Ctrl+Shift+B` runs commands from `[tasks]`, `.vscode/tasks.json`, or auto-detected Cargo/npm/pytest/Go tasks; **Testing: Run Tests** (`Cmd+; A`, `Ctrl+; A`) runs tests for the active file or workspace.
 
 ## Language servers, themes, and notifications
 
 - **Language servers (`tiny-lsp`):** Automatic server detection and one-click installation into `~/.tinyeditor/servers/`; provides diagnostics, go to definition (`F12`), references (`Shift+F12`), hold-pointer docs, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates on file rename (`update_imports_on_rename`).
 - **Themes:** Thirteen built-in palettes, live preview in **Preferences: Color Theme**, custom `~/.tinyeditor/themes/*.toml` palettes, and VS Code theme import (`tinyeditor --install <ext-or.vsix>`).
 - **Notifications:** Up to three concurrent toasts above the footer with progress indicators, action buttons, **"Don't ask again"** persistence, and unread bell history.
+
+On short windows, the project’s language-server setup prompt is available from the notification bell. Opening the Command Palette temporarily hides floating notifications.
+
+Switching Settings sections preserves open form drafts until you return to them. **Reload** discards drafts and reads the saved settings.
 
 ## `config.toml` settings reference
 
@@ -58,5 +62,5 @@ Edit `~/.tinyeditor/config.toml` (`Cmd/Ctrl+,`); saving applies changes immediat
 | `update_imports_on_rename` | `true` | Request LSP `workspace/willRenameFiles` edits when renaming files. |
 | `workspace_warm_lsp` · `workspace_lsp_idle_secs` · `lsp_max_rss_mb` | `2` · `600` · `4096` | Warm parked LSP slot cap (`0..=8`), idle stop timeout (`>= 30 s`), and per-server RSS ceiling (`256..=65536 MiB`). |
 | `exclude_globs` | 16 build/cache globs | Glob patterns excluded from search, Quick Open, and indexing. |
-| `[tasks]` · `[lsp]` · `[keys]` | `{}` | Named shell tasks, extension-to-server overrides, and shortcut overrides: a command title as the palette shows it (`"Edit: Toggle Line Comment" = "ctrl+shift+7"`, `"none"` unbinds) or `"<plugin_id>.<command>"`. A user shortcut takes its chord from the command that had it; unknown names, unreadable chords and clashes are listed when the settings apply. |
+| `[tasks]` · `[lsp]` · `[keys]` | `{}` | Named shell tasks, extension-to-server overrides, and shortcut overrides: a command title as the palette shows it (`"Edit: Toggle Line Comment" = "ctrl+shift+7"`, two presses as `"cmd+k cmd+s"`, `"none"` unbinds) or `"<plugin_id>.<command>"`. A user shortcut takes its chord from the command that had it; unknown names, unreadable chords and clashes are listed when the settings apply. **Preferences: Open Keyboard Shortcuts** lists every command and writes this table for you: click a command and press its new keys. |
 | `[agent]` · `[mcp.servers.<name>]` · `[plugins]` | enabled | Coding-agent mode/build slots, external MCP servers, and plugin catalog/settings (see [Coding agents](AGENTS.md) and [Plugins](PLUGINS.md)). |

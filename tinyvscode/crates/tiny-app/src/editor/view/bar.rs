@@ -65,14 +65,14 @@ pub(super) fn conflict_bar(ui: &mut Ui, editor: &mut Editor) {
     if conflicts == 0 {
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let count = if conflicts == 1 {
             "1 merge conflict".to_owned()
         } else {
             format!("{conflicts} merge conflicts")
         };
         ui.label(RichText::new(count).color(ui.visuals().warn_fg_color));
-        ui.weak("Resolve the first with:");
+
         for (label, keep, meaning) in [
             (
                 "Current",
@@ -93,4 +93,38 @@ pub(super) fn conflict_bar(ui: &mut Ui, editor: &mut Editor) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui;
+
+    #[test]
+    fn conflict_choices_fit_a_narrow_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("merge.txt");
+        std::fs::write(
+            &path,
+            "<<<<<<< HEAD\ncurrent\n=======\nincoming\n>>>>>>> branch\n",
+        )
+        .unwrap();
+        let mut editor = Editor::open(&path).unwrap();
+        let ctx = crate::look::typeface::test_context();
+        let size = egui::vec2(160.0, 200.0);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| conflict_bar(ui, &mut editor),
+        );
+        output.textures_delta.clear();
+        for action in ["Current", "Incoming", "Both"] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == action
+                    && t.visual_bounding_rect().right() <= size.x && t.visual_bounding_rect().left() >= 0.0)
+            }), "{action}");
+        }
+    }
 }

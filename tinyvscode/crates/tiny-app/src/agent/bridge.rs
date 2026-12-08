@@ -33,6 +33,7 @@ static NEXT_EVENT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub(crate) struct Bridge {
     pub(super) home: std::path::PathBuf,
+    pub(super) has_plugin_host: bool,
     pub(super) roots: Arc<RwLock<WorkspaceRoots>>,
     pub(super) locks: FileLocks,
     pub(super) changesets: ChangesetTracker,
@@ -76,7 +77,7 @@ impl Bridge {
         }
     }
 
-    fn tell(&self, call: Call) {
+    pub(super) fn tell(&self, call: Call) {
         let _ = self.tx.send(Msg::Agent(Request {
             ticket: Ticket::default(),
             call,
@@ -342,7 +343,7 @@ impl Window for Bridge {
 
     fn notify(&mut self, call: &CallContext, notice: &Notice) -> Result<Option<String>> {
         let client = Self::client_name(call).to_owned();
-        let res = super::lsp_tools::run_notify(self, notice, &client);
+        let res = super::lsp_tools::run_notify(self, call, notice, &client);
         self.record_step(&client, "notify", None, None, false, &res);
         res
     }
@@ -361,7 +362,11 @@ impl Window for Bridge {
     }
 
     fn plugin_tools(&self) -> Vec<tiny_agent::plugin_tools::DynamicToolSpec> {
-        tiny_agent::plugin_tools::load_index(&self.home)
+        if self.has_plugin_host {
+            tiny_agent::plugin_tools::load_index(&self.home)
+        } else {
+            Vec::new()
+        }
     }
 
     fn plugin_tool(

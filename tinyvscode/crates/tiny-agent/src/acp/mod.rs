@@ -4,7 +4,10 @@
 //! `session/new` (wiring `tinyeditor --mcp` as an `MCP` server), streams `session/update`
 //! chunks and tool calls, and serves `fs/*`, `terminal/*` (via [`ExecGovernor`]), and
 //! `session/request_permission`.
-
+mod compact;
+mod listing;
+mod models;
+pub use models::ModelOptions;
 mod terminals;
 mod types;
 mod worker;
@@ -145,6 +148,7 @@ impl AcpClient {
             pending: HashMap::new(),
             permissions: HashMap::new(),
             next_perm: 0,
+            listing: None,
             stderr_tail: VecDeque::new(),
         }));
 
@@ -250,11 +254,11 @@ impl AcpClient {
 
     /// Requests the agent's saved sessions for this workspace (`session/list`).
     pub fn list_sessions(&self) -> Result<()> {
-        let params = json!({ "cwd": self.root.to_string_lossy() });
-        let ok =
-            self.shared.lock().ok().is_some_and(|mut g| {
-                g.send_request("session/list", &params, PendingKind::SessionList)
-            });
+        let ok = self
+            .shared
+            .lock()
+            .ok()
+            .is_some_and(|mut g| g.start_listing(&self.root));
         if !ok {
             bail!("ACP agent connection is closed");
         }

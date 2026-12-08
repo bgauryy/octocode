@@ -1,48 +1,118 @@
 //! Local profile, connector and credential metadata lists.
 use super::{
-    Section,
+    Section, SettingsEditor,
     forms::{self, Form},
     layout::entry_row,
+    operations::Change,
+    pi_import,
 };
 use egui::Ui;
 use tiny_config::{AgentKind, AuthKind, Config, McpServerSpec};
 
-pub(super) fn list(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> {
-    let new_button = match section {
+impl SettingsEditor {
+    pub(super) fn overview(
+        &mut self,
+        ui: &mut Ui,
+        root: &std::path::Path,
+        restricted: bool,
+        room_for_intro: bool,
+    ) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        if !room_for_intro && let Some(form) = add(ui, self.section, &settings.config) {
+            self.form = Some(form);
+            return;
+        }
+        if self.section == Section::Api
+            && !restricted
+            && crate::look::design::button(ui, "Review workspace providers…").clicked()
+        {
+            self.pi_import = Some(pi_import::ImportView::workspace(root));
+            self.work(ui.ctx(), Change::PreviewWorkspace(root.to_owned()));
+            return;
+        }
+        if self.section == Section::Api
+            && crate::look::design::button(ui, "Pi model source…").clicked()
+        {
+            self.status.clear();
+            self.pi_import = Some(pi_import::ImportView::new(&settings.config.agent.pi_models));
+            return;
+        }
+        if self.section == Section::Api
+            && let Some(error) = &settings.pi_source_error
+        {
+            super::layout::note(ui, error);
+        }
+        if self.section == Section::Mcp
+            && !restricted
+            && crate::look::design::button(ui, "Inspect workspace servers").clicked()
+        {
+            self.work(ui.ctx(), Change::WorkspaceMcp(root.to_owned()));
+            return;
+        }
+        if room_for_intro && let Some(form) = add(ui, self.section, &settings.config) {
+            self.form = Some(form);
+            return;
+        }
+        self.form = list(ui, self.section, settings);
+    }
+}
+
+fn add(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> {
+    let label = match section {
         Section::Cli => "Add CLI Profile",
         Section::Api => "Add API Provider",
         Section::Mcp => "Add MCP Server",
-        Section::Credentials => "",
+        Section::Credentials | Section::Keys => return None,
     };
-    let add = !new_button.is_empty() && crate::look::design::button(ui, new_button).clicked();
-    if !new_button.is_empty() {
+    if !crate::look::design::button(ui, label).clicked() {
+        return None;
+    }
+    Some(match section {
+        Section::Mcp => Form::server(
+            String::new(),
+            McpServerSpec {
+                enabled: Some(false),
+                ..Default::default()
+            },
+            false,
+        ),
+        _ => Form::profile(
+            String::new(),
+            forms::new_profile(section == Section::Api),
+            false,
+            cfg.agent.default_profile.is_none(),
+        ),
+    })
+}
+
+fn list(ui: &mut Ui, section: Section, settings: &tiny_config::PersonalSettings) -> Option<Form> {
+    if matches!(section, Section::Cli | Section::Api | Section::Mcp) {
         ui.add_space(2.0 * crate::look::design::UNIT);
     }
-    // The entries are rows that meet, as every list of the app.
-    ui.spacing_mut().item_spacing.y = 0.0;
-    if add {
-        return Some(match section {
-            Section::Mcp => Form::server(
-                String::new(),
-                McpServerSpec {
-                    enabled: Some(false),
-                    ..Default::default()
-                },
-                false,
-            ),
-            _ => Form::profile(
-                String::new(),
-                forms::new_profile(section == Section::Api),
-                false,
-                cfg.agent.default_profile.is_none(),
-            ),
-        });
-    }
+    crate::look::design::tight(ui, |ui| entries(ui, section, settings))
+}
+
+fn entries(
+    ui: &mut Ui,
+    section: Section,
+    settings: &tiny_config::PersonalSettings,
+) -> Option<Form> {
+    let cfg = &settings.config;
     if let Some(form) = servers(ui, section, cfg) {
         return Some(form);
     }
     for (id, profile) in &cfg.agent.profiles {
         if section == Section::Credentials {
+            if settings.is_pi_profile(id)
+                && matches!(profile.auth, AuthKind::PiFile | AuthKind::Env)
+            {
+                if entry_row(ui, id, "Linked Pi credential") {
+                    return Some(Form::Linked(id.clone()));
+                }
+                continue;
+            }
             if let Some(form) = credential_row(
                 ui,
                 id,
@@ -64,8 +134,17 @@ pub(super) fn list(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> 
             || (section == Section::Cli && profile.kind != AgentKind::Api)
         {
             let default = cfg.agent.default_profile.as_ref() == Some(id);
-            if entry_row(ui, id, if default { "default" } else { "" }) {
-                return Some(Form::profile(id.clone(), profile.clone(), true, default));
+            if entry_row(
+                ui,
+                &crate::look::providers::profile_label(id, Some(profile)),
+                match (settings.is_pi_profile(id), default) {
+                    (true, true) => "Pi · default",
+                    (true, false) => "Pi",
+                    (false, true) => "default",
+                    _ => "",
+                },
+            ) {
+                return Some(Form::saved_profile(settings, id, profile));
             }
         }
     }

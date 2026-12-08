@@ -17,10 +17,9 @@ flowchart LR
 
 Before running any benchmark, verify the binary, record background host activity, and lock down process isolation so live developer sessions on the machine are never touched.
 
-1. **Build or verify the release binary.** Run commands from the `octocode` repository root. Always measure an optimized `release` binary (`opt-level = "s"`, `lto = "fat"`, stripped symbols) and record its byte size and SHA-256 digest:
+1. **Build or verify the release binary.** Run commands from the `octocode` repository root. Always measure an optimized `release` binary (`./build.sh`: `opt-level = "z"` on `tiny-app` and `tiny-agent`, `opt-level = "s"` on dependencies, `lto = "fat"`, `codegen-units = 1`, stripped symbols) and record its byte size and SHA-256 digest:
    ```bash
-   slot() { OCTOCODE_LANE=tinyeditor-bench node packages/octocode-native/scripts/build-slot.cjs -- "$@"; }
-   (cd tinyvscode && slot cargo build --release -p tiny-app)
+   ./tinyvscode/build.sh
    shasum -a 256 tinyvscode/target/release/tinyeditor
    stat -f '%z bytes' tinyvscode/target/release/tinyeditor
    (cd tinyvscode && BUDGET_TMP=../.octocode/tmp/tinyeditor-budget sh scripts/budget.sh target/release/tinyeditor)

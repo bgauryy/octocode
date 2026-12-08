@@ -3,7 +3,8 @@
 tinyeditor renders local code, diffs and terminals in a native window—and can also run as a headless
 MCP workspace server (`--headless`). The limits below describe individual components and resource
 guardrails. For observed memory, CPU, startup and latency runs, see the
-[measured runs](PERFORMANCE_RUNS.md).
+[measured runs](PERFORMANCE_RUNS.md) and the
+[VS Code comparison results](../benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md).
 
 ## Rendering and extension output
 

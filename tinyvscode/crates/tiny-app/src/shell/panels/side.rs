@@ -28,6 +28,9 @@ impl App {
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::splat(design::RAIL), Sense::click());
             design::focus_ring(ui, &response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, active, view.title())
+            });
             let color = if active || response.hovered() {
                 self.theme.text
             } else {
@@ -62,13 +65,16 @@ impl App {
                 };
                 let galley =
                     design::label_galley(ui, &text, size, self.theme.on_accent(), f32::INFINITY);
-                // On the upper right corner of the item's highlight, half out of it on both
-                // sides: clear of the icon, and a wider count grows to the left.
+                // On the lower right corner of the item's highlight, as VS Code places it,
+                // half out of it on both sides; a wider count grows to the left.
                 let frame = rect.shrink(1.5 * design::UNIT);
                 let out = 0.5 * design::UNIT;
                 let width = (galley.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
                 let pill = egui::Rect::from_min_size(
-                    egui::pos2(frame.right() + out - width, frame.top() - out),
+                    egui::pos2(
+                        frame.right() + out - width,
+                        frame.bottom() + out - design::BADGE_HEIGHT,
+                    ),
                     Vec2::new(width, design::BADGE_HEIGHT),
                 );
                 // A ring in the rail's color sets it apart from the highlight under it.
@@ -239,9 +245,9 @@ impl App {
             menu_command(ui, "Git: Fetch", "Fetch", trusted, actions);
             menu_command(ui, "Git: Pull", "Pull", trusted, actions);
             menu_command(ui, "Git: Push", "Push", trusted, actions);
-            ui.separator();
+            design::menu_separator(ui);
             menu_command(ui, "Git: Switch Branch…", "Switch Branch…", true, actions);
-            ui.separator();
+            design::menu_separator(ui);
             menu_command(
                 ui,
                 "Git: Stage All Changes",
@@ -269,7 +275,7 @@ impl App {
                 actions.push(Action::ConfirmDiscard(unstaged));
             }
             if crate::shell::commands::find("Git: Stash Changes").is_some() {
-                ui.separator();
+                design::menu_separator(ui);
                 menu_command(ui, "Git: Stash Changes", "Stash Changes", trusted, actions);
                 menu_command(
                     ui,
@@ -300,7 +306,7 @@ impl App {
     }
 
     /// Says what restricted mode is and offers to leave it.
-    fn trust_banner(&mut self, ui: &mut Ui) {
+    pub(super) fn trust_banner(&mut self, ui: &mut Ui) {
         let warn = ui.visuals().warn_fg_color;
         Frame::NONE
             .fill(mix(self.theme.panel, warn, 0.10))

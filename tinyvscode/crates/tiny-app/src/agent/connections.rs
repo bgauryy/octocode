@@ -9,6 +9,8 @@ use std::path::Path;
 use tiny_agent::acp::{AcpEvent, ExternalMcpServer};
 use tiny_config::{AgentKind, AgentProfile, AgentProtocol, Config, McpServerSpec};
 
+mod split;
+
 pub(super) enum Launch {
     Terminal(String, Vec<String>),
     Structured {
@@ -25,9 +27,20 @@ pub(crate) struct Connections {
     configured_default: Option<String>,
     inactive: HashMap<String, (AcpSession, Option<u64>)>,
     generation: u64,
+    dock: Option<split::DockBinding>,
+    drawing_dock: bool,
 }
 
 impl Connections {
+    pub(super) fn remove_reviews(&mut self, client: &str) {
+        for (acp, _) in self.inactive.values_mut() {
+            acp.reviews.remove_client(client);
+            for slot in &mut acp.worktree_slots {
+                slot.reviews.remove_client(client);
+            }
+        }
+    }
+
     pub(super) fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.generation
@@ -114,6 +127,14 @@ impl super::Agent {
                 .filter_map(|id| profile_key(config, Some(id))),
         );
         self.connections.inactive.retain(|k, _| valid.contains(k));
+        if self
+            .connections
+            .dock
+            .as_ref()
+            .is_some_and(|dock| !valid.contains(&dock.key) || Some(&dock.key) == wanted.as_ref())
+        {
+            self.connections.dock = None;
+        }
         if *active == wanted {
             return;
         }
@@ -140,6 +161,15 @@ impl App {
     pub(crate) fn route_acp_event(&mut self, generation: u64, event: AcpEvent) {
         if self.agent.acp.connection_id == generation {
             self.on_acp_event(event);
+        } else if self
+            .agent
+            .connections
+            .dock
+            .as_ref()
+            .and_then(|dock| self.agent.connections.inactive.get(&dock.key))
+            .is_some_and(|(session, _)| session.connection_id == generation)
+        {
+            self.with_dock_chat(|app| app.on_acp_event(event));
         } else if let Some(session) = self
             .agent
             .connections
@@ -167,41 +197,6 @@ impl App {
             .selection
             .as_deref()
             .or(self.config.agent.default_profile.as_deref())
-    }
-
-    pub(crate) fn profile_picker(&mut self, ui: &mut egui::Ui) {
-        if self.config.agent.profiles.is_empty() {
-            return;
-        }
-        let label = self
-            .current_profile_name()
-            .unwrap_or("Default agent")
-            .to_owned();
-        let mut selected = None;
-        let picker = egui::ComboBox::from_id_salt("active-agent-profile")
-            .selected_text(label.as_str())
-            .show_ui(ui, |ui| {
-                for name in self.config.agent.profiles.keys() {
-                    let item = ui.selectable_label(name == &label, name);
-                    crate::shell::smoke::publish_button(
-                        ui.ctx(),
-                        &format!("profile:{name}"),
-                        item.rect,
-                    );
-                    if item.clicked() {
-                        selected = Some(name.clone());
-                    }
-                }
-            });
-        crate::shell::smoke::publish_button(ui.ctx(), "Chat profile", picker.response.rect);
-        if let Some(id) = selected {
-            self.select_agent_profile(id);
-            self.agent.tab = if self.structured_profile_selected() {
-                super::AgentTab::Chat
-            } else {
-                super::AgentTab::Activity
-            };
-        }
     }
 
     pub(crate) fn select_agent_profile(&mut self, id: String) {
@@ -284,6 +279,14 @@ impl App {
     }
 }
 
+pub(super) fn profile_environment(profile: &AgentProfile) -> Vec<String> {
+    let mut names: Vec<_> = profile.api_key_env.iter().cloned().collect();
+    if profile.kind == AgentKind::Api {
+        names.push("PI_CODING_AGENT_DIR".to_owned());
+    }
+    names
+}
+
 fn named_launch(home: &Path, id: &str, profile: &AgentProfile) -> Result<Launch> {
     if matches!(profile.kind, AgentKind::Api | AgentKind::Codex) {
         return Ok(Launch::Structured {
@@ -294,7 +297,7 @@ fn named_launch(home: &Path, id: &str, profile: &AgentProfile) -> Result<Launch>
                 revision(profile),
                 home.to_string_lossy().into_owned(),
             ]),
-            pass_env: profile.api_key_env.iter().cloned().collect(),
+            pass_env: profile_environment(profile),
         });
     }
     let Some(program) = profile.program.clone() else {

@@ -121,6 +121,10 @@ pub(super) fn handle_parked(
             posted,
             answer,
         } => post_parked_notice(env, parked, notice, client, &posted, answer),
+        Call::WithdrawNotice(key) => {
+            env.notifications.center.dismiss(&key);
+            env.active_waiting.remove(&key);
+        }
         Call::PluginTool(call) => env.deferred_plugin_tools.push(call),
         Call::Record(ev) => parked.agent.activity.record(ev),
     }
@@ -131,7 +135,7 @@ fn post_parked_notice(
     parked: &ParkedWorkspace,
     notice: tiny_agent::window::Notice,
     client: String,
-    posted: &Sender<()>,
+    posted: &Sender<String>,
     answer: Sender<Option<String>>,
 ) {
     let key = format!("agent.{}", *env.next_notify_seq);
@@ -146,8 +150,8 @@ fn post_parked_notice(
     env.notifications
         .center
         .post(notification, &NeverChoices(None));
-    env.active_waiting.insert(key, answer);
-    let _ = posted.send(());
+    env.active_waiting.insert(key.clone(), answer);
+    let _ = posted.send(key);
 }
 
 fn parked_edit_tab(

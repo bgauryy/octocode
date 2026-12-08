@@ -27,7 +27,7 @@ else
 fi
 
 [ -f LICENSE ] || { say "LICENSE is missing"; fail=1; }
-for license in LICENSE-Hack.txt LICENSE-Inter.txt LICENSE-codicons.txt; do
+for license in LICENSE-Hack.txt LICENSE-Inter.txt LICENSE-codicons.txt LICENSE-providers.txt; do
   [ -f "crates/tiny-app/assets/fonts/$license" ] || { say "missing font license $license"; fail=1; }
 done
 
@@ -44,10 +44,11 @@ needles=(
   scripts/install.sh
   scripts/release-lib.sh
   docs/RELEASING.md
-  .github/workflows/release.yml
 )
 if [ -d "$ROOT/../packages/octocode-native" ]; then
   needles+=("../.github/workflows/tinyeditor-release.yml")
+else
+  needles+=(".github/workflows/release.yml")
 fi
 while IFS= read -r target; do
   name=$(release_artifact_name "$target")
@@ -102,7 +103,8 @@ if [ "${1:-}" = "--smoke" ]; then
       tinyeditor/share/licenses/tinyeditor/LICENSE \
       tinyeditor/share/licenses/tinyeditor/fonts/LICENSE-Hack.txt \
       tinyeditor/share/licenses/tinyeditor/fonts/LICENSE-Inter.txt \
-      tinyeditor/share/licenses/tinyeditor/fonts/LICENSE-codicons.txt
+      tinyeditor/share/licenses/tinyeditor/fonts/LICENSE-codicons.txt \
+      tinyeditor/share/licenses/tinyeditor/fonts/LICENSE-providers.txt
     do
       printf '%s\n' "$listing" | grep -q -F -- "$entry" || { say "tar missing $entry"; fail=1; }
     done
@@ -111,7 +113,8 @@ if [ "${1:-}" = "--smoke" ]; then
       Tinyeditor.app/Contents/MacOS/tinyeditor \
       Tinyeditor.app/Contents/Info.plist \
       Tinyeditor.app/Contents/Resources/LICENSE \
-      Tinyeditor.app/Contents/Resources/fonts/LICENSE-Inter.txt
+      Tinyeditor.app/Contents/Resources/fonts/LICENSE-Inter.txt \
+      Tinyeditor.app/Contents/Resources/fonts/LICENSE-providers.txt
     do
       [ -e "$mount/$entry" ] || { say "dmg missing $entry"; fail=1; }
     done

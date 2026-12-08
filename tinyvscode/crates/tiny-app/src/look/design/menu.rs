@@ -55,3 +55,12 @@ pub fn submenu<'a, R>(
     let (response, inner) = SubMenuButton::from_button(button).ui(ui, content);
     InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
+
+/// The line between two groups of a menu: a divider inside one surface, so it is drawn in
+/// the soft line color and the groups read before the lines do.
+pub fn menu_separator(ui: &mut Ui) {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.noninteractive.bg_stroke.color = super::soft_line_color(ui);
+        ui.separator();
+    });
+}

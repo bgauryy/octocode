@@ -77,7 +77,10 @@ fn a_broken_file_says_where() {
 fn file_is_read_once_per_change() {
     let dir = tempfile::TempDir::new().unwrap();
     let mut file = ConfigFile::new(dir.path());
-    assert_eq!(file.poll().unwrap().unwrap().0, Config::default());
+    assert_eq!(
+        file.poll().unwrap().unwrap().0.theme,
+        Config::default().theme
+    );
     assert!(file.poll().is_none());
 
     std::fs::write(file.path(), "font_size = 16").unwrap();

@@ -33,7 +33,7 @@ Every window or parked slot holds a `WorkspaceSpec`:
 
 Path confinement and isolation across roots:
 - **Per-root confinement (`WorkspaceRoots` + `fileops::confined`):** Canonicalizes each root, rejects `..`, `.git/` writes, case-collision overwrites, and escaping symlinks, and tracks trust (`restricted`) per root.
-- **Warm workspace pool (`WorkspacePool`):** Switching projects in place (`Cmd/Ctrl+Alt+P`) parks the previous workspace in memory (up to `8` warm workspaces). Up to `workspace_warm_lsp` (`2` by default, max `8`) parked workspaces keep their language servers alive until `workspace_lsp_idle_secs` (`600 s` by default); parked MCP sockets stay reachable, and `Go: Back / Forward` (`Cmd/Ctrl+Alt+Left/Right`) steps up to `64` locations across workspaces.
+- **Warm workspace pool (`WorkspacePool`):** Switching projects in place (**File: Open Recent…**, `Ctrl+R`) parks the previous workspace in memory (up to `8` warm workspaces). Up to `workspace_warm_lsp` (`2` by default, max `8`) parked workspaces keep their language servers alive until `workspace_lsp_idle_secs` (`600 s` by default); parked MCP sockets stay reachable, and `Go: Back / Forward` steps up to `64` locations across workspaces.
 - **Stack profiles (`~/.tinyeditor/profiles/<name>/`):** Each named profile isolates its own `config.toml` (`[lsp]`, `[tasks]`, `[plugins]`), `plugins/` folder, and `state.redb` grants so unrelated language servers and extensions stay unloaded.
 - **Long socket path fallback:** Window MCP sockets and `--pty-daemon` sockets live under `~/.tinyeditor/run/` (`0700`), automatically falling back to deterministic hashed `/tmp` user-only directories when `$TINYEDITOR_HOME` exceeds Unix `SUN_LEN`.
 
@@ -73,4 +73,4 @@ sequenceDiagram
 | Bounded caches | `4 MiB` `redb` · `32 MiB` terminal images · `256` emoji glyphs · `4 MiB` undo/file | Prevents unbounded heap growth across long-lived multi-tab sessions. |
 | Language-server memory guard | `lsp_max_rss_mb` (`4,096 MiB` default) + idle warm eviction | Reclaims runaway or idle background language servers automatically. |
 | Agent build governor | `max_concurrent_builds = 2` + OS background QoS | Runs agent `cargo`/`npm`/`pytest` jobs on efficiency cores (`taskpolicy -b` on macOS, `ionice`/`nice` on Linux) so builds do not starve UI frames. |
-| Single release binary | `<= 10.5 MiB` (`opt-level = "s"`, `lto = "fat"`, stripped) | Starts in `<= 200 ms` to Frame 1 and stays within `<= 150 MiB` RSS with an active shell. |
+| Single release binary | `<= 10.5 MiB` (`opt-level = "z"` on `tiny-app` & `tiny-agent`, `lto = "fat"`, stripped) | Starts in `<= 200 ms` to Frame 1 (`176 ms` median) and stays within `<= 150 MiB` RSS with an active shell ([benchmark results](../benchmark/VSCODE_COMPARISSON_RESULTS_2026-12-08.md) · [measured runs](PERFORMANCE_RUNS.md)). |

@@ -34,7 +34,10 @@ pub(super) fn ask(
     };
     let focused_once = egui::Id::unique(("dialog-focus", title));
     egui::Modal::new(egui::Id::unique(title)).show(ctx, |ui| {
-        ui.set_width(design::DIALOG_WIDTH);
+        let viewport = ctx.content_rect().size();
+        ui.set_width(
+            design::DIALOG_WIDTH.min((viewport.x - 4.0 * f32::from(design::PAD)).max(0.0)),
+        );
         ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
         ui.label(
             RichText::new(title)
@@ -42,7 +45,16 @@ pub(super) fn ask(
                 .color(theme.text)
                 .strong(),
         );
-        body(ui);
+        // Reserve space for the title and actions, including a wrapped title.
+        let header_height = ui.min_rect().height();
+        let body_height =
+            (viewport.y - header_height - design::BUTTON - 8.0 * f32::from(design::PAD))
+                .max(design::ROW);
+        egui::ScrollArea::vertical()
+            .id_salt(("dialog-body", title))
+            .max_height(body_height)
+            .auto_shrink([false, true])
+            .show(ui, body);
         ui.add_space(design::UNIT);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0 * design::UNIT;

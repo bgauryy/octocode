@@ -12,50 +12,48 @@ impl WebTab {
     pub fn show(&mut self, ui: &mut Ui) -> (Asked, egui::Rect) {
         self.sync();
         let mut asked = Asked::Nothing;
-        ui.horizontal(|ui| {
-            if let Some(plugin_id) = &self.plugin_form {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Plugin settings · {plugin_id} (sandboxed local form)"
-                    ))
-                    .color(ui.visuals().weak_text_color()),
-                );
-            } else if let Some(path) = &self.preview_of {
-                ui.label(
-                    egui::RichText::new(path.display().to_string())
-                        .color(ui.visuals().weak_text_color()),
-                );
-                if ui.button("Open as Text").clicked() {
-                    asked = Asked::OpenAsText(path.clone());
-                }
-            } else {
-                if ui.add(IconButton::new(icons::BACK, "Back")).clicked() {
-                    self.script("history.back()");
-                }
-                if ui.add(IconButton::new(icons::FORWARD, "Forward")).clicked() {
-                    self.script("history.forward()");
-                }
-                if ui.add(IconButton::new(icons::RELOAD, "Reload")).clicked() {
-                    self.script("location.reload()");
-                }
-            }
-            if self.plugin_form.is_none() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button("Open in Default App")
-                        .on_hover_text("Your browser, or the app this kind of file opens in")
-                        .clicked()
-                        && !self.url.is_empty()
-                        && let Err(err) = open_externally(&self.url)
-                    {
-                        asked = Asked::Problem(format!("could not open {}: {err}", self.url));
+        if let Some(plugin_id) = &self.plugin_form {
+            ui.add(
+                egui::Label::new(format!(
+                    "Plugin settings · {plugin_id} (sandboxed local form)"
+                ))
+                .truncate(),
+            );
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(path) = &self.preview_of {
+                    if ui.button("Open as Text").clicked() {
+                        asked = Asked::OpenAsText(path.clone());
                     }
-                    if self.preview_of.is_none() {
-                        self.address_box(ui, &mut asked);
+                } else {
+                    for (icon, label, command) in [
+                        (icons::BACK, "Back", "history.back()"),
+                        (icons::FORWARD, "Forward", "history.forward()"),
+                        (icons::RELOAD, "Reload", "location.reload()"),
+                    ] {
+                        if ui.add(IconButton::new(icon, label)).clicked() {
+                            self.script(command);
+                        }
                     }
-                });
-            }
-        });
+                }
+                if ui
+                    .button("Open in Default App")
+                    .on_hover_text("Your browser, or the app this kind of file opens in")
+                    .clicked()
+                    && !self.url.is_empty()
+                    && let Err(err) = open_externally(&self.url)
+                {
+                    asked = Asked::Problem(format!("could not open {}: {err}", self.url));
+                }
+                if let Some(path) = &self.preview_of {
+                    let path = path.display().to_string();
+                    ui.add(egui::Label::new(egui::RichText::new(&path).weak()).truncate())
+                        .on_hover_text(path);
+                } else {
+                    self.address_box(ui, &mut asked);
+                }
+            });
+        }
         ui.add_space(design::UNIT);
         let rect = ui.available_rect_before_wrap();
         if let Some(problem) = &self.problem {
@@ -87,6 +85,35 @@ impl WebTab {
                         Asked::Problem(format!("{} is not a web address", self.address.trim()));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_preview_path_leaves_both_actions_visible() {
+        let path = format!("/{}README.md", "nested-directory/".repeat(18));
+        let mut tab = WebTab::preview(std::path::Path::new(&path));
+        let ctx = crate::look::typeface::test_context();
+        let size = egui::vec2(170.0, 240.0);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| {
+                tab.show(ui);
+            },
+        );
+        output.textures_delta.clear();
+        for action in ["Open as Text", "Open in Default App"] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == action
+                    && t.visual_bounding_rect().right() <= size.x && t.visual_bounding_rect().left() >= 0.0)
+            }), "{action}");
         }
     }
 }

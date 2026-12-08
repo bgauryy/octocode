@@ -55,6 +55,8 @@ pub(super) fn procedural_icon_button(
     }
     let col = visuals.text_color();
     paint(ui.painter(), rect, col);
+    design::focus_ring(ui, &response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     response.on_hover_text(tooltip)
 }
 

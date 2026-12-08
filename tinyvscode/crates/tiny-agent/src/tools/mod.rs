@@ -71,7 +71,17 @@ pub fn call_cancellable(
 ) -> Result<Value, RpcError> {
     let dynamic = window.plugin_tools();
     let (target, args) = check_call_any(params, &dynamic)?;
-    let client = ClientInfo::from_call_meta(params).or_else(|| session_client.cloned());
+    let client = match params.get("_meta") {
+        Some(meta)
+            if meta
+                .get("io.modelcontextprotocol/protocolVersion")
+                .is_some() =>
+        {
+            meta.get("io.modelcontextprotocol/clientInfo")
+                .and_then(ClientInfo::from_value)
+        }
+        _ => ClientInfo::from_call_meta(params).or_else(|| session_client.cloned()),
+    };
 
     let outcome = match target {
         CheckedTarget::Builtin(spec) => {
@@ -97,7 +107,7 @@ pub fn call_cancellable(
         }
     };
     Ok(match outcome {
-        Ok(content) => json!({ "content": content, "isError": false }),
+        Ok(content) => json!({ "resultType":"complete", "content": content, "isError": false }),
         Err(err) => error_result(&format!("{err:#}")),
     })
 }
@@ -147,7 +157,7 @@ pub fn check_call_any(
 
 /// A tool result with `isError: true` and one text.
 pub fn error_result(text: &str) -> Value {
-    json!({ "content": [text_content(text)], "isError": true })
+    json!({ "resultType":"complete", "content": [text_content(text)], "isError": true })
 }
 
 pub(super) fn text_content(text: &str) -> Value {

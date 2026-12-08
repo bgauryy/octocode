@@ -46,7 +46,11 @@ impl PersonalSettings {
         id: &str,
         expected: &AgentProfile,
     ) -> Result<Option<String>> {
-        let active = Self::load(&self.home)?;
+        let (active, linked_key) = if expected.pi_source_id.is_some() {
+            Self::load_with_key(&self.home, Some(id))?
+        } else {
+            (Self::load_native(&self.home)?, None)
+        };
         if active.config.agent.profiles.get(id) != Some(expected) {
             bail!("the personal agent profile changed; reload settings");
         }
@@ -57,6 +61,11 @@ impl PersonalSettings {
         }
         if expected.kind == AgentKind::Codex {
             codex_executable(expected)?;
+        }
+        if expected.auth == AuthKind::PiFile {
+            return Ok(Some(
+                linked_key.context("the linked Pi credential is unavailable")?,
+            ));
         }
         resolve(
             expected.auth,
@@ -166,6 +175,10 @@ impl PersonalSettings {
     }
 
     fn edit_profile_secret(&mut self, id: &str, secret: Option<&str>) -> Result<()> {
+        anyhow::ensure!(
+            !self.is_pi_profile(id),
+            "Manage the linked credential in Pi models.json"
+        );
         let _lock = self.lock_for_edit()?;
         let mut profile = self
             .config
@@ -247,7 +260,7 @@ impl PersonalSettings {
     }
 
     fn committed_server(&self, id: &str, expected: &McpServerSpec) -> Result<Self> {
-        let active = Self::load(&self.home)?;
+        let active = Self::load_native(&self.home)?;
         if active.config.mcp.servers.get(id) != Some(expected) || expected.enabled != Some(true) {
             bail!("the personal MCP grant changed or is disabled; review the server");
         }
@@ -340,6 +353,7 @@ impl PersonalSettings {
 fn state(auth: AuthKind, var: Option<&str>, key: Result<Option<String>>) -> CredentialState {
     match auth {
         AuthKind::None => CredentialState::NotRequired,
+        AuthKind::PiFile => CredentialState::Present,
         AuthKind::External | AuthKind::Oauth => CredentialState::External,
         AuthKind::Env | AuthKind::Keychain => {
             match key.and_then(|key| read_credential(auth, var, key)) {
@@ -364,6 +378,7 @@ fn resolve(auth: AuthKind, var: Option<&str>, key: Option<String>) -> Result<Opt
             .map(Some)
             .context("the keychain credential is missing"),
         AuthKind::Oauth => bail!("connect the MCP server through its OAuth flow"),
+        AuthKind::PiFile => bail!("Pi credentials require the linked provider source"),
     }
 }
 

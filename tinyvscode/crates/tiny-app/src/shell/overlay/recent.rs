@@ -1,4 +1,4 @@
-//! `OverlayKind::Recent`: instant fuzzy project & workspace switcher (`Cmd/Ctrl+Alt+P`).
+//! `OverlayKind::Recent`: instant fuzzy project & workspace switcher (`File: Open Recent…`).
 
 #[path = "recent_rows.rs"]
 mod recent_rows;

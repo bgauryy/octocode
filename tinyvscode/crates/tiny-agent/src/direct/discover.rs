@@ -28,6 +28,16 @@ pub fn discover_models(wire: Wire, base: &str, secret: Option<&str>) -> Result<V
             .as_array()
             .ok_or_else(|| anyhow!("Model catalog response is missing the list"))?;
         for entry in rows {
+            if matches!(wire, Wire::GeminiGenerateContent)
+                && let Some(methods) = entry.get("supportedGenerationMethods")
+            {
+                let methods = methods
+                    .as_array()
+                    .ok_or_else(|| anyhow!("Invalid generation methods in model catalog"))?;
+                if !methods.iter().any(|method| method == "generateContent") {
+                    continue;
+                }
+            }
             let name = entry[field]
                 .as_str()
                 .ok_or_else(|| anyhow!("Model catalog entry is missing its ID"))?;
@@ -49,7 +59,7 @@ pub fn discover_models(wire: Wire, base: &str, secret: Option<&str>) -> Result<V
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(|s| ("pageToken", s)),
-            Wire::AnthropicMessages if data["has_more"] == Value::Bool(true) => Some((
+            Wire::AnthropicMessages { .. } if data["has_more"] == Value::Bool(true) => Some((
                 "after_id",
                 data["last_id"]
                     .as_str()
@@ -82,7 +92,7 @@ mod tests {
             for (route, body) in [
                 (
                     "/v1beta/models",
-                    r#"{"models":[{"name":"models/a"}],"nextPageToken":"two"}"#,
+                    r#"{"models":[{"name":"models/a","supportedGenerationMethods":["generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"two"}"#,
                 ),
                 (
                     "/v1beta/models?pageToken=two",

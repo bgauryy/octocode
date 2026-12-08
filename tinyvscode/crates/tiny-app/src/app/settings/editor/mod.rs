@@ -2,13 +2,19 @@
 mod credentials;
 mod fields;
 mod forms;
+mod keys;
 mod layout;
 mod lists;
 mod operations;
+mod pi_import;
 mod probe;
+mod section;
+#[cfg(test)]
+mod spacing_tests;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
@@ -19,36 +25,7 @@ use crate::app::{Action, App, Tab};
 use crate::look::design;
 use forms::Form;
 use operations::{Change, Reply};
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Section {
-    #[default]
-    Cli,
-    Api,
-    Mcp,
-    Credentials,
-}
-
-impl Section {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Cli => "Installed CLIs",
-            Self::Api => "API Providers & Models",
-            Self::Mcp => "MCP Servers",
-            Self::Credentials => "Credentials",
-        }
-    }
-
-    /// One line under the section's title saying what it holds.
-    fn about(self) -> &'static str {
-        match self {
-            Self::Cli => "Coding-agent command-line tools, each as a named profile.",
-            Self::Api => "Model providers reached over an API, and the models each offers.",
-            Self::Mcp => "Tool servers that agent profiles may use.",
-            Self::Credentials => "Keys and sign-ins used by agent profiles and MCP servers.",
-        }
-    }
-}
+use section::Section;
 
 pub struct SettingsEditor {
     home: PathBuf,
@@ -57,6 +34,9 @@ pub struct SettingsEditor {
     pending: Option<Receiver<Reply>>,
     target: Option<String>,
     form: Option<Form>,
+    pi_import: Option<pi_import::ImportView>,
+    drafts: BTreeMap<Section, (Option<Form>, Option<pi_import::ImportView>)>,
+    keys: keys::KeysView,
     status: String,
     trust_review: bool,
     refresh_config: bool,
@@ -83,6 +63,9 @@ impl App {
             pending: None,
             target,
             form: None,
+            pi_import: None,
+            drafts: BTreeMap::new(),
+            keys: keys::KeysView::default(),
             status: String::new(),
             trust_review: false,
             refresh_config: false,
@@ -93,9 +76,11 @@ impl App {
     }
 
     pub(crate) fn settings_pane(&mut self, ui: &mut Ui, index: usize) {
+        let plugin_keys = self.plugin_key_rows();
         let Some(Tab::Settings(editor)) = self.tabs.get_mut(index) else {
             return;
         };
+        editor.keys.plugins = plugin_keys;
         let action = editor.show(ui, self.restricted, &self.root);
         if std::mem::take(&mut editor.refresh_config) {
             self.check_config();
@@ -124,6 +109,11 @@ impl SettingsEditor {
             match rx.try_recv() {
                 Ok(reply) => {
                     self.settings = reply.settings;
+                    if let Some(outcome) = reply.pi_import
+                        && let Some(view) = &mut self.pi_import
+                    {
+                        view.apply(outcome);
+                    }
                     if !reply.models.is_empty()
                         && let Some(Form::Profile { models, .. }) = &mut self.form
                     {
@@ -144,7 +134,14 @@ impl SettingsEditor {
                     self.status = reply.status;
                     if reply.close_form {
                         self.refresh_config = true;
-                        self.form = None;
+                        let credential =
+                            self.form.take().and_then(|form| form.new_api_credential());
+                        if let Some(credential) = credential
+                            && !self.drafts.contains_key(&Section::Credentials)
+                        {
+                            self.select_section(Section::Credentials);
+                            self.form = Some(credential);
+                        }
                     }
                     self.pending = None;
                 }
@@ -159,17 +156,19 @@ impl SettingsEditor {
             && let Some(id) = self.target.take()
         {
             if let Some(profile) = settings.config.agent.profiles.get(&id) {
-                self.section = if profile.kind == AgentKind::Api {
+                let section = if profile.kind == AgentKind::Api {
                     Section::Api
                 } else {
                     Section::Cli
                 };
-                self.form = Some(Form::profile(
-                    id.clone(),
-                    profile.clone(),
-                    true,
-                    settings.config.agent.default_profile.as_ref() == Some(&id),
-                ));
+                let form = Form::saved_profile(settings, &id, profile);
+                self.select_section(section);
+                if self.form.is_none() && self.pi_import.is_none() {
+                    self.form = Some(form);
+                } else if !matches!(&self.form, Some(Form::Profile { id: current, .. } | Form::Linked(current)) if current == &id)
+                {
+                    self.status = format!("Finish the open form before editing {id}.");
+                }
             } else {
                 self.status = format!("No named profile “{id}” in personal settings");
             }
@@ -179,8 +178,13 @@ impl SettingsEditor {
     fn show(&mut self, ui: &mut Ui, restricted: bool, root: &Path) -> Option<Action> {
         self.update();
         let mut action = None;
+        let inset = if ui.available_height() < 12.0 * design::ROW {
+            design::PAD
+        } else {
+            layout::PAGE_MARGIN
+        };
         egui::Frame::NONE
-            .inner_margin(egui::Margin::same(layout::PAGE_MARGIN))
+            .inner_margin(egui::Margin::same(inset))
             .show(ui, |ui| self.page(ui, restricted, root, &mut action));
         action
     }
@@ -194,9 +198,11 @@ impl SettingsEditor {
             }
             if self.pending.is_none()
                 && design::button(ui, "Reload")
-                    .on_hover_text("Discard form changes and read the current personal settings")
+                    .on_hover_text("Discard open drafts and read the current personal settings")
                     .clicked()
             {
+                self.pi_import = None;
+                self.drafts.clear();
                 self.work(ui.ctx(), Change::Reload);
             }
             if design::button(ui, "Open Settings (TOML)").clicked() {
@@ -230,62 +236,75 @@ impl SettingsEditor {
             return;
         }
         if ui.available_width() < design::DIALOG_WIDTH {
-            if self.form.is_none() {
-                self.nav(ui);
-                ui.add_space(3.0 * unit);
-            }
-            self.body(ui, restricted, action);
+            egui::ComboBox::from_id_salt("settings-section")
+                .width(design::MENU_WIDTH.min(ui.available_width()))
+                .selected_text(self.section.name())
+                .show_ui(ui, |ui| self.nav(ui, true));
+            ui.add_space(2.0 * unit);
+            let show_intro = ui.available_height() >= 8.0 * design::ROW;
+            self.body(ui, restricted, root, action, show_intro);
             return;
         }
+        let show_intro = ui.available_height() >= 8.0 * design::ROW;
         ui.horizontal_top(|ui| {
             let top = ui.cursor().top();
             ui.vertical(|ui| {
                 ui.set_width(design::MENU_WIDTH);
-                self.nav(ui);
+                self.nav(ui, false);
             });
             ui.add_space(3.0 * unit);
             layout::divider(ui, ui.cursor().left(), top);
             ui.add_space(5.0 * unit);
-            ui.vertical(|ui| self.body(ui, restricted, action));
+            ui.vertical(|ui| self.body(ui, restricted, root, action, show_intro));
         });
     }
 
-    fn nav(&mut self, ui: &mut Ui) {
-        design::tight(ui, |ui| {
-            for (at, (group, sections)) in [
-                ("Agents", &[Section::Cli, Section::Api][..]),
-                ("Integrations", &[Section::Mcp][..]),
-                ("Security", &[Section::Credentials][..]),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if at > 0 {
-                    ui.add_space(3.0 * design::UNIT);
-                }
-                layout::group(ui, group);
-                for &section in sections {
-                    if layout::nav_row(ui, section.name(), self.section == section).clicked() {
-                        self.section = section;
-                        self.form = None;
-                        self.status.clear();
-                    }
-                }
-            }
-        });
-    }
-
-    fn body(&mut self, ui: &mut Ui, restricted: bool, action: &mut Option<Action>) {
+    fn body(
+        &mut self,
+        ui: &mut Ui,
+        restricted: bool,
+        root: &Path,
+        action: &mut Option<Action>,
+        show_intro: bool,
+    ) {
         ScrollArea::vertical()
             .id_salt("settings-detail")
             .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(self.section.name())
-                        .size(design::TITLE)
-                        .strong(),
-                );
-                layout::note(ui, self.section.about());
-                ui.add_space(3.0 * design::UNIT);
+                // A workbench tab may inherit gapless chrome. Define controls inside the page.
+                ui.spacing_mut().item_spacing.y = 1.5 * design::UNIT;
+                if show_intro {
+                    ui.label(
+                        egui::RichText::new(self.section.name())
+                            .size(design::TITLE)
+                            .strong(),
+                    );
+                    layout::note(ui, self.section.about());
+                    ui.add_space(3.0 * design::UNIT);
+                }
+                if self.section == Section::Keys {
+                    if let Some(settings) = &self.settings
+                        && let Some(change) = self.keys.show(ui, &settings.config.keys)
+                    {
+                        self.work(ui.ctx(), change);
+                    }
+                    return;
+                }
+                if let Some(view) = &mut self.pi_import {
+                    layout::form_style(ui);
+                    if design::button(ui, "Back").clicked() {
+                        self.pi_import = None;
+                        self.status.clear();
+                    } else if let Some(settings) = &self.settings
+                        && let Some(change) = view.show(
+                            ui,
+                            &settings.config.agent.pi_models,
+                            (!restricted).then_some(root),
+                        )
+                    {
+                        self.work(ui.ctx(), change);
+                    }
+                    return;
+                }
                 if let Some(form) = &mut self.form {
                     layout::form_style(ui);
                     if design::button(ui, "Back").clicked() {
@@ -304,8 +323,8 @@ impl SettingsEditor {
                     {
                         *action = Some(next);
                     }
-                } else if let Some(settings) = &self.settings {
-                    self.form = lists::list(ui, self.section, &settings.config);
+                } else {
+                    self.overview(ui, root, restricted, show_intro);
                 }
             });
     }

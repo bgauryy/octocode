@@ -191,7 +191,7 @@ pub fn show(ctx: &Context, open: &Open) -> Shown {
         let mut drawn_groups: Vec<&str> = Vec::new();
         for item in &open.items {
             if section.is_some_and(|last| last != item.section) {
-                ui.separator();
+                design::menu_separator(ui);
             }
             section = Some(item.section);
             let Some(group) = item.group.as_deref() else {

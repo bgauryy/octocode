@@ -96,3 +96,6 @@ fn connector_arguments_carry_only_metadata_and_explicit_profile_grants() {
     spec.enabled = Some(false);
     assert!(!granted(Some(&profile), "service", &spec));
 }
+
+#[cfg(unix)]
+mod split;

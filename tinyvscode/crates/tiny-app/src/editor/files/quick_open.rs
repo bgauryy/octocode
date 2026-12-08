@@ -99,21 +99,29 @@ pub fn best_matches<'a>(
     candidates: impl Iterator<Item = &'a str>,
     limit: usize,
 ) -> Vec<&'a str> {
-    if query.trim().is_empty() {
-        return candidates.take(limit).collect();
-    }
+    ranked_matches(query, candidates, limit)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
+}
+
+pub(crate) fn ranked_matches<'a>(
+    query: &str,
+    candidates: impl Iterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<(usize, &'a str)> {
     // Lower-cased and split once, not once per candidate.
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
-        return candidates.take(limit).collect();
+        return candidates.enumerate().take(limit).collect();
     }
     // Loose matches (letters scattered through the path) are noise next to real ones: once
     // any candidate matches every word contiguously (`< SCATTERED`), stop scanning scattered
     // subsequences on subsequent candidates and drop any earlier scattered placeholders.
     let mut saw_contiguous = false;
-    let mut scored: Vec<(usize, &str)> = Vec::new();
-    for candidate in candidates {
+    let mut scored: Vec<(usize, &str, usize)> = Vec::new();
+    for (index, candidate) in candidates.enumerate() {
         let allow_scattered = !saw_contiguous;
         let Some(total) = words.iter().try_fold(0usize, |acc, word| {
             Some(acc + word_score(word, candidate, allow_scattered)?)
@@ -122,20 +130,33 @@ pub fn best_matches<'a>(
         };
         if total < SCATTERED && !saw_contiguous {
             saw_contiguous = true;
-            scored.retain(|(s, _)| *s < SCATTERED);
+            scored.retain(|(s, _, _)| *s < SCATTERED);
         }
         if !saw_contiguous || total < SCATTERED {
-            scored.push((total, candidate));
+            scored.push((total, candidate, index));
         }
     }
     scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     scored.truncate(limit);
-    scored.into_iter().map(|(_, candidate)| candidate).collect()
+    scored
+        .into_iter()
+        .map(|(_, candidate, index)| (index, candidate))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_names_keep_distinct_selection_targets() {
+        let rows = ranked_matches(
+            "run",
+            ["unrelated", "run method", "run method"].into_iter(),
+            3,
+        );
+        assert_eq!(rows, [(1, "run method"), (2, "run method")]);
+    }
 
     #[test]
     fn file_name_matches_rank_before_path_and_scattered_matches() {

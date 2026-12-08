@@ -14,6 +14,8 @@ pub const MAX_EVENTS: usize = 256;
 pub enum Outcome {
     /// Still running (for an in-flight `ACP` tool call).
     Running,
+    /// The turn ended before the agent reported its final tool status.
+    Unconfirmed,
     /// Succeeded, with an optional short summary.
     Ok(String),
     /// Failed with an error message.
@@ -100,6 +102,15 @@ impl ActivityLog {
             return;
         }
         self.record(event);
+    }
+
+    /// Closes a pending row whose provider exited or finished the turn without a final status.
+    pub fn mark_unconfirmed(&mut self, id: &str) {
+        if let Some(row) = self.events.iter_mut().find(|row| row.id == id)
+            && row.outcome == Outcome::Running
+        {
+            row.outcome = Outcome::Unconfirmed;
+        }
     }
 
     /// Newest-first iterator over recorded events.

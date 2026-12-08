@@ -34,12 +34,30 @@ fn lift(color: Color32, toward: Color32, surfaces: &[Color32], ratio: f32) -> Co
 }
 
 impl Theme {
+    /// This theme with its code colors made from its terminal palette, each at the text floor
+    /// on the editor's background. Once per theme, so drawing code only reads them.
+    pub(super) fn with_code(mut self) -> Self {
+        let surfaces = [self.background];
+        for (slot, ansi) in self.code.iter_mut().zip(&self.terminal.ansi[1..7]) {
+            let color = Color32::from_rgb(ansi.r, ansi.g, ansi.b);
+            *slot = lift(color, self.text, &surfaces, TEXT_CONTRAST);
+        }
+        self
+    }
+
+    /// Text in `color` on `fill`, moved toward the theme's text until it reaches the text
+    /// floor (a comment on an added line's tint, a hunk header's range).
+    pub fn text_on(&self, color: Color32, fill: Color32) -> Color32 {
+        lift(color, self.text, &[fill], TEXT_CONTRAST)
+    }
+
     /// This theme with every color at or above its floor on the surfaces it is drawn on.
     pub(super) fn legible(mut self) -> Self {
         let surfaces = [self.panel, self.background];
         self.weak_text = lift(self.weak_text, self.text, &surfaces, TEXT_CONTRAST);
         self.accent = lift(self.accent, self.text, &surfaces, MARK_CONTRAST);
         self.link = lift(self.accent, self.text, &surfaces, TEXT_CONTRAST);
+        self = self.with_code();
         for status in [&mut self.added, &mut self.removed, &mut self.modified] {
             *status = lift(*status, self.text, &surfaces, MARK_CONTRAST);
         }

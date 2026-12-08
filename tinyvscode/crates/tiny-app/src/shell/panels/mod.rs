@@ -7,7 +7,6 @@
 //! (the editor area), `dialogs`, and `glyphs` (painted icons).
 
 use eframe::egui::{self, Frame, RichText, Sense, Ui, Vec2};
-use tiny_plugin::Placement;
 
 use crate::app::{Action, App};
 use crate::look::design;
@@ -27,9 +26,11 @@ mod plugin_manager;
 mod plugin_widgets;
 mod right_panel;
 mod side;
+mod sizing;
 mod status_bar;
 mod tabs;
 mod terminal;
+mod terminal_actions;
 mod terminal_list;
 
 #[cfg(test)]
@@ -105,6 +106,7 @@ fn status_item(ui: &mut Ui, text: &str, color: egui::Color32, tooltip: &str) -> 
         ui.painter().rect_filled(rect, 0.0, design::hover_fill(ui));
     }
     design::focus_ring(ui, &response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     design::paint_left(ui, rect, rect.left() + f32::from(design::PAD), galley);
     if cut {
         response.on_hover_text(format!("{text}\n{tooltip}"))
@@ -150,68 +152,7 @@ impl App {
             .size_range(design::RAIL..=design::RAIL)
             .frame(Frame::NONE.fill(panel))
             .show(ui, |ui| self.rail(ui));
-        let side_target = if self.show_sidebar {
-            self.side_width.unwrap_or(300.0)
-        } else {
-            0.0
-        };
-        let side_anim = self.ui_state.sidebar_spring.step(ui.ctx(), side_target);
-        if self.show_sidebar || side_anim > 1.0 {
-            let side = if self.show_sidebar && (side_anim - side_target).abs() < 1.0 {
-                egui::Panel::left("side-panel")
-                    .resizable(true)
-                    .default_size(side_target)
-                    .size_range(200.0..=640.0)
-            } else {
-                egui::Panel::left("side-panel")
-                    .resizable(false)
-                    .exact_size(side_anim.max(1.0))
-            };
-            let shown = side
-                .frame(Frame::NONE.fill(panel))
-                .show(ui, |ui| self.side_panel(ui));
-            if self.show_sidebar && (side_anim - side_target).abs() < 1.0 {
-                let w = shown.response.rect.width();
-                self.side_width = Some(w);
-                self.ui_state.sidebar_spring.snap(w);
-            }
-        }
-        let term_target = if !self.show_terminal {
-            0.0
-        } else if self.terminal_maximized {
-            (ui.available_height() - 56.0).max(240.0)
-        } else {
-            self.terminal_height.unwrap_or(260.0)
-        };
-        let term_anim = self.ui_state.terminal_spring.step(ui.ctx(), term_target);
-        if self.show_terminal || term_anim > 1.0 {
-            if self.terminal_maximized
-                || !self.show_terminal
-                || (term_anim - term_target).abs() >= 1.0
-            {
-                egui::Panel::bottom("terminal-panel-max")
-                    .resizable(false)
-                    .exact_size(term_anim.max(1.0))
-                    .frame(Frame::NONE.fill(panel))
-                    .show(ui, |ui| self.terminal_panel(ui));
-            } else {
-                let terminal = egui::Panel::bottom("terminal-panel")
-                    .resizable(true)
-                    .default_size(term_target)
-                    .size_range(80.0..=900.0)
-                    .frame(Frame::NONE.fill(panel))
-                    .show(ui, |ui| self.terminal_panel(ui));
-                let h = terminal.response.rect.height();
-                self.terminal_height = Some(h);
-                self.ui_state.terminal_spring.snap(h);
-            }
-            if !self.show_terminal {
-                self.terminal_focused = false;
-            }
-        } else {
-            self.terminal_focused = false;
-        }
-        self.plugin_and_agent_panels(ui, panel_fill);
+        self.layout_docks(ui, panel_fill);
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(background))
             .show(ui, |ui| self.central(ui));
@@ -220,33 +161,6 @@ impl App {
         self.status_bar(&mut status);
         if self.breadcrumb_key() != breadcrumb_before {
             ui.ctx().request_repaint();
-        }
-    }
-
-    fn plugin_and_agent_panels(&mut self, ui: &mut Ui, panel_fill: egui::Color32) {
-        if self.show_plugin_bottom
-            && self
-                .plugins
-                .iter()
-                .any(|plugin| plugin.has_views(Placement::Bottom))
-        {
-            egui::Panel::bottom("plugin-bottom-panel")
-                .default_size(design::PLUGIN_PANEL_HEIGHT)
-                .size_range(design::PLUGIN_PANEL_HEIGHT_RANGE)
-                .resizable(true)
-                .frame(Frame::NONE.fill(panel_fill))
-                .show(ui, |ui| self.plugin_panel(ui, Placement::Bottom));
-        }
-        if self.is_right_panel_open() {
-            let shown = egui::Panel::right("right-panel")
-                .resizable(true)
-                .default_size(design::PLUGIN_PANEL_WIDTH)
-                .size_range(design::PLUGIN_PANEL_WIDTH_RANGE)
-                .frame(Frame::NONE.fill(panel_fill))
-                .show(ui, |ui| self.right_panel(ui));
-            self.ui_state.right_panel_width = shown.response.rect.width();
-        } else {
-            self.ui_state.right_panel_width = 0.0;
         }
     }
 }

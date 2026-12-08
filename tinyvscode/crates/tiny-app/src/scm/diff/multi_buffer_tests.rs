@@ -49,3 +49,81 @@ fn v6_reject_hunk_reverts_only_middle_hunk_and_preserves_siblings() {
         matches!(got, MultiReviewAction::RejectHunk { file_idx: 0, hunk_idx: 1, updated_text } if updated_text == mid)
     );
 }
+
+#[test]
+fn long_changed_lines_scroll_to_both_endings_in_split_and_multi_file_views() {
+    let prefix = "\t".repeat(50);
+    let old = format!("{prefix}left_end");
+    let new = format!("{prefix}rightend");
+    let patch = format!("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-{old}\n+{new}\n");
+    let mut split = super::super::DiffState::new(tiny_git::parse_diff(&patch));
+    let mut multi = MultiBufferReview::new(
+        "agent",
+        vec![ReviewFileEntry {
+            root: "/repo".into(),
+            full_path: "/repo/f".into(),
+            rel_path: "f".into(),
+            before_text: old,
+            after_text: new,
+            collapsed: false,
+        }],
+    );
+    for split_view in [true, false] {
+        let ctx = crate::look::typeface::test_context();
+        let mut endings = Vec::new();
+        for frame in 0..12 {
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(240.0, 145.0))];
+            if frame > 1 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(-5000.0, 0.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 300.0))),
+                    time: Some(f64::from(frame) / 20.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if split_view {
+                        super::super::show(
+                            ui,
+                            &mut split,
+                            std::path::Path::new("f"),
+                            tiny_git::DiffKind::Unstaged,
+                            &mut true,
+                            &Theme::dark(),
+                        );
+                    } else {
+                        multi.show(ui);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            endings = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let label = text.galley.text();
+                    (label.contains("left_end") || label.contains("rightend"))
+                        .then_some((text.pos.x + text.galley.size().x, shape.clip_rect))
+                })
+                .collect();
+        }
+        assert_eq!(endings.len(), 2, "split={split_view}");
+        for (end, clip) in endings {
+            assert!(
+                clip.x_range().contains(end),
+                "split={split_view}: endpoint {end} outside {clip:?}"
+            );
+        }
+    }
+}

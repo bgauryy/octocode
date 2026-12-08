@@ -26,9 +26,24 @@ pub(super) fn trim_widget_undo(ctx: &Context, id: Id) {
 
 /// Puts the text cursor of the editor's widget at character `at` and gives it the keyboard.
 pub fn put_cursor(ctx: &Context, editor: &mut Editor, at: usize) {
+    set_cursor(ctx, editor, at, true);
+}
+
+/// Positions the widget and the document caret together, including before the first frame.
+pub(crate) fn set_cursor(ctx: &Context, editor: &mut Editor, at: usize, focus: bool) {
     editor.cursor = Some(at);
-    if let Some(id) = editor.view.widget {
-        select(ctx, id, at, at);
+    let id = editor
+        .view
+        .widget
+        .unwrap_or_else(|| Id::unique(("editor-text", editor.id)));
+    let local = at.saturating_sub(editor.view.sel_offset);
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(local))));
+    state.store(ctx, id);
+    if focus {
+        ctx.memory_mut(|memory| memory.request_focus(id));
     }
     ctx.request_repaint();
 }

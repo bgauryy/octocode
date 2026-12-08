@@ -98,7 +98,7 @@ impl McpServerSpec {
         {
             bail!("an HTTP MCP server cannot configure executable or environment fields");
         }
-        if self.auth == AuthKind::External {
+        if matches!(self.auth, AuthKind::External | AuthKind::PiFile) {
             bail!("an HTTP MCP server cannot use a vendor CLI account");
         }
         validate_auth(

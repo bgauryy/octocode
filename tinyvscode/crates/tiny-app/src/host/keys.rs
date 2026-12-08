@@ -17,11 +17,32 @@ pub struct BoundPluginKey {
     pub when: KeyWhen,
 }
 
-/// Parses a human chord like `"Cmd/Ctrl+Shift+M"`, `"Alt+R"`, or `"F8"` into [`Keys`].
+/// Parses a human chord like `"Cmd/Ctrl+Shift+M"`, `"Alt+R"`, or `"F8"` into [`Keys`]. Two
+/// key presses are separated by a space: `"cmd+k cmd+s"`.
 pub fn parse_chord(chord: &str) -> Option<Keys> {
+    let mut presses = chord.split_whitespace().map(parse_press);
+    let (modifiers, key) = presses.next()??;
+    let then = match presses.next() {
+        Some(press) => Some(press?),
+        None => None,
+    };
+    if presses.next().is_some() {
+        return None;
+    }
+    let shell_first = then.is_none() && modifiers.command && !modifiers.alt && !modifiers.shift;
+    Some(Keys {
+        modifiers,
+        key,
+        shell_first,
+        then,
+    })
+}
+
+/// One key press: its modifiers and its key.
+fn parse_press(press: &str) -> Option<(Modifiers, Key)> {
     let mut modifiers = Modifiers::NONE;
     let mut main_key: Option<Key> = None;
-    for raw in chord.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+    for raw in press.split('+').map(str::trim).filter(|s| !s.is_empty()) {
         let lower = raw.to_ascii_lowercase();
         match lower.as_str() {
             "cmd/ctrl" | "cmdorctrl" | "mod" | "command" | "cmd" => {
@@ -44,13 +65,7 @@ pub fn parse_chord(chord: &str) -> Option<Keys> {
             }
         }
     }
-    let key = main_key?;
-    let shell_first = modifiers.command && !modifiers.alt && !modifiers.shift;
-    Some(Keys {
-        modifiers,
-        key,
-        shell_first,
-    })
+    Some((modifiers, main_key?))
 }
 
 fn parse_key_name(lower: &str) -> Option<Key> {
@@ -122,7 +137,11 @@ fn parse_key_name(lower: &str) -> Option<Key> {
         "tab" => Some(Key::Tab),
         "escape" | "esc" => Some(Key::Escape),
         "backtick" => Some(Key::Backtick),
-        _ => None,
+        // Any other key by egui's name for it (`arrowup`, `minus`, `pageup`) or its symbol.
+        _ => Key::ALL
+            .iter()
+            .copied()
+            .find(|key| key.name().eq_ignore_ascii_case(lower) || key.symbol_or_name() == lower),
     }
 }
 

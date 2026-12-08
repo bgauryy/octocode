@@ -45,3 +45,12 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Favor size when compiling the application and agent. Keep dependency profiles at -Os.
+# Explicit stripping on the binary keeps local symbol names out of the linked release.
+[profile.release.package.tiny-app]
+opt-level = "z"
+strip = "symbols"
+
+[profile.release.package.tiny-agent]
+opt-level = "z"

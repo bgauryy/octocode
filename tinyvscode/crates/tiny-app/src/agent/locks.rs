@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, bail};
-use tiny_agent::window::{Edit, check_revision, file_revision};
+use tiny_agent::window::{ABSENT_REVISION, Edit, check_revision, file_revision};
 
 use super::changeset::ChangesetTracker;
 use super::fs_access::read_disk;
@@ -53,7 +53,7 @@ pub(super) fn write_disk_locked(
         crate::editor::timeline::record_local_save(home, &resolved.full, &text);
         Some(text)
     } else {
-        if let Some(exp) = expected_revision {
+        if let Some(exp) = expected_revision.filter(|value| *value != ABSENT_REVISION) {
             bail!(
                 "revision mismatch on `{}`: expected `{exp}`, but file does not exist yet",
                 resolved.shown
@@ -67,7 +67,12 @@ pub(super) fn write_disk_locked(
         existing.as_deref(),
         expected_revision.is_some(),
     );
-    crate::editor::fileops::write_file(&resolved.root, &resolved.root_rel, content.as_bytes())?;
+    crate::editor::fileops::save_content(
+        &resolved.root,
+        &resolved.root_rel,
+        content.as_bytes(),
+        expected_revision == Some(ABSENT_REVISION),
+    )?;
     crate::editor::timeline::record_local_save(home, &resolved.full, content);
     let next_rev = file_revision(content.as_bytes());
     changesets.record_after(client, &resolved.full, &next_rev);

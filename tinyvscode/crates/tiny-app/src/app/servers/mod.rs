@@ -167,7 +167,9 @@ impl App {
     pub(super) fn show_problems(&mut self) {
         self.show_terminal = true;
         self.bottom_view = BottomView::Problems;
+        self.focus_terminal = false;
         self.terminal_focused = false;
+        self.ui_state.focus_problems = true;
     }
 
     pub(crate) fn has_running_lsp(&self) -> bool {

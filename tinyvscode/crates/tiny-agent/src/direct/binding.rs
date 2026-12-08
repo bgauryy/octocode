@@ -46,7 +46,7 @@ impl Binding {
         ))
     }
 
-    fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         const REVOKED: &str = "The provider credential or profile changed. Reopen this connection.";
         ensure!(!self.revoked.load(Ordering::Acquire), REVOKED);
         let current_matches = (self.probe)().is_ok_and(|credential| {

@@ -10,7 +10,7 @@ use crate::look::{design, icons, theme::mix};
 use crate::shell::smoke::publish_button;
 
 type Target = (String, Option<u32>, bool);
-type PermissionChoice = (usize, u64, String, String);
+type PermissionChoice = (u64, String);
 
 pub(super) fn draw_chat_entry(
     ui: &mut Ui,
@@ -19,7 +19,6 @@ pub(super) fn draw_chat_entry(
     language_of: &dyn Fn(&str) -> Option<Arc<Language>>,
     colors: (Color32, Color32, Color32),
     clicked_target: &mut Option<Target>,
-    perm_choice: &mut Option<PermissionChoice>,
 ) {
     let (text, muted, added) = colors;
     ui.push_id(("chat-entry", idx), |ui| match entry {
@@ -48,7 +47,9 @@ pub(super) fn draw_chat_entry(
         }
         ChatEntry::Thought { rev, text, view } => {
             ui.collapsing(
-                RichText::new("Thinking").size(design::SMALL).color(muted),
+                RichText::new("Reasoning summary")
+                    .size(design::SMALL)
+                    .color(muted),
                 |ui| {
                     view.show_keyed(ui, *rev, text, language_of);
                 },
@@ -79,22 +80,6 @@ pub(super) fn draw_chat_entry(
             }
         }
         ChatEntry::Tool(tool) => tool_row(ui, tool, added, muted, clicked_target),
-        ChatEntry::Permission {
-            request_id,
-            title,
-            options,
-            chosen,
-        } => {
-            draw_permission_card(
-                ui,
-                idx,
-                *request_id,
-                title,
-                options,
-                chosen.as_deref(),
-                perm_choice,
-            );
-        }
         ChatEntry::Note(note) => {
             ui.label(
                 RichText::new(note.as_str())
@@ -113,36 +98,69 @@ fn tool_row(
     target: &mut Option<Target>,
 ) {
     let (glyph, tint) = outcome_mark(&tool.outcome, ui, added, muted);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(glyph).color(tint));
-        if let Some((path, line)) = tool.locations.first() {
-            let location = line.map_or_else(|| path.clone(), |n| format!("{path}:{n}"));
-            let label = format!("{}  ·  {location}", tool.title);
-            let button = ui
-                .add(
-                    Button::new(RichText::new(&label).small())
-                        .min_size(vec2(0.0, design::ROW))
-                        .corner_radius(design::RADIUS * 2)
-                        .truncate(),
-                )
-                .on_hover_text(format!("Open {location}"));
-            publish_button(ui.ctx(), &format!("acp-tool:{}", tool.id), button.rect);
-            if button.clicked() {
-                *target = Some((path.clone(), *line, tool.has_diff));
+    let status = match &tool.outcome {
+        tiny_agent::event::Outcome::Running => "In progress",
+        tiny_agent::event::Outcome::Unconfirmed => "Outcome unknown",
+        tiny_agent::event::Outcome::Ok(_) => "Completed",
+        tiny_agent::event::Outcome::Error(_) => "Failed",
+    };
+    Frame::NONE
+        .fill(mix(ui.visuals().panel_fill, muted, 0.06))
+        .stroke(Stroke::new(1.0, design::line_color(ui)))
+        .inner_margin(Margin::symmetric(design::PAD + 2, design::PAD))
+        .corner_radius(design::RADIUS * 2)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = design::UNIT;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = design::UNIT;
+                ui.label(RichText::new(glyph).color(tint));
+                ui.add(Label::new(RichText::new(&tool.title).strong()).wrap());
+                ui.label(RichText::new(status).small().color(muted));
+            });
+            for (idx, (path, line)) in tool.locations.iter().enumerate() {
+                let location = line.map_or_else(|| path.clone(), |n| format!("{path}:{n}"));
+                let button = ui
+                    .add(
+                        Button::new(RichText::new(&location).small())
+                            .min_size(vec2(0.0, design::ROW))
+                            .truncate(),
+                    )
+                    .on_hover_text(format!("Open {location}"));
+                if idx == 0 {
+                    publish_button(ui.ctx(), &format!("acp-tool:{}", tool.id), button.rect);
+                }
+                if button.clicked() {
+                    *target = Some((path.clone(), *line, tool.has_diff));
+                }
             }
-        } else {
-            ui.label(RichText::new(&tool.title).small().color(muted));
-        }
-    });
+            if let Some(output) = &tool.output {
+                ui.collapsing("Output", |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(RichText::new(output.as_ref()).monospace().small())
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        });
+                });
+            }
+            if let tiny_agent::event::Outcome::Error(reason) = &tool.outcome
+                && !reason.is_empty()
+                && !reason.eq_ignore_ascii_case(status)
+            {
+                ui.add(Label::new(RichText::new(reason).small().color(tint)).wrap());
+            }
+        });
 }
 
-fn draw_permission_card(
+pub(super) fn draw_permission_card(
     ui: &mut Ui,
-    idx: usize,
     request_id: u64,
     title: &str,
     options: &[PermissionOption],
-    chosen: Option<&str>,
     choice: &mut Option<PermissionChoice>,
 ) {
     Frame::NONE
@@ -158,10 +176,6 @@ fn draw_permission_card(
             ui.set_min_width(ui.available_width());
             ui.add(Label::new(RichText::new(title).strong()).wrap());
             ui.add_space(design::UNIT);
-            if let Some(done) = chosen {
-                ui.weak(format!("{}  {done}", icons::CHECK));
-                return;
-            }
             ui.horizontal_wrapped(|ui| {
                 for opt in options {
                     let button = ui.add(
@@ -171,7 +185,7 @@ fn draw_permission_card(
                     );
                     publish_button(ui.ctx(), &format!("acp-perm:{}", opt.name), button.rect);
                     if button.clicked() {
-                        *choice = Some((idx, request_id, opt.option_id.clone(), opt.name.clone()));
+                        *choice = Some((request_id, opt.option_id.clone()));
                     }
                 }
             });

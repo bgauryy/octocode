@@ -345,3 +345,24 @@ impl Overlay {
         }
     }
 }
+
+impl Overlay {
+    pub(crate) fn files_replaced(&mut self) {
+        if self.kind == OverlayKind::Files {
+            self.rows_for = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_invalidates_same_count_file_ranking() {
+        let mut picker = Overlay::new(OverlayKind::Files);
+        picker.rows_for = Some(("src".into(), 1));
+        picker.files_replaced();
+        assert!(picker.rows_for.is_none());
+    }
+}

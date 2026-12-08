@@ -1,5 +1,5 @@
 //! Personal agent settings for a headless operator. Secret input is accepted only on a pipe.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -24,7 +24,7 @@ pub(crate) fn run(home: &Path, args: impl Iterator<Item = OsString>) -> Result<(
                 .iter()
                 .map(|(id, p)| {
                     json!({
-                        "id":id,"kind":p.kind,"wire":p.wire,"auth":p.auth,"models":p.models,
+                        "id":id,"source":if settings.is_pi_profile(id) {"pi"} else {"personal"},"kind":p.kind,"wire":p.wire,"auth":p.auth,"models":p.models,
                         "defaultModel":p.default_model,"mcpServers":p.mcp_servers
                     })
                 })
@@ -35,15 +35,25 @@ pub(crate) fn run(home: &Path, args: impl Iterator<Item = OsString>) -> Result<(
             json!({"defaultProfile":settings.config.agent.default_profile,"profiles":agents,"mcpServers":servers})
         }
         ["use", id] => {
-            let p = settings
-                .config
-                .agent
-                .profiles
-                .get(*id)
-                .cloned()
-                .context("Unknown profile")?;
-            settings.save_profile(id, &p, true)?;
+            settings.set_default_profile(id)?;
             json!({"defaultProfile":id})
+        }
+        ["preview-workspace-providers"] => {
+            let plan = super::workspace_providers::preview(&settings, &std::env::current_dir()?)?;
+            json!({"reviewId":plan.review_id(),"report":plan.report()})
+        }
+        ["import-workspace-providers", reviewed] => serde_json::to_value(
+            super::workspace_providers::import(&mut settings, &std::env::current_dir()?, reviewed)?,
+        )?,
+        ["workspace-mcp"] => {
+            let catalog = tiny_agent::workspace_mcp::inspect(&std::env::current_dir()?)?;
+            let models = tiny_agent::workspace_mcp::model_preferences(&std::env::current_dir()?)?;
+            json!({"servers":catalog.servers.iter().map(|s| &s.id).collect::<Vec<_>>(),"workspaceModelReferences":models,"notices":catalog.notices})
+        }
+        ["pi-source", rest @ ..] => pi_source(&mut settings, rest)?,
+        ["import-pi", file] => {
+            let preview = settings.preview_pi_import(Path::new(file))?;
+            serde_json::to_value(settings.apply_pi_import(preview)?)?
         }
         ["save-profile", id] => {
             let p: AgentProfile = serde_json::from_str(&pipe_input()?)
@@ -87,13 +97,35 @@ pub(crate) fn run(home: &Path, args: impl Iterator<Item = OsString>) -> Result<(
             json!({"removed":id})
         }
         _ => bail!(
-            "Use --agents list, use ID, save-profile ID, save-server ID, remove-profile ID, remove-server ID or set-key profile|server|server-env ID [VARIABLE]"
+            "Use --agents list, workspace-mcp, preview-workspace-providers, import-workspace-providers REVIEW_ID, use ID, pi-source [on|off|default|set FILE], import-pi FILE, save-profile ID, save-server ID, remove-profile ID, remove-server ID or set-key profile|server|server-env ID [VARIABLE]"
         ),
     };
     let mut out = std::io::stdout().lock();
     serde_json::to_writer(&mut out, &result)?;
     writeln!(out)?;
     Ok(())
+}
+
+fn pi_source(settings: &mut PersonalSettings, args: &[&str]) -> Result<serde_json::Value> {
+    let mut source = settings.config.agent.pi_models.clone();
+    match args {
+        [] => {}
+        ["on"] => source.enabled = true,
+        ["off"] => source.enabled = false,
+        ["default"] => source.path = None,
+        ["set", path] if !path.trim().is_empty() => source.path = Some((*path).into()),
+        _ => bail!("Usage: --agents pi-source [on|off|default|set FILE]"),
+    }
+    if !args.is_empty() {
+        settings.set_pi_models(&source)?;
+    }
+    Ok(json!({
+        "enabled": source.enabled,
+        "path": source.resolved_path(),
+        "customPath": source.path,
+        "error": settings.pi_source_error,
+        "profiles": settings.config.agent.profiles.keys().filter(|id| settings.is_pi_profile(id)).collect::<Vec<_>>()
+    }))
 }
 
 fn pipe_input() -> Result<String> {

@@ -30,7 +30,10 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
   --trust              Trust FOLDER: let git and the shell run what the folder configures
   --headless           Serve FOLDER's workspace MCP tools headlessly without opening a GUI window
   --agents CMD ...     List and manage personal agent profiles, MCP servers and credentials
+                       pi-source [on|off|default|set FILE], workspace-mcp, list, use ID
   --agent-api ID       Serve a personal API agent over ACP on stdin/stdout
+  --agent-mcp ID       Serve a personal API agent's chat tools over MCP
+  --share-skills DIR    Serve skills under one absolute directory through a resource-only MCP server
   --mcp-server ID      Connect to one enabled personal MCP server over stdin/stdout
   --test-mcp-server ID Open a saved server explicitly for a connection test
   --mcp                Serve the tools of the window open on FOLDER (default: the current
@@ -105,6 +108,33 @@ struct CliFlags {
     headless: bool,
 }
 
+/// `--keys`: the shortcuts of this platform, then how to change one.
+#[expect(clippy::print_stdout, reason = "--keys answers on the terminal")]
+fn print_keys() {
+    for (command, keys) in shell::commands::with_keys() {
+        println!("{:<18} {}", keys.label(), command.title);
+    }
+    let switch = if cfg!(target_os = "macos") {
+        "Cmd+1…9"
+    } else {
+        "Ctrl+1…9"
+    };
+    println!("{switch:<18} Switch to that terminal");
+    println!("Change a shortcut: Preferences: Open Keyboard Shortcuts");
+}
+
+fn share_skills(mut args: impl Iterator<Item = OsString>) {
+    let Some(path) = args.next() else {
+        fail("--share-skills needs an absolute directory")
+    };
+    if args.next().is_some() {
+        fail("Unexpected arguments after --share-skills DIR");
+    }
+    if let Err(err) = tiny_agent::skills::serve(std::path::Path::new(&path)) {
+        fail(format!("{err:#}"));
+    }
+}
+
 #[expect(
     clippy::print_stdout,
     reason = "--help, --version, --keys and --install answer on the terminal"
@@ -123,16 +153,23 @@ fn parse_cli() -> Option<CliFlags> {
                 return None;
             }
             Some("--keys") => {
-                for (command, keys) in shell::commands::with_keys() {
-                    println!("{:<18} {}", keys.label(), command.title);
-                }
-                println!("{:<18} Switch to that terminal", "Cmd/Ctrl+1…9");
+                print_keys();
                 return None;
             }
             Some("--trust") => flags.trust = true,
             Some("--welcome") => flags.welcome = true,
             Some("-r" | "--reuse-window") => flags.reuse_window = true,
             Some("-n" | "--new-window") => flags.new_window = true,
+            Some("--share-skills") => {
+                share_skills(args);
+                return None;
+            }
+            Some("--workspace-mcp-server") => {
+                if let Err(err) = agent::workspace_mcp_cli::run(args) {
+                    fail(format!("{err:#}"));
+                }
+                return None;
+            }
             Some("--mcp") => flags.mcp = true,
             Some("--pty-daemon") => flags.daemon = true,
             Some("--headless") => flags.headless = true,
@@ -152,6 +189,12 @@ fn parse_cli() -> Option<CliFlags> {
             Some("--plugin") => {
                 let home = effective_cli_home();
                 if let Err(err) = host::cli::run_plugin_cli(&home, args) {
+                    fail(format!("{err:#}"));
+                }
+                return None;
+            }
+            Some("--agent-mcp") => {
+                if let Err(err) = agent::agent_mcp::run(args, &effective_cli_home()) {
                     fail(format!("{err:#}"));
                 }
                 return None;
@@ -267,7 +310,7 @@ fn main() -> eframe::Result {
             .with_title(title)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0])
-            .with_active(env("SMOKE").is_none()),
+            .with_active(env("SMOKE").is_none() || env("SMOKE_FOCUS").is_some()),
         ..Default::default()
     };
     let trust = flags.trust;

@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
+/// Precondition for a write that may only create a file. Content revisions always contain a colon.
+pub const ABSENT_REVISION: &str = "absent";
+
 /// Computes a compact compare-and-swap revision token (`<hex_len>:<fnv1a64>`) for `bytes`.
 pub fn file_revision(bytes: &[u8]) -> String {
     format!("{:x}:{:016x}", bytes.len(), crate::socket::fnv1a64(bytes))

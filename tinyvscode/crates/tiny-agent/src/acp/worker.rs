@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::terminals::handle_terminal_request;
 use super::types::{
     AcpEvent, FsAccess, parse_capabilities, parse_permission_request, parse_session_update,
-    parse_sessions, relativize,
+    relativize,
 };
 use crate::exec::ExecGovernor;
 use crate::paths::check_relative;
@@ -26,6 +26,8 @@ pub(super) enum PendingKind {
     Authenticate,
     SessionNew,
     SessionList,
+    SetModel { session_id: String },
+    Compact { session_id: String },
     SessionLoad { session_id: String },
     Prompt { session_id: String },
 }
@@ -36,6 +38,7 @@ pub(super) struct Shared {
     pub pending: HashMap<i64, PendingKind>,
     pub permissions: HashMap<u64, Value>,
     pub next_perm: u64,
+    pub(super) listing: Option<super::listing::Listing>,
     pub stderr_tail: VecDeque<String>,
 }
 
@@ -143,11 +146,32 @@ fn handle_response(
     let Some(kind) = kind else {
         return;
     };
+    if matches!(kind, PendingKind::SessionList) {
+        let event = shared.lock().ok().and_then(|mut g| g.list_page(body));
+        if let Some(event) = event {
+            emit(event);
+        }
+        return;
+    }
     if let Some(err) = body.get("error") {
         let msg = err
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("ACP request failed");
+        if let PendingKind::Compact { session_id } = kind {
+            emit(AcpEvent::ContextCompacted {
+                session_id,
+                result: Err(msg.to_owned()),
+            });
+            return;
+        }
+        if let PendingKind::SetModel { session_id } = kind {
+            emit(AcpEvent::ModelError {
+                session_id,
+                message: msg.to_owned(),
+            });
+            return;
+        }
         if matches!(kind, PendingKind::Authenticate)
             || (err["code"] == -32000
                 && matches!(
@@ -158,13 +182,14 @@ fn handle_response(
                 ))
         {
             emit(AcpEvent::AuthenticationRequired(msg.to_owned()));
-        } else if !matches!(kind, PendingKind::SessionList) || err["code"] != -32000 {
+        } else {
             emit(AcpEvent::Error(msg.to_owned()));
         }
         return;
     }
     let result = body.get("result").unwrap_or(&Value::Null);
     match kind {
+        PendingKind::Compact { session_id } => emit(super::compact::receipt(session_id, result)),
         PendingKind::Authenticate => emit(AcpEvent::Authenticated),
         PendingKind::Initialize => emit(AcpEvent::Initialized(parse_capabilities(result))),
         PendingKind::SessionNew => {
@@ -173,29 +198,58 @@ fn handle_response(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                emit(AcpEvent::SessionReady {
-                    session_id: session_id.to_owned(),
-                });
+                session_ready(session_id.to_owned(), result, emit);
             } else {
                 emit(AcpEvent::Error(
                     "ACP session/new returned no sessionId".to_owned(),
                 ));
             }
         }
-        PendingKind::SessionList => emit(AcpEvent::SessionsListed(parse_sessions(result))),
-        PendingKind::SessionLoad { session_id } => emit(AcpEvent::SessionReady { session_id }),
+        PendingKind::SessionList => unreachable!("handled above"),
+        PendingKind::SessionLoad { session_id } => {
+            session_ready(session_id, result, emit);
+        }
+        PendingKind::SetModel { session_id } => emit(
+            super::models::update(session_id.clone(), result, true).unwrap_or_else(|| {
+                AcpEvent::ModelError {
+                    session_id,
+                    message: "Agent omitted its updated configuration".to_owned(),
+                }
+            }),
+        ),
         PendingKind::Prompt { session_id } => {
             let stop_reason = result
                 .get("stopReason")
                 .and_then(Value::as_str)
                 .unwrap_or("end_turn")
                 .to_owned();
+            let report = &result["_meta"]["tinyeditor/cacheUsage"];
+            let cache_read = report["reportedReadTokens"].as_u64().and_then(|tokens| {
+                let reports = report["readReports"].as_u64()?;
+                let responses = report["responses"].as_u64()?;
+                (reports > 0 && reports <= responses).then_some((tokens, reports, responses))
+            });
             emit(AcpEvent::TurnFinished {
+                cache_read,
                 session_id,
                 stop_reason,
             });
         }
     }
+}
+
+/// Publish the initial catalog, including a confirmed absence, for each new or restored chat.
+fn session_ready(session_id: String, result: &Value, emit: &(dyn Fn(AcpEvent) + Send + Sync)) {
+    emit(AcpEvent::SessionReady {
+        session_id: session_id.clone(),
+    });
+    emit(
+        super::models::update(session_id.clone(), result, false).unwrap_or(AcpEvent::Models {
+            session_id,
+            options: None,
+            ack: false,
+        }),
+    );
 }
 
 #[expect(

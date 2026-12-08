@@ -1,11 +1,4 @@
-//! The MCP methods both sides answer, and the window side of one connection.
-//!
-//! [`answer_common`] answers `initialize`, `ping`, `tools/list`, notifications and unknown
-//! methods, and hands `tools/call` back to its caller: the window side runs it
-//! ([`serve_connection`]), the proxy forwards it. A client that calls `tools/list` or `tools/call`
-//! without `initialize` is served the same: MCP revision 2026-07-28 moves clients away from the
-//! handshake.
-
+//! Shared MCP method dispatch for the proxy and the live workspace connection.
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,8 +12,11 @@ use crate::search::Pages;
 use crate::tools;
 use crate::window::{CancelToken, ClientInfo, Window};
 
-/// Protocol versions this server speaks, newest first.
+/// Versions supported by the legacy initialize handshake, newest first.
 pub const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2025-03-26"];
+
+pub const MODERN_VERSION: &str = "2026-07-28";
+pub mod version;
 
 /// The server's name in `initialize`.
 pub const SERVER_NAME: &str = "tinyeditor";
@@ -70,7 +66,16 @@ pub fn answer_common_with(message: Incoming, extra: &[DynamicToolSpec]) -> Step 
         Ok(params) => params,
         Err(error) => return Step::Reply(rpc::error_response(id, &error)),
     };
+    let modern = match version::mode(&id, &method, &params) {
+        Ok(mode) => mode,
+        Err(response) => return Step::Reply(response),
+    };
     let result = match method.as_str() {
+        "server/discover" => Ok(json!({
+            "supportedVersions":version::versions(), "capabilities":{"tools":{"listChanged":false}},
+            "_meta":{"io.modelcontextprotocol/serverInfo":{"name":SERVER_NAME,"version":env!("CARGO_PKG_VERSION")}},
+            "instructions":INSTRUCTIONS
+        })),
         "initialize" => initialize(&params),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tools::list_result_with(extra)),
@@ -81,7 +86,17 @@ pub fn answer_common_with(message: Incoming, extra: &[DynamicToolSpec]) -> Step 
         )),
     };
     Step::Reply(match result {
-        Ok(result) => rpc::response(id, result),
+        Ok(mut result) => {
+            if modern {
+                result["resultType"] = json!("complete");
+                if matches!(method.as_str(), "tools/list" | "server/discover") {
+                    // The live window owns its plugin list and authorization can change between calls.
+                    result["cacheScope"] = json!("private");
+                    result["ttlMs"] = json!(0);
+                }
+            }
+            rpc::response(id, result)
+        }
         Err(error) => rpc::error_response(id, &error),
     })
 }

@@ -32,6 +32,29 @@ fn handshake_confirms_api_account_before_listing_models() {
 }
 
 #[test]
+fn model_catalog_reads_every_page_and_excludes_hidden_entries() {
+    let fixture = records(&[
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"type":"apiKey"}}),
+        json!({"id":3,"result":{"account":{"type":"apiKey"}}}),
+        json!({"id":4,"result":{"data":[{"id":"ui-id","model":"vendor-id","displayName":"Display"},{"model":"hidden","hidden":true}],"nextCursor":"second"}}),
+        json!({"id":4,"result":{"data":[{"model":"other","displayName":"Other"}],"nextCursor":null}}),
+    ]);
+    let mut out = Vec::new();
+    let catalog = handshake(&mut out, &mut Cursor::new(fixture), "fixture-key").unwrap();
+    assert_eq!(
+        catalog,
+        [
+            ("vendor-id".into(), "Display".into()),
+            ("other".into(), "Other".into())
+        ]
+        .into()
+    );
+    let requests = String::from_utf8(out).unwrap();
+    assert!(requests.contains(r#""cursor":"second""#));
+}
+
+#[test]
 fn turn_and_permission_remain_bound_to_their_origin() {
     let root = std::env::current_dir().unwrap().canonicalize().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -200,7 +223,10 @@ done
             &bin,
             sessions,
             "fixture-only".into(),
-            "mock",
+            ModelProfile {
+                default: "mock",
+                allowed: &[],
+            },
             BufReader::new(worker),
             &mut writer,
             || Ok(Some("fixture-only".into())),
@@ -234,4 +260,89 @@ done
     assert_eq!(end["result"]["stopReason"], "end_turn");
     client.shutdown(std::net::Shutdown::Both).unwrap();
     handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn advertised_model_switch_is_thread_local_and_lasts_across_resume() {
+    let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = || sessions::Sessions::open(dir.path(), "key", &[]).unwrap();
+    let mut bridge = Bridge::new(root.clone(), "first", "key".into(), sessions());
+    bridge.catalog = [
+        ("first".into(), "First".into()),
+        ("second".into(), "Second".into()),
+    ]
+    .into();
+    bridge
+        .editor(&json!({"id":1,"method":"initialize","params":{"protocolVersion":1}}))
+        .unwrap();
+    for id in ["a", "b"] {
+        let start = bridge
+            .editor(&json!({"id":2,"method":"session/new","params":{"cwd":root}}))
+            .unwrap();
+        let result = bridge
+            .server(&json!({"id":start[0].1["id"],"result":{"thread":{"id":id},"model":"first"}}))
+            .unwrap();
+        assert_eq!(
+            result[0].1["result"]["configOptions"][0]["currentValue"],
+            "first"
+        );
+    }
+    let select = |model: &str| json!({"id":4,"method":"session/set_config_option","params":{"sessionId":"a","configId":"model","value":model}});
+    assert!(
+        bridge.editor(&select("unlisted")).unwrap()[0]
+            .1
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        bridge.editor(&select("second")).unwrap()[0].1["result"]["configOptions"][0]["currentValue"],
+        "second"
+    );
+    let prompt = |thread: &str| json!({"id":5,"method":"session/prompt","params":{"sessionId":thread,"prompt":[{"type":"text","text":"hello"}]}});
+    assert_eq!(
+        bridge.editor(&prompt("b")).unwrap()[0].1["params"]["model"],
+        "first"
+    );
+    let turn = bridge.editor(&prompt("a")).unwrap();
+    assert_eq!(turn[0].1["params"]["model"], "second");
+    assert!(
+        bridge.editor(&select("first")).unwrap()[0]
+            .1
+            .get("error")
+            .is_some()
+    );
+    let failed = bridge
+        .server(&json!({"id":turn[0].1["id"],"error":{"code":-32602,"message":"rejected"}}))
+        .unwrap();
+    assert!(
+        failed
+            .iter()
+            .any(
+                |(_, r)| r["params"]["update"]["sessionUpdate"] == "config_option_update"
+                    && r.pointer("/params/update/configOptions/0/currentValue")
+                        == Some(&json!("first"))
+            )
+    );
+    assert!(failed.iter().any(|(_, r)| r.get("error").is_some()));
+    bridge.editor(&select("second")).unwrap();
+    drop(bridge);
+    let mut resumed = Bridge::new(root.clone(), "first", "key".into(), sessions());
+    resumed.catalog = [
+        ("first".into(), "First".into()),
+        ("second".into(), "Second".into()),
+    ]
+    .into();
+    resumed
+        .editor(&json!({"id":1,"method":"initialize","params":{"protocolVersion":1}}))
+        .unwrap();
+    let load = resumed
+        .editor(&json!({"id":2,"method":"session/load","params":{"cwd":root,"sessionId":"a"}}))
+        .unwrap();
+    assert_eq!(load[0].1["params"]["model"], "second");
+    let ack=resumed.server(&json!({"id":load[0].1["id"],"result":{"model":"second","thread":{"id":"a","cwd":root,"modelProvider":"openai","turns":[]}}})).unwrap();
+    assert_eq!(
+        ack.last().unwrap().1["result"]["configOptions"][0]["currentValue"],
+        "second"
+    );
 }

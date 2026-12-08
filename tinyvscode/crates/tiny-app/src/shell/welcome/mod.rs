@@ -29,18 +29,20 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let avail_w = ui.available_width();
-                let max_w = avail_w.min(960.0);
-                let side_margin = ((avail_w - max_w) * 0.5).max(16.0);
+                let max_w = (avail_w - 8.0 * design::UNIT).clamp(0.0, 960.0);
+                let side_margin = (avail_w - max_w) * 0.5;
                 ui.add_space(5.0 * design::UNIT);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(side_margin);
                     ui.vertical(|ui| {
-                        ui.set_max_width(max_w);
+                        ui.set_width(max_w);
                         self.draw_welcome_header(ui);
                         ui.add_space(6.0 * design::UNIT);
                         if max_w >= 720.0 {
-                            let col_w = (max_w - 8.0 * design::UNIT) * 0.5;
+                            let col_w = (max_w - 6.0 * design::UNIT) * 0.5;
                             ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.vertical(|ui| {
                                     ui.set_width(col_w);
                                     self.draw_welcome_left(ui, col_w);
@@ -115,7 +117,7 @@ impl App {
             ),
         ];
         for (icon, label, cmd_title, act) in start_items {
-            if welcome_link_row(ui, width, icon, label, cmd_title, self.theme.accent) {
+            if welcome_link_row(ui, width, icon, label, cmd_title, self.theme.link) {
                 self.actions.push(act.clone());
             }
         }
@@ -164,7 +166,7 @@ impl App {
                 icons::MORE,
                 "More Recent Workspaces…",
                 "File: Open Recent…",
-                self.theme.accent,
+                self.theme.link,
             )
         {
             self.actions.push(Action::Open(OverlayKind::Recent));
@@ -179,6 +181,13 @@ impl App {
             "Current theme: {} — preview or import VS Code themes",
             self.theme.name
         );
+        // The shortcut as this platform and the user's keymap write it.
+        let switch_keys = crate::shell::commands::find("File: Open Recent…")
+            .map(|command| crate::shell::commands::Keymap::label_in(ui.ctx(), command))
+            .unwrap_or_default();
+        let switch_desc = format!(
+            "Switch workspaces with {switch_keys} while dev servers & agents keep running."
+        );
         let cards: &[(&str, &str, Action)] = &[
             (
                 "Choose Color Theme",
@@ -187,7 +196,7 @@ impl App {
             ),
             (
                 "Multi-Project in One Window",
-                "Switch workspaces with Cmd/Ctrl+Alt+P while dev servers & agents keep running.",
+                &switch_desc,
                 Action::Open(OverlayKind::Recent),
             ),
             (

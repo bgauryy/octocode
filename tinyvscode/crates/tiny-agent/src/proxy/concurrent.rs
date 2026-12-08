@@ -123,6 +123,9 @@ impl Proxy {
         tx: &mpsc::Sender<LoopEvent>,
     ) -> Option<Value> {
         let message = rpc::parse(line);
+        if let Some(catalog) = self.live_catalog(&message, line) {
+            return Some(catalog);
+        }
         if let Some(client) = initialize_client(&message) {
             self.client = client;
         }

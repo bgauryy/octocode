@@ -11,44 +11,66 @@ use tiny_git::DiffKind;
 
 use super::acp::AgentTab;
 use crate::app::{Action, App, Msg, Selected};
-use crate::look::design::{self, IconButton};
+use crate::look::design;
 use crate::look::{file_icons, icons};
-use crate::scm::diff::multi_buffer::{MultiBufferReview, MultiReviewAction};
+use crate::scm::diff::multi_buffer::MultiReviewAction;
 use crate::shell::smoke::publish_button;
 
 impl App {
     pub(crate) fn agent_panel_toolbar_buttons(&mut self, ui: &mut Ui, tab: AgentTab, width: f32) {
+        use design::toolbar::{self, GAP, TARGET};
         self.drain_worktree_acp_events();
-        let settings = if tab == AgentTab::Chat {
-            ui.scope(|ui| {
-                ui.spacing_mut().combo_width = 0.0;
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let inactive = &mut ui.visuals_mut().widgets.inactive;
-                inactive.bg_fill = Color32::TRANSPARENT;
-                inactive.weak_bg_fill = Color32::TRANSPARENT;
-                inactive.bg_stroke = egui::Stroke::NONE;
-                self.profile_picker(ui);
+        let available = ui.available_width();
+        let compact = available < 10.0 * TARGET;
+        if tab == AgentTab::Chat && available < 5.0 * TARGET + 4.0 * GAP {
+            self.profile_picker(ui, (available - TARGET - GAP).max(TARGET));
+            let more = toolbar::icon(ui, icons::MORE, "Chat actions");
+            publish_button(ui.ctx(), "Chat actions", more.rect);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.horizontal(|ui| self.session_controls(ui, width, false));
+                if ui.button("Agent settings").clicked() {
+                    self.actions.push(
+                        self.current_profile_name()
+                            .map(str::to_owned)
+                            .map_or(Action::OpenSettings, Action::ProfileSettings),
+                    );
+                    ui.close();
+                }
             });
-            self.session_controls(ui, width);
-            let settings = ui.add(IconButton::new(file_icons::CONFIG, "Configure this agent"));
-            settings.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "Agent settings")
-            });
-            publish_button(ui.ctx(), "Agent settings", settings.rect);
-            settings
+            return;
+        }
+        // Reserve each trailing action and its gap before measuring the profile.
+        let reserve = if tab == AgentTab::Chat {
+            let connect = self.agent.acp.active_slot == 0 && self.agent.acp.client.is_none();
+            let connect_width = if compact || !connect {
+                TARGET
+            } else {
+                toolbar::label_width(ui, "Connect")
+            };
+            let sessions = if compact {
+                TARGET
+            } else {
+                toolbar::label_width(ui, super::sessions_view::SESSIONS_LABEL)
+            };
+            connect_width + sessions + 2.0 * TARGET + 4.0 * GAP
         } else {
-            if !self.agent.activity.is_empty()
-                && ui
-                    .add(IconButton::new(icons::DISCARD, "Clear activity"))
-                    .clicked()
-            {
-                self.agent.activity.clear();
-            }
-            self.profile_picker(ui);
-            ui.small_button("Settings…")
-                .on_hover_text("Configure this agent")
+            2.0 * (TARGET + GAP)
         };
-        if settings.clicked() {
+        self.profile_picker(ui, (available - reserve).max(TARGET));
+        if tab == AgentTab::Chat {
+            self.session_controls(ui, width, compact);
+        } else if !self.agent.activity.is_empty()
+            && toolbar::icon(ui, icons::DISCARD, "Clear activity").clicked()
+        {
+            self.agent.activity.clear();
+        }
+        let mut open_settings = false;
+        toolbar::remaining(ui, |ui| {
+            let settings = toolbar::icon(ui, file_icons::CONFIG, "Agent settings");
+            publish_button(ui.ctx(), "Agent settings", settings.rect);
+            open_settings = settings.clicked();
+        });
+        if open_settings {
             self.actions.push(
                 self.current_profile_name()
                     .map(str::to_owned)
@@ -57,43 +79,12 @@ impl App {
         }
     }
 
-    /// Toggles inline multi-file hunk review inside the Agent panel for `client`.
-    pub(crate) fn toggle_inline_review(&mut self, client: &str) {
-        if self
-            .agent
-            .acp
-            .inline_review
-            .as_ref()
-            .is_some_and(|rv| rv.client == client)
-        {
-            self.agent.acp.inline_review = None;
-            return;
-        }
-        let Some(cs) = self.agent.changesets.peek_client(client) else {
-            return;
-        };
-        // The snapshots and files are read on a worker; the review shows when they are back.
-        let client = client.to_owned();
-        self.spawn(move || {
-            let entries = cs
-                .files
-                .into_iter()
-                .map(super::revert::review_entry)
-                .collect();
-            Msg::AgentChangeset(Box::new(super::revert::ChangesetWork::InlineReview {
-                client,
-                entries,
-            }))
-        });
-    }
-
     pub(crate) fn agent_activity_body(&mut self, ui: &mut Ui) {
         self.drain_worktree_acp_events();
         self.draw_changeset_bar(ui);
-        if let Some(mut review) = self.agent.acp.inline_review.take() {
+        if let Some(review) = self.active_inline_review() {
             let act = review.show(ui);
-            self.handle_inline_review_action(&review, act);
-            self.agent.acp.inline_review = Some(review);
+            self.handle_inline_review_action(act);
             return;
         }
         if self.agent.activity.is_empty() {
@@ -146,27 +137,27 @@ impl App {
         }
     }
 
-    fn handle_inline_review_action(
-        &mut self,
-        review: &MultiBufferReview,
-        act: Option<MultiReviewAction>,
-    ) {
+    fn handle_inline_review_action(&mut self, act: Option<MultiReviewAction>) {
         match act {
             Some(MultiReviewAction::RejectHunk {
                 file_idx,
                 updated_text,
                 ..
             }) => {
-                let Some(f) = review.files.get(file_idx) else {
+                let Some((root, rel, full)) = self
+                    .active_inline_review()
+                    .and_then(|review| review.files.get(file_idx))
+                    .map(|f| (f.root.clone(), f.rel_path.clone(), f.full_path.clone()))
+                else {
                     return;
                 };
                 match crate::editor::fileops::write_file(
-                    &f.root,
-                    Path::new(&f.rel_path),
+                    &root,
+                    Path::new(&rel),
                     updated_text.as_bytes(),
                 ) {
                     Ok(_) => {
-                        if let Some(ed) = crate::app::editor_mut(&mut self.tabs, &f.full_path) {
+                        if let Some(ed) = crate::app::editor_mut(&mut self.tabs, &full) {
                             ed.reload_if_changed();
                         }
                         self.files_changed();
@@ -179,7 +170,10 @@ impl App {
                     self.notify("Trust this folder before staging files", true);
                     return;
                 }
-                if let Some(f) = review.files.get(file_idx) {
+                if let Some(f) = self
+                    .active_inline_review()
+                    .and_then(|review| review.files.get(file_idx))
+                {
                     let root = f.root.clone();
                     let rel = PathBuf::from(&f.rel_path);
                     let shown = f.rel_path.clone();
@@ -250,6 +244,7 @@ impl App {
             },
         );
         let tip = match &ev.outcome {
+            Outcome::Unconfirmed => "Outcome unknown".to_owned(),
             Outcome::Running => format!("{} ({}) — running", ev.tool, ev.client),
             Outcome::Ok(s) if s.is_empty() => format!("{} ({})", ev.tool, ev.client),
             Outcome::Ok(s) => format!("{} ({}): {s}", ev.tool, ev.client),
@@ -284,15 +279,9 @@ impl App {
     fn draw_changeset_bar(&mut self, ui: &mut Ui) {
         let summaries = self.agent.changesets.summaries();
         if summaries.is_empty() {
-            self.agent.acp.inline_review = None;
             return;
         }
-        let active_inline = self
-            .agent
-            .acp
-            .inline_review
-            .as_ref()
-            .map(|r| r.client.clone());
+        let active_inline = self.inline_client();
         let mut toggle_inline: Option<String> = None;
         let mut revert_client: Option<String> = None;
         let mut review_client: Option<String> = None;
@@ -357,7 +346,7 @@ pub(super) fn outcome_mark(
     weak: Color32,
 ) -> (&'static str, Color32) {
     match outcome {
-        Outcome::Running => (icons::MORE, weak),
+        Outcome::Running | Outcome::Unconfirmed => (icons::MORE, weak),
         Outcome::Ok(_) => (icons::CHECK, added),
         Outcome::Error(_) => (icons::CLOSE, ui.visuals().error_fg_color),
     }
