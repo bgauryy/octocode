@@ -249,6 +249,43 @@ impl App {
                     self.actions.push(Action::CopyText(h));
                 }
             }
+            Some(Tab::MultiReview(review)) => {
+                use crate::scm::diff::multi_buffer::MultiReviewAction;
+                let act = review.show(ui);
+                match act {
+                    Some(MultiReviewAction::RejectHunk {
+                        file_idx,
+                        updated_text,
+                        ..
+                    }) => {
+                        if let Some(f) = review.files.get_mut(file_idx) {
+                            let rel = std::path::Path::new(&f.rel_path);
+                            if crate::editor::fileops::write_file(
+                                &f.root,
+                                rel,
+                                updated_text.as_bytes(),
+                            )
+                            .is_ok()
+                            {
+                                f.after_text = updated_text;
+                                self.files_changed();
+                            }
+                        }
+                    }
+                    Some(MultiReviewAction::StageFile { file_idx }) => {
+                        if let Some(f) = review.files.get(file_idx)
+                            && let Ok(repo) = tiny_git::Repo::discover_as(&f.root, true)
+                        {
+                            let _ = repo.stage(&[std::path::PathBuf::from(&f.rel_path)]);
+                            self.files_changed();
+                        }
+                    }
+                    Some(MultiReviewAction::OpenFile { full_path, line }) => {
+                        self.open_file_at(&full_path, Some(line), true);
+                    }
+                    Some(MultiReviewAction::AcceptHunk { .. }) | None => {}
+                }
+            }
             Some(Tab::Output { text, .. }) => output_content(ui, text, index),
             Some(Tab::Welcome) => self.welcome_screen(ui),
             None => {}

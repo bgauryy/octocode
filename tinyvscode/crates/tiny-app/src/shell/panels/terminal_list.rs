@@ -98,13 +98,30 @@ impl App {
         let (mut select, mut close, mut split, mut rename) = (None, None, None, None);
 
         let inner = list_rect.shrink2(Vec2::new(0.0, 3.0));
+        let count = self.terminals.len();
+        let row_h = design::ROW + 2.0;
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            ScrollArea::vertical()
+            let area = ScrollArea::vertical()
                 .id_salt("terminal-tabs")
-                .auto_shrink(false)
-                .show(ui, |ui| {
+                .auto_shrink(false);
+            if self.renaming.is_none() {
+                area.show_rows(ui, row_h, count, |ui, row_range| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    let count = self.terminals.len();
+                    for index in row_range {
+                        self.render_terminal_list_row(
+                            ui,
+                            index,
+                            count,
+                            active_group,
+                            &mut select,
+                            &mut close,
+                            &mut split,
+                        );
+                    }
+                });
+            } else {
+                area.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     for index in 0..count {
                         if let Some((renamed, text)) = &mut self.renaming
                             && *renamed == index
@@ -112,39 +129,63 @@ impl App {
                             rename_row(ui, text, &mut rename);
                             continue;
                         }
-
-                        let prev_same = index > 0
-                            && self.terminals[index - 1].group_id == self.terminals[index].group_id;
-                        let next_same = index + 1 < count
-                            && self.terminals[index + 1].group_id == self.terminals[index].group_id;
-                        let active = index == self.active_terminal;
-                        let place = Place {
-                            prev_same,
-                            next_same,
-                            sibling_visible: !active
-                                && Some(self.terminals[index].group_id) == active_group,
-                        };
-                        match self.terminal_row(ui, index, count, place) {
-                            Click::Nothing => {}
-                            Click::Split => split = Some(index),
-                            Click::Close => close = Some(index),
-                            Click::Select => select = Some(index),
-                            Click::Rename => {
-                                let tab = &self.terminals[index];
-                                let seed = tab
-                                    .custom_title
-                                    .clone()
-                                    .unwrap_or_else(|| tab.title.clone());
-                                self.renaming = Some((index, seed));
-                            }
-                        }
+                        self.render_terminal_list_row(
+                            ui,
+                            index,
+                            count,
+                            active_group,
+                            &mut select,
+                            &mut close,
+                            &mut split,
+                        );
                     }
                 });
+            }
         });
 
         self.apply_terminal_tab_edits(select, close, rename);
         if let Some(index) = split {
             self.split_terminal(index);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "collects single-frame row action intents across virtualized and non-virtualized loops"
+    )]
+    fn render_terminal_list_row(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        count: usize,
+        active_group: Option<u64>,
+        select: &mut Option<usize>,
+        close: &mut Option<usize>,
+        split: &mut Option<usize>,
+    ) {
+        let prev_same =
+            index > 0 && self.terminals[index - 1].group_id == self.terminals[index].group_id;
+        let next_same = index + 1 < count
+            && self.terminals[index + 1].group_id == self.terminals[index].group_id;
+        let active = index == self.active_terminal;
+        let place = Place {
+            prev_same,
+            next_same,
+            sibling_visible: !active && Some(self.terminals[index].group_id) == active_group,
+        };
+        match self.terminal_row(ui, index, count, place) {
+            Click::Nothing => {}
+            Click::Split => *split = Some(index),
+            Click::Close => *close = Some(index),
+            Click::Select => *select = Some(index),
+            Click::Rename => {
+                let tab = &self.terminals[index];
+                let seed = tab
+                    .custom_title
+                    .clone()
+                    .unwrap_or_else(|| tab.title.clone());
+                self.renaming = Some((index, seed));
+            }
         }
     }
 
@@ -178,20 +219,35 @@ impl App {
             if kill {
                 click = Click::Close;
             }
-        } else if !active && !place.sibling_visible && tab.terminal.has_unread_output() {
-            ui.painter().circle_filled(
-                Pos2::new(bg_rect.right() - 9.0, full_row.center().y),
-                2.8,
-                self.theme.accent,
-            );
+        } else {
+            let (prog_status, _, _) = tab.terminal.program_status_snapshot();
+            let badge_color = match prog_status.map(|r| r.state) {
+                Some(crate::terminal::image::ProgramState::Blocked) => Some(self.theme.modified),
+                Some(crate::terminal::image::ProgramState::Error) => Some(self.theme.removed),
+                Some(crate::terminal::image::ProgramState::Working) => Some(self.theme.accent),
+                Some(crate::terminal::image::ProgramState::Done) => Some(self.theme.added),
+                _ if !active && !place.sibling_visible && tab.terminal.has_unread_output() => {
+                    Some(self.theme.accent)
+                }
+                _ => None,
+            };
+            if let Some(color) = badge_color {
+                ui.painter().circle_filled(
+                    Pos2::new(bg_rect.right() - 9.0, full_row.center().y),
+                    3.0,
+                    color,
+                );
+            }
         }
 
         menu::attach(ui, &response, menu::key::terminal_tab(index), || {
             menu::Target::TerminalTab { index, count }
         });
 
-        let tooltip = terminal_row_tooltip(&self.terminals[index]);
-        let response = response.on_hover_text(tooltip);
+        let tab_ref = &self.terminals[index];
+        let response = response.on_hover_ui(|ui| {
+            ui.label(terminal_row_tooltip(tab_ref));
+        });
         if click == Click::Nothing {
             if response.middle_clicked() {
                 click = Click::Close;

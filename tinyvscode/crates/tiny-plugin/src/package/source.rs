@@ -63,6 +63,9 @@ pub enum PackageSource {
         repo: String,
         git_ref: Option<String>,
     },
+    ArchiveUrl {
+        url: String,
+    },
     Archive {
         path: PathBuf,
     },
@@ -88,16 +91,14 @@ impl PackageSource {
             return parse_github_slug(gh);
         }
         if let Some(rest) = s.strip_prefix("https://github.com/") {
-            let trimmed = rest.trim_end_matches('/');
-            let segs: Vec<&str> = trimmed.split('/').collect();
-            if segs.len() >= 2 {
-                let slug = if segs.len() >= 4 && (segs[2] == "tree" || segs[2] == "releases") {
-                    format!("{}/{}@{}", segs[0], segs[1], segs[3])
-                } else {
-                    format!("{}/{}", segs[0], segs[1])
-                };
-                return parse_github_slug(&slug);
-            }
+            return parse_github_https_url(s, rest);
+        }
+        if (s.starts_with("https://")
+            || s.starts_with("http://127.0.0.1:")
+            || s.starts_with("file://"))
+            && is_archive_name(s)
+        {
+            return Ok(Self::ArchiveUrl { url: s.to_owned() });
         }
         let candidate = PathBuf::from(s);
         if candidate.exists() || s.contains('/') || s.contains('\\') || s.starts_with('.') {
@@ -130,6 +131,7 @@ impl PackageSource {
                 repo,
                 git_ref: None,
             } => format!("github:{owner}/{repo}"),
+            Self::ArchiveUrl { url } => url.clone(),
             Self::Archive { path } => path.display().to_string(),
             Self::LocalDir { path, dev_link } => {
                 if *dev_link {
@@ -139,6 +141,42 @@ impl PackageSource {
                 }
             }
         }
+    }
+}
+
+fn parse_github_https_url(full_url: &str, rest: &str) -> Result<PackageSource> {
+    let without_query = rest.split(['?', '#']).next().unwrap_or(rest);
+    let trimmed = without_query.trim_end_matches('/');
+    let segs: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
+    if segs.len() < 2 {
+        bail!("invalid GitHub URL `{full_url}`");
+    }
+    let (owner, repo) = (segs[0], segs[1].strip_suffix(".git").unwrap_or(segs[1]));
+    if segs.len() == 2 {
+        return parse_github_slug(&format!("{owner}/{repo}"));
+    }
+    match segs[2] {
+        "tree" if segs.len() >= 4 => parse_github_slug(&format!("{owner}/{repo}@{}", segs[3])),
+        "releases" if segs.len() == 3 => parse_github_slug(&format!("{owner}/{repo}")),
+        "releases" if segs.len() >= 5 && segs[3] == "tag" => {
+            parse_github_slug(&format!("{owner}/{repo}@{}", segs[4]))
+        }
+        "releases" if segs.len() >= 6 && segs[3] == "download" => {
+            if !is_archive_name(segs.last().copied().unwrap_or("")) {
+                bail!(
+                    "GitHub release asset `{full_url}` must be a `.tinyplugin`, `.tar.gz`, `.tgz`, or `.zip` archive"
+                );
+            }
+            Ok(PackageSource::ArchiveUrl {
+                url: full_url.to_owned(),
+            })
+        }
+        "archive" if is_archive_name(trimmed) => Ok(PackageSource::ArchiveUrl {
+            url: full_url.to_owned(),
+        }),
+        _ => bail!(
+            "unsupported GitHub URL `{full_url}` (expected repo root, `/tree/<ref>`, `/releases/tag/<tag>`, or `/releases/download/<tag>/<asset>`)"
+        ),
     }
 }
 

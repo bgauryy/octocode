@@ -1,16 +1,15 @@
-//! Multiplexed Unix `Proxy::run_concurrent` loop: monitors `stdin` while a forwarded
+//! Multiplexed `Proxy::run_concurrent` loop: monitors `stdin` while a forwarded
 //! `tools/call` awaits its window reply, propagating `notifications/cancelled` and `stdin`
-//! disconnect immediately to the window socket.
+//! disconnect immediately to the window endpoint.
 
 use std::io::{self, BufReader, Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
 
-use super::{Proxy, set_client_meta};
+use super::{Proxy, connect_local, set_client_meta};
+use crate::local_ipc::LocalStream;
 use crate::mcp::{
     Step, answer_common_with, cancel_request_id, initialize_client, request_ids_match,
 };
@@ -28,7 +27,7 @@ enum LoopEvent {
 struct LiveWindow {
     generation: u64,
     path: PathBuf,
-    writer: UnixStream,
+    writer: LocalStream,
 }
 
 impl Proxy {
@@ -109,7 +108,7 @@ impl Proxy {
                 }
             }
             if let Some(win) = active_win.take() {
-                let _ = win.writer.shutdown(Shutdown::Both);
+                let _ = win.writer.shutdown();
             }
             outcome
         })
@@ -176,20 +175,20 @@ impl Proxy {
                     *in_flight = Some((id, path));
                     return None;
                 }
-                let _ = win.writer.shutdown(Shutdown::Both);
+                let _ = win.writer.shutdown();
                 *active_win = None;
             }
             match open_live_window(&path, next_gen, tx) {
                 Ok(mut win) => match write_raw_line(&mut win.writer, line) {
                     Ok(()) => {
                         if let Some(old) = active_win.replace(win) {
-                            let _ = old.writer.shutdown(Shutdown::Both);
+                            let _ = old.writer.shutdown();
                         }
                         *in_flight = Some((id, path));
                         return None;
                     }
                     Err(err) => {
-                        let _ = win.writer.shutdown(Shutdown::Both);
+                        let _ = win.writer.shutdown();
                         return Some(rpc::response(
                             id,
                             error_result(&self.unreachable(&path, &err)),
@@ -240,7 +239,7 @@ fn forward_cancel(
     }
 }
 
-fn write_raw_line(stream: &mut UnixStream, line: &str) -> io::Result<()> {
+fn write_raw_line(stream: &mut LocalStream, line: &str) -> io::Result<()> {
     let mut bytes = line.as_bytes().to_vec();
     bytes.push(b'\n');
     stream.write_all(&bytes)?;
@@ -252,7 +251,7 @@ fn open_live_window(
     next_gen: &mut u64,
     tx: &mpsc::Sender<LoopEvent>,
 ) -> Result<LiveWindow, (bool, io::Error)> {
-    let writer = UnixStream::connect(path).map_err(|err| {
+    let writer = connect_local(path).map_err(|err| {
         let is_absent = matches!(
             err.kind(),
             io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
@@ -295,7 +294,7 @@ fn pump_stdin(stdin: impl Read, tx: &mpsc::Sender<LoopEvent>) {
     }
 }
 
-fn pump_window(gen_id: u64, sock: UnixStream, tx: &mpsc::Sender<LoopEvent>) {
+fn pump_window(gen_id: u64, sock: LocalStream, tx: &mpsc::Sender<LoopEvent>) {
     let mut reader = BufReader::new(sock);
     loop {
         match rpc::read_line(&mut reader) {

@@ -187,6 +187,7 @@ impl LargeSearchHarness {
             roots,
             locks: super::locks::FileLocks::default(),
             changesets: super::changeset::ChangesetTracker::default(),
+            diag_pulse: std::sync::Arc::default(),
             tx: tx.clone(),
             ctx: crate::look::typeface::test_context(),
         };

@@ -88,7 +88,13 @@ fn rig(generation: u64) -> Rig {
         seen: seen_tx,
         release: release_rx,
     };
-    let worker = PluginWorker::spawn("p".into(), generation, guest, ui_tx, crate::look::typeface::test_context());
+    let worker = PluginWorker::spawn(
+        "p".into(),
+        generation,
+        guest,
+        ui_tx,
+        crate::look::typeface::test_context(),
+    );
     Rig {
         worker,
         seen,

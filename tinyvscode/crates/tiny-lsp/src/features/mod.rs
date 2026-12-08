@@ -10,6 +10,7 @@ pub mod refactor;
 mod signature;
 mod snippet;
 mod sync;
+mod workspace_symbol;
 
 pub use completion::{Completion, Completions, Insert, TextEdit};
 pub(crate) use completion::{completions_of, resolved_of};
@@ -28,6 +29,8 @@ pub use signature::{Signature, Signatures};
 pub use snippet::{SNIPPET_VARIABLES, strip_snippet};
 pub(crate) use sync::edit_between;
 pub use sync::{ChangeKind, SaveOptions, TextSync};
+pub use workspace_symbol::WorkspaceSymbolInfo;
+pub(crate) use workspace_symbol::workspace_symbols_of;
 
 use serde_json::Value;
 
@@ -37,6 +40,7 @@ use serde_json::Value;
 pub struct Capabilities {
     pub hover: bool,
     pub definition: bool,
+    pub workspace_symbol: bool,
     pub completion: Option<CompletionOptions>,
     pub signature_help: Option<SignatureOptions>,
     /// How open files are kept in step with the server.
@@ -92,6 +96,7 @@ pub(crate) fn capabilities_of(answer: &Value) -> Capabilities {
     Capabilities {
         hover: provided(capabilities.get("hoverProvider")),
         definition: provided(capabilities.get("definitionProvider")),
+        workspace_symbol: provided(capabilities.get("workspaceSymbolProvider")),
         completion: capabilities
             .get("completionProvider")
             .filter(|options| options.is_object())

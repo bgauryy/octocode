@@ -44,9 +44,23 @@ pub(super) fn process_pty_chunk(
             ScannerCommand::PromptStart => {
                 let cur = term_guard.grid().cursor.point;
                 img_store.record_prompt(i64::from(cur.line.0));
+                img_store.program_status.on_prompt_start();
+            }
+            ScannerCommand::CommandInput => {
+                img_store.program_status.on_command_input();
+            }
+            ScannerCommand::CommandStart => {
+                img_store.program_status.on_command_start();
             }
             ScannerCommand::CommandFinished(code) => {
                 img_store.record_command_finished(code);
+                img_store.program_status.on_command_finished(code);
+            }
+            ScannerCommand::ProgramStatus(action) => {
+                img_store.program_status.apply_osc7501(action);
+            }
+            ScannerCommand::FullReset => {
+                img_store.program_status.reset_all();
             }
             ScannerCommand::BeginSyncUpdate => {
                 shared.sync_gate.begin(&shared.wake);
@@ -86,9 +100,14 @@ pub(super) fn process_pty_chunk(
         shared
             .output_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    if wake_after_sync && shared.visible.load(std::sync::atomic::Ordering::Relaxed) {
-        (shared.wake)();
+        if (wake_after_sync || !shared.sync_gate.should_defer_wakeup())
+            && (shared.visible.load(std::sync::atomic::Ordering::Relaxed)
+                || !shared
+                    .unread_woke
+                    .swap(true, std::sync::atomic::Ordering::Relaxed))
+        {
+            (shared.wake)();
+        }
     }
 }
 

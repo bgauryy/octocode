@@ -1,42 +1,39 @@
-Load when designing plugin data storage/settings, choosing UI slots (Left Rail, tabbed Right Panel, Footer dropdowns, Menus, Forms), editing buffers, or handling `[[trigger]]` and `[[on]]` events.
+Load when wiring plugin storage, settings, UI slots, buffer edits, diagnostics, or `[[trigger]]` / `[[on]]` events.
 
-# Data Flow, UI Surfaces, and Event Handling
+# Data flow, UI surfaces, and event handling
 
-## 1. Data flow & isolation
+## Data isolation
 
-- **Workspace vs Global KV (`state.redb` `PLUGIN_KV`):**
-  - `tiny.call("storage.set", {"scope":"workspace","key":"k","value":...})` isolates state per repository (`folder_key(root)`), capped at `1 MiB` per `(plugin_id, scope)`.
-  - `"scope":"global"` shares preferences across all open repositories (`1 MiB` cap).
-- **User configuration (`~/.tinyeditor/config.toml`):**
-  - Users edit `[plugins.<id>]` in `config.toml`; plugins read keys via `tiny.call("config.get", {"key":"..."})` (read-only).
-- **Path confinement:** Every relative workspace path passes through `fileops::confined`—outside symlinks, `..`, and `.git/` internals return `permission_denied`.
+- **`PLUGIN_KV` (`state.redb`):** `storage.set` with `"scope": "workspace"` isolates UTF-8 string values per repository (`<= 1 MiB`); `"scope": "global"` shares state across workspaces (`<= 1 MiB`).
+- **Read-only settings (`config.toml`):** Users set keys under `[plugins.<id>]`; plugins read them with `config.get`.
+- **Path confinement:** Relative workspace paths pass through `fileops::confined`; `..`, outside symlinks, and `.git/` return `confined_path`.
 
-## 2. UI surfaces & interaction routing
+## UI surfaces
 
-| Surface | Manifest declaration | How it renders & dispatches back |
+| Surface | Manifest key | Behavior |
 |---|---|---|
-| **Plugins Manager** | Automatic (`plugin.toml`) | Card in `SideView::Plugins`: icon, trust badge (`✓ Official` / `✓ Signed` / `⚠ Unsigned`), permissions, `host_permissions`, `[⚙ Form]`, `[Enable/Disable]`, `[Uninstall]` |
-| **Left Rail** | `[[view]] placement = "rail"` (max `1`) | Adds plugin icon to the left activity rail; opens the plugin's custom side view |
-| **Right Panel** | `[[view]] placement = "right"` | Joins the **tabbed** Right Panel header alongside Agent Activity; renders `ViewNode[]` JSON (`heading`, `markdown`, `row`, `button`, `toggle`, `input`, `select`, `badge`, `code`) |
-| **Bottom Panel** | `[[view]] placement = "bottom"` | Tab in the bottom panel alongside Terminal and Problems |
-| **Footer Bar** | `[[status]]` (max `2`, `left` or `right`) | Shows 1-line status text; clicking triggers `command`, `toggle_view`, `open_form`, or an anchored `Popup::menu` dropdown (`[[menu]] where = "status"`) |
-| **Menus** | `[[menu]] where = "..."` | Injects entries into `file`, `folder`, `editor`, `tab`, `change`, `search`, `terminal`, `status`, `panel`, or `plugin_row` menus |
-| **Local HTML Form** | `form = "pages/settings.html"` | Opens in `WebTab` with `default-src 'none'` CSP; `<form action="tinyplugin://submit">` sends `ui:form-submitted` JSON to `tiny_event` |
+| Plugins view | Automatic | Shows PNG or color-emoji/glyph icon, trust badge, permissions, settings button, enable switch, and uninstall action. |
+| Left rail | `[[view]] placement = "rail"` (`<= 1`) | Adds a rail icon opening the plugin's sidebar view. |
+| Right panel | `[[view]] placement = "right"` | Adds a tab to the Right Panel rendering `ViewNode[]` JSON. |
+| Bottom panel | `[[view]] placement = "bottom"` | Adds a tab beside Terminal and Problems. |
+| Status footer | `[[status]]` (`<= 2`) | Aligns `left` or `right`; click runs `command`, `toggle_view`, `open_form`, or opens a `where = "status"` menu. |
+| Menus | `[[menu]] where = "..."` | Adds actions to `file`, `folder`, `editor`, `tab`, `change`, `search`, `terminal`, `status`, `panel`, or `plugin_row`. |
+| Local HTML form | `form = "pages/settings.html"` | Opens in `WebTab` with `default-src 'none'` CSP; submitting `tinyplugin://submit` sends `ui:form-submitted`. |
 
-Validate `tiny_view` JSON payloads with Zod before shipping:
+Validate rendered `ViewNode[]` payloads with:
+
 ```bash
 node <skill-folder>/scripts/plugin-tool.mjs validate-view --file <view.json>
 ```
 
-## 3. Editor edits, diagnostics, and shortcuts
+## Editor edits, diagnostics, and shortcuts
 
-- **Safe edits:** Read `{ text, revision, dirty }` via `editor.read`, then pass `expected_revision` to `editor.apply_edit`. If the user typed concurrently, the host returns `"stale_revision"` instead of clobbering keystrokes; accepted edits group into **one** `Cmd/Ctrl+Z` undo step.
-- **Diagnostics:** `editor.set_diagnostics` draws inline wavy underlines and updates status-bar problem counts; auto-cleared on disable or uninstall.
-- **Shortcuts:** Precedence is **user `[keys]` in `config.toml` > built-in `COMMANDS` > plugin `[[keybinding]]`**.
+- **Revision-checked edits:** Open the target file (`editor.open`), read `{ text, revision, dirty }` (`editor.read`), then call `editor.apply_edit` with `expected_revision`, `start_char`, `end_char`, and `replacement`. Concurrent user edits return `"conflict"`; applied edits record one undo step.
+- **Diagnostics:** `editor.set_diagnostics` requires `"diagnostics": [...]` and updates inline underlines and status counts; `editor.clear_diagnostics` clears them.
+- **Shortcut precedence:** User `[keys]` in `config.toml` > built-in commands > plugin `[[keybinding]]`.
 
-## 4. Lazy triggers & coalesced event bus (`PluginWorker`)
+## Lazy triggers and event queue
 
-- **Post-Frame-1 lazy start:** `plugin.wasm` stays uncompiled until a `[[trigger]]` (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) matches.
-- **Per-plugin `PluginWorker` (`capacity = 64`):**
-  - *Snapshot events* (`editor:active-changed`, `editor:selection-changed`, `git:status-changed`) coalesce in place so rapid cursor moves never backlog WASM.
-  - *Lifecycle events* (`file:opened|saved|closed|created|renamed|deleted`, `git:committed|branch-switched`, `action:invoked`, `ui:notification|view-action|form-submitted`, `agent:tool-called`) filter against manifest `extensions`/`glob`/`commands` before waking the worker in FIFO order.
+- `plugin.wasm` compiles after Frame 1 only when a `[[trigger]]` matches.
+- Snapshot events (`editor:active-changed`, `editor:selection-changed`, `git:status-changed`) and view renders coalesce in place.
+- Lifecycle events (`file:opened|saved|closed|created|renamed|deleted`, `git:committed|branch-switched`, `action:invoked`, `ui:notification|view-action|form-submitted`, `agent:tool-called`) match manifest filters before entering the 64-slot FIFO queue; `git:committed` and `git:branch-switched` fire only after the Git command succeeds.

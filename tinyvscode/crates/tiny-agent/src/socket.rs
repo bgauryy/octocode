@@ -15,13 +15,16 @@
 //! connection to choose and never deletes a file; a stale socket is reported by the failed call.
 //! `TINYEDITOR_SOCKET` ([`SOCKET_ENV`]) names the socket directly; terminals the app starts set it.
 //!
-//! Sockets are Unix only: elsewhere the functions that touch them return an error saying so.
+//! On Unix the endpoint is a domain socket; elsewhere it is an authenticated `127.0.0.1` loopback
+//! token file managed through [`LocalListener`] and [`LocalStream`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
+
+pub use crate::local_ipc::{LocalListener, LocalStream};
 
 /// The variable that names the window socket directly.
 pub const SOCKET_ENV: &str = "TINYEDITOR_SOCKET";
@@ -51,10 +54,16 @@ pub const SUN_PATH_LEN: usize = 108;
 pub const MAX_SOCKET_PATH: usize = SUN_PATH_LEN - 1;
 
 /// FNV-1a, 64 bits.
-pub fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+pub const FNV1A64_INIT: u64 = 0xcbf2_9ce4_8422_2325;
+
+pub fn fnv1a64_step(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |acc, byte| {
+        (acc ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    fnv1a64_step(FNV1A64_INIT, bytes)
 }
 
 /// The 16 hex digits naming a root's sockets. `root` should be canonical.
@@ -67,40 +76,46 @@ pub fn run_dir(home: &Path) -> PathBuf {
     home.join("run")
 }
 
-fn unix_only() -> Result<()> {
-    if cfg!(unix) {
-        Ok(())
-    } else {
-        bail!("the tinyeditor MCP server needs Unix sockets, which this platform does not have")
-    }
-}
-
-/// Creates the run folder (and `home`) when missing and sets its mode to 0700. Refuses a run
-/// folder that is a symbolic link.
+/// Creates the run folder (and `home`) when missing, setting mode `0700` on Unix. Refuses a run
+/// folder that is a symbolic link or not a directory.
 pub fn create_run_dir(home: &Path) -> Result<PathBuf> {
-    unix_only()?;
     let dir = run_dir(home);
     #[cfg(unix)]
     {
         use std::fs::{self, DirBuilder, Permissions};
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-                bail!(
-                    "{} is not a folder; remove it so tinyeditor can make its socket folder",
-                    dir.display()
-                )
+        if fs::symlink_metadata(&dir).is_err() {
+            let created = DirBuilder::new().mode(0o700).create(&dir);
+            if let Err(err) = created
+                && err.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(err).with_context(|| format!("creating {}", dir.display()));
             }
-            Ok(_) => {}
-            Err(_) => DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .with_context(|| format!("creating {}", dir.display()))?,
+        }
+        let meta =
+            fs::symlink_metadata(&dir).with_context(|| format!("reading {}", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!(
+                "{} is not a folder; remove it so tinyeditor can make its socket folder",
+                dir.display()
+            );
         }
         // The umask may have narrowed the mode, or the folder predates this rule.
         fs::set_permissions(&dir, Permissions::from_mode(0o700))
             .with_context(|| format!("setting the mode of {} to 0700", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let meta = std::fs::symlink_metadata(&dir)
+            .with_context(|| format!("reading {}", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!(
+                "{} is not a folder; remove it so tinyeditor can make its socket folder",
+                dir.display()
+            );
+        }
     }
     Ok(dir)
 }
@@ -120,11 +135,11 @@ pub fn check_socket_path(path: &Path) -> Result<()> {
 
 /// The socket path of the window serving `root` as process `pid`. `root` is canonicalized here.
 pub fn socket_path(home: &Path, root: &Path, pid: u32) -> Result<PathBuf> {
-    unix_only()?;
     let root = root
         .canonicalize()
         .with_context(|| format!("resolving {}", root.display()))?;
     let path = run_dir(home).join(format!("{}-{pid}.sock", root_hash(&root)));
+    #[cfg(unix)]
     check_socket_path(&path)?;
     Ok(path)
 }
@@ -179,30 +194,44 @@ fn remove_leftover_socket(path: &Path) -> Result<()> {
         }
     }
     #[cfg(not(unix))]
-    let _ = path;
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_file()
+        {
+            std::fs::remove_file(path)
+                .with_context(|| format!("removing the leftover endpoint {}", path.display()))?;
+        }
+    }
     Ok(())
 }
 
 fn choose_path(home: &Path, root: &Path, pid: u32, fallback_base: &Path) -> Result<PathBuf> {
-    unix_only()?;
     let run = create_run_dir(home)?;
     let root = root
         .canonicalize()
         .with_context(|| format!("resolving {}", root.display()))?;
     let path = run.join(format!("{}-{pid}.sock", root_hash(&root)));
-    if check_socket_path(&path).is_ok() {
+    #[cfg(not(unix))]
+    {
+        let _ = fallback_base;
         return Ok(path);
     }
-    // The run folder is ours: `create_run_dir` could set its mode, which needs ownership.
-    let uid = owner(&std::fs::metadata(&run)?);
-    let home = home
-        .canonicalize()
-        .with_context(|| format!("resolving {}", home.display()))?;
-    let dir = fallback_dir(fallback_base, uid);
-    create_private_dir(&dir, uid)?;
-    let path = dir.join(format!("{}-{pid}.sock", home_root_hash(&home, &root)));
-    check_socket_path(&path)?;
-    Ok(path)
+    #[cfg(unix)]
+    {
+        if check_socket_path(&path).is_ok() {
+            return Ok(path);
+        }
+        // The run folder is ours: `create_run_dir` could set its mode, which needs ownership.
+        let uid = owner(&std::fs::metadata(&run)?);
+        let home = home
+            .canonicalize()
+            .with_context(|| format!("resolving {}", home.display()))?;
+        let dir = fallback_dir(fallback_base, uid);
+        create_private_dir(&dir, uid)?;
+        let path = dir.join(format!("{}-{pid}.sock", home_root_hash(&home, &root)));
+        check_socket_path(&path)?;
+        Ok(path)
+    }
 }
 
 #[cfg(unix)]
@@ -333,22 +362,25 @@ pub fn candidates(home: &Path, cwd: &Path) -> Result<Vec<PathBuf>> {
 
 /// [`candidates`] with another base for the fallback folder.
 pub fn candidates_in(home: &Path, cwd: &Path, fallback_base: &Path) -> Result<Vec<PathBuf>> {
-    unix_only()?;
     let cwd = cwd
         .canonicalize()
         .with_context(|| format!("resolving {}", cwd.display()))?;
     let run = run_dir(home);
     let mut in_home = sockets_by_hash(&run)?;
     // A window made the run folder before any fallback socket, so its owner names the user.
-    let fallback = match (std::fs::symlink_metadata(&run), home.canonicalize()) {
-        (Ok(meta), Ok(home)) if meta.is_dir() => {
-            let dir = fallback_dir(fallback_base, owner(&meta));
-            match check_private_dir(&dir, owner(&meta)) {
-                Ok(()) => Some((home, sockets_by_hash(&dir)?)),
-                Err(_) => None,
+    let fallback = if cfg!(unix) {
+        match (std::fs::symlink_metadata(&run), home.canonicalize()) {
+            (Ok(meta), Ok(home)) if meta.is_dir() => {
+                let dir = fallback_dir(fallback_base, owner(&meta));
+                match check_private_dir(&dir, owner(&meta)) {
+                    Ok(()) => Some((home, sockets_by_hash(&dir)?)),
+                    Err(_) => None,
+                }
             }
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
     };
     let (home, mut in_fallback) = fallback.unwrap_or_default();
     let mut ordered = Vec::new();

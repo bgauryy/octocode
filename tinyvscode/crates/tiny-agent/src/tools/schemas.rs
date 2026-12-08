@@ -2,24 +2,30 @@
 
 use serde_json::{Value, json};
 
-/// One built-in tool: name, description, and `JSON` input schema.
+/// One built-in tool: name, description, annotations, and `JSON` input schema.
 #[derive(Debug)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
     /// Changes no file and nothing the user sees.
     pub read_only: bool,
+    /// Whether the tool may perform destructive mutations.
+    pub destructive: bool,
+    /// Whether the tool interacts with external/open-world systems.
+    pub open_world: bool,
     pub schema: fn() -> Value,
 }
 
-/// The nine built-in tools, in the order `tools/list` gives them.
-pub const TOOLS: [ToolSpec; 9] = [
+/// The ten built-in tools, in the order `tools/list` gives them.
+pub const TOOLS: [ToolSpec; 10] = [
     ToolSpec {
         name: "read",
         description: "Read a file of the open folder as the editor holds it, unsaved text included, plus its \
                       `revision` token for compare-and-swap edits. Prefer it to reading the disk when the user may \
                       have the file open. `line` (1-based) and `limit` page long files: follow `nextLine`.",
         read_only: true,
+        destructive: false,
+        open_world: false,
         schema: read_schema,
     },
     ToolSpec {
@@ -29,6 +35,8 @@ pub const TOOLS: [ToolSpec; 9] = [
                       stopped at its limit: narrow `path` or the query. `unsavedNotSearched` lists files with unsaved edits \
                       in the window whose disk text was searched but not the unsaved text: `read` them.",
         read_only: true,
+        destructive: false,
+        open_world: false,
         schema: search_schema,
     },
     ToolSpec {
@@ -37,6 +45,8 @@ pub const TOOLS: [ToolSpec; 9] = [
                       text in that tab survives and the tab is saved. Pass `expectedRevision` from `read` to prevent \
                       stale overwrites. Fails, stating the count, unless `oldText` occurs exactly once.",
         read_only: false,
+        destructive: true,
+        open_world: false,
         schema: edit_schema,
     },
     ToolSpec {
@@ -45,6 +55,8 @@ pub const TOOLS: [ToolSpec; 9] = [
                       open folder. Refuses to clobber an open tab with unsaved user edits unless `expectedRevision` \
                       matches the tab's current `revision`. Prefer `edit` to change part of an existing file.",
         read_only: false,
+        destructive: true,
+        open_world: false,
         schema: write_schema,
     },
     ToolSpec {
@@ -52,6 +64,8 @@ pub const TOOLS: [ToolSpec; 9] = [
         description: "What the user sees in the window: root folder(s), open tabs, the tab on show, the selected change \
                       and restricted mode. Call it to learn what the user is working on.",
         read_only: true,
+        destructive: false,
+        open_world: false,
         schema: context_schema,
     },
     ToolSpec {
@@ -59,6 +73,8 @@ pub const TOOLS: [ToolSpec; 9] = [
         description: "Show the user a file in the window, at `line`, or its diff with `diff: true`. Opens in the \
                       background without taking the keyboard.",
         read_only: false,
+        destructive: false,
+        open_world: false,
         schema: open_schema,
     },
     ToolSpec {
@@ -66,21 +82,38 @@ pub const TOOLS: [ToolSpec; 9] = [
         description: "Ask the user something in the window: posts a notification with buttons and waits for the \
                       answer. Returns the chosen button's `id`, or `dismissed`.",
         read_only: false,
+        destructive: false,
+        open_world: false,
         schema: notify_schema,
     },
     ToolSpec {
         name: "diagnostics",
         description: "Read live language-server and plugin diagnostics in the open workspace without spawning a compiler. \
-                      Optional `path` and `severity` (`error`, `warning`, `info`, `hint`); paged with `offset` and `limit`.",
+                      Optional `path`, `severity` (`error`, `warning`, `info`, `hint`), `waitForDiagnosticsMs` \
+                      (`0..=5000`); paged with `offset` and `limit`.",
         read_only: true,
+        destructive: false,
+        open_world: false,
         schema: diagnostics_schema,
     },
     ToolSpec {
         name: "lsp",
         description: "Query workspace symbols (`action: \"symbols\"`, works even with zero LSP servers running) or \
-                      headless language-server `definition` / `hover` at 1-based `line` and `column` without stealing focus.",
+                      headless language-server `definition`, `hover`, `references` (at 1-based `line` and `column`), \
+                      and `documentSymbols` (`path`) without stealing focus.",
         read_only: true,
+        destructive: false,
+        open_world: false,
         schema: lsp_schema,
+    },
+    ToolSpec {
+        name: "wasm_eval",
+        description: "Evaluate a pure WebAssembly module (`wasmBase64` or workspace-relative `wasmPath`, mutually \
+                      exclusive) with optional `inputJson` (default `{}`) in a fuel- and memory-bounded sandbox.",
+        read_only: true,
+        destructive: false,
+        open_world: false,
+        schema: wasm_eval_schema,
     },
 ];
 
@@ -201,6 +234,12 @@ fn diagnostics_schema() -> Value {
             },
             "offset": { "type": "integer", "minimum": 0 },
             "limit": { "type": "integer", "minimum": 1 },
+            "waitForDiagnosticsMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000,
+                "description": "Milliseconds (0..=5000) to wait for fresh LSP diagnostics before answering"
+            },
         }),
         &[],
     )
@@ -211,16 +250,34 @@ fn lsp_schema() -> Value {
         json!({
             "action": {
                 "type": "string",
-                "enum": ["symbols", "definition", "hover"],
-                "description": "`symbols` (workspace-wide), `definition`, or `hover`"
+                "enum": ["symbols", "definition", "hover", "references", "documentSymbols"],
+                "description": "`symbols`, `definition`, `hover`, `references`, or `documentSymbols`"
             },
             "query": { "type": "string", "description": "Substring filter when `action` is `symbols`" },
-            "path": path_property("Target file for `definition` or `hover`"),
+            "path": path_property("Target file for `definition`, `hover`, `references`, or `documentSymbols`"),
             "line": line_property(),
             "column": { "type": "integer", "minimum": 1, "description": "1-based UTF-16 column" },
             "limit": { "type": "integer", "minimum": 1 },
         }),
         &["action"],
+    )
+}
+
+fn wasm_eval_schema() -> Value {
+    object(
+        json!({
+            "wasmBase64": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Base64-encoded WebAssembly binary (mutually exclusive with `wasmPath`)"
+            },
+            "wasmPath": path_property("Workspace-relative `.wasm` file (mutually exclusive with `wasmBase64`)"),
+            "inputJson": {
+                "type": "string",
+                "description": "JSON input string passed to the module (default: `{}`)"
+            },
+        }),
+        &[],
     )
 }
 
@@ -256,6 +313,11 @@ pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
         && value.as_i64().is_some_and(|n| n < min)
     {
         return Err(format!("{at} must be at least {min}"));
+    }
+    if let Some(max) = schema.get("maximum").and_then(Value::as_i64)
+        && (value.as_i64().is_some_and(|n| n > max) || (value.as_i64().is_none() && value.is_u64()))
+    {
+        return Err(format!("{at} must be at most {max}"));
     }
     if let (Some(items), Some(array)) = (schema.get("items"), value.as_array()) {
         for (index, item) in array.iter().enumerate() {

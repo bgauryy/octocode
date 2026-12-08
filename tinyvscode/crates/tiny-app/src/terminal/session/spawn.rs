@@ -2,10 +2,8 @@
 //! shell in this process.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +13,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Context, Result};
 
-use super::local_pty::spawn_local_pty_threads;
+use super::local_pty::{default_shell_command, shell_env, spawn_local_pty_threads};
 use super::{BackendMsg, GridSize, InternalEvent, Listener, Shared, Terminal, Waker, window_size};
 #[cfg(unix)]
 use crate::terminal::daemon;
@@ -35,7 +33,7 @@ struct Backend {
     tx: Sender<BackendMsg>,
     daemon_id: Arc<AtomicU64>,
     shell_pid: Arc<AtomicU32>,
-    daemon_home: Option<PathBuf>,
+    kill_requested: Arc<AtomicBool>,
     kill_on_drop: bool,
 }
 
@@ -53,6 +51,7 @@ impl Parts {
         let visible = Arc::new(AtomicBool::new(true));
         let output_seq = Arc::new(AtomicU64::new(0));
         let unread_woke = Arc::new(AtomicBool::new(false));
+        let replaying = Arc::new(AtomicBool::new(false));
         let sync_gate = super::sync_gate::SyncGate::new();
         let listener = Listener {
             events: ev_tx.clone(),
@@ -60,6 +59,7 @@ impl Parts {
             visible: Arc::clone(&visible),
             output_seq: Arc::clone(&output_seq),
             unread_woke: Arc::clone(&unread_woke),
+            replaying: Arc::clone(&replaying),
             sync_gate: Arc::clone(&sync_gate),
         };
         let config = Config {
@@ -72,6 +72,8 @@ impl Parts {
             cell_pixels: Arc::new(Mutex::new((8u16, 16u16))),
             events: ev_tx,
             visible,
+            unread_woke: Arc::clone(&unread_woke),
+            replaying,
             output_seq: Arc::clone(&output_seq),
             sync_gate,
             wake,
@@ -115,7 +117,7 @@ impl Parts {
             cwd: launch.cwd.to_path_buf(),
             daemon_id: backend.daemon_id,
             shell_pid: backend.shell_pid,
-            daemon_home: backend.daemon_home,
+            kill_requested: backend.kill_requested,
             kill_on_drop: backend.kill_on_drop,
         }
     }
@@ -220,7 +222,7 @@ impl Terminal {
             tx: backend_tx,
             daemon_id,
             shell_pid,
-            daemon_home: Some(home.to_path_buf()),
+            kill_requested: Arc::new(AtomicBool::new(false)),
             kill_on_drop: false,
         };
         parts.into_terminal(launch, backend, initial_exited, initial_fg)
@@ -236,13 +238,15 @@ impl Terminal {
         env_vec: Vec<(String, String)>,
     ) -> Self {
         if let Some(history) = launch.restored_scrollback {
-            inject_cold_history(&parts.shared.term, history);
+            inject_cold_history(&parts.shared, history);
         }
         let (backend_tx, backend_rx) = channel::<BackendMsg>();
         let daemon_id = Arc::new(AtomicU64::new(0));
         let shell_pid = Arc::new(AtomicU32::new(0));
+        let kill_requested = Arc::new(AtomicBool::new(false));
         let daemon_id_bg = Arc::clone(&daemon_id);
         let shell_pid_bg = Arc::clone(&shell_pid);
+        let kill_req_bg = Arc::clone(&kill_requested);
         let home_bg = home.to_path_buf();
         let cwd_bg = launch.cwd.to_path_buf();
         let shared_bg = parts.shared.clone();
@@ -253,12 +257,18 @@ impl Terminal {
         let _ = std::thread::Builder::new()
             .name("daemon-pty-boot".into())
             .spawn(move || {
-                let (prog, args) = program.clone().unwrap_or_else(default_shell_command);
+                if kill_req_bg.load(Ordering::Acquire) {
+                    return;
+                }
+                let mut daemon_env = env_vec.clone();
+                let (prog, args) =
+                    super::shell_shim::resolve_shell(&home_bg, program.clone(), &mut daemon_env)
+                        .unwrap_or_else(default_shell_command);
                 let spec = daemon::SpawnSpec {
                     cwd: cwd_bg.clone(),
                     program: prog,
                     args,
-                    env: env_vec.clone(),
+                    env: daemon_env,
                     cols: size.columns,
                     lines: size.lines,
                     cell_width: 8,
@@ -267,9 +277,17 @@ impl Terminal {
                 if let Ok(stream) = daemon::connect_or_spawn(&home_bg)
                     && let Ok(attached) = daemon::spawn_via_socket(stream, &spec)
                 {
-                    daemon_id_bg.store(attached.id, Ordering::Release);
+                    let id = attached.id;
+                    daemon_id_bg.store(id, Ordering::Release);
                     shell_pid_bg.store(attached.shell_pid, Ordering::Release);
+                    if kill_req_bg.load(Ordering::Acquire) {
+                        daemon::kill_session(&home_bg, id);
+                        return;
+                    }
                     Self::start_daemon_pump(attached, home_bg, shared_bg, tx_bg, backend_rx);
+                    return;
+                }
+                if kill_req_bg.load(Ordering::Acquire) {
                     return;
                 }
                 // Fallback to in-process PTY if daemon cannot be started (e.g. test binary).
@@ -289,7 +307,7 @@ impl Terminal {
             tx: backend_tx,
             daemon_id,
             shell_pid,
-            daemon_home: Some(home.to_path_buf()),
+            kill_requested,
             kill_on_drop: false,
         };
         parts.into_terminal(launch, backend, false, None)
@@ -299,18 +317,19 @@ impl Terminal {
     fn spawn_local(
         parts: Parts,
         launch: &Launch<'_>,
-        env_vec: Vec<(String, String)>,
+        mut env_vec: Vec<(String, String)>,
     ) -> Result<Self> {
         if let Some(history) = launch.restored_scrollback {
-            inject_cold_history(&parts.shared.term, history);
+            inject_cold_history(&parts.shared, history);
         }
 
+        let shim_home = tiny_config::home();
+        let shell =
+            super::shell_shim::resolve_shell(&shim_home, launch.program.clone(), &mut env_vec)
+                .map(|(prog, args)| tty::Shell::new(prog, args));
         let env_map: HashMap<String, String> = env_vec.into_iter().collect();
         let options = tty::Options {
-            shell: launch
-                .program
-                .clone()
-                .map(|(program, args)| tty::Shell::new(program, args)),
+            shell,
             working_directory: Some(launch.cwd.to_owned()),
             drain_on_exit: true,
             env: env_map,
@@ -327,7 +346,7 @@ impl Terminal {
             tx: backend_tx,
             daemon_id: Arc::new(AtomicU64::new(0)),
             shell_pid: Arc::new(AtomicU32::new(0)),
-            daemon_home: None,
+            kill_requested: Arc::new(AtomicBool::new(false)),
             kill_on_drop: true,
         };
         Ok(parts.into_terminal(launch, backend, false, None))
@@ -347,27 +366,13 @@ fn try_attach(home: &Path, saved_id: u64, size: GridSize) -> Option<daemon::Atta
 }
 
 /// The environment every shell gets: the terminal type, and the agent socket when there is one.
-fn shell_env(socket: Option<&Path>) -> Vec<(String, String)> {
-    let mut env_vec = vec![
-        ("TERM".to_owned(), "xterm-256color".to_owned()),
-        ("COLORTERM".to_owned(), "truecolor".to_owned()),
-        ("TERM_PROGRAM".to_owned(), "tinyeditor".to_owned()),
-    ];
-    if let Some(socket) = socket {
-        env_vec.push((
-            tiny_agent::socket::SOCKET_ENV.to_owned(),
-            socket.to_string_lossy().into_owned(),
-        ));
-    }
-    env_vec
-}
-
-fn inject_cold_history(term: &Arc<FairMutex<Term<Listener>>>, history: &str) {
+fn inject_cold_history(shared: &Shared, history: &str) {
     if history.trim().is_empty() {
         return;
     }
+    shared.replaying.store(true, Ordering::Relaxed);
     let mut parser: Processor = Processor::new();
-    let mut guard = term.lock();
+    let mut guard = shared.term.lock();
     for line in history.lines() {
         parser.advance(&mut *guard, line.as_bytes());
         parser.advance(&mut *guard, b"\r\n");
@@ -376,13 +381,6 @@ fn inject_cold_history(term: &Arc<FairMutex<Term<Listener>>>, history: &str) {
         &mut *guard,
         b"\x1b[2m\xe2\x94\x80\xe2\x94\x80 Restored terminal history \xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n",
     );
-}
-
-#[cfg(unix)]
-fn default_shell_command() -> (String, Vec<String>) {
-    let sh = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/bin/sh".to_owned());
-    (sh, vec!["-l".to_owned()])
+    drop(guard);
+    shared.replaying.store(false, Ordering::Relaxed);
 }

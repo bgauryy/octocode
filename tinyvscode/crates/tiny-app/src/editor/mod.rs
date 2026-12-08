@@ -2,6 +2,7 @@
 //! bracket pairs, sticky scroll, linked tags, multi-cursor, import rewrites, timeline and file ops.
 
 pub(crate) mod brackets;
+pub(crate) mod buffer;
 pub(crate) mod conflict;
 pub(crate) mod fileops;
 pub(crate) mod files;

@@ -40,19 +40,32 @@ pub struct ExecSpec {
     pub wall_timeout: Option<Duration>,
 }
 
-pub(crate) struct BuildSemaphore {
+/// Counting semaphore limiting concurrent heavy build commands across one or more [`ExecGovernor`]s.
+#[derive(Debug)]
+pub struct BuildSemaphore {
     max_slots: usize,
     in_use: Mutex<usize>,
     pub(crate) cvar: Condvar,
 }
 
 impl BuildSemaphore {
-    fn new(max_slots: usize) -> Self {
-        Self {
+    /// Creates a shared semaphore clamped to `1..=8` concurrent build slots.
+    pub fn new(max_slots: usize) -> Arc<Self> {
+        Arc::new(Self {
             max_slots: max_slots.clamp(1, 8),
             in_use: Mutex::new(0),
             cvar: Condvar::new(),
-        }
+        })
+    }
+
+    /// Number of heavy build slots currently held.
+    pub fn in_use_count(&self) -> usize {
+        *self.in_use.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Maximum simultaneous heavy build slots allowed by this semaphore.
+    pub fn max_slots(&self) -> usize {
+        self.max_slots
     }
 
     pub(crate) fn acquire(self: &Arc<Self>, stop: &AtomicBool) -> Option<SlotPermit> {
@@ -148,16 +161,27 @@ pub(crate) struct GovernorInner {
 }
 
 impl ExecGovernor {
+    /// Creates a governor backed by its own private [`BuildSemaphore`].
     pub fn new(max_concurrent_builds: usize, idle_timeout: Duration) -> Self {
+        Self::with_semaphore(BuildSemaphore::new(max_concurrent_builds), idle_timeout)
+    }
+
+    /// Creates a governor sharing `semaphore` with other windows or `ACP` sessions.
+    pub fn with_semaphore(semaphore: Arc<BuildSemaphore>, idle_timeout: Duration) -> Self {
         Self {
             inner: Arc::new(GovernorInner {
                 next_id: AtomicU64::new(1),
                 stopped: AtomicBool::new(false),
                 idle_timeout: idle_timeout.max(Duration::from_millis(50)),
-                build_sem: Arc::new(BuildSemaphore::new(max_concurrent_builds)),
+                build_sem: semaphore,
                 sessions: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// Shared [`BuildSemaphore`] used to throttle heavy build commands.
+    pub fn semaphore(&self) -> Arc<BuildSemaphore> {
+        Arc::clone(&self.inner.build_sem)
     }
 
     /// Spawns a non-interactive command in its own process group and returns its `terminalId`.

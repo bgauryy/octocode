@@ -141,8 +141,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let mut total_hits = 0usize;
-        let mut touched_files = 0usize;
+        let (mut total_hits, mut saved_files, mut dirty_tabs, mut failed_files) = (0, 0, 0, 0);
         for rel in rel_paths {
             let full = self.resolve_workspace_path(&rel);
             let Some((root, _)) = self.owning_root(&full) else {
@@ -151,41 +150,46 @@ impl App {
             let Ok(safe_path) = confined(root, full.strip_prefix(root).unwrap_or(&full)) else {
                 continue;
             };
-            let mut handled_open = false;
-            for tab in &mut self.tabs {
-                if let Tab::Editor(ed) = tab
-                    && ed.path == safe_path
+            if let Some(ed) = self.tabs.iter_mut().find_map(|t| match t {
+                Tab::Editor(ed) if ed.path == safe_path => Some(ed),
+                _ => None,
+            }) {
+                if let Ok((replaced, count)) =
+                    tiny_search::replace_all_text(&ed.text, &query, &replacement)
+                    && count > 0
                 {
-                    if let Ok((replaced, count)) =
-                        tiny_search::replace_all_text(&ed.text, &query, &replacement)
-                        && count > 0
-                    {
-                        ed.text = replaced;
-                        ed.changed(now);
-                        let _ = ed.save(false);
-                        total_hits += count;
-                        touched_files += 1;
+                    ed.text = replaced;
+                    ed.changed(now);
+                    total_hits += count;
+                    if ed.save(false).is_ok() {
+                        saved_files += 1;
+                    } else {
+                        dirty_tabs += 1;
                     }
-                    handled_open = true;
                 }
-            }
-            if handled_open {
                 continue;
             }
             if let Ok(src) = std::fs::read_to_string(&safe_path)
                 && let Ok((replaced, count)) =
                     tiny_search::replace_all_text(&src, &query, &replacement)
                 && count > 0
-                && crate::editor::files::write_file(&safe_path, replaced.as_bytes()).is_ok()
             {
-                total_hits += count;
-                touched_files += 1;
+                if crate::editor::files::write_file(&safe_path, replaced.as_bytes()).is_ok() {
+                    total_hits += count;
+                    saved_files += 1;
+                } else {
+                    failed_files += 1;
+                }
             }
         }
-        self.notify(
-            format!("Replaced {total_hits} occurrences across {touched_files} files"),
-            false,
-        );
+        let msg = if dirty_tabs == 0 && failed_files == 0 {
+            format!("Replaced {total_hits} occurrences across {saved_files} saved files")
+        } else {
+            format!(
+                "Replaced {total_hits} occurrences: {saved_files} saved, {dirty_tabs} unsaved tab(s), {failed_files} failed"
+            )
+        };
+        self.notify(msg, dirty_tabs > 0 || failed_files > 0);
         self.start_workspace_search();
     }
 

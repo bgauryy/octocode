@@ -1,47 +1,40 @@
-//! The window's `MCP` sockets: one accept thread per bound workspace root, stoppable on
-//! workspace close or eviction without leaking threads, and capped at [`MAX_CONNECTIONS`].
+//! The window's `MCP` sockets: one accept thread per bound workspace root (`LocalListener`),
+//! stoppable on workspace close or eviction without leaking threads, capped at [`MAX_CONNECTIONS`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context as _, Result};
+use tiny_agent::{LocalListener, LocalStream};
 
 use super::Bridge;
-#[cfg(unix)]
 use super::{ACCEPT_RETRY, MAX_CONNECTIONS, SOCKET_WRITE_TIMEOUT};
 
-#[cfg(unix)]
 struct ConnectionSlot(Arc<AtomicUsize>);
 
-#[cfg(unix)]
 impl Drop for ConnectionSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// Owns all bound `UnixListener` sockets for one workspace (`SingleFolder` or `MultiRoot`).
+/// Owns all bound [`LocalListener`] endpoints for one workspace (`SingleFolder` or `MultiRoot`).
 #[derive(Default)]
-pub(super) struct ListenerHandle {
+pub(crate) struct ListenerHandle {
     primary_socket: Option<PathBuf>,
     bound: HashMap<PathBuf, PathBuf>,
-    #[cfg(unix)]
     stop: Arc<AtomicBool>,
-    #[cfg(unix)]
     active: Arc<AtomicUsize>,
 }
 
 impl ListenerHandle {
-    pub(super) fn primary_socket(&self) -> Option<&Path> {
+    pub(crate) fn primary_socket(&self) -> Option<&Path> {
         self.primary_socket.as_deref()
     }
 
-    #[cfg(unix)]
-    pub(super) fn ensure_bound(
+    pub(crate) fn ensure_bound(
         &mut self,
         home: &Path,
         roots: &[PathBuf],
@@ -66,28 +59,13 @@ impl ListenerHandle {
         Ok(())
     }
 
-    #[cfg(not(unix))]
-    pub(super) fn ensure_bound(
-        &mut self,
-        _home: &Path,
-        _roots: &[PathBuf],
-        _bridge: &Bridge,
-    ) -> Result<()> {
-        anyhow::bail!(
-            "the tinyeditor MCP server needs Unix sockets, which this platform does not have"
-        )
-    }
-
-    pub(super) fn stop(&mut self) {
-        #[cfg(unix)]
-        {
-            self.stop.store(true, Ordering::Release);
-            for sock in self.bound.values() {
-                let _ = std::os::unix::net::UnixStream::connect(sock);
-                let _ = std::fs::remove_file(sock);
-            }
-            self.stop = Arc::new(AtomicBool::new(false));
+    pub(crate) fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for sock in self.bound.values() {
+            let _ = LocalStream::connect(sock);
+            let _ = std::fs::remove_file(sock);
         }
+        self.stop = Arc::new(AtomicBool::new(false));
         self.primary_socket = None;
         self.bound.clear();
     }
@@ -99,24 +77,22 @@ impl Drop for ListenerHandle {
     }
 }
 
-#[cfg(unix)]
 fn spawn_one_listener(
     path: &Path,
     bridge: Bridge,
     stop: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
 ) -> Result<()> {
-    use std::os::unix::net::UnixListener;
     let listener =
-        UnixListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;
+        LocalListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;
     std::thread::Builder::new()
         .name("agent-accept".to_owned())
         .spawn(move || {
-            for stream in listener.incoming() {
+            loop {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(stream) = stream else {
+                let Ok(stream) = listener.accept() else {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -138,7 +114,7 @@ fn spawn_one_listener(
                     .name("agent-connection".to_owned())
                     .spawn(move || {
                         let _slot = slot;
-                        tiny_agent::mcp::serve_unix(stream, &mut conn_bridge)
+                        tiny_agent::mcp::serve_local(stream, &mut conn_bridge)
                     });
             }
         })

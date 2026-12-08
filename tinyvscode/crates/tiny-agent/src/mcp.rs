@@ -8,11 +8,11 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-#[cfg(unix)]
 use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Map, Value, json};
 
+use crate::local_ipc::LocalStream;
 use crate::plugin_tools::DynamicToolSpec;
 use crate::rpc::{self, Incoming, METHOD_NOT_FOUND, RpcError};
 use crate::search::Pages;
@@ -27,8 +27,9 @@ pub const SERVER_NAME: &str = "tinyeditor";
 
 const INSTRUCTIONS: &str = "Tools of the tinyeditor window open on this folder. Files the user has open may hold \
                             unsaved text: read (returns `revision`), search and edit (pass `expectedRevision`) them \
-                            with these tools, not from the disk. Use `diagnostics` and `lsp` for live errors, symbols \
-                            and definitions, `open` to show the user a file, and `notify` to ask the user a question.";
+                            with these tools, not from the disk. Use `diagnostics` and `lsp` (`symbols`, `definition`, \
+                            `hover`, `references`, `documentSymbols`) for live errors and code intelligence, `wasm_eval` \
+                            for sandboxed pure WebAssembly evaluation, `open` to show a file, and `notify` to ask the user.";
 
 /// The version to answer with: the client's when supported, else the newest supported.
 pub fn negotiate(requested: Option<&str>) -> &'static str {
@@ -230,7 +231,6 @@ pub fn serve_connection<S: Read + Write>(stream: S, window: &mut impl Window) ->
     Ok(())
 }
 
-#[cfg(unix)]
 #[derive(Default)]
 struct LiveSocketCall {
     active: Option<(Value, CancelToken)>,
@@ -238,7 +238,6 @@ struct LiveSocketCall {
     disconnected: bool,
 }
 
-#[cfg(unix)]
 impl LiveSocketCall {
     fn cancel_matching(&mut self, target: Option<Value>) {
         if let Some((active_id, token)) = &self.active
@@ -271,9 +270,8 @@ impl LiveSocketCall {
     }
 }
 
-#[cfg(unix)]
-fn pump_unix_reader(
-    stream: std::os::unix::net::UnixStream,
+fn pump_local_reader(
+    stream: LocalStream,
     call_state: &Arc<Mutex<LiveSocketCall>>,
     tx: &mpsc::Sender<io::Result<String>>,
 ) {
@@ -312,20 +310,16 @@ fn pump_unix_reader(
     }
 }
 
-/// Serves one accepted Unix domain socket connection, propagating `notifications/cancelled`
+/// Serves one accepted [`LocalStream`] connection, propagating `notifications/cancelled`
 /// and peer disconnect immediately to any in-flight tool call.
-#[cfg(unix)]
-pub fn serve_unix(
-    stream: std::os::unix::net::UnixStream,
-    window: &mut impl Window,
-) -> io::Result<()> {
+pub fn serve_local(stream: LocalStream, window: &mut impl Window) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
     let call_state = Arc::new(Mutex::new(LiveSocketCall::default()));
     let (tx, rx) = mpsc::channel::<io::Result<String>>();
 
     std::thread::scope(|scope| {
         let state_reader = Arc::clone(&call_state);
-        scope.spawn(move || pump_unix_reader(stream, &state_reader, &tx));
+        scope.spawn(move || pump_local_reader(stream, &state_reader, &tx));
 
         let mut session = Session::default();
         let mut outcome = Ok(());
@@ -374,7 +368,17 @@ pub fn serve_unix(
                 break;
             }
         }
-        let _ = writer.shutdown(std::net::Shutdown::Both);
+        let _ = writer.shutdown();
         outcome
     })
+}
+
+/// Serves one accepted Unix domain socket connection, propagating `notifications/cancelled`
+/// and peer disconnect immediately to any in-flight tool call.
+#[cfg(unix)]
+pub fn serve_unix(
+    stream: std::os::unix::net::UnixStream,
+    window: &mut impl Window,
+) -> io::Result<()> {
+    serve_local(LocalStream::Unix(stream), window)
 }

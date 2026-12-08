@@ -11,11 +11,7 @@ use crate::look::design::{self, TabKind};
 use crate::shell::menu::{self, TabShows};
 
 impl App {
-    fn tab_label(
-        &self,
-        tab: &Tab,
-        duplicate_names: &HashMap<String, usize>,
-    ) -> (String, String, bool) {
+    fn tab_title(&self, tab: &Tab, duplicate_names: &HashMap<String, usize>) -> (String, bool) {
         let name = |path: &Path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -38,29 +34,16 @@ impl App {
         match tab {
             Tab::Diff => match &self.selected {
                 Some(selected) => {
-                    let (group, long) = if selected.kind == DiffKind::Staged {
-                        ("Staged", "staged changes")
+                    let group = if selected.kind == DiffKind::Staged {
+                        "Staged"
                     } else {
-                        ("Changes", "changes in the working tree")
+                        "Changes"
                     };
-                    let path = &selected.change.path;
-                    (
-                        format!("{} ({group})", name(path)),
-                        format!("{} · {long}", path.display()),
-                        false,
-                    )
+                    (format!("{} ({group})", name(&selected.change.path)), false)
                 }
-                None => ("Diff".to_owned(), String::new(), false),
+                None => ("Diff".to_owned(), false),
             },
-            Tab::Editor(editor) => (
-                disambiguated(&editor.path),
-                if editor.deleted {
-                    format!("{} · Deleted on disk", editor.path.display())
-                } else {
-                    editor.path.display().to_string()
-                },
-                editor.dirty,
-            ),
+            Tab::Editor(editor) => (disambiguated(&editor.path), editor.dirty),
             Tab::Viewer(viewer) => {
                 let base = name(&viewer.path);
                 let title = if duplicate_names.get(&base).copied().unwrap_or(0) > 1 {
@@ -68,12 +51,42 @@ impl App {
                 } else {
                     viewer.title()
                 };
-                (title, viewer.path.display().to_string(), false)
+                (title, false)
             }
-            Tab::Web(web) => (web.title().to_owned(), web.url().to_owned(), false),
-            Tab::Output { title, .. } => (title.clone(), title.clone(), false),
-            Tab::Commit(view) => (view.title(), view.title(), false),
-            Tab::Welcome => ("Welcome".to_owned(), "tinyeditor Welcome".to_owned(), false),
+            Tab::Web(web) => (web.title().to_owned(), false),
+            Tab::Output { title, .. } => (title.clone(), false),
+            Tab::Commit(view) => (view.title(), false),
+            Tab::MultiReview(rv) => (format!("Review: {}", rv.client), false),
+            Tab::Welcome => ("Welcome".to_owned(), false),
+        }
+    }
+
+    fn tab_tooltip(&self, tab: &Tab) -> String {
+        match tab {
+            Tab::Diff => match &self.selected {
+                Some(selected) => {
+                    let long = if selected.kind == DiffKind::Staged {
+                        "staged changes"
+                    } else {
+                        "changes in the working tree"
+                    };
+                    format!("{} · {long}", selected.change.path.display())
+                }
+                None => String::new(),
+            },
+            Tab::Editor(editor) => {
+                if editor.deleted {
+                    format!("{} · Deleted on disk", editor.path.display())
+                } else {
+                    editor.path.display().to_string()
+                }
+            }
+            Tab::Viewer(viewer) => viewer.path.display().to_string(),
+            Tab::Web(web) => web.url().to_owned(),
+            Tab::Output { title, .. } => title.clone(),
+            Tab::Commit(view) => view.title(),
+            Tab::MultiReview(rv) => format!("Multi-file changeset review for {}", rv.client),
+            Tab::Welcome => "tinyeditor Welcome".to_owned(),
         }
     }
 
@@ -90,7 +103,7 @@ impl App {
         let labels: Vec<_> = self
             .tabs
             .iter()
-            .map(|tab| self.tab_label(tab, &dup_counts))
+            .map(|tab| self.tab_title(tab, &dup_counts))
             .collect();
         let shown_id = egui::Id::unique("editor-tabs-shown");
         let key = (self.active_tab, self.tabs.len());
@@ -109,12 +122,13 @@ impl App {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        for (index, (title, tooltip, dirty)) in labels.iter().enumerate() {
+                        let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
+                        for (index, (title, dirty)) in labels.iter().enumerate() {
                             if *dirty && preview_idx == Some(index) {
                                 pinned_tab = Some(index);
                             }
                             let active = index == self.active_tab || split_idx == Some(index);
-                            let tab = design::tab(
+                            let mut tab = design::tab(
                                 ui,
                                 TabKind::Editor {
                                     active_fill,
@@ -127,8 +141,16 @@ impl App {
                                 title,
                                 active,
                                 *dirty,
-                                tooltip,
+                                "",
                             );
+                            if !dragging {
+                                tab.response = tab.response.on_hover_ui(|ui| {
+                                    let tip = self.tab_tooltip(&self.tabs[index]);
+                                    if !tip.is_empty() {
+                                        ui.label(tip);
+                                    }
+                                });
+                            }
                             if index == self.active_tab && changed {
                                 tab.response.scroll_to_me(None);
                             }
@@ -136,18 +158,7 @@ impl App {
                             self.tab_dnd(ui, index, title, tab_path.as_deref(), &tab.response);
                             let all_tabs = &self.tabs;
                             menu::attach(ui, &tab.response, menu::key::tab(index), || {
-                                let shown = &all_tabs[index];
-                                let kind = match shown {
-                                    Tab::Editor(_) | Tab::Viewer(_) => TabShows::Text,
-                                    Tab::Web(web) if web.preview_of.is_some() => TabShows::Preview,
-                                    _ => TabShows::Other,
-                                };
-                                menu::Target::EditorTab {
-                                    index,
-                                    count: all_tabs.len(),
-                                    path: shown.path().map(Path::to_owned),
-                                    shows: kind,
-                                }
+                                editor_tab_menu_target(all_tabs, index)
                             });
                             if tab.close {
                                 close = Some(index);
@@ -181,6 +192,21 @@ impl App {
             self.ui_state.focused_pane = 0;
         }
         self.ui_state.record_active(index, self.tabs.len());
+    }
+}
+
+fn editor_tab_menu_target(all_tabs: &[Tab], index: usize) -> menu::Target {
+    let shown = &all_tabs[index];
+    let kind = match shown {
+        Tab::Editor(_) | Tab::Viewer(_) => TabShows::Text,
+        Tab::Web(web) if web.preview_of.is_some() => TabShows::Preview,
+        _ => TabShows::Other,
+    };
+    menu::Target::EditorTab {
+        index,
+        count: all_tabs.len(),
+        path: shown.path().map(Path::to_owned),
+        shows: kind,
     }
 }
 

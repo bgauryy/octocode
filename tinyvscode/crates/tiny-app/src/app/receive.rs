@@ -102,6 +102,11 @@ impl App {
             Msg::Status(result) => self.on_status(result),
             Msg::Diff(selected, result) => self.on_diff(&selected, result),
             Msg::Done(result) => self.on_done(result),
+            Msg::BranchSwitched {
+                branch,
+                notice,
+                result,
+            } => self.on_branch_switched(&branch, notice, result),
             Msg::Committed(result) => self.on_committed(result),
             Msg::Quiet(result) => {
                 if let Err(err) = result {
@@ -180,25 +185,29 @@ impl App {
             Msg::LastMessage(result) => self.on_last_message(result),
             Msg::FileDone(result) => self.on_file_done(result),
             Msg::FileUndone(op, result) => self.file_undone(op, result),
-            Msg::Trash(items) => self.list_trash(items),
-            Msg::AskDelete { path, files } => self.on_ask_delete(path, files),
             Msg::Plugins(plugins, errors) => self.on_plugins(plugins, &errors),
             Msg::Agent(request) => crate::agent::handle(self, request),
             Msg::Acp(event) => self.on_acp_event(event),
-            Msg::PickedPath { purpose, path } => {
-                self.actions
-                    .push(super::Action::PickedPath { purpose, path });
-            }
-            Msg::HandoffOpen { target, trust } => self.on_handoff_open(target, trust),
-            msg @ (Msg::RootTreeLoaded { .. }
+            msg @ (Msg::PickedPath { .. }
+            | Msg::HandoffOpen { .. }
+            | Msg::RootTreeLoaded { .. }
             | Msg::SymbolsLoaded { .. }
             | Msg::TasksLoaded(_)
-            | Msg::TimelineLoaded { .. }) => self.take_async_ui_msg(msg),
+            | Msg::TimelineLoaded { .. }
+            | Msg::Trash(_)
+            | Msg::AskDelete { .. }) => self.take_async_ui_msg(msg),
         }
     }
 
     fn take_async_ui_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::PickedPath { purpose, path } => {
+                self.actions
+                    .push(super::Action::PickedPath { purpose, path });
+            }
+            Msg::HandoffOpen { target, trust } => self.on_handoff_open(target, trust),
+            Msg::Trash(items) => self.list_trash(items),
+            Msg::AskDelete { path, files } => self.on_ask_delete(path, files),
             Msg::RootTreeLoaded { root, tree } => {
                 self.tree.adopt_loaded_root(&root, tree);
                 self.note_explorer_loaded();

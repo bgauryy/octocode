@@ -14,6 +14,36 @@ use crate::shell::smoke::publish_button;
 
 impl App {
     pub(crate) fn agent_chat_body(&mut self, ui: &mut Ui) {
+        let mut spawn_wt = false;
+        ui.horizontal(|ui| {
+            ui.add_space(f32::from(design::PAD));
+            let main_sel = self.agent.acp.active_slot == 0;
+            if ui.selectable_label(main_sel, "Main").clicked() {
+                self.agent.acp.active_slot = 0;
+            }
+            for (i, slot) in self.agent.acp.worktree_slots.iter().enumerate() {
+                let idx = i + 1;
+                let label = format!("WT#{idx} ({})", slot.sandbox.id);
+                if ui
+                    .selectable_label(self.agent.acp.active_slot == idx, label)
+                    .clicked()
+                {
+                    self.agent.acp.active_slot = idx;
+                }
+            }
+            if !self.restricted
+                && self.agent.acp.worktree_slots.len() < 4
+                && ui
+                    .small_button("+ Worktree")
+                    .on_hover_text("Spawn isolated CoW git-worktree ACP agent slot")
+                    .clicked()
+            {
+                spawn_wt = true;
+            }
+        });
+        if spawn_wt && let Err(err) = self.spawn_worktree_acp_slot() {
+            self.fail(err);
+        }
         let composer_h = 68.0;
         let stream_h = (ui.available_height() - composer_h - 4.0).max(60.0);
         let languages = Arc::clone(&self.languages);

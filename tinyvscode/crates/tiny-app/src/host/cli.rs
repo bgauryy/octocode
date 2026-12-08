@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use tiny_config::{ConfigFile, Store};
+use tiny_plugin::manifest::is_valid_plugin_id;
 use tiny_plugin::package::{PackageSource, stage_install, uninstall_plugin};
-use tiny_plugin::sig::{generate_keypair, sign_directory, verify_directory};
 
-use super::tool_index::reconcile_agent_tools_index;
-use super::triggers::{build_grant, discover_plugins};
+use super::cli_sign::{cmd_check, cmd_keygen, cmd_sign};
+use super::tool_index::{reconcile_agent_tools_index, touch_lifecycle_stamp};
+use super::triggers::{PluginRuntimeState, build_grant, compute_initial_state, discover_plugins};
 
 /// Runs `tinyeditor --plugin <subcommand> ...` and prints human/CLI output.
 #[expect(
@@ -35,14 +36,18 @@ pub fn run_plugin_cli(home: &Path, mut args: impl Iterator<Item = OsString>) -> 
             cmd_list(home, &plugins_dir, &config.plugins.trusted_keys);
             Ok(())
         }
-        // The index is rewritten even after a failed step: the folder or grant may have changed.
-        "install" | "add" => cmd_install(home, &plugins_dir, &config, args).and(sync_tool_index(
+        // Always rewrite the MCP index and lifecycle stamp even when the step partially failed.
+        "install" | "add" => finish_lifecycle_cli(
+            cmd_install(home, &plugins_dir, &config, args),
             home,
             &plugins_dir,
             &config.plugins.trusted_keys,
-        )),
-        "uninstall" | "remove" | "rm" => cmd_uninstall(home, &plugins_dir, args).and(
-            sync_tool_index(home, &plugins_dir, &config.plugins.trusted_keys),
+        ),
+        "uninstall" | "remove" | "rm" => finish_lifecycle_cli(
+            cmd_uninstall(home, &plugins_dir, args),
+            home,
+            &plugins_dir,
+            &config.plugins.trusted_keys,
         ),
         "keygen" => cmd_keygen(args),
         "sign" => cmd_sign(args),
@@ -53,7 +58,7 @@ pub fn run_plugin_cli(home: &Path, mut args: impl Iterator<Item = OsString>) -> 
                  tinyeditor --plugin list\n  \
                  tinyeditor --plugin install [--dev] [--yes] <id | github:owner/repo[@ref] | path>\n  \
                  tinyeditor --plugin uninstall [--purge-data] <id>\n  \
-                 tinyeditor --plugin keygen [out_dir]\n  \
+                 tinyeditor --plugin keygen [--force] [out_dir]\n  \
                  tinyeditor --plugin sign <plugin_dir> <private_key_file>\n  \
                  tinyeditor --plugin check <plugin_dir>"
             );
@@ -63,6 +68,21 @@ pub fn run_plugin_cli(home: &Path, mut args: impl Iterator<Item = OsString>) -> 
                 bail!("unknown `--plugin` subcommand `{sub}`")
             }
         }
+    }
+}
+
+fn finish_lifecycle_cli(
+    primary: Result<()>,
+    home: &Path,
+    plugins_dir: &Path,
+    trusted_keys: &[String],
+) -> Result<()> {
+    touch_lifecycle_stamp(plugins_dir);
+    let sync = sync_tool_index(home, plugins_dir, trusted_keys);
+    match (primary, sync) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), _) => Err(err),
+        (Ok(()), Err(idx_err)) => Err(idx_err),
     }
 }
 
@@ -91,11 +111,10 @@ fn cmd_list(home: &Path, plugins_dir: &Path, trusted_keys: &[String]) {
     }
     for item in plugins {
         let state = match &item.initial_state {
-            super::triggers::PluginRuntimeState::Disabled => "disabled",
-            super::triggers::PluginRuntimeState::NeedsApproval { .. } => "needs-approval",
-            super::triggers::PluginRuntimeState::Faulted(_) => "faulted",
-            super::triggers::PluginRuntimeState::PendingTrigger
-            | super::triggers::PluginRuntimeState::Active => "enabled",
+            PluginRuntimeState::Disabled => "disabled",
+            PluginRuntimeState::NeedsApproval { .. } => "needs-approval",
+            PluginRuntimeState::Faulted(_) => "faulted",
+            PluginRuntimeState::PendingTrigger | PluginRuntimeState::Active => "enabled",
         };
         println!(
             "{:<20} {:<10} {:<16} [{}] {}",
@@ -108,6 +127,33 @@ fn cmd_list(home: &Path, plugins_dir: &Path, trusted_keys: &[String]) {
     }
     for (path, err) in errors {
         println!("INVALID {}: {err}", path.display());
+    }
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "`--plugin install` prints permissions, trust tier, and receipt to standard output"
+)]
+fn print_staged_summary(staged: &tiny_plugin::package::StagedInstall, perms: &[&str]) {
+    println!(
+        "Plugin: {} ({}) v{} [{}]",
+        staged.manifest.name,
+        staged.manifest.id,
+        staged.manifest.version,
+        staged.trust.badge_label()
+    );
+    if !perms.is_empty() {
+        println!("  Permissions: {}", perms.join(", "));
+    }
+    if !staged.manifest.host_permissions.is_empty() {
+        println!(
+            "  Network hosts: {}",
+            staged.manifest.host_permissions.join(", ")
+        );
+    }
+    let contribs = staged.contribution_summary();
+    if !contribs.is_empty() {
+        println!("  Contributes: {}", contribs.join(" · "));
     }
 }
 
@@ -150,47 +196,71 @@ fn cmd_install(
         .map(|p| p.name())
         .collect();
     let needs_consent = !perms.is_empty() || !staged.manifest.host_permissions.is_empty();
-    println!(
-        "Plugin: {} ({}) v{} [{}]",
-        staged.manifest.name,
-        staged.manifest.id,
-        staged.manifest.version,
-        staged.trust.badge_label()
-    );
-    if !perms.is_empty() {
-        println!("  Permissions: {}", perms.join(", "));
-    }
-    if !staged.manifest.host_permissions.is_empty() {
-        println!(
-            "  Network hosts: {}",
-            staged.manifest.host_permissions.join(", ")
-        );
-    }
-    let contribs = staged.contribution_summary();
-    if !contribs.is_empty() {
-        println!("  Contributes: {}", contribs.join(" · "));
-    }
+    print_staged_summary(&staged, &perms);
     let manifest = staged.manifest.clone();
     let trust = staged.trust.clone();
     let manifest_sha = staged.manifest_sha256.clone();
     let (dest, _) = staged.commit(plugins_dir)?;
-    if (!needs_consent || yes)
-        && let Ok((store, _)) = Store::open(home)
-    {
+    let has_wasm = dest.join("plugin.wasm").is_file();
+    if !needs_consent || yes {
+        let (store, _) = Store::open(home).with_context(|| {
+            format!(
+                "installed `{}` to {}, but could not open state store to persist approval grant \
+                 (plugin remains pending approval)",
+                manifest.id,
+                dest.display()
+            )
+        })?;
         let grant = build_grant(&manifest, &trust, &manifest_sha, true);
-        store.set_plugin_grant(&manifest.id, &grant)?;
-    }
-    if needs_consent && !yes {
-        println!(
-            "Installed to {} (pending permission approval in Extension Manager, or pass `--yes`).",
-            dest.display()
-        );
-    } else {
+        store.set_plugin_grant(&manifest.id, &grant).with_context(|| {
+            format!(
+                "installed `{}` to {}, but could not save approval grant (plugin remains pending approval)",
+                manifest.id,
+                dest.display()
+            )
+        })?;
         println!(
             "Installed and enabled `{}` at {}",
             manifest.id,
             dest.display()
         );
+        return Ok(());
+    }
+    let existing = Store::open(home).ok().and_then(|(s, _)| {
+        let saved = s.plugin_grant(&manifest.id).ok().flatten()?;
+        Some((s, saved))
+    });
+    let state = compute_initial_state(
+        &manifest,
+        &trust,
+        has_wasm,
+        existing.as_ref().map(|(_, g)| g),
+    );
+    match state {
+        PluginRuntimeState::PendingTrigger | PluginRuntimeState::Active => {
+            if let Some((store, mut grant)) = existing {
+                grant.manifest_sha256 = manifest_sha;
+                let _ = store.set_plugin_grant(&manifest.id, &grant);
+            }
+            println!(
+                "Installed and enabled `{}` at {}",
+                manifest.id,
+                dest.display()
+            );
+        }
+        PluginRuntimeState::Disabled => {
+            println!(
+                "Installed `{}` at {} (disabled in Extension Manager).",
+                manifest.id,
+                dest.display()
+            );
+        }
+        _ => {
+            println!(
+                "Installed to {} (pending permission approval in Extension Manager, or pass `--yes`).",
+                dest.display()
+            );
+        }
     }
     Ok(())
 }
@@ -216,85 +286,66 @@ fn cmd_uninstall(
         }
     }
     let id = target_id.ok_or_else(|| anyhow!("`--plugin uninstall` requires <id>"))?;
+    if !is_valid_plugin_id(&id) {
+        bail!("invalid plugin id `{id}`");
+    }
     let trash = home.join("trash");
-    uninstall_plugin(plugins_dir, Some(&trash), &id)?;
-    if let Ok((store, _)) = Store::open(home) {
-        let _ = store.remove_plugin_grant(&id);
-        if purge {
-            let cleared = store.plugin_clear_all(&id)?;
-            println!("Uninstalled `{id}` and purged {cleared} stored key(s).");
-            return Ok(());
+    let pkg_path = plugins_dir.join(&id);
+    let had_package = std::fs::symlink_metadata(&pkg_path).is_ok();
+    if had_package {
+        uninstall_plugin(plugins_dir, if purge { None } else { Some(&trash) }, &id)?;
+    }
+    let retry_flag = if purge { " --purge-data" } else { "" };
+    let (store, _) = Store::open(home).with_context(|| {
+        if had_package {
+            format!(
+                "removed package files for `{id}`, but could not open state store to clean up \
+                 grant/data (re-run `--plugin uninstall{retry_flag} {id}` to finish)"
+            )
+        } else {
+            format!("could not open state store while uninstalling `{id}`")
         }
+    })?;
+    let had_grant = store
+        .plugin_grant(&id)
+        .with_context(|| format!("could not inspect approval grant for `{id}`"))?
+        .is_some();
+    store
+        .remove_plugin_grant(&id)
+        .with_context(|| format!("could not remove approval grant for `{id}`"))?;
+    if purge {
+        let cleared = store
+            .plugin_clear_all(&id)
+            .with_context(|| format!("could not purge stored data for `{id}`"))?;
+        let purged_trash = purge_trashed_plugin_copies(&trash, &id);
+        if !had_package && !had_grant && cleared == 0 && purged_trash == 0 {
+            bail!("plugin `{id}` is not installed and has no stored grant or data");
+        }
+        println!("Uninstalled `{id}` and purged {cleared} stored key(s).");
+        return Ok(());
+    }
+    if !had_package && !had_grant {
+        bail!("plugin `{id}` is not installed at {}", pkg_path.display());
     }
     println!("Uninstalled `{id}`.");
     Ok(())
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "`--plugin keygen` prints generated key files and public key to standard output"
-)]
-fn cmd_keygen(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let out_dir = args
-        .next()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    std::fs::create_dir_all(&out_dir)
-        .with_context(|| format!("could not create {}", out_dir.display()))?;
-    let (seed_b64, pub_b64, fp) = generate_keypair()?;
-    let key_path = out_dir.join("publisher.key");
-    let pub_path = out_dir.join("publisher.pub");
-    std::fs::write(&key_path, format!("{seed_b64}\n"))?;
-    std::fs::write(&pub_path, format!("{pub_b64}\n"))?;
-    println!("Key ID:      author:{fp}");
-    println!("Public key:  {pub_b64}");
-    println!("Wrote {} and {}", pub_path.display(), key_path.display());
-    Ok(())
-}
-
-#[expect(
-    clippy::print_stdout,
-    reason = "`--plugin sign` prints signature details to standard output"
-)]
-fn cmd_sign(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let dir = args
-        .next()
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("`--plugin sign` needs <plugin_dir> <private_key_file>"))?;
-    let key_file = args
-        .next()
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("`--plugin sign` needs <private_key_file>"))?;
-    let seed = std::fs::read_to_string(&key_file)
-        .with_context(|| format!("could not read {}", key_file.display()))?;
-    let sig = sign_directory(&dir, seed.trim(), None)?;
-    println!(
-        "Signed {} (key_id={}, sha256={})",
-        dir.display(),
-        sig.key_id,
-        sig.package_sha256
-    );
-    Ok(())
-}
-
-#[expect(
-    clippy::print_stdout,
-    reason = "`--plugin check` prints verification summary to standard output"
-)]
-fn cmd_check(trusted_keys: &[String], mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let dir = args
-        .next()
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("`--plugin check` needs <plugin_dir>"))?;
-    let (sha, trust) = verify_directory(&dir, trusted_keys)?;
-    let plugin = tiny_plugin::Plugin::from_folder(&dir, Box::new(tiny_plugin::NoHost))?;
-    plugin.validate_module_imports()?;
-    let m = plugin.manifest();
-    println!(
-        "OK: {} ({}) v{} [{}] sha256={sha}",
-        m.name,
-        m.id,
-        m.version,
-        trust.badge_label()
-    );
-    Ok(())
+pub(crate) fn purge_trashed_plugin_copies(trash_dir: &Path, id: &str) -> usize {
+    let prefix = format!("plugin-{id}-");
+    let Ok(entries) = std::fs::read_dir(trash_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix))
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
 }

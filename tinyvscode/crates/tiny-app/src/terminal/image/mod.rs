@@ -20,6 +20,7 @@ mod iterm;
 mod kitty;
 mod osc;
 mod png;
+pub mod program_status;
 mod scanner;
 mod store;
 #[cfg(test)]
@@ -29,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use self::decode::{decode_base64, decode_png_or_pnm};
+pub use self::program_status::{Osc7501Action, PaneProgramStatus, ProgramRecord, ProgramState};
 pub use self::scanner::EscapeScanner;
 pub use self::store::TerminalImageStore;
 
@@ -87,8 +89,16 @@ pub enum ScannerCommand {
     CwdChanged(PathBuf),
     /// Shell integration `OSC 133;A` prompt start on the current cursor line.
     PromptStart,
+    /// Shell integration `OSC 133;B` user command input start.
+    CommandInput,
+    /// Shell integration `OSC 133;C` command execution start.
+    CommandStart,
     /// Shell integration `OSC 133;D[;exit_code]` command completion.
     CommandFinished(Option<i32>),
+    /// `OSC 7501` (`Program Status Protocol`) status update or clear.
+    ProgramStatus(Osc7501Action),
+    /// Full terminal reset (`RIS`, `ESC c`).
+    FullReset,
     /// DEC Private Mode `2026` (`CSI ? 2026 h`) synchronized output frame start.
     BeginSyncUpdate,
     /// DEC Private Mode `2026` (`CSI ? 2026 l` or `ESC c`) synchronized output frame end.

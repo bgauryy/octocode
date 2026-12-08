@@ -133,6 +133,28 @@ impl App {
         self.lsp_attach(path);
     }
 
+    /// Sends incremental [`tiny_lsp::EditDelta`]s to the file's running language server in
+    /// `O(edit_len)` without cloning or diffing the whole document.
+    pub(in crate::app) fn lsp_sync_delta(
+        &mut self,
+        path: &Path,
+        deltas: Vec<tiny_lsp::EditDelta>,
+        fallback_text: Option<Arc<str>>,
+        saved: bool,
+    ) {
+        let Some((server, jobs)) = self.lsp_for(path) else {
+            return;
+        };
+        jobs.push(LspJob::SyncDelta {
+            path: path.to_owned(),
+            deltas,
+            fallback_text,
+            saved,
+        });
+        self.lsp.sent(path, server);
+        self.lsp_attach(path);
+    }
+
     /// Tells the file's language server its current text, and that it was saved.
     pub(in crate::app) fn lsp_sync(&mut self, path: &Path, text: String, saved: bool) {
         let Some((server, jobs)) = self.lsp_for(path) else {

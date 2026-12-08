@@ -8,8 +8,11 @@ use anyhow::{Context, Result, bail};
 
 use super::MAX_EDITOR_BYTES;
 use super::save::{Stamp, gone, stamp, write_file};
+use crate::editor::buffer::PieceBuffer;
 use crate::editor::highlight::Language;
 use crate::editor::history::History;
+
+const MAX_PENDING_DELTAS: usize = 64;
 
 /// An open text file.
 #[derive(Debug)]
@@ -20,6 +23,10 @@ use crate::editor::history::History;
 pub struct Editor {
     pub path: PathBuf,
     pub text: String,
+    /// Chunked piece buffer for `O(groups)` line/char/UTF-16 indexing and viewport windowing.
+    pub buf: PieceBuffer,
+    /// Incremental UTF-16 `EditDelta`s accumulated since the last LSP sync.
+    pub pending_deltas: Vec<tiny_lsp::EditDelta>,
     /// The text holds edits not yet on disk: a save is pending, or failed.
     pub dirty: bool,
     /// The file on disk as seen at the last open, reload or save.
@@ -85,10 +92,13 @@ impl Editor {
     pub fn open(path: &Path) -> Result<Self> {
         let stamp = stamp(path);
         let text = read_text(path)?;
+        let buf = PieceBuffer::from_text(&text);
         Ok(Self {
             path: path.to_owned(),
             history: History::new(&text),
             text,
+            buf,
+            pending_deltas: Vec::new(),
             dirty: false,
             stamp,
             overwrite: false,
@@ -105,15 +115,59 @@ impl Editor {
         })
     }
 
+    /// Applies a direct `[range.start .. range.end)` byte replacement in `O(touched_chunks)` on
+    /// `self.buf` and records its [`tiny_lsp::EditDelta`] without scanning the whole buffer.
+    pub fn apply_byte_edit(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        now: Instant,
+    ) -> tiny_lsp::EditDelta {
+        let delta = self.buf.replace_bytes(range.clone(), replacement);
+        self.text.replace_range(range, replacement);
+        self.push_delta(delta.clone());
+        // Skip whole-file `History` snapshots above `1 MiB` so multi-megabyte typing stays `< 1 ms`.
+        if self.text.len() <= (1 << 20) {
+            self.history.typed(&self.text);
+        }
+        self.edited(now);
+        delta
+    }
+
+    /// Drains accumulated incremental [`tiny_lsp::EditDelta`]s for `LspJob::SyncDelta`.
+    pub fn take_lsp_deltas(&mut self) -> Vec<tiny_lsp::EditDelta> {
+        std::mem::take(&mut self.pending_deltas)
+    }
+
+    fn push_delta(&mut self, delta: tiny_lsp::EditDelta) {
+        if self.pending_deltas.len() < MAX_PENDING_DELTAS {
+            self.pending_deltas.push(delta);
+        } else {
+            self.pending_deltas.clear();
+        }
+    }
+
+    fn sync_piece_buffer(&mut self) {
+        if let Some(delta) = self.buf.sync_from_text(&self.text) {
+            self.push_delta(delta);
+        }
+    }
+
     /// The text was typed into: recorded for undo (joined by word) and saved after a pause.
     pub fn typed(&mut self, now: Instant) {
-        self.history.typed(&self.text);
+        self.sync_piece_buffer();
+        if self.text.len() <= (1 << 20) {
+            self.history.typed(&self.text);
+        }
         self.edited(now);
     }
 
     /// The app changed the text (a conflict resolved, a plugin's result): one undo step.
     pub fn changed(&mut self, now: Instant) {
-        self.history.step(&self.text);
+        self.sync_piece_buffer();
+        if self.text.len() <= (1 << 20) {
+            self.history.step(&self.text);
+        }
         self.edited(now);
     }
 
@@ -126,6 +180,7 @@ impl Editor {
     /// Takes back the newest change; returns where the text cursor goes, in characters.
     pub fn undo(&mut self, now: Instant) -> Option<usize> {
         let cursor = self.history.undo(&mut self.text)?;
+        self.sync_piece_buffer();
         self.edited(now);
         Some(cursor)
     }
@@ -133,6 +188,7 @@ impl Editor {
     /// Does the change undone last again; returns where the text cursor goes.
     pub fn redo(&mut self, now: Instant) -> Option<usize> {
         let cursor = self.history.redo(&mut self.text)?;
+        self.sync_piece_buffer();
         self.edited(now);
         Some(cursor)
     }
@@ -197,12 +253,30 @@ impl Editor {
         self.save(true)
     }
 
+    /// Adopts `dest` after `write_file(dest, ...)` succeeded (`Save As…`), refreshing its disk
+    /// stamp, syntax language, and clean state without comparing against the previous path's stamp.
+    pub fn adopt_saved_path(&mut self, dest: PathBuf) {
+        self.language = crate::editor::highlight::builtin_shared(&dest);
+        self.stamp = stamp(&dest);
+        self.path = dest;
+        self.dirty = false;
+        self.overwrite = false;
+        self.disk_changed = false;
+        self.deleted = false;
+        self.save_error = None;
+        self.edited_at = None;
+    }
+
     /// Takes the file as it is on disk in place of the edits, as one undo step.
     pub fn reload(&mut self) -> Result<()> {
         let stamp = stamp(&self.path);
         let text = read_text(&self.path)?;
+        self.buf = PieceBuffer::from_text(&text);
+        self.pending_deltas.clear();
         self.text = text;
-        self.history.step(&self.text);
+        if self.text.len() <= (1 << 20) {
+            self.history.step(&self.text);
+        }
         self.revision = self.revision.wrapping_add(1);
         self.stamp = stamp;
         self.dirty = false;

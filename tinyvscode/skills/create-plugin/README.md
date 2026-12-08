@@ -1,34 +1,32 @@
-# create-plugin
+# `create-plugin`
 
-Agent Skill and standalone Zod + Ed25519 CLI toolkit for scaffolding, validating, signing, and packaging `tinyeditor` plugins (`manifest_version = 1` and `legacy-v4`).
+Standalone Zod v4 and Ed25519 CLI toolkit plus Agent Skill for scaffolding, validating, signing, and packing `tinyeditor` plugins (`manifest_version = 1` and `legacy-v4`).
 
-## What it covers
+## Capabilities
 
-- **Zod Schema Validation (`src/schema.mjs` → bundled `scripts/plugin-tool.mjs` + `assets/plugin-manifest-v1.schema.json`):** Validates `plugin.toml` (`ManifestV1Schema` & `LegacyManifestSchema` with strict unknown-key rejection and cross-field `superRefine` rules), `plugin.sig` (`PluginSigSchema`), `ViewNode[]` UI payloads (`ViewNodeSchema`), and `plugins/index.toml` (`RegistryIndexSchema`).
-- **All UI, Data, Editor, Network, Event & Agent Surfaces:** Left Rail, tabbed Right Panel, Bottom Panel, clickable Footer `[[status]]` dropdown menus, context/panel menus, CSP-sandboxed `pages/*.html` forms, `global`/`workspace` scoped `state.redb` KV, revision-checked `editor.apply_edit`, inline diagnostics, `net:http` + `host_permissions`, `[[trigger]]` + `[[on]]` event bus, and `tinyeditor --mcp` agent tools.
-- **Deterministic Ed25519 Signing (`PACKAGE_SIG_V1`):** Generates publisher keys, signs canonical file-tree SHA-256 digests into `plugin.sig`, and packs deterministic `.tinyplugin` archives for [`https://github.com/bgauryy/tiny-editor/plugins`](https://github.com/bgauryy/tiny-editor).
+- **Validation (`src/schema.mjs` -> `scripts/plugin-tool.mjs` + `assets/plugin-manifest-v1.schema.json`):** Validates `plugin.toml`, `plugin.wasm` exports, `plugin.sig`, `ViewNode[]` JSON, and `plugins/index.toml` with strict unknown-key rejection.
+- **Surfaces:** Left rail, right panel, bottom panel, footer status items and menus, context menus, CSP-locked `pages/*.html` forms, `global`/`workspace` `PLUGIN_KV` storage, revision-checked `editor.apply_edit`, inline diagnostics, `[[language]]` and `[[server]]` data packs, `net:http` + `host_permissions`, `[[trigger]]` + `[[on]]` events, and `tinyeditor --mcp` tools.
+- **Signing (`PACKAGE_SIG_V1`):** Generates `0600` Ed25519 publisher keys (refusing overwrite without `--force`), signs canonical file-tree `SHA-256` digests into `plugin.sig`, and packs `.tinyplugin` archives.
 
-## Installation
+## Install and prerequisites
+
+- Node.js `>= 20` (`zod` is bundled into `scripts/plugin-tool.mjs`; no `node_modules` required at runtime).
+- Rust with `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`) for WebAssembly plugins.
 
 ```bash
 ln -s /path/to/tinyvscode/skills/create-plugin ~/.cursor/skills/create-plugin
 ```
 
-## Requirements
+## Paths and configuration
 
-- **Node.js `>= 20`** (`zod` is pre-bundled into `scripts/plugin-tool.mjs`, so standalone installs need zero `node_modules`).
-- **Rust + `wasm32-unknown-unknown`** (`rustup target add wasm32-unknown-unknown`) when compiling WASM plugins.
-
-## Settings and paths
-
-| Setting / Path | Default | Purpose |
+| Setting or path | Default | Purpose |
 |---|---|---|
-| `~/.tinyeditor/plugins/<id>/` | `$TINYEDITOR_PLUGINS/<id>/` | Installed plugin folder |
-| `~/.tinyeditor/keys/<key-id>.key` | Chosen via `--out-dir` | Ed25519 private seed (`0600`, never printed to stdout) |
+| `~/.tinyeditor/plugins/<id>/` | `$TINYEDITOR_PLUGINS/<id>/` | Installed plugin directory |
+| `~/.tinyeditor/keys/<key-id>.key` | Set with `--out-dir` | Ed25519 private seed (`0600`) |
 | `[plugins]` / `[plugins.<id>]` | `~/.tinyeditor/config.toml` | `registry_url`, `trusted_keys`, and per-plugin user settings |
 | `TINYEDITOR_PLUGIN_REGISTRY` | `https://raw.githubusercontent.com/bgauryy/tiny-editor/main/plugins/index.toml` | Default catalog index URL |
 
-## CLI commands (`scripts/plugin-tool.mjs`)
+## CLI commands
 
 ```bash
 node scripts/plugin-tool.mjs --help
@@ -43,20 +41,9 @@ node scripts/plugin-tool.mjs validate --dir ./my-plugin --strict
 node scripts/plugin-tool.mjs pack --dir ./my-plugin --out ./dist/my-plugin.tinyplugin
 ```
 
-Rebuild the standalone bundle after editing `src/*.mjs`:
+Rebuild the bundle and run tests after editing `src/*.mjs`:
 
 ```bash
 npx esbuild src/plugin-tool.mjs --bundle --platform=node --format=esm --target=node20 --outfile=scripts/plugin-tool.mjs
 node --test scripts/tests/plugin-tool.test.mjs
 ```
-
-## Troubleshooting
-
-- **Zod `Unrecognized key` error:** `ManifestV1Schema` uses `z.strictObject` (matching Rust `#[serde(deny_unknown_fields)]`) so typos in `plugin.toml` fail fast with exact field paths.
-- **`host_permissions` error:** `net:http` requires explicit `https://<domain>/<path>*` or loopback `http://127.0.0.1:<port>/*` entries; private LAN and metadata IPs are blocked against SSRF.
-- **`plugin.sig package_sha256 mismatch`:** Re-run `sign` after modifying any file in the plugin directory.
-
-## Links
-
-- Formal `tinyeditor` plugins catalog: [`https://github.com/bgauryy/tiny-editor/plugins`](https://github.com/bgauryy/tiny-editor)
-- Agent Skills specification: [`https://agentskills.io/specification`](https://agentskills.io/specification)

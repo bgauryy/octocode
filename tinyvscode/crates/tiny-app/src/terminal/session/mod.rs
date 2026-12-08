@@ -21,6 +21,7 @@ mod local_pty;
 mod palette;
 mod screen;
 mod search;
+mod shell_shim;
 mod snapshot;
 mod spawn;
 mod sync_gate;
@@ -43,7 +44,6 @@ use alacritty_terminal::term::Term;
 pub use palette::Palette;
 pub use screen::{CursorKind, GridSize, Run, SearchMatch, Snapshot, VisibleImage, VisiblePrompt};
 
-use crate::terminal::daemon;
 use crate::terminal::image::TerminalImageStore;
 
 /// Called from the reader thread whenever the screen or metadata may have changed.
@@ -65,6 +65,7 @@ struct Listener {
     visible: Arc<AtomicBool>,
     output_seq: Arc<AtomicU64>,
     unread_woke: Arc<AtomicBool>,
+    replaying: Arc<AtomicBool>,
     sync_gate: Arc<sync_gate::SyncGate>,
 }
 
@@ -86,11 +87,15 @@ impl EventListener for Listener {
             | Event::ClipboardStore(..)
             | Event::ColorRequest(..)
             | Event::TextAreaSizeRequest(_)
-            | Event::Title(_)
-            | Event::ResetTitle
-            | Event::Bell
-            | Event::Exit
-            | Event::ChildExit(_) => {
+            | Event::Bell => {
+                // Historical replay bytes must not re-answer old queries or ring stale bells.
+                if self.replaying.load(Ordering::Relaxed) {
+                    return;
+                }
+                let _ = self.events.send(InternalEvent::Vte(event));
+                (self.wake)();
+            }
+            Event::Title(_) | Event::ResetTitle | Event::Exit | Event::ChildExit(_) => {
                 let _ = self.events.send(InternalEvent::Vte(event));
                 (self.wake)();
             }
@@ -116,6 +121,8 @@ struct Shared {
     cell_pixels: Arc<Mutex<(u16, u16)>>,
     events: Sender<InternalEvent>,
     visible: Arc<AtomicBool>,
+    unread_woke: Arc<AtomicBool>,
+    replaying: Arc<AtomicBool>,
     output_seq: Arc<AtomicU64>,
     sync_gate: Arc<sync_gate::SyncGate>,
     wake: Waker,
@@ -144,7 +151,7 @@ pub struct Terminal {
     cwd: PathBuf,
     daemon_id: Arc<AtomicU64>,
     shell_pid: Arc<AtomicU32>,
-    daemon_home: Option<PathBuf>,
+    kill_requested: Arc<AtomicBool>,
     kill_on_drop: bool,
 }
 
@@ -152,12 +159,9 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         self.sync_gate.shutdown();
         if self.kill_on_drop {
-            let id = self.daemon_id.load(Ordering::Acquire);
-            if let Some(home) = &self.daemon_home
-                && id > 0
-            {
-                daemon::kill_session(home, id);
-            }
+            // Single-owner non-blocking close: the background writer (or pending `boot_daemon`)
+            // sends `TAG_KILL` off the UI thread so dropping a tab never stalls a frame.
+            self.kill_requested.store(true, Ordering::Release);
             let _ = self.backend_tx.send(BackendMsg::ShutdownAndKill);
         } else {
             let _ = self.backend_tx.send(BackendMsg::Detach);

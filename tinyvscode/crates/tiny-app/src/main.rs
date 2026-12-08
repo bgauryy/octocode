@@ -28,6 +28,7 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
   -n, --new-window     Open a new window even when launched without a target
   --profile NAME       Open in an isolated stack profile (<home>/profiles/NAME)
   --trust              Trust FOLDER: let git and the shell run what the folder configures
+  --headless           Serve FOLDER's workspace MCP tools headlessly without opening a GUI window
   --mcp                Serve the tools of the window open on FOLDER (default: the current
                        folder) to a coding agent, as an MCP server on stdin/stdout
   --pty-daemon         Run the background PTY host that keeps shells alive across restarts
@@ -59,6 +60,16 @@ pub fn cli_profile() -> Option<&'static str> {
     CLI_PROFILE.get().map(String::as_str)
 }
 
+fn effective_cli_home() -> PathBuf {
+    let base = tiny_config::home();
+    let prof = cli_profile().map(str::to_owned).or_else(|| {
+        env("PROFILE")
+            .and_then(|s| s.into_string().ok())
+            .and_then(|raw| tiny_config::sanitize_profile_name(&raw).ok())
+    });
+    tiny_config::resolve_profile_home(&base, prof.as_deref()).unwrap_or(base)
+}
+
 /// An environment variable of this app, `TINYEDITOR_<name>`. Empty counts as unset.
 pub fn env(name: &str) -> Option<OsString> {
     std::env::var_os(format!("TINYEDITOR_{name}")).filter(|value| !value.is_empty())
@@ -87,6 +98,7 @@ struct CliFlags {
     install: Option<PathBuf>,
     mcp: bool,
     daemon: bool,
+    headless: bool,
 }
 
 #[expect(
@@ -119,6 +131,7 @@ fn parse_cli() -> Option<CliFlags> {
             Some("-n" | "--new-window") => flags.new_window = true,
             Some("--mcp") => flags.mcp = true,
             Some("--pty-daemon") => flags.daemon = true,
+            Some("--headless") => flags.headless = true,
             Some("--install") => match args.next() {
                 Some(path) => flags.install = Some(PathBuf::from(path)),
                 None => fail("--install needs the path of an extension folder or .vsix file"),
@@ -133,14 +146,14 @@ fn parse_cli() -> Option<CliFlags> {
                 None => fail("--profile needs a profile name (e.g. rust, python, web)"),
             },
             Some("--plugin") => {
-                let home = tiny_config::home();
+                let home = effective_cli_home();
                 if let Err(err) = host::cli::run_plugin_cli(&home, args) {
                     fail(format!("{err:#}"));
                 }
                 return None;
             }
             Some("--sandbox") => {
-                let home = tiny_config::home();
+                let home = effective_cli_home();
                 if let Err(err) = scm::sandbox_cli::run_sandbox_cli(&home, args) {
                     fail(format!("{err:#}"));
                 }
@@ -164,10 +177,17 @@ fn main() -> eframe::Result {
     let Some(flags) = parse_cli() else {
         return Ok(());
     };
-    let home = tiny_config::home();
+    let home = effective_cli_home();
 
     if flags.daemon {
         if let Err(err) = terminal::daemon::run_daemon(&home) {
+            fail(format!("{err:#}"));
+        }
+        return Ok(());
+    }
+
+    if flags.headless {
+        if let Err(err) = app::headless::run_headless(&home, flags.target, flags.trust) {
             fail(format!("{err:#}"));
         }
         return Ok(());
@@ -178,16 +198,8 @@ fn main() -> eframe::Result {
             .target
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        #[cfg(unix)]
         let res = tiny_agent::proxy::run_proxy_concurrent(
             std::io::stdin(),
-            std::io::stdout().lock(),
-            &home,
-            &cwd,
-        );
-        #[cfg(not(unix))]
-        let res = tiny_agent::proxy::run_proxy(
-            std::io::stdin().lock(),
             std::io::stdout().lock(),
             &home,
             &cwd,

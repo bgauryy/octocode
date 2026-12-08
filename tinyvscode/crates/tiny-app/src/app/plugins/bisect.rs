@@ -1,5 +1,8 @@
 //! `Help: Start Extension Bisect` (`PluginBisect`): pinpoints a misbehaving or slow plugin in
-//! `O(log2 N)` steps by toggling halves of the active plugin set and restoring non-culprits cleanly.
+//! `O(log2 N)` steps by toggling halves of the active plugin set ephemerally in memory and
+//! persisting `Disabled` in `Store` only once a single culprit is confirmed.
+
+use crate::host::triggers::PluginRuntimeState;
 
 use super::App;
 
@@ -98,6 +101,7 @@ impl App {
                 .cloned()
                 .collect();
             self.apply_bisect_enabled_set(&keep);
+            self.set_plugin_enabled(&culprit, false);
             self.notify(
                 format!(
                     "Extension Bisect found culprit '{culprit}' and disabled it ({} other plugin(s) restored)",
@@ -131,6 +135,37 @@ impl App {
         }
     }
 
+    /// Restores original plugins' in-memory states and `.agent-tools.json` when the window closes
+    /// mid-bisect without spawning new Wasm workers during shutdown.
+    pub(crate) fn restore_abandoned_bisect_on_exit(&mut self) {
+        let Some(bisect) = self.bisect.take() else {
+            return;
+        };
+        for plugin in &mut self.plugins {
+            if bisect.original_enabled.contains(&plugin.id) && !plugin.is_enabled() {
+                plugin.state = if plugin.has_wasm {
+                    PluginRuntimeState::PendingTrigger
+                } else {
+                    PluginRuntimeState::Active
+                };
+            }
+        }
+        self.sync_agent_tools_index();
+    }
+
+    pub(super) fn reapply_active_bisect(&mut self) {
+        if let Some(batch) = self
+            .bisect
+            .as_ref()
+            .filter(|b| b.culprit.is_none())
+            .map(|b| b.active_batch.clone())
+        {
+            self.apply_bisect_enabled_set(&batch);
+        }
+    }
+
+    /// Toggles trial plugin states in memory without mutating persistent `PLUGIN_GRANTS` in `Store`,
+    /// so closing or crashing mid-bisect never leaves innocent plugins permanently disabled.
     fn apply_bisect_enabled_set(&mut self, wanted_enabled: &[String]) {
         let ids: Vec<(String, bool)> = self
             .plugins
@@ -138,15 +173,35 @@ impl App {
             .map(|p| (p.id.clone(), wanted_enabled.contains(&p.id)))
             .collect();
         for (id, should_enable) in ids {
-            let currently_on = self
-                .plugins
-                .iter()
-                .find(|p| p.id == id)
-                .is_some_and(super::LoadedPlugin::is_enabled);
-            if currently_on != should_enable {
-                self.set_plugin_enabled(&id, should_enable);
+            let Some(index) = self.plugins.iter().position(|p| p.id == id) else {
+                continue;
+            };
+            let currently_on = self.plugins[index].is_enabled();
+            if currently_on == should_enable {
+                continue;
+            }
+            if should_enable {
+                self.plugins[index].state = if self.plugins[index].has_wasm {
+                    PluginRuntimeState::PendingTrigger
+                } else {
+                    PluginRuntimeState::Active
+                };
+                self.ensure_plugin_active(index);
+            } else {
+                drop(self.plugins[index].retire());
+                self.plugins[index].state = PluginRuntimeState::Disabled;
+                if self
+                    .active_rail_plugin
+                    .as_ref()
+                    .is_some_and(|(pid, _)| pid == &id)
+                {
+                    self.active_rail_plugin = None;
+                }
+                self.clear_plugin_diagnostics(&id);
             }
         }
+        self.rebuild_plugin_contributions();
+        self.sync_agent_tools_index();
     }
 }
 

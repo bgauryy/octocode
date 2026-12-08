@@ -530,12 +530,48 @@
           "command": {
             "type": "string",
             "minLength": 1
+          },
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "none",
+              "node",
+              "python",
+              "go",
+              "java",
+              "dotnet",
+              "ruby",
+              "php",
+              "elixir",
+              "swift",
+              "dart",
+              "haskell"
+            ]
+          },
+          "install": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": {}
+            }
           }
         },
         "required": [
           "name",
           "languages",
-          "command"
+          "command",
+          "runtime",
+          "install"
         ],
         "additionalProperties": {}
       }

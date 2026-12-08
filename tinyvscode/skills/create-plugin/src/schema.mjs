@@ -151,11 +151,28 @@ export const LanguageDeclSchema = z.strictObject({
   keywords: z.array(z.string().min(1)).default([]),
 });
 
+export const ServerRuntimeSchema = z.enum([
+  'none',
+  'node',
+  'python',
+  'go',
+  'java',
+  'dotnet',
+  'ruby',
+  'php',
+  'elixir',
+  'swift',
+  'dart',
+  'haskell',
+]);
+
 export const ServerDeclSchema = z
   .object({
     name: z.string().min(1),
     languages: z.array(z.string().regex(EXT_REGEX, 'lowercase extension without dot')).min(1),
     command: z.string().min(1),
+    runtime: ServerRuntimeSchema,
+    install: z.array(z.object({ kind: z.string().min(1) }).catchall(z.unknown())).min(1),
   })
   .catchall(z.unknown());
 
@@ -276,6 +293,19 @@ export const ManifestV1Schema = z
         path: ['agent'],
         message: '[agent] / [[agent.tool]] declarations require "agent" in permissions',
       });
+    }
+    if (m.agent) {
+      const toolNames = new Set();
+      for (const tool of m.agent.tool) {
+        if (toolNames.has(tool.name)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['agent', 'tool'],
+            message: `duplicate [[agent.tool]] name "${tool.name}"`,
+          });
+        }
+        toolNames.add(tool.name);
+      }
     }
     const seenExts = new Set();
     for (const lang of m.language) {

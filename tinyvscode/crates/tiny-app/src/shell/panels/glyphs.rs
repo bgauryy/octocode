@@ -8,10 +8,24 @@ use crate::look::theme::mix;
 
 pub(super) fn terminal_row_tooltip(tab: &crate::app::TermTab) -> String {
     let cwd = tab.terminal.cwd().display();
-    match tab.terminal.foreground_process() {
-        Some(proc_name) => format!("Running: {proc_name} · {cwd} (Double-click to rename)"),
-        None => format!("{cwd} (Double-click to rename)"),
+    let (prog_status, exit_code, _) = tab.terminal.program_status_snapshot();
+    let mut parts = Vec::new();
+    if let Some(rec) = prog_status {
+        use std::fmt::Write as _;
+        let mut s = format!("Status: {}", rec.state.as_str());
+        if let Some(msg) = rec.msg.as_deref() {
+            let _ = write!(s, " ({msg})");
+        }
+        parts.push(s);
     }
+    if let Some(proc_name) = tab.terminal.foreground_process() {
+        parts.push(format!("Running: {proc_name}"));
+    }
+    if let Some(code) = exit_code.filter(|&c| c != 0) {
+        parts.push(format!("Last exit: {code}"));
+    }
+    parts.push(format!("{cwd} (Double-click to rename)"));
+    parts.join(" · ")
 }
 
 pub(super) fn procedural_icon_button(

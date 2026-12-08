@@ -170,3 +170,31 @@ fn kept_connection_preserves_search_pages_across_proxy_calls() {
 
     assert_eq!(server.join().unwrap(), 1);
 }
+
+#[test]
+fn stale_socket_env_falls_back_to_restarted_workspace_window() {
+    let home = TempDir::new("restart-home");
+    let work = TempDir::new("restart-work");
+    let old_sock = socket::bind_path(home.path(), work.path(), 800_001).unwrap();
+    let dead_listener = UnixListener::bind(&old_sock).unwrap();
+    drop(dead_listener);
+
+    let new_sock = socket::bind_path(home.path(), work.path(), 800_002).unwrap();
+    let live_listener = UnixListener::bind(&new_sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = live_listener.accept().unwrap();
+        let mut win = FakeWindow::with_files(&[("main.rs", "fn main() {}\n", false)]);
+        serve_connection(stream, &mut win).unwrap();
+    });
+
+    // Simulate a persistent shell whose inherited TINYEDITOR_SOCKET still names `old_sock`.
+    let mut proxy = Proxy::new(home.path(), work.path(), Some(old_sock));
+    let req = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "context", "arguments": {} }
+    });
+    let reply = proxy.answer(&req.to_string()).unwrap();
+    assert_ne!(reply["result"]["isError"], true);
+    drop(proxy);
+    server.join().unwrap();
+}

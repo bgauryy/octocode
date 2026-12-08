@@ -171,10 +171,14 @@ impl App {
             return self.fail(err);
         }
         let old = editor.path.clone();
-        self.lsp_close(&old);
+        let lang = self.languages.shared(dest);
+        if old != dest {
+            self.lsp_close(&old);
+        }
         if let Some(Tab::Editor(ed)) = self.tabs.get_mut(self.active_tab) {
-            dest.clone_into(&mut ed.path);
-            let _ = ed.save(true);
+            ed.adopt_saved_path(dest.to_owned());
+            ed.language = lang;
+            ed.view = crate::editor::view::Cache::default();
         }
         self.saved(dest, &text);
         self.files_changed();

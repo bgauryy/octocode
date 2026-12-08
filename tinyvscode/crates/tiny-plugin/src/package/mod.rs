@@ -234,6 +234,13 @@ fn fetch_or_unpack_source(
             unpack_archive(&archive_file, unpacked_dir)?;
             Ok(None)
         }
+        PackageSource::ArchiveUrl { url } => {
+            let bytes = download_bytes(url, MAX_ARCHIVE_BYTES)?;
+            let archive_file = staging_dir.join("download.archive");
+            std::fs::write(&archive_file, &bytes)?;
+            unpack_archive(&archive_file, unpacked_dir)?;
+            Ok(None)
+        }
         PackageSource::Archive { path } => {
             let meta = std::fs::metadata(path)
                 .with_context(|| format!("could not read {}", path.display()))?;

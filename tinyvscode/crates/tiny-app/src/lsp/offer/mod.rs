@@ -176,6 +176,18 @@ pub(crate) fn plan_file(
     detect::offer_for_file(path, catalog, &SystemFinder { ctx }, is_configured).map(Plan::from)
 }
 
+/// Resolves an installed language-server command line on `PATH` / `<home>/servers` for `path`.
+pub(crate) fn auto_command_for_file(
+    catalog: &Catalog,
+    ctx: &FindContext,
+    path: &Path,
+) -> Option<String> {
+    match plan_file(catalog, ctx, path, |_| false)?.action {
+        PlanAction::Use { found } => Some(found.command_line()),
+        _ => None,
+    }
+}
+
 /// What the app does for an offer or an install.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Effect {

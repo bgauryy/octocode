@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub use profiles::{
@@ -99,6 +99,42 @@ impl PluginsConfig {
     }
 }
 
+/// One external stdio `MCP` server declared under `[mcp.servers.<name>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct McpServerSpec {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The `[mcp]` table: external stdio `MCP` servers declared under `[mcp.servers.<name>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct McpConfig {
+    pub servers: BTreeMap<String, McpServerSpec>,
+}
+
+impl McpConfig {
+    /// Validates every configured `[mcp.servers.<name>]` entry.
+    pub fn validate(&self) -> Result<()> {
+        for (name, spec) in &self.servers {
+            if name == "tinyeditor" {
+                bail!(
+                    "`[mcp.servers.tinyeditor]` is reserved for the built-in workspace MCP server"
+                );
+            }
+            if name.trim().is_empty() {
+                bail!("`[mcp.servers]` entries must have a non-empty server name");
+            }
+            if spec.command.trim().is_empty() {
+                bail!("`[mcp.servers.{name}]` requires a non-empty `command`");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The home folder: `TINYEDITOR_HOME`, else `.tinyeditor` in the user's home folder.
 pub fn home() -> PathBuf {
     if let Some(dir) = std::env::var_os("TINYEDITOR_HOME") {
@@ -150,6 +186,8 @@ pub struct Config {
     pub tasks: BTreeMap<String, String>,
     pub lsp: BTreeMap<String, String>,
     pub agent: AgentConfig,
+    /// `[mcp]` external stdio `MCP` servers (`[mcp.servers.<name>]`).
+    pub mcp: McpConfig,
     /// `[plugins]` and `[plugins.<id>]` tables.
     pub plugins: PluginsConfig,
     /// `[keys]` user shortcut overrides (`command_id -> chord`).
@@ -159,7 +197,7 @@ pub struct Config {
 impl Config {
     pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
     pub const MAX_WARM_LSP_SLOTS: usize = 8;
-    const KEYS: [&str; 24] = [
+    const KEYS: [&str; 25] = [
         "theme",
         "font_size",
         "shell",
@@ -182,6 +220,7 @@ impl Config {
         "tasks",
         "lsp",
         "agent",
+        "mcp",
         "plugins",
         "keys",
     ];
@@ -207,6 +246,7 @@ impl Config {
         config.error_lens_max_problems = config.error_lens_max_problems.clamp(1, 200);
         config.agent.max_concurrent_builds = config.agent.max_concurrent_builds.clamp(1, 8);
         config.agent.exec_idle_timeout_secs = config.agent.exec_idle_timeout_secs.max(5);
+        config.mcp.validate()?;
         Ok((config, unknown))
     }
 }
@@ -239,6 +279,7 @@ impl Default for Config {
             tasks: BTreeMap::new(),
             lsp: BTreeMap::new(),
             agent: AgentConfig::default(),
+            mcp: McpConfig::default(),
             plugins: PluginsConfig::default(),
             keys: BTreeMap::new(),
         }

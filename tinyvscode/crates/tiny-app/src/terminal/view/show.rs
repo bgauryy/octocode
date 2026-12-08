@@ -73,10 +73,10 @@ impl TermView {
         }
         attach_menu(ui, terminal, &response);
 
-        if self.refresh_find(terminal) {
+        if self.refresh_find(ui.ctx(), terminal) {
             snapshot = self.cached_or_snapshot(terminal, palette);
         }
-        let search_hits = self.find_hits.clone();
+        let search_hits = Arc::clone(&self.find_hits);
 
         let frame = Frame {
             rect,
@@ -151,13 +151,18 @@ impl TermView {
     }
 
     /// Search matches for the floating Find bar, cached across frames by `(query,
-    /// content_epoch)`. Returns whether it scrolled to a new query's last match, so the
-    /// snapshot must be taken again.
-    fn refresh_find(&mut self, terminal: &Terminal) -> bool {
+    /// content_epoch)` and coalesced during continuous output bursts so live logs do not
+    /// rescan all 10,000 scrollback rows on every 16 ms frame.
+    fn refresh_find(&mut self, ctx: &egui::Context, terminal: &Terminal) -> bool {
+        const LIVE_FIND_COALESCE: std::time::Duration = std::time::Duration::from_millis(60);
+
         if !self.find_open || self.find_query.is_empty() {
             self.find_last_query.clear();
             self.find_cached_epoch = None;
-            self.find_hits.clear();
+            self.find_last_scan = None;
+            if !self.find_hits.is_empty() {
+                self.find_hits = Arc::default();
+            }
             return false;
         }
         let epoch = terminal.content_epoch();
@@ -165,8 +170,18 @@ impl TermView {
         if !query_changed && self.find_cached_epoch == Some(epoch) {
             return false;
         }
-        self.find_hits = terminal.search(&self.find_query);
+        let now = std::time::Instant::now();
+        if !query_changed
+            && let Some(last) = self.find_last_scan
+            && let Some(rem) = LIVE_FIND_COALESCE.checked_sub(now.saturating_duration_since(last))
+            && !rem.is_zero()
+        {
+            ctx.request_repaint_after(rem);
+            return false;
+        }
+        self.find_hits = Arc::from(terminal.search(&self.find_query));
         self.find_cached_epoch = Some(epoch);
+        self.find_last_scan = Some(now);
         if query_changed {
             self.find_last_query = self.find_query.clone();
             if let Some(last_idx) = self.find_hits.len().checked_sub(1) {
@@ -188,7 +203,10 @@ impl TermView {
             palette: *palette,
         };
         if let Some((cached_key, snap)) = &self.cached_snapshot
-            && *cached_key == key
+            && (*cached_key == key
+                || (terminal.is_sync_holding()
+                    && cached_key.size == key.size
+                    && cached_key.palette == key.palette))
         {
             return Arc::clone(snap);
         }

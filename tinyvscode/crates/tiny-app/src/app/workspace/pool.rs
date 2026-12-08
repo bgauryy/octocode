@@ -42,10 +42,9 @@ impl App {
         }
         let (path, line) = match self.tabs.get(self.focused_tab_index())? {
             Tab::Editor(editor) => {
-                let line = editor.cursor.map_or(1, |char_idx| {
-                    let prefix: String = editor.text.chars().take(char_idx).collect();
-                    u32::try_from(prefix.bytes().filter(|&b| b == b'\n').count() + 1).unwrap_or(1)
-                });
+                let line = editor
+                    .cursor
+                    .map_or(1, |char_idx| editor.buf.char_to_line(char_idx));
                 (editor.path.clone(), line)
             }
             Tab::Viewer(viewer) => {
@@ -110,8 +109,21 @@ impl App {
                 break;
             };
             let mut evicted = self.parked_workspaces.remove(evict_idx);
+            if let Some(store) = &self.store {
+                evicted.persist_terminals(store);
+            }
             evicted.agent.stop_socket();
             evicted.stop_lsp();
+        }
+    }
+
+    /// Saves `FolderTerminals` and cold snapshots for every warm parked workspace before exit.
+    pub(crate) fn persist_parked_workspaces(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        for parked in &self.parked_workspaces {
+            parked.persist_terminals(store);
         }
     }
 
@@ -234,15 +246,60 @@ impl App {
     }
 
     pub(crate) fn pump_parked_terminals(&mut self) {
+        let mut dead_ids = Vec::new();
         for parked in &mut self.parked_workspaces {
             for idx in (0..parked.terminals.len()).rev() {
                 let tab = &mut parked.terminals[idx];
                 tab.terminal.set_visible(false);
                 tab.terminal.pump(&self.theme.terminal);
+                let next_title = tab
+                    .terminal
+                    .smart_title(tab.custom_title.as_deref(), &tab.fallback_title);
+                if tab.title != next_title {
+                    tab.title = next_title;
+                }
                 if tab.terminal.exited() {
-                    parked.terminals.remove(idx);
+                    let was_active = parked.active_terminal == idx;
+                    let removed = parked.terminals.remove(idx);
+                    let closed_group = removed.group_id;
+                    dead_ids.push(removed.terminal.daemon_id().unwrap_or(removed.id));
+                    if parked.terminals.is_empty() {
+                        parked.active_terminal = 0;
+                        parked.show_terminal = false;
+                    } else if was_active {
+                        let left = idx.checked_sub(1).filter(|&i| {
+                            parked
+                                .terminals
+                                .get(i)
+                                .is_some_and(|t| t.group_id == closed_group)
+                        });
+                        let right = (idx < parked.terminals.len())
+                            .then_some(idx)
+                            .filter(|&i| parked.terminals[i].group_id == closed_group);
+                        parked.active_terminal = left
+                            .or(right)
+                            .or_else(|| {
+                                parked
+                                    .terminals
+                                    .iter()
+                                    .position(|t| t.group_id == closed_group)
+                            })
+                            .unwrap_or_else(|| idx.min(parked.terminals.len() - 1));
+                    } else if parked.active_terminal > idx {
+                        parked.active_terminal -= 1;
+                    }
                 }
             }
+        }
+        if !dead_ids.is_empty()
+            && let Some(store) = self.store.clone()
+        {
+            self.spawn(move || {
+                for id in dead_ids {
+                    let _ = store.remove_terminal_snapshot(id);
+                }
+                Msg::Quiet(Ok(()))
+            });
         }
     }
 
@@ -257,12 +314,25 @@ impl App {
     }
 
     pub(crate) fn kill_parked_shells(&mut self, key: &str) {
+        let mut cleanup = None;
         if let Some(p) = self
             .parked_workspaces
             .iter_mut()
             .find(|p| p.spec.storage_key() == key)
         {
-            p.kill_shells();
+            let ids = p.kill_shells();
+            if let Some(store) = &self.store {
+                p.persist_terminals(store);
+                cleanup = Some((Arc::clone(store), ids));
+            }
+        }
+        if let Some((store, ids)) = cleanup {
+            self.spawn(move || {
+                for id in ids {
+                    let _ = store.remove_terminal_snapshot(id);
+                }
+                Msg::Quiet(Ok(()))
+            });
         }
     }
 
@@ -275,7 +345,17 @@ impl App {
             let mut removed = self.parked_workspaces.remove(idx);
             removed.agent.stop_socket();
             removed.stop_lsp();
-            removed.kill_shells();
+            let ids = removed.kill_shells();
+            if let Some(store) = &self.store {
+                removed.persist_terminals(store);
+                let store_bg = Arc::clone(store);
+                self.spawn(move || {
+                    for id in ids {
+                        let _ = store_bg.remove_terminal_snapshot(id);
+                    }
+                    Msg::Quiet(Ok(()))
+                });
+            }
         }
     }
 }

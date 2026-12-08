@@ -1,10 +1,16 @@
 //! Multi-language symbol extraction and bounded parallel workspace symbol scanning.
 
-use std::path::{Component, Path, PathBuf};
+#[path = "symbols_cache.rs"]
+pub(crate) mod symbols_cache;
 
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use self::symbols_cache::{CachedSymbols, FileStamp, ScanCacheStats, SymbolIndexCache, file_stamp};
 use super::{MAX_SYMBOLS, SymbolScanMeta, WorkspaceSymbol};
 
 pub(super) const MAX_SCANNED_FILES: usize = 20_000;
+const MAX_QUERY_SCANNED_FILES: usize = 150_000;
 const MAX_SYMBOL_FILE_BYTES: u64 = 256 << 10;
 const PARALLEL_THRESHOLD: usize = 128;
 const SCAN_THREADS: usize = 4;
@@ -61,7 +67,7 @@ pub(super) fn is_symbol_ext(ext: &str) -> bool {
     )
 }
 
-fn has_hidden_dir_component(rel: &Path) -> bool {
+pub(super) fn has_hidden_dir_component(rel: &Path) -> bool {
     let mut components = rel.components().peekable();
     while let Some(comp) = components.next() {
         if components.peek().is_none() {
@@ -194,106 +200,70 @@ pub fn extract_file_symbols(
     rel_display: &str,
     text: &str,
 ) -> Vec<WorkspaceSymbol> {
+    extract_compact_symbols(full_path, text)
+        .iter()
+        .map(|(line, kind, name)| WorkspaceSymbol {
+            name: name.clone(),
+            kind,
+            rel_path: rel_display.to_owned(),
+            full_path: full_path.to_path_buf(),
+            line: *line,
+        })
+        .collect()
+}
+
+fn extract_compact_symbols(full_path: &Path, text: &str) -> CachedSymbols {
     let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !is_symbol_ext(ext) {
-        return Vec::new();
+        return Arc::from([]);
     }
     let is_md = ext.eq_ignore_ascii_case("md");
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         if let Some((kind, name)) = extract_line_symbol(line, is_md) {
-            out.push(WorkspaceSymbol {
-                name,
-                kind,
-                rel_path: rel_display.to_owned(),
-                full_path: full_path.to_path_buf(),
-                line: u32::try_from(idx + 1).unwrap_or(1),
-            });
+            out.push((u32::try_from(idx + 1).unwrap_or(1), kind, name));
             if out.len() >= MAX_SYMBOLS {
                 break;
             }
         }
     }
-    out
+    Arc::from(out)
 }
 
-fn read_and_extract(full: &Path, rel_display: &str) -> Option<Vec<WorkspaceSymbol>> {
-    let meta = std::fs::metadata(full).ok()?;
-    if meta.len() > MAX_SYMBOL_FILE_BYTES {
-        return None;
+fn map_bounded_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < PARALLEL_THRESHOLD {
+        return items.iter().map(&f).collect();
     }
-    let text = std::fs::read_to_string(full).ok()?;
-    Some(extract_file_symbols(full, rel_display, &text))
-}
-
-/// Scans `roots` respecting `exclude_globs`, prioritizing source code before Markdown files,
-/// skipping hidden dot-directories, and reporting scan/truncation metadata.
-pub fn scan_workspace_symbols_with_meta(
-    roots: &[(PathBuf, String)],
-    exclude_globs: &[String],
-) -> (Vec<WorkspaceSymbol>, SymbolScanMeta) {
-    let multi = roots.len() > 1;
-    let mut code_candidates: Vec<(PathBuf, String)> = Vec::new();
-    let mut md_candidates: Vec<(PathBuf, String)> = Vec::new();
-
-    for (root, root_name) in roots {
-        let Ok(files) = tiny_search::files_filtered(root, exclude_globs) else {
-            continue;
-        };
-        for rel in files {
-            if has_hidden_dir_component(&rel) {
-                continue;
-            }
-            let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !is_symbol_ext(ext) {
-                continue;
-            }
-            let full = root.join(&rel);
-            let rel_display = if multi {
-                format!("{root_name}/{}", rel.to_string_lossy())
-            } else {
-                rel.to_string_lossy().into_owned()
-            };
-            if ext.eq_ignore_ascii_case("md") {
-                md_candidates.push((full, rel_display));
-            } else {
-                code_candidates.push((full, rel_display));
-            }
-        }
-    }
-
-    code_candidates.extend(md_candidates);
-    let total_candidates = code_candidates.len();
-    let unread_from_file_cap = total_candidates.saturating_sub(MAX_SCANNED_FILES);
-    code_candidates.truncate(MAX_SCANNED_FILES);
-
-    let per_file: Vec<Option<Vec<WorkspaceSymbol>>> = if code_candidates.len() < PARALLEL_THRESHOLD
-    {
-        code_candidates
-            .iter()
-            .map(|(full, rel)| read_and_extract(full, rel))
+    let chunk_size = items.len().div_ceil(SCAN_THREADS).max(1);
+    let f_ref = &f;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| s.spawn(move || chunk.iter().map(f_ref).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
             .collect()
-    } else {
-        let chunk_size = code_candidates.len().div_ceil(SCAN_THREADS).max(1);
-        std::thread::scope(|s| {
-            let handles: Vec<_> = code_candidates
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|(full, rel)| read_and_extract(full, rel))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap_or_default())
-                .collect()
-        })
-    };
+    })
+}
 
+fn stat_candidate(path: &Path) -> Option<FileStamp> {
+    let stamp = file_stamp(path)?;
+    (stamp.byte_len <= MAX_SYMBOL_FILE_BYTES).then_some(stamp)
+}
+
+fn read_and_extract_compact(full: &Path) -> Option<CachedSymbols> {
+    let text = std::fs::read_to_string(full).ok()?;
+    Some(extract_compact_symbols(full, &text))
+}
+
+fn assemble_symbols(
+    candidates: &[(PathBuf, String)],
+    per_file: Vec<Option<CachedSymbols>>,
+    needle: Option<&str>,
+    unread_from_file_cap: usize,
+) -> (Vec<WorkspaceSymbol>, SymbolScanMeta) {
     let mut symbols = Vec::new();
     let mut scanned_files = 0usize;
     let mut unconsumed_after_symbol_cap = 0usize;
@@ -304,13 +274,27 @@ pub fn scan_workspace_symbols_with_meta(
             continue;
         };
         scanned_files += 1;
-        for sym in file_syms {
+        let (full, rel) = &candidates[idx];
+        let rel_matches = needle.is_some_and(|q| rel.to_ascii_lowercase().contains(q));
+        for (line, kind, name) in file_syms.as_ref() {
+            if let Some(q) = needle
+                && !rel_matches
+                && !name.to_ascii_lowercase().contains(q)
+            {
+                continue;
+            }
             if symbols.len() >= MAX_SYMBOLS {
                 symbol_cap_hit = true;
-                unconsumed_after_symbol_cap = code_candidates.len().saturating_sub(idx + 1);
+                unconsumed_after_symbol_cap = candidates.len().saturating_sub(idx + 1);
                 break;
             }
-            symbols.push(sym);
+            symbols.push(WorkspaceSymbol {
+                name: name.clone(),
+                kind,
+                rel_path: rel.clone(),
+                full_path: full.clone(),
+                line: *line,
+            });
         }
         if symbol_cap_hit {
             break;
@@ -322,5 +306,82 @@ pub fn scan_workspace_symbols_with_meta(
         unread_files: unread_from_file_cap + unconsumed_after_symbol_cap,
         symbol_cap_hit,
     };
+    (symbols, meta)
+}
+
+/// Scans `roots` respecting `exclude_globs`, consulting `cache` keyed by `(mtime_ns, byte_len)`
+/// and returning exact cache hit / disk read counters.
+pub(crate) fn scan_workspace_symbols_cached(
+    roots: &[(PathBuf, String)],
+    exclude_globs: &[String],
+    needle: Option<&str>,
+    cache: &SymbolIndexCache,
+) -> (Vec<WorkspaceSymbol>, SymbolScanMeta, ScanCacheStats) {
+    let needle = needle
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let file_cap = if needle.is_some() {
+        MAX_QUERY_SCANNED_FILES
+    } else {
+        MAX_SCANNED_FILES
+    };
+    let all_candidates = cache.collect_candidates(roots, exclude_globs);
+    let slice = all_candidates.as_slice();
+    let total_candidates = slice.len();
+    let unread_from_file_cap = total_candidates.saturating_sub(file_cap);
+    let candidates = &slice[..total_candidates.min(file_cap)];
+
+    let stamps = map_bounded_parallel(candidates, |(full, _)| stat_candidate(full));
+    let (mut per_file, misses, cache_hits) = cache.lookup_batch(candidates, &stamps);
+    let disk_reads = misses.len();
+    if !misses.is_empty() {
+        let fetched = map_bounded_parallel(&misses, |&(idx, stamp)| {
+            (idx, stamp, read_and_extract_compact(&candidates[idx].0))
+        });
+        let mut to_insert = Vec::with_capacity(fetched.len());
+        for (idx, stamp, maybe_syms) in fetched {
+            if let Some(syms) = maybe_syms {
+                to_insert.push((candidates[idx].0.clone(), stamp, Arc::clone(&syms)));
+                per_file[idx] = Some(syms);
+            }
+        }
+        cache.insert_batch(to_insert);
+    }
+
+    let (symbols, meta) = assemble_symbols(
+        candidates,
+        per_file,
+        needle.as_deref(),
+        unread_from_file_cap,
+    );
+    (
+        symbols,
+        meta,
+        ScanCacheStats {
+            cache_hits,
+            disk_reads,
+        },
+    )
+}
+
+/// Scans `roots` respecting `exclude_globs`, prioritizing source code before Markdown files,
+/// skipping hidden dot-directories, and reporting scan/truncation metadata.
+pub fn scan_workspace_symbols_with_meta(
+    roots: &[(PathBuf, String)],
+    exclude_globs: &[String],
+) -> (Vec<WorkspaceSymbol>, SymbolScanMeta) {
+    scan_workspace_symbols_filtered(roots, exclude_globs, None)
+}
+
+/// Like [`scan_workspace_symbols_with_meta`], optionally filtering by `needle` (ASCII lowercase)
+/// during extraction so targeted symbol queries never hit `MAX_SYMBOLS` on unrelated files.
+pub fn scan_workspace_symbols_filtered(
+    roots: &[(PathBuf, String)],
+    exclude_globs: &[String],
+    needle: Option<&str>,
+) -> (Vec<WorkspaceSymbol>, SymbolScanMeta) {
+    let (symbols, meta, _stats) =
+        scan_workspace_symbols_cached(roots, exclude_globs, needle, SymbolIndexCache::global());
     (symbols, meta)
 }

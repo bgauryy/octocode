@@ -91,7 +91,14 @@ fn op_fs_read(host: &AppHost, req: &Value) -> String {
 }
 
 fn op_fs_list(host: &AppHost, req: &Value) -> String {
+    const MAX_LIST_PAGE: usize = 5000;
     let prefix = req.get("prefix").and_then(Value::as_str).unwrap_or("");
+    let after = req.get("after").and_then(Value::as_str);
+    let limit = req
+        .get("limit")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(MAX_LIST_PAGE, |n| n.clamp(1, MAX_LIST_PAGE));
     let excludes = host
         .config
         .read()
@@ -103,13 +110,30 @@ fn op_fs_list(host: &AppHost, req: &Value) -> String {
     );
     match files_res {
         Ok(paths) => {
-            let list: Vec<String> = paths
+            let mut matched: Vec<String> = paths
                 .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .filter(|p| prefix.is_empty() || p.starts_with(prefix))
-                .take(5000)
                 .collect();
-            ok_data(json!({ "files": list }))
+            matched.sort();
+            matched.dedup();
+            let total_matched = matched.len();
+            let slice = match after {
+                Some(cursor) => {
+                    let start = matched.partition_point(|item| item.as_str() <= cursor);
+                    &matched[start..]
+                }
+                None => matched.as_slice(),
+            };
+            let truncated = slice.len() > limit;
+            let list: Vec<String> = slice.iter().take(limit).cloned().collect();
+            let next_after = truncated.then(|| list.last().cloned()).flatten();
+            ok_data(json!({
+                "files": list,
+                "truncated": truncated,
+                "next_after": next_after,
+                "total_matched": total_matched,
+            }))
         }
         Err(err) => err_resp("io_error", err),
     }
@@ -141,20 +165,41 @@ fn op_editor_read(host: &AppHost, req: &Value) -> String {
             format!("`{path}` is outside the workspace"),
         );
     }
-    if let Some(Some(snap)) = ask_ui(&host.tx, &host.ctx, |reply| HostUiCall::ReadEditor {
+    if let Some(open_res) = ask_ui(&host.tx, &host.ctx, |reply| HostUiCall::ReadEditor {
         relative: PathBuf::from(path),
         reply,
     }) {
-        return ok_data(json!({
-            "path": path,
-            "text": snap.text,
-            "dirty": snap.dirty,
-            "revision": snap.revision,
-        }));
+        match open_res {
+            Ok(Some(snap)) => {
+                return ok_data(json!({
+                    "path": path,
+                    "text": snap.text,
+                    "dirty": snap.dirty,
+                    "revision": snap.revision,
+                }));
+            }
+            Ok(None) => {}
+            Err((code, msg)) => return err_resp(code, msg),
+        }
     }
     let Some(full) = inside(&host.root, path) else {
         return err_resp("not_found", format!("`{path}` was not found"));
     };
+    let max_bytes = u64::try_from(tiny_plugin::MAX_OUTPUT_BYTES - 1024).unwrap_or(u64::MAX);
+    match std::fs::metadata(&full) {
+        Ok(meta) if meta.len() > max_bytes => {
+            return err_resp(
+                "too_large",
+                format!(
+                    "`{path}` is {} bytes; `editor.read` supports at most {} bytes",
+                    meta.len(),
+                    tiny_plugin::MAX_OUTPUT_BYTES
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(err) => return err_resp("io_error", err),
+    }
     match std::fs::read_to_string(&full) {
         Ok(text) => ok_data(json!({
             "path": path,
@@ -244,12 +289,15 @@ fn op_set_diagnostics(host: &AppHost, req: &Value) -> String {
             format!("`{path}` is missing or outside the workspace"),
         );
     };
-    let raw_items = match req.get("diagnostics") {
-        Some(v) => match serde_json::from_value::<Vec<RawPluginDiagnostic>>(v.clone()) {
-            Ok(list) => list,
-            Err(err) => return err_resp("invalid_args", err),
-        },
-        None => Vec::new(),
+    let Some(raw_val) = req.get("diagnostics") else {
+        return err_resp(
+            "invalid_args",
+            "`editor.set_diagnostics` requires a `diagnostics` array (use `editor.clear_diagnostics` to clear)",
+        );
+    };
+    let raw_items = match serde_json::from_value::<Vec<RawPluginDiagnostic>>(raw_val.clone()) {
+        Ok(list) => list,
+        Err(err) => return err_resp("invalid_args", err),
     };
     let diagnostics = raw_items
         .into_iter()

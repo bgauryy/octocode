@@ -7,6 +7,7 @@ mod editing;
 mod file_ops;
 mod frame;
 mod git;
+pub(crate) mod headless;
 mod menus;
 mod msg;
 mod notify;

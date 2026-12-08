@@ -19,7 +19,7 @@ fn example(name: &str) -> PathBuf {
 
 /// Runs `call` `WARM_UP + REPEATS` times on one instance, checks every reply against the first,
 /// and returns the committed guest pages after warm-up and at the end.
-fn pages_across_repeats(
+pub(super) fn pages_across_repeats(
     plugin: &mut Plugin,
     mut call: impl FnMut(&mut Plugin) -> String,
 ) -> (u64, u64) {
@@ -191,4 +191,32 @@ fn host_allocates_no_inputs_for_a_missing_export() {
         let err = format!("{:#}", plugin.view("bare.view").unwrap_err());
         assert!(err.contains("does not export `tiny_view`"), "{err}");
     }
+}
+
+#[test]
+fn multi_memory_module_is_refused_by_store_limits() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("plugin.toml"),
+        "name = \"multi\"\napi = 2\n[[command]]\nid = \"multi.run\"\ntitle = \"Run\"\n",
+    )
+    .unwrap();
+    let multi_mem = r#"
+        (module
+            (memory (export "memory") 1)
+            (memory 1)
+            (func (export "tiny_alloc") (param i32) (result i32) i32.const 0)
+            (func (export "tiny_run") (param i32 i32 i32 i32) (result i64) i64.const 0)
+        )
+    "#;
+    std::fs::write(
+        dir.path().join("plugin.wasm"),
+        wat::parse_str(multi_mem).unwrap(),
+    )
+    .unwrap();
+    let mut plugin = Plugin::from_folder(dir.path(), Box::new(NoHost)).unwrap();
+    assert!(
+        plugin.run("multi.run", "").is_err(),
+        "multi-memory Wasm module must be rejected by StoreLimits::memories(1)"
+    );
 }

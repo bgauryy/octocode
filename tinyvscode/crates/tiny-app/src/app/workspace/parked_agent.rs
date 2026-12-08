@@ -256,6 +256,7 @@ fn parked_context(parked: &ParkedWorkspace, roots: &WorkspaceRoots) -> Value {
                 Tab::Web(_) => ("web", false),
                 Tab::Diff => ("diff", false),
                 Tab::Commit(_) => ("commit", false),
+                Tab::MultiReview(_) => ("review", false),
                 Tab::Output { .. } => ("output", false),
                 Tab::Welcome => ("welcome", false),
             };
@@ -274,6 +275,28 @@ fn parked_context(parked: &ParkedWorkspace, roots: &WorkspaceRoots) -> Value {
             })
         })
         .collect();
+    let terminals: Vec<Value> = parked
+        .terminals
+        .iter()
+        .enumerate()
+        .map(|(idx, tab)| {
+            let (prog_status, last_exit, shell_phase) = tab.terminal.program_status_snapshot();
+            let cwd_rel = roots
+                .relative_shown(tab.terminal.cwd())
+                .unwrap_or_else(|| tab.terminal.cwd().to_string_lossy().into_owned());
+            json!({
+                "id": tab.id,
+                "active": idx == parked.active_terminal,
+                "title": tab.terminal.smart_title(tab.custom_title.as_deref(), &tab.title),
+                "cwd": cwd_rel,
+                "exited": tab.terminal.exited(),
+                "foregroundProcess": tab.terminal.foreground_process(),
+                "shellState": shell_phase,
+                "lastExitCode": last_exit,
+                "programStatus": prog_status.map(|r| r.to_json()),
+            })
+        })
+        .collect();
     json!({
         "root": parked.root.to_string_lossy(),
         "roots": root_entries,
@@ -284,6 +307,7 @@ fn parked_context(parked: &ParkedWorkspace, roots: &WorkspaceRoots) -> Value {
             "staged": matches!(sel.kind, DiffKind::Staged),
         })),
         "restricted": parked.restricted,
+        "terminals": terminals,
         "warm": true,
     })
 }

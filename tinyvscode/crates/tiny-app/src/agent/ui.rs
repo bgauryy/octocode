@@ -87,6 +87,7 @@ pub(crate) fn handle(app: &mut App, request: Request) {
             }
         }
         Call::Context { reply } => {
+            app.reconcile_plugins_if_changed(true);
             let _ = reply.send(context(app));
         }
         Call::Diagnostics { query, reply } => {
@@ -110,7 +111,10 @@ pub(crate) fn handle(app: &mut App, request: Request) {
             posted,
             answer,
         } => post_agent_notice(app, notice, client, &posted, answer),
-        Call::PluginTool(call) => app.start_agent_plugin_tool(call),
+        Call::PluginTool(call) => {
+            app.reconcile_plugins_if_changed(true);
+            app.start_agent_plugin_tool(call);
+        }
         Call::Record(event) => app.agent.activity.record(event),
     }
 }
@@ -192,6 +196,7 @@ fn context(app: &App) -> Value {
                 Tab::Web(_) => ("web", false),
                 Tab::Diff => ("diff", false),
                 Tab::Commit(_) => ("commit", false),
+                Tab::MultiReview(_) => ("review", false),
                 Tab::Output { .. } => ("output", false),
                 Tab::Welcome => ("welcome", false),
             };
@@ -227,6 +232,28 @@ fn context(app: &App) -> Value {
             })
         })
         .collect();
+    let terminals: Vec<Value> = app
+        .terminals
+        .iter()
+        .enumerate()
+        .map(|(idx, tab)| {
+            let (prog_status, last_exit, shell_phase) = tab.terminal.program_status_snapshot();
+            let cwd_rel = roots
+                .relative_shown(tab.terminal.cwd())
+                .unwrap_or_else(|| shown(tab.terminal.cwd()));
+            json!({
+                "id": tab.id,
+                "active": idx == app.active_terminal,
+                "title": tab.terminal.smart_title(tab.custom_title.as_deref(), &tab.title),
+                "cwd": cwd_rel,
+                "exited": tab.terminal.exited(),
+                "foregroundProcess": tab.terminal.foreground_process(),
+                "shellState": shell_phase,
+                "lastExitCode": last_exit,
+                "programStatus": prog_status.map(|r| r.to_json()),
+            })
+        })
+        .collect();
     json!({
         "root": shown(&app.root),
         "roots": root_entries,
@@ -238,6 +265,7 @@ fn context(app: &App) -> Value {
         })),
         "restricted": app.restricted,
         "plugins": plugins,
+        "terminals": terminals,
     })
 }
 

@@ -59,6 +59,8 @@ pub struct Center {
     /// Newest first.
     history: VecDeque<Record>,
     unread: usize,
+    /// Actionable notifications (with buttons) evicted from the waiting queue before showing.
+    evicted: Vec<(String, Source)>,
 }
 
 impl Center {
@@ -68,6 +70,7 @@ impl Center {
             active: Vec::new(),
             history: VecDeque::new(),
             unread: 0,
+            evicted: Vec::new(),
         }
     }
 
@@ -222,6 +225,12 @@ impl Center {
         self.trim_history();
     }
 
+    /// Drains `(key, source)` pairs of actionable notifications evicted from the waiting queue
+    /// before the user could answer them so callers never hang awaiting a lost prompt.
+    pub fn take_evicted(&mut self) -> Vec<(String, Source)> {
+        std::mem::take(&mut self.evicted)
+    }
+
     fn trim_active(&mut self) {
         let cap = self.limits.visible.saturating_add(self.limits.history);
         while self.active.len() > cap && self.active.len() > self.limits.visible {
@@ -229,7 +238,11 @@ impl Center {
                 .iter()
                 .position(|entry| entry.notification.progress.is_none())
                 .map_or(self.limits.visible, |offset| self.limits.visible + offset);
-            self.active.remove(victim);
+            let removed = self.active.remove(victim);
+            if !removed.notification.buttons.is_empty() {
+                self.evicted
+                    .push((removed.notification.key, removed.notification.source));
+            }
         }
     }
 

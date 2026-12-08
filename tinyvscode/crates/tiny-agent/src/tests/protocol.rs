@@ -60,7 +60,7 @@ fn initialize_offers_latest_when_client_version_is_unknown() {
 }
 
 #[test]
-fn tools_list_exposes_all_seven_tools_with_schemas() {
+fn tools_list_exposes_all_ten_tools_with_schemas_and_annotations() {
     let mut session = Session::default();
     let mut win = FakeWindow::with_files(&[]);
     let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
@@ -68,12 +68,19 @@ fn tools_list_exposes_all_seven_tools_with_schemas() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let expected: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+    assert_eq!(TOOLS.len(), 10);
     assert_eq!(names, expected);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
         assert!(tool["annotations"]["readOnlyHint"].is_boolean());
+        assert!(tool["annotations"]["destructiveHint"].is_boolean());
+        assert!(tool["annotations"]["openWorldHint"].is_boolean());
     }
+    let wasm = tools.iter().find(|t| t["name"] == "wasm_eval").unwrap();
+    assert_eq!(wasm["annotations"]["readOnlyHint"], true);
+    assert_eq!(wasm["annotations"]["destructiveHint"], false);
+    assert_eq!(wasm["annotations"]["openWorldHint"], false);
 }
 
 #[test]

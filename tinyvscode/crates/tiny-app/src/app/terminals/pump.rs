@@ -78,9 +78,12 @@ impl App {
             tab.terminal
                 .set_visible(panel_shows_terms && Some(tab.group_id) == active_group);
             tab.terminal.pump(&self.theme.terminal);
-            tab.title = tab
+            let next_title = tab
                 .terminal
                 .smart_title(tab.custom_title.as_deref(), &tab.fallback_title);
+            if tab.title != next_title {
+                tab.title = next_title;
+            }
             if let Some(text) = tab.terminal.take_clipboard() {
                 self.ctx.copy_text(text);
             }

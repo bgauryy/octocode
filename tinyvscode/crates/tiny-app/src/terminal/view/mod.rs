@@ -62,7 +62,8 @@ pub struct TermView {
     find_query: String,
     find_last_query: String,
     find_cached_epoch: Option<u64>,
-    find_hits: Vec<SearchMatch>,
+    find_last_scan: Option<std::time::Instant>,
+    find_hits: Arc<[SearchMatch]>,
     find_active: usize,
 }
 

@@ -13,8 +13,14 @@ use crate::query::{MAX_MATCHES, Match, Query};
 /// matcher and line shaping as [`search`](crate::search); `path` is what each [`Match`]
 /// names. Stops at [`MAX_MATCHES`] matches. A bad regular expression is an error.
 pub fn search_text(path: &Path, text: &str, query: &Query) -> Result<Vec<Match>> {
+    search_text_bounded(path, text, query).map(|(found, _)| found)
+}
+
+/// Searches text held in memory and reports `(matches_up_to_MAX_MATCHES, truncated_beyond_cap)`
+/// so callers never claim completeness when matches exceed [`MAX_MATCHES`].
+pub fn search_text_bounded(path: &Path, text: &str, query: &Query) -> Result<(Vec<Match>, bool)> {
     if query.text.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let matcher = matcher(query)?;
     let mut lines = Lines {
@@ -26,8 +32,9 @@ pub fn search_text(path: &Path, text: &str, query: &Query) -> Result<Vec<Match>>
         .line_number(true)
         .build()
         .search_slice(&matcher, text.as_bytes(), &mut lines)?;
+    let more = lines.found.len() > MAX_MATCHES;
     lines.found.truncate(MAX_MATCHES);
-    Ok(lines.found)
+    Ok((lines.found, more))
 }
 
 /// Returns up to [`MAX_MATCHES`] non-empty `(byte_start, byte_end)` match spans inside `text`
@@ -143,5 +150,20 @@ mod tests {
         let (replaced, count) = replace_all_text(src, &whole, "baz").unwrap();
         assert_eq!(count, 2);
         assert_eq!(replaced, "let baz = foo_bar + baz;\n");
+    }
+
+    #[test]
+    fn exact_5000_vs_5001_boundary_sets_more_accurately() {
+        let path = Path::new("dense.txt");
+        let q = query("hit");
+        let at_cap = "hit\n".repeat(MAX_MATCHES);
+        let (found_exact, more_exact) = search_text_bounded(path, &at_cap, &q).unwrap();
+        assert_eq!(found_exact.len(), MAX_MATCHES);
+        assert!(!more_exact, "exact MAX_MATCHES hits must report more=false");
+
+        let over_cap = "hit\n".repeat(MAX_MATCHES + 1);
+        let (found_over, more_over) = search_text_bounded(path, &over_cap, &q).unwrap();
+        assert_eq!(found_over.len(), MAX_MATCHES);
+        assert!(more_over, "MAX_MATCHES + 1 hits must report more=true");
     }
 }

@@ -1,3 +1,4 @@
+mod audit_contract;
 mod buffers;
 mod examples;
 mod legacy_core;

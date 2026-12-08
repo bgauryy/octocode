@@ -17,6 +17,7 @@ use std::process::Child;
 use std::time::Duration;
 
 pub use command::{join_command, quote_word, split_command};
+pub use documents::EditDelta;
 use reader::{Pending, RawDiagnostics};
 use transport::Outbox;
 pub use uri::{path_of, uri};

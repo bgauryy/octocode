@@ -55,8 +55,11 @@ impl App {
         let before = editor.save_error.clone();
         match editor.save(explicit) {
             Ok(()) => {
+                let deltas = editor.take_lsp_deltas();
+                let fallback =
+                    (!self.lsp.documents.contains_key(&editor.path)).then(|| editor.buf.snapshot());
                 let (path, text) = (editor.path.clone(), editor.text.clone());
-                self.saved(&path, &text);
+                self.saved_with_deltas(&path, &text, deltas, fallback);
                 true
             }
             Err(err) => {
@@ -82,6 +85,16 @@ impl App {
     /// What follows a save: a preview of the saved file follows it, local timeline records a
     /// snapshot, and its language server, status and settings update.
     pub(super) fn saved(&mut self, path: &Path, text: &str) {
+        self.saved_with_deltas(path, text, Vec::new(), Some(std::sync::Arc::from(text)));
+    }
+
+    pub(super) fn saved_with_deltas(
+        &mut self,
+        path: &Path,
+        text: &str,
+        deltas: Vec<tiny_lsp::EditDelta>,
+        fallback_text: Option<std::sync::Arc<str>>,
+    ) {
         crate::editor::timeline::record_local_save_async(
             self.home.clone(),
             path.to_path_buf(),
@@ -90,7 +103,11 @@ impl App {
         if let Some(rel) = self.rel_posix(path) {
             self.symbol_index.update_file(path, &rel, text);
         }
-        self.lsp_sync_ref(path, text, true);
+        if !deltas.is_empty() || self.lsp.documents.contains_key(path) {
+            self.lsp_sync_delta(path, deltas, fallback_text, true);
+        } else {
+            self.lsp_sync_ref(path, text, true);
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_md = crate::markdown::preview::is_markdown(path);
         let is_html = super::dispatch::lean_actions::is_live_html(path);
@@ -331,7 +348,12 @@ impl App {
                         jobs.push((viewer.path.clone(), viewer.recolor_job(language)));
                     }
                 }
-                Tab::Diff | Tab::Output { .. } | Tab::Web(_) | Tab::Commit(_) | Tab::Welcome => {}
+                Tab::Diff
+                | Tab::Output { .. }
+                | Tab::Web(_)
+                | Tab::Commit(_)
+                | Tab::MultiReview(_)
+                | Tab::Welcome => {}
             }
         }
         for (path, job) in jobs {

@@ -138,6 +138,11 @@ impl ReaderThread {
         let mut buf = [0u8; 16 * 1024];
         let mut last_fg = self.shell_pid;
         let reply_mutex = Mutex::new(self.reply_writer);
+        let shared_fg = self.shared.clone();
+        let fg_resolver = daemon::ForegroundResolver::spawn(move |fg| {
+            let _ = shared_fg.events.send(InternalEvent::ForegroundProc(fg));
+            (shared_fg.wake)();
+        });
 
         loop {
             if self.shutting_down.load(Ordering::Relaxed) {
@@ -146,26 +151,22 @@ impl ReaderThread {
             match self.reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    let replaying = self.shared.replaying.load(Ordering::Relaxed);
                     process_pty_chunk(
                         &buf[..n],
                         &mut scanner,
                         &mut parser,
                         &self.shared,
                         &mut |reply| {
-                            if let Ok(mut w) = reply_mutex.lock() {
+                            if !replaying && let Ok(mut w) = reply_mutex.lock() {
                                 let _ = w.write_all(&reply);
                                 let _ = w.flush();
                             }
                         },
                     );
-                    if let ForegroundUpdate::Changed(fg) =
-                        daemon::inspect_foreground_process(&self.ctrl, self.shell_pid, &mut last_fg)
-                    {
-                        let _ = self.shared.events.send(InternalEvent::ForegroundProc(fg));
-                    }
-                    if self.shared.visible.load(Ordering::Relaxed) {
-                        (self.shared.wake)();
-                    }
+                    let fg_change =
+                        daemon::poll_foreground_pid(&self.ctrl, self.shell_pid, &mut last_fg);
+                    fg_resolver.notify_change(fg_change);
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
@@ -196,6 +197,8 @@ pub(super) fn spawn_local_pty_threads(
         visible: shared.visible,
         output_seq: Arc::new(AtomicU64::new(0)),
         unread_woke: Arc::new(AtomicBool::new(false)),
+        replaying: Arc::new(AtomicBool::new(false)),
+        sync_gate: shared.sync_gate,
     };
     let event_loop = EventLoop::new(shared.term, listener, pty, true, false)
         .context("could not start the terminal reader")?;
@@ -221,4 +224,28 @@ pub(super) fn spawn_local_pty_threads(
             }
         });
     Ok(())
+}
+
+pub(super) fn shell_env(socket: Option<&std::path::Path>) -> Vec<(String, String)> {
+    let mut env_vec = vec![
+        ("TERM".to_owned(), "xterm-256color".to_owned()),
+        ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        ("TERM_PROGRAM".to_owned(), "tinyeditor".to_owned()),
+    ];
+    if let Some(socket) = socket {
+        env_vec.push((
+            tiny_agent::socket::SOCKET_ENV.to_owned(),
+            socket.to_string_lossy().into_owned(),
+        ));
+    }
+    env_vec
+}
+
+#[cfg(unix)]
+pub(super) fn default_shell_command() -> (String, Vec<String>) {
+    let sh = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned());
+    (sh, vec!["-l".to_owned()])
 }

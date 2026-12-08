@@ -21,24 +21,30 @@ impl Terminal {
         backend_rx: Receiver<BackendMsg>,
     ) {
         let id = attached.id;
-        let mut scanner = EscapeScanner::new();
-        let mut parser = Processor::new();
-
-        if !attached.replay.is_empty() {
-            let replay = std::mem::take(&mut attached.replay);
-            process_pty_chunk(&replay, &mut scanner, &mut parser, &shared, &mut |reply| {
-                attached.write_input(&reply);
-            });
-            if shared.visible.load(Ordering::Relaxed) {
-                (shared.wake)();
-            }
-        }
-
+        let initial_replay = std::mem::take(&mut attached.replay);
         let mut reader = attached.reader;
         let tx_for_replies = backend_tx;
         let _ = std::thread::Builder::new()
             .name(format!("daemon-pty-read-{id}"))
             .spawn(move || {
+                let mut scanner = EscapeScanner::new();
+                let mut parser = Processor::new();
+
+                // Feed historical replay bytes off the UI thread while suppressing stale query
+                // replies (`OSC 10/11`, `CSI 6n`, `DECRQM`) so reattaching never injects old
+                // answers into the live shell's stdin.
+                if !initial_replay.is_empty() {
+                    shared.replaying.store(true, Ordering::Relaxed);
+                    process_pty_chunk(
+                        &initial_replay,
+                        &mut scanner,
+                        &mut parser,
+                        &shared,
+                        &mut |_| {},
+                    );
+                    shared.replaying.store(false, Ordering::Relaxed);
+                }
+
                 while let Ok(frame) = daemon::read_daemon_frame(&mut reader) {
                     match frame {
                         daemon::DaemonFrame::Output(chunk) => {
@@ -51,9 +57,6 @@ impl Terminal {
                                     let _ = tx_for_replies.send(BackendMsg::Input(reply.into()));
                                 },
                             );
-                            if shared.visible.load(Ordering::Relaxed) {
-                                (shared.wake)();
-                            }
                         }
                         daemon::DaemonFrame::ForegroundProc(fg) => {
                             let _ = shared.events.send(InternalEvent::ForegroundProc(fg));

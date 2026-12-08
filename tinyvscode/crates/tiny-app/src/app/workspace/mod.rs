@@ -200,12 +200,54 @@ impl ParkedWorkspace {
         self.diagnostics.clear();
     }
 
-    pub(crate) fn kill_shells(&mut self) {
+    pub(crate) fn kill_shells(&mut self) -> Vec<u64> {
+        let mut ids = Vec::with_capacity(self.terminals.len());
         for mut tab in self.terminals.drain(..) {
+            ids.push(tab.terminal.daemon_id().unwrap_or(tab.id));
             tab.terminal.mark_kill_on_close();
         }
         self.active_terminal = 0;
         self.show_terminal = false;
+        ids
+    }
+
+    pub(crate) fn current_folder_terminals(&self) -> FolderTerminals {
+        FolderTerminals {
+            tabs: self
+                .terminals
+                .iter()
+                .map(|tab| tiny_config::SavedTerminal {
+                    id: tab.terminal.daemon_id().unwrap_or(tab.id),
+                    group_id: tab.group_id,
+                    custom_title: tab.custom_title.clone(),
+                    title: tab.title.clone(),
+                    cwd: Some(tab.terminal.cwd().to_path_buf()),
+                })
+                .collect(),
+            active: self
+                .active_terminal
+                .min(self.terminals.len().saturating_sub(1)),
+        }
+    }
+
+    /// Saves `FolderTerminals` (with any `daemon_id`s assigned after parking and live `cwd`s)
+    /// plus cold scrollback snapshots so warm->cold eviction and window exit never orphan shells.
+    pub(crate) fn persist_terminals(&self, store: &tiny_config::Store) {
+        if self.restricted || self.root.as_os_str().is_empty() {
+            return;
+        }
+        let ft = self.current_folder_terminals();
+        let _ = store.save_folder_terminals(&self.root, &ft);
+        for tab in &self.terminals {
+            let text = tab.terminal.export_scrollback_text(400);
+            if let Some(bytes) = crate::terminal::daemon::encode_cold_snapshot(
+                &text,
+                tiny_config::TERMINAL_SNAPSHOT_BYTES,
+            ) {
+                let id = tab.terminal.daemon_id().unwrap_or(tab.id);
+                let _ = store.save_terminal_snapshot(id, &bytes);
+            }
+        }
     }
 
     pub(crate) fn summary(&self) -> ParkedSummary {

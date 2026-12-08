@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde_json::json;
 use wasmi::{Caller, Engine, Linker, Module};
 
-use crate::runtime::{HostState, wasm_error};
+use crate::running::{HostState, wasm_error};
 use crate::{Host, MAX_LOG_LINE_CHARS, MAX_LOG_LINES, MAX_OUTPUT_BYTES, Permission};
 
 /// Allocates `bytes.len()` in plugin linear memory via `tiny_alloc` and returns `(ptr << 32) | len`.
@@ -17,13 +17,20 @@ pub(crate) fn give(caller: &mut Caller<'_, HostState>, bytes: Option<Vec<u8>>) -
     let handed = (|| {
         let alloc_len = i32::try_from(bytes.len()).ok()?;
         let byte_count = u32::try_from(bytes.len()).ok()?;
-        let memory = caller.get_export("memory")?.into_memory()?;
-        let alloc = caller
-            .get_export("tiny_alloc")?
-            .into_func()?
-            .typed::<i32, i32>(&*caller)
-            .ok()?;
-        let ptr = alloc.call(&mut *caller, alloc_len).ok()?;
+        let memory = match caller.data().memory {
+            Some(mem) => mem,
+            None => caller.get_export("memory")?.into_memory()?,
+        };
+        let ptr = if let Some(alloc) = caller.data().alloc {
+            alloc.call(&mut *caller, alloc_len).ok()?
+        } else {
+            let alloc = caller
+                .get_export("tiny_alloc")?
+                .into_func()?
+                .typed::<i32, i32>(&*caller)
+                .ok()?;
+            alloc.call(&mut *caller, alloc_len).ok()?
+        };
         let offset = usize::try_from(ptr.cast_unsigned()).ok()?;
         memory.write(&mut *caller, offset, &bytes).ok()?;
         let packed = (u64::from(ptr.cast_unsigned()) << 32) | u64::from(byte_count);
@@ -33,7 +40,10 @@ pub(crate) fn give(caller: &mut Caller<'_, HostState>, bytes: Option<Vec<u8>>) -
 }
 
 fn take(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<Vec<u8>> {
-    let memory = caller.get_export("memory")?.into_memory()?;
+    let memory = match caller.data().memory {
+        Some(mem) => mem,
+        None => caller.get_export("memory")?.into_memory()?,
+    };
     let len = usize::try_from(len.cast_unsigned()).ok()?;
     if len > MAX_OUTPUT_BYTES {
         return None;
@@ -59,8 +69,10 @@ fn dispatch_tiny_call(caller: &mut Caller<'_, HostState>, op: &str, req_json: &s
     let Some(allowed_any) = Permission::of_call_op(op) else {
         return json!({
             "ok": false,
-            "code": "unknown_op",
-            "error": format!("unknown host operation `{op}`")
+            "error": {
+                "code": "unknown_op",
+                "message": format!("unknown host operation `{op}`")
+            }
         })
         .to_string();
     };
@@ -72,8 +84,10 @@ fn dispatch_tiny_call(caller: &mut Caller<'_, HostState>, op: &str, req_json: &s
         let needed = allowed_any[0].name();
         return json!({
             "ok": false,
-            "code": "permission_denied",
-            "error": format!("operation `{op}` requires permission `{needed}`")
+            "error": {
+                "code": "permission_denied",
+                "message": format!("operation `{op}` requires permission `{needed}`")
+            }
         })
         .to_string();
     }
@@ -122,7 +136,23 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<HostState>> {
                     return -1;
                 };
                 let resp = dispatch_tiny_call(&mut caller, &op, &req);
-                give(&mut caller, Some(resp.into_bytes()))
+                let bytes = if resp.len() > MAX_OUTPUT_BYTES {
+                    json!({
+                        "ok": false,
+                        "error": {
+                            "code": "too_large",
+                            "message": format!(
+                                "operation `{op}` response ({} bytes) exceeds {MAX_OUTPUT_BYTES} bytes",
+                                resp.len()
+                            )
+                        }
+                    })
+                    .to_string()
+                    .into_bytes()
+                } else {
+                    resp.into_bytes()
+                };
+                give(&mut caller, Some(bytes))
             },
         )
         .map_err(wasm_error)?;
@@ -220,6 +250,7 @@ pub(crate) fn validate_wasm_imports(
 ) -> Result<(Engine, Module)> {
     let mut config = wasmi::Config::default();
     config.consume_fuel(true);
+    config.compilation_mode(wasmi::CompilationMode::LazyTranslation);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, wasm).map_err(wasm_error)?;
     for import in module.imports() {

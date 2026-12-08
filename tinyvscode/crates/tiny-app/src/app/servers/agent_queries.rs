@@ -1,5 +1,6 @@
 //! Read-only `diagnostics` and `lsp` `MCP` queries against `Active` ([`App`]) and `Warm`
-//! ([`ParkedWorkspace`]) workspaces without opening editor popups or blocking the UI thread.
+//! ([`ParkedWorkspace`]) workspaces (`T6` + `T7` + `V8`: `workspace/symbol` delegation,
+//! headless cold-server auto-start, `references`, `documentSymbols`, and `waitForDiagnosticsMs`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +18,8 @@ use crate::app::App;
 use crate::app::server_worker::{HeadlessReply, LspJob};
 use crate::app::tabs::Tab;
 use crate::app::workspace::ParkedWorkspace;
+
+const MAX_PENDING_HEADLESS: usize = 32;
 
 pub(in crate::app) struct WorkspaceDiagView<'a> {
     pub roots: &'a WorkspaceRoots,
@@ -105,6 +108,31 @@ impl WorkspaceDiagView<'_> {
 
     pub(in crate::app) fn prepare_lsp(&self, query: &LspQuery) -> LspPlan {
         if query.action == LspAction::Symbols {
+            if !self.restricted
+                && let Some((sid, running)) = self
+                    .lsp
+                    .running
+                    .iter()
+                    .find(|(_, r)| r.capabilities.workspace_symbol)
+            {
+                let (tx, rx) = channel();
+                running.jobs.push(LspJob::Headless {
+                    path: PathBuf::new(),
+                    text: None,
+                    action: LspAction::Symbols,
+                    query: query.query.clone(),
+                    line: 1,
+                    column: 1,
+                    limit: query.limit,
+                    reply: HeadlessReply(tx),
+                });
+                return LspPlan::Dispatched {
+                    server_name: sid.to_string(),
+                    roots: self.roots.clone(),
+                    rx,
+                    timeout: tiny_lsp::REQUEST_TIMEOUT,
+                };
+            }
             let roots = self
                 .roots
                 .entries
@@ -167,19 +195,33 @@ impl WorkspaceDiagView<'_> {
             _ => None,
         });
         let (tx, rx) = channel();
-        running.jobs.push(LspJob::Headless {
-            path: resolved.full,
-            text: open_text,
-            line: u32::try_from(query.line.unwrap_or(1)).unwrap_or(u32::MAX),
-            column: u32::try_from(query.column.unwrap_or(1)).unwrap_or(u32::MAX),
-            hover: query.action == LspAction::Hover,
-            reply: HeadlessReply(tx),
-        });
+        running
+            .jobs
+            .push(build_headless_job(resolved.full, open_text, query, tx));
         LspPlan::Dispatched {
             server_name: server_id.to_string(),
             roots: self.roots.clone(),
             rx,
+            timeout: tiny_lsp::REQUEST_TIMEOUT,
         }
+    }
+}
+
+fn build_headless_job(
+    path: PathBuf,
+    text: Option<String>,
+    query: &LspQuery,
+    tx: std::sync::mpsc::Sender<anyhow::Result<Value>>,
+) -> LspJob {
+    LspJob::Headless {
+        path,
+        text,
+        action: query.action,
+        query: query.query.clone(),
+        line: u32::try_from(query.line.unwrap_or(1)).unwrap_or(u32::MAX),
+        column: u32::try_from(query.column.unwrap_or(1)).unwrap_or(u32::MAX),
+        limit: query.limit,
+        reply: HeadlessReply(tx),
     }
 }
 
@@ -199,9 +241,55 @@ impl App {
         .answer_diagnostics(query)
     }
 
-    pub(crate) fn prepare_agent_lsp(&self, query: &LspQuery) -> LspPlan {
+    pub(crate) fn prepare_agent_lsp(&mut self, query: &LspQuery) -> LspPlan {
         let roots = self.agent.roots_snapshot();
         let catalog = self.lsp_offers.catalog();
+        if query.action != LspAction::Symbols
+            && !self.restricted
+            && let Some(raw_path) = query.path.as_deref()
+            && let Ok(resolved) = roots.resolve(raw_path)
+        {
+            let key = server_key(&catalog, &resolved.full);
+            let cmd = crate::lsp::offer::command_for(
+                &self.config.lsp,
+                |k| self.lsp.chosen.get(k).cloned(),
+                &key,
+            )
+            .or_else(|| self.store.as_ref()?.server_choice(&key))
+            .or_else(|| {
+                let ctx = crate::lsp::offer::find_context(&self.root, &self.home, true);
+                crate::lsp::offer::auto_command_for_file(&catalog, &ctx, &resolved.full)
+            });
+            if let Some(command) = cmd {
+                let server_id = ServerId::of(&command);
+                if !self.lsp.running.contains_key(&server_id)
+                    && !self.lsp.failed.contains(&server_id)
+                {
+                    if !self.lsp.starting.contains_key(&server_id) {
+                        self.start_lsp(server_id.clone());
+                    }
+                    let open_text = self.tabs.iter().find_map(|tab| match tab {
+                        Tab::Editor(ed) if ed.path == resolved.full => Some(ed.text.clone()),
+                        _ => None,
+                    });
+                    let queue = self
+                        .lsp
+                        .pending_headless
+                        .entry(server_id.clone())
+                        .or_default();
+                    if queue.len() < MAX_PENDING_HEADLESS {
+                        let (tx, rx) = channel();
+                        queue.push(build_headless_job(resolved.full, open_text, query, tx));
+                        return LspPlan::Dispatched {
+                            server_name: server_id.to_string(),
+                            roots,
+                            rx,
+                            timeout: tiny_lsp::START_TIMEOUT + tiny_lsp::REQUEST_TIMEOUT,
+                        };
+                    }
+                }
+            }
+        }
         WorkspaceDiagView {
             roots: &roots,
             tabs: &self.tabs,

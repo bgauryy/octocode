@@ -1,35 +1,20 @@
-//! `wasmi` sandbox instance lifecycle and [`Plugin`] execution methods.
+//! [`Plugin`] manifest loading and cached `wasmi` execution entrypoints.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
-use wasmi::{Instance, Memory, Store, StoreLimits, StoreLimitsBuilder, WasmParams};
 
 use crate::data::{LanguageDecl, ServerDecl};
-use crate::linker::{linker, validate_wasm_imports};
 use crate::manifest::PluginManifest;
+pub(crate) use crate::running::wasm_error;
+use crate::running::{PairExport, Running};
 use crate::view::{ViewNode, parse_view_nodes};
+use crate::wasm_check::validate_wasm_contract;
 use crate::{
-    FUEL_PER_CALL, Host, LANGUAGE_API, MAX_MANIFEST_BYTES, MAX_MEMORY_BYTES, MAX_OUTPUT_BYTES,
-    NOTIFICATION, NoHost, Permission, PluginCommand, PluginMenu, PluginView, STATUS_CHANGED,
-    ViewItem, parse_view,
+    FUEL_PER_CALL, Host, LANGUAGE_API, MAX_MANIFEST_BYTES, MAX_MEMORY_BYTES, NOTIFICATION, NoHost,
+    Permission, PluginCommand, PluginMenu, PluginView, STATUS_CHANGED, ViewItem, parse_view,
 };
-
-pub(crate) struct HostState {
-    pub(crate) limits: StoreLimits,
-    pub(crate) log: VecDeque<String>,
-    pub(crate) host: Box<dyn Host>,
-    pub(crate) permissions: Vec<Permission>,
-    pub(crate) selection: Option<String>,
-}
-
-pub(crate) struct Running {
-    store: Store<HostState>,
-    instance: Instance,
-    memory: Memory,
-}
 
 /// Loaded plugin instance (`manifest_version = 1` or legacy `api = 2..4`), compiling `plugin.wasm` lazily.
 pub struct Plugin {
@@ -60,10 +45,6 @@ impl std::fmt::Debug for Plugin {
     }
 }
 
-pub(crate) fn wasm_error(err: impl std::fmt::Display) -> anyhow::Error {
-    anyhow!("{err}")
-}
-
 fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
     let size = std::fs::metadata(path)
         .with_context(|| format!("could not read {}", path.display()))?
@@ -75,70 +56,6 @@ fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
         );
     }
     std::fs::read(path).with_context(|| format!("could not read {}", path.display()))
-}
-
-impl Running {
-    fn start(wasm: &[u8], permissions: &[Permission], host: Box<dyn Host>) -> Result<Self> {
-        let (engine, module) = validate_wasm_imports(wasm, permissions)?;
-        let state = HostState {
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MAX_MEMORY_BYTES)
-                .build(),
-            log: VecDeque::new(),
-            host,
-            permissions: permissions.to_vec(),
-            selection: None,
-        };
-        let mut store = Store::new(&engine, state);
-        store.limiter(|state| &mut state.limits);
-        store.set_fuel(FUEL_PER_CALL).map_err(wasm_error)?;
-        let instance = linker(&engine)?
-            .instantiate_and_start(&mut store, &module)
-            .map_err(wasm_error)?;
-        let memory = instance
-            .get_export(&store, "memory")
-            .and_then(wasmi::Extern::into_memory)
-            .context("the plugin does not export `memory`")?;
-        Ok(Self {
-            store,
-            instance,
-            memory,
-        })
-    }
-
-    fn write_string(&mut self, text: &str) -> Result<(i32, i32)> {
-        let len = i32::try_from(text.len()).context("the text is too long for a plugin")?;
-        let alloc = self
-            .instance
-            .get_typed_func::<i32, i32>(&self.store, "tiny_alloc")
-            .map_err(|_| anyhow!("the plugin does not export `tiny_alloc`"))?;
-        let ptr = alloc.call(&mut self.store, len).map_err(wasm_error)?;
-        let offset = usize::try_from(ptr.cast_unsigned())
-            .map_err(|_| anyhow!("`tiny_alloc` offset overflow"))?;
-        self.memory
-            .write(&mut self.store, offset, text.as_bytes())
-            .map_err(|_| anyhow!("`tiny_alloc` returned a buffer outside the plugin's memory"))?;
-        Ok((ptr, len))
-    }
-
-    fn read_packed(&self, packed: i64) -> Result<String> {
-        let packed_u64 = packed.cast_unsigned();
-        let len_u32 = u32::try_from(packed_u64 & 0xffff_ffff).unwrap_or(u32::MAX);
-        let len = usize::try_from(len_u32).unwrap_or(usize::MAX);
-        if len > MAX_OUTPUT_BYTES {
-            bail!("the plugin returned {len} bytes; the limit is {MAX_OUTPUT_BYTES}");
-        }
-        let offset = usize::try_from(packed_u64 >> 32).unwrap_or(usize::MAX);
-        let end = offset
-            .checked_add(len)
-            .ok_or_else(|| anyhow!("the plugin returned a string outside its memory"))?;
-        let slice = self
-            .memory
-            .data(&self.store)
-            .get(offset..end)
-            .ok_or_else(|| anyhow!("the plugin returned a string outside its memory"))?;
-        Ok(String::from_utf8_lossy(slice).into_owned())
-    }
 }
 
 impl Plugin {
@@ -190,15 +107,14 @@ impl Plugin {
         })
     }
 
-    /// Validates `plugin.wasm` bytecode and imports ahead of time (used during package staging).
+    /// Validates `plugin.wasm` bytecode, imports, `memory`, `tiny_alloc`, and required exports.
     pub fn validate_module_imports(&self) -> Result<()> {
         if !self.has_module {
             return Ok(());
         }
         let max_bytes = u64::try_from(MAX_MEMORY_BYTES).unwrap_or(u64::MAX);
         let wasm = read_bounded(&self.path, max_bytes, "plugin module")?;
-        validate_wasm_imports(&wasm, &self.manifest.permissions)?;
-        Ok(())
+        validate_wasm_contract(&wasm, &self.manifest)
     }
 
     pub fn id(&self) -> &str {
@@ -286,46 +202,41 @@ impl Plugin {
             .context("the plugin module is not loaded")
     }
 
-    fn has_export(&mut self, name: &str) -> Result<bool> {
-        let running = self.running()?;
-        Ok(running.instance.get_export(&running.store, name).is_some())
-    }
-
-    fn call<P: WasmParams>(
-        &mut self,
-        export: &str,
-        texts: &[&str],
-        params: impl FnOnce(&[(i32, i32)]) -> P,
-    ) -> Result<String> {
+    fn call_pair(&mut self, which: PairExport, a: &str, b: &str) -> Result<String> {
         let (fuel, name) = (self.fuel_per_call, self.manifest.name.clone());
         let running = self.running()?;
         running.store.set_fuel(fuel).map_err(wasm_error)?;
-        // Look the export up before allocating its inputs: the guest frees an input buffer only
-        // when the export runs, so inputs written for a missing export would stay allocated.
-        let func = running
-            .instance
-            .get_typed_func::<P, i64>(&running.store, export)
-            .map_err(|_| anyhow!("the plugin does not export `{export}`"))?;
-        let written = texts
-            .iter()
-            .map(|text| running.write_string(text))
-            .collect::<Result<Vec<_>>>()?;
+        // Resolve the cached typed export before writing guest buffers so missing exports never
+        // leak uncollected guest allocations.
+        let (func, _) = running.pair_func(which)?;
+        let (a_ptr, a_len) = running.write_string(a)?;
+        let (b_ptr, b_len) = running.write_string(b)?;
         let packed = func
-            .call(&mut running.store, params(&written))
+            .call(&mut running.store, (a_ptr, a_len, b_ptr, b_len))
+            .map_err(|err| anyhow!("plugin `{name}` failed: {err}"))?;
+        running.read_packed(packed)
+    }
+
+    fn call_view_raw(&mut self, id: &str) -> Result<String> {
+        let (fuel, name) = (self.fuel_per_call, self.manifest.name.clone());
+        let running = self.running()?;
+        running.store.set_fuel(fuel).map_err(wasm_error)?;
+        let func = running
+            .fn_view
+            .ok_or_else(|| anyhow!("the plugin does not export `tiny_view`"))?;
+        let (ptr, len) = running.write_string(id)?;
+        let packed = func
+            .call(&mut running.store, (ptr, len))
             .map_err(|err| anyhow!("plugin `{name}` failed: {err}"))?;
         running.read_packed(packed)
     }
 
     pub fn run(&mut self, command: &str, context: &str) -> Result<String> {
-        if self.has_export("tiny_run")? {
-            return self.call("tiny_run", &[command, context], |at| {
-                (at[0].0, at[0].1, at[1].0, at[1].1)
-            });
+        if self.running()?.fn_run.is_some() {
+            return self.call_pair(PairExport::Run, command, context);
         }
         let payload = json!({ "command": command, "context": context }).to_string();
-        let raw = self.call("tiny_event", &["command:run", &payload], |at| {
-            (at[0].0, at[0].1, at[1].0, at[1].1)
-        })?;
+        let raw = self.call_pair(PairExport::Event, "command:run", &payload)?;
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(text) = val
                 .get("text")
@@ -352,32 +263,26 @@ impl Plugin {
     }
 
     pub fn view(&mut self, id: &str) -> Result<Vec<ViewItem>> {
-        Ok(parse_view(&self.call("tiny_view", &[id], |at| at[0])?))
+        Ok(parse_view(&self.call_view_raw(id)?))
     }
 
     pub fn view_nodes(&mut self, id: &str) -> Result<Vec<ViewNode>> {
-        Ok(parse_view_nodes(
-            &self.call("tiny_view", &[id], |at| at[0])?,
-        ))
+        Ok(parse_view_nodes(&self.call_view_raw(id)?))
     }
 
     pub fn event(&mut self, kind: &str, payload_json: &str) -> Result<String> {
-        let export = if self.has_export("tiny_event")? {
-            "tiny_event"
+        let which = if self.running()?.fn_event.is_some() {
+            PairExport::Event
         } else {
-            "tiny_on"
+            PairExport::On
         };
-        self.call(export, &[kind, payload_json], |at| {
-            (at[0].0, at[0].1, at[1].0, at[1].1)
-        })
+        self.call_pair(which, kind, payload_json)
     }
 
     pub fn agent_tool(&mut self, tool_name: &str, arguments: &serde_json::Value) -> Result<String> {
-        if self.has_export("tiny_agent_tool")? {
+        if self.running()?.fn_agent_tool.is_some() {
             let args_json = arguments.to_string();
-            return self.call("tiny_agent_tool", &[tool_name, &args_json], |at| {
-                (at[0].0, at[0].1, at[1].0, at[1].1)
-            });
+            return self.call_pair(PairExport::AgentTool, tool_name, &args_json);
         }
         let payload = json!({ "name": tool_name, "arguments": arguments }).to_string();
         self.event("agent:tool", &payload)
@@ -387,13 +292,11 @@ impl Plugin {
         if !self.wants_notifications {
             return Ok(String::new());
         }
-        if self.manifest.manifest_version.is_some() && self.has_export("tiny_event")? {
+        if self.manifest.manifest_version.is_some() && self.running()?.fn_event.is_some() {
             let payload = json!({ "key": key, "button": button }).to_string();
             return self.event("ui:notification", &payload);
         }
         let context = format!("key={key}\nbutton={button}");
-        self.call("tiny_on", &[NOTIFICATION, &context], |at| {
-            (at[0].0, at[0].1, at[1].0, at[1].1)
-        })
+        self.call_pair(PairExport::On, NOTIFICATION, &context)
     }
 }

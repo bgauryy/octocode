@@ -35,14 +35,7 @@ pub(super) struct Text {
 /// the code.
 pub(super) fn gutter_width(ui: &Ui, font: &FontId, editor: &Editor) -> f32 {
     let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(font, '0'));
-    let lines = editor
-        .view
-        .row_lines
-        .iter()
-        .flatten()
-        .last()
-        .copied()
-        .unwrap_or(1);
+    let lines = editor.buf.len_lines().max(1);
     let digits = lines.to_string().len().max(2);
     f32::from(u8::try_from(digits).unwrap_or(u8::MAX)) * char_w
         + f32::from(design::PAD)

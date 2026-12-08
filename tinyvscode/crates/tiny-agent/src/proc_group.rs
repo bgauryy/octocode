@@ -18,6 +18,20 @@ pub fn own_group(cmd: &mut Command) {
     }
 }
 
+/// Lowers scheduling priority for heavy background build commands on Windows while preserving
+/// process-group isolation and `CREATE_NO_WINDOW`.
+pub fn apply_heavy_priority(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // BELOW_NORMAL_PRIORITY_CLASS (0x0000_4000) | CREATE_NO_WINDOW (0x0800_0000)
+        // | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
+        cmd.creation_flags(0x0000_4000 | 0x0800_0000 | 0x0000_0200);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Force-kills the entire process group led by `pid` on Unix (`kill -s KILL -- -<pid>`)
 /// or the process tree rooted at `pid` on Windows (`taskkill /T /F /PID <pid>`).
 pub fn kill_group(pid: u32) {

@@ -1,6 +1,7 @@
 //! The diff of one file: unified or side by side, with hunk and line actions.
 
 mod colors;
+pub(crate) mod multi_buffer;
 mod paint;
 mod rows;
 mod view;

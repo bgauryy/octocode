@@ -7,6 +7,7 @@ mod selection;
 #[cfg(test)]
 mod tests;
 mod text_area;
+pub(crate) mod windowed_edit;
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -54,6 +55,8 @@ pub struct Cache {
     pub multi: MultiCursor,
     /// Per-file in-buffer Find & Replace state (`Cmd/Ctrl+F`, `Cmd/Ctrl+Alt+F`).
     pub find: Box<BufferFindState>,
+    /// Lazy 256-line syntax lexer checkpoints for multi-megabyte windowed editors.
+    pub sparse_checkpoints: windowed_edit::SparseCheckpoints,
 }
 
 impl std::fmt::Debug for Cache {
@@ -244,13 +247,16 @@ impl Cache {
             .map_or(0.0, |(_, galley)| galley.size().y)
     }
 
-    fn conflicts(&mut self, text: &str) -> usize {
-        let hash = hash_str(text);
+    fn conflicts(&mut self, text: &str, revision: u64) -> usize {
         match self.conflicts {
-            Some((known, count)) if known == hash => count,
+            Some((known, count)) if known == revision => count,
             _ => {
-                let count = conflict::blocks(text).len();
-                self.conflicts = Some((hash, count));
+                let count = if text.len() > (2 << 20) || !text.contains("<<<<<<<") {
+                    0
+                } else {
+                    conflict::blocks(text).len()
+                };
+                self.conflicts = Some((revision, count));
                 count
             }
         }
@@ -314,8 +320,22 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     if editor.view.widget.is_none() {
         trim_widget_undo(ui.ctx(), id);
     }
-    let text_hash = hash_str(&editor.text);
-    editor.view.find.refresh(&editor.text, text_hash);
+    let rev_key = (editor.id << 32) ^ editor.revision.wrapping_add(1);
+    editor.view.find.refresh(&editor.text, rev_key);
+    if editor.buf.len_lines() > windowed_edit::LARGE_EDITOR_MIN_LINES {
+        windowed_edit::show_windowed_editor(
+            ui,
+            editor,
+            id,
+            &font,
+            colors,
+            row,
+            gutter,
+            prefs.word_wrap,
+            reveal,
+        );
+        return chosen;
+    }
 
     let right_press =
         ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Secondary));

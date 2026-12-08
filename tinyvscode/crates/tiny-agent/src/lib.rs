@@ -6,16 +6,20 @@ pub mod acp;
 pub mod event;
 pub mod exec;
 mod exec_runner;
+pub mod local_ipc;
 pub mod mcp;
 pub mod paths;
 pub mod plugin_tools;
 pub mod proc_group;
 pub mod proxy;
+mod read_stream;
 pub mod rpc;
 pub mod search;
 pub mod socket;
 pub mod tools;
 pub mod window;
+
+pub use crate::local_ipc::{LocalListener, LocalStream};
 
 #[cfg(test)]
 mod tests;

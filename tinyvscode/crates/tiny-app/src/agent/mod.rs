@@ -39,14 +39,49 @@ pub(crate) use ui::handle;
 
 /// How long a connection waits for the UI thread to take a request.
 const REPLY_WAIT: Duration = Duration::from_secs(3);
-#[cfg(unix)]
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
-#[cfg(unix)]
 const MAX_CONNECTIONS: usize = 32;
-#[cfg(unix)]
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The source named on an agent's notifications when no `initialize` named its client.
 const UNNAMED_CLIENT: &str = "agent";
+
+/// Condition-variable pulse signalled whenever a language server publishes fresh diagnostics.
+#[derive(Default)]
+pub(crate) struct DiagPulse {
+    seq: std::sync::Mutex<u64>,
+    cvar: std::sync::Condvar,
+}
+
+impl DiagPulse {
+    pub(crate) fn current(&self) -> u64 {
+        *self.seq.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn bump(&self) {
+        let mut guard = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = guard.wrapping_add(1);
+        drop(guard);
+        self.cvar.notify_all();
+    }
+
+    pub(crate) fn wait_since(&self, since: u64, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+        while *guard == since {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (next, res) = self
+                .cvar
+                .wait_timeout(guard, rem)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next;
+            if res.timed_out() {
+                break;
+            }
+        }
+    }
+}
 
 const PENDING: u8 = 0;
 const TAKEN: u8 = 1;
@@ -136,6 +171,8 @@ pub(crate) struct Agent {
     roots: Arc<RwLock<WorkspaceRoots>>,
     locks: FileLocks,
     pub(crate) changesets: ChangesetTracker,
+    pub(crate) diag_pulse: Arc<DiagPulse>,
+    pub(crate) build_semaphore: Option<Arc<tiny_agent::exec::BuildSemaphore>>,
     bridge_meta: Option<(PathBuf, Sender<Msg>, egui::Context)>,
     pub(crate) waiting: HashMap<String, Sender<Option<String>>>,
     pub(crate) next: u64,
@@ -157,11 +194,13 @@ impl Agent {
         let shared_roots = Arc::new(RwLock::new(roots));
         let locks = FileLocks::default();
         let changesets = ChangesetTracker::default();
+        let diag_pulse = Arc::new(DiagPulse::default());
         let bridge = Bridge {
             home: home.to_owned(),
             roots: Arc::clone(&shared_roots),
             locks: locks.clone(),
             changesets: changesets.clone(),
+            diag_pulse: Arc::clone(&diag_pulse),
             tx: tx.clone(),
             ctx: ctx.clone(),
         };
@@ -172,6 +211,8 @@ impl Agent {
             roots: shared_roots,
             locks,
             changesets,
+            diag_pulse,
+            build_semaphore: None,
             bridge_meta: Some((home.to_owned(), tx, ctx)),
             waiting: HashMap::new(),
             next: 0,
@@ -183,20 +224,47 @@ impl Agent {
     }
 
     /// Builds a [`Bridge`] sharing this workspace's live roots, locks, and changeset tracker.
-    pub(in crate::agent) fn make_bridge(
-        &self,
-        home: PathBuf,
-        tx: Sender<Msg>,
-        ctx: egui::Context,
-    ) -> Bridge {
+    pub(crate) fn make_bridge(&self, home: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Bridge {
         Bridge {
             home,
             roots: Arc::clone(&self.roots),
             locks: self.locks.clone(),
             changesets: self.changesets.clone(),
+            diag_pulse: Arc::clone(&self.diag_pulse),
             tx,
             ctx,
         }
+    }
+
+    /// Builds a confined [`Bridge`] rooted at a single worktree path (`AgentSandbox` slot).
+    pub(crate) fn make_sandbox_bridge(
+        &self,
+        home: PathBuf,
+        worktree_root: &Path,
+        exclude_globs: Vec<String>,
+        tx: Sender<Msg>,
+        ctx: egui::Context,
+    ) -> Bridge {
+        let sb_roots = WorkspaceRoots::single(worktree_root, exclude_globs);
+        Bridge {
+            home,
+            roots: Arc::new(RwLock::new(sb_roots)),
+            locks: FileLocks::default(),
+            changesets: self.changesets.clone(),
+            diag_pulse: Arc::clone(&self.diag_pulse),
+            tx,
+            ctx,
+        }
+    }
+
+    pub(crate) fn shared_build_semaphore(
+        &mut self,
+        max_slots: usize,
+    ) -> Arc<tiny_agent::exec::BuildSemaphore> {
+        Arc::clone(
+            self.build_semaphore
+                .get_or_insert_with(|| tiny_agent::exec::BuildSemaphore::new(max_slots)),
+        )
     }
 
     pub(crate) fn roots_snapshot(&self) -> WorkspaceRoots {
@@ -218,6 +286,7 @@ impl Agent {
                 roots: Arc::clone(&self.roots),
                 locks: self.locks.clone(),
                 changesets: self.changesets.clone(),
+                diag_pulse: Arc::clone(&self.diag_pulse),
                 tx: tx.clone(),
                 ctx: ctx.clone(),
             };
@@ -236,6 +305,7 @@ impl Agent {
         self.listener = std::mem::take(&mut started.listener);
         self.roots = started.roots;
         self.locks = started.locks;
+        self.diag_pulse = started.diag_pulse;
         self.bridge_meta = started.bridge_meta.take();
     }
 

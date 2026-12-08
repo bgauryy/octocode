@@ -19880,10 +19880,26 @@ var LanguageDeclSchema = external_exports.strictObject({
   long_strings: external_exports.array(external_exports.tuple([external_exports.string().min(1), external_exports.string().min(1)])).default([]),
   keywords: external_exports.array(external_exports.string().min(1)).default([])
 });
+var ServerRuntimeSchema = external_exports.enum([
+  "none",
+  "node",
+  "python",
+  "go",
+  "java",
+  "dotnet",
+  "ruby",
+  "php",
+  "elixir",
+  "swift",
+  "dart",
+  "haskell"
+]);
 var ServerDeclSchema = external_exports.object({
   name: external_exports.string().min(1),
   languages: external_exports.array(external_exports.string().regex(EXT_REGEX, "lowercase extension without dot")).min(1),
-  command: external_exports.string().min(1)
+  command: external_exports.string().min(1),
+  runtime: ServerRuntimeSchema,
+  install: external_exports.array(external_exports.object({ kind: external_exports.string().min(1) }).catchall(external_exports.unknown())).min(1)
 }).catchall(external_exports.unknown());
 var AgentToolDeclSchema = external_exports.strictObject({
   name: external_exports.string().regex(/^[a-z][a-z0-9_]{0,47}$/, "must match ^[a-z][a-z0-9_]{0,47}$"),
@@ -19998,6 +20014,19 @@ var ManifestV1Schema = external_exports.strictObject({
       path: ["agent"],
       message: '[agent] / [[agent.tool]] declarations require "agent" in permissions'
     });
+  }
+  if (m.agent) {
+    const toolNames = /* @__PURE__ */ new Set();
+    for (const tool of m.agent.tool) {
+      if (toolNames.has(tool.name)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent", "tool"],
+          message: `duplicate [[agent.tool]] name "${tool.name}"`
+        });
+      }
+      toolNames.add(tool.name);
+    }
   }
   const seenExts = /* @__PURE__ */ new Set();
   for (const lang of m.language) {
@@ -20168,6 +20197,7 @@ Common options:
   --hosts <csv>           Comma-separated HTTPS/loopback host_permissions patterns (init)
   --key <path>            Private key file (.key) produced by keygen (sign)
   --key-id <id>           Publisher or official key identifier (keygen, sign)
+  --force                 Overwrite existing keypair files in --out-dir (keygen)
   --strict                Require plugin.sig and compiled plugin.wasm when WASM-backed (validate)
   --allow-unsigned        Allow packing without plugin.sig for local development (pack)
   --help                  Show usage, inputs, outputs, effects, and exit codes
@@ -20188,7 +20218,7 @@ var SUB_HELP = {
   "validate-view": `Usage: node scripts/plugin-tool.mjs validate-view --file <view.json>`,
   "validate-index": `Usage: node scripts/plugin-tool.mjs validate-index --file <index.toml>`,
   schema: `Usage: node scripts/plugin-tool.mjs schema [--out <plugin-manifest-v1.schema.json>]`,
-  keygen: `Usage: node scripts/plugin-tool.mjs keygen --out-dir <path> [--key-id <id>]`,
+  keygen: `Usage: node scripts/plugin-tool.mjs keygen --out-dir <path> [--key-id <id>] [--force]`,
   sign: `Usage: node scripts/plugin-tool.mjs sign --dir <path> --key <path> [--key-id <id>]`,
   pack: `Usage: node scripts/plugin-tool.mjs pack --dir <path> --out <file.tinyplugin> [--allow-unsigned]`
 };
@@ -20504,13 +20534,160 @@ function validateDir(dir, strict = false) {
       }
     }
   }
+  function readVarUint(buf, state) {
+    let result = 0;
+    let shift = 0;
+    while (state.pos < buf.length) {
+      const byte = buf[state.pos++];
+      result |= (byte & 127) << shift;
+      if ((byte & 128) === 0) return result >>> 0;
+      shift += 7;
+    }
+    throw new Error("truncated LEB128 in plugin.wasm");
+  }
+  function readUtf8(buf, state) {
+    const len = readVarUint(buf, state);
+    const str = buf.subarray(state.pos, state.pos + len).toString("utf8");
+    state.pos += len;
+    return str;
+  }
+  function inspectWasmFuncSignatures(wasmBuf) {
+    const state = { pos: 8 };
+    const types = [];
+    const funcTypeIndices = [];
+    const funcExports = /* @__PURE__ */ new Map();
+    while (state.pos < wasmBuf.length) {
+      const sectionId = wasmBuf[state.pos++];
+      const sectionLen = readVarUint(wasmBuf, state);
+      const end = state.pos + sectionLen;
+      if (sectionId === 1) {
+        const count = readVarUint(wasmBuf, state);
+        for (let i = 0; i < count; i += 1) {
+          const form = wasmBuf[state.pos++];
+          if (form !== 96) {
+            state.pos = end;
+            break;
+          }
+          const pCount = readVarUint(wasmBuf, state);
+          const params = [...wasmBuf.subarray(state.pos, state.pos + pCount)];
+          state.pos += pCount;
+          const rCount = readVarUint(wasmBuf, state);
+          const results = [...wasmBuf.subarray(state.pos, state.pos + rCount)];
+          state.pos += rCount;
+          types.push(`${params.join(",")}->${results.join(",")}`);
+        }
+      } else if (sectionId === 2) {
+        const count = readVarUint(wasmBuf, state);
+        for (let i = 0; i < count; i += 1) {
+          readUtf8(wasmBuf, state);
+          readUtf8(wasmBuf, state);
+          const kind = wasmBuf[state.pos++];
+          if (kind === 0) funcTypeIndices.push(readVarUint(wasmBuf, state));
+          else if (kind === 1) {
+            state.pos += 1;
+            const flags = readVarUint(wasmBuf, state);
+            readVarUint(wasmBuf, state);
+            if (flags & 1) readVarUint(wasmBuf, state);
+          } else if (kind === 2) {
+            const flags = readVarUint(wasmBuf, state);
+            readVarUint(wasmBuf, state);
+            if (flags & 1) readVarUint(wasmBuf, state);
+          } else if (kind === 3) {
+            state.pos += 2;
+          } else {
+            state.pos = end;
+            break;
+          }
+        }
+      } else if (sectionId === 3) {
+        const count = readVarUint(wasmBuf, state);
+        for (let i = 0; i < count; i += 1) funcTypeIndices.push(readVarUint(wasmBuf, state));
+      } else if (sectionId === 7) {
+        const count = readVarUint(wasmBuf, state);
+        for (let i = 0; i < count; i += 1) {
+          const name = readUtf8(wasmBuf, state);
+          const kind = wasmBuf[state.pos++];
+          const idx = readVarUint(wasmBuf, state);
+          if (kind === 0 && idx < funcTypeIndices.length) {
+            funcExports.set(name, types[funcTypeIndices[idx]] || "");
+          }
+        }
+      }
+      state.pos = end;
+    }
+    return funcExports;
+  }
+  function validateWasmContract(wasmBuf, manifest2, isV12, needsWasm2) {
+    const issues = [];
+    let mod;
+    try {
+      mod = new WebAssembly.Module(wasmBuf);
+    } catch (err) {
+      return [`invalid plugin.wasm bytecode: ${err.message}`];
+    }
+    const perms = new Set(manifest2.permissions || []);
+    const legacyPermMap = {
+      changes: "read:workspace",
+      read_file: "read:workspace",
+      diff: "read:workspace",
+      selection: "read:workspace",
+      storage_get: "storage",
+      storage_set: "storage",
+      run_in_terminal: "terminal",
+      notify: isV12 ? "ui" : "notify"
+    };
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      if (imp.module !== "tiny") {
+        issues.push(`plugin.wasm imports "${imp.module}.${imp.name}"; only "tiny" host imports exist`);
+      } else if (legacyPermMap[imp.name] && !perms.has(legacyPermMap[imp.name])) {
+        issues.push(`plugin.wasm imports "tiny.${imp.name}" without "${legacyPermMap[imp.name]}" permission`);
+      }
+    }
+    const exportsList = WebAssembly.Module.exports(mod);
+    const hasMemory = exportsList.some((e) => e.name === "memory" && e.kind === "memory");
+    if (!hasMemory) {
+      issues.push('plugin.wasm must export linear "memory"');
+    }
+    if (!needsWasm2) return issues;
+    const sigs = inspectWasmFuncSignatures(wasmBuf);
+    const I32 = 127;
+    const I64 = 126;
+    const sigAlloc = `${I32}->${I32}`;
+    const sigView = `${I32},${I32}->${I64}`;
+    const sigPair = `${I32},${I32},${I32},${I32}->${I64}`;
+    if (sigs.get("tiny_alloc") !== sigAlloc) {
+      issues.push("plugin.wasm must export `tiny_alloc: (i32) -> i32`");
+    }
+    const hasRun = sigs.get("tiny_run") === sigPair;
+    const hasEvent = sigs.get("tiny_event") === sigPair;
+    const hasOn = sigs.get("tiny_on") === sigPair;
+    const hasView = sigs.get("tiny_view") === sigView;
+    const hasAgentTool = sigs.get("tiny_agent_tool") === sigPair;
+    if (manifest2.command && manifest2.command.length && !(hasRun || isV12 && hasEvent)) {
+      issues.push("plugin.wasm declares [[command]] without exporting `tiny_run` or `tiny_event` `(i32, i32, i32, i32) -> i64`");
+    }
+    if ((manifest2.view && manifest2.view.length || manifest2.status && manifest2.status.length) && !hasView) {
+      issues.push("plugin.wasm declares [[view]] or [[status]] without exporting `tiny_view: (i32, i32) -> i64`");
+    }
+    if (manifest2.on && manifest2.on.length && !(hasEvent || hasOn)) {
+      issues.push("plugin.wasm declares [[on]] without exporting `tiny_event` or `tiny_on` `(i32, i32, i32, i32) -> i64`");
+    }
+    if (manifest2.agent?.tool && manifest2.agent.tool.length && !(hasAgentTool || isV12 && hasEvent)) {
+      issues.push("plugin.wasm declares [[agent.tool]] without exporting `tiny_agent_tool` or `tiny_event` `(i32, i32, i32, i32) -> i64`");
+    }
+    return issues;
+  }
   const wasmPath = join(abs, "plugin.wasm");
   const needsWasm = Boolean(
     manifest.command && manifest.command.length || manifest.view && manifest.view.length || manifest.status && manifest.status.length || manifest.on && manifest.on.length || manifest.agent?.tool && manifest.agent.tool.length
   );
   if (existsSync(wasmPath)) {
     const sz = statSync(wasmPath).size;
-    if (sz > MAX_WASM_BYTES) errors.push(`plugin.wasm exceeds ${MAX_WASM_BYTES} bytes`);
+    if (sz > MAX_WASM_BYTES) {
+      errors.push(`plugin.wasm exceeds ${MAX_WASM_BYTES} bytes`);
+    } else if (parsed.success) {
+      errors.push(...validateWasmContract(readFileSync(wasmPath), manifest, isV1, needsWasm));
+    }
   } else if (needsWasm) {
     const msg = "plugin declares runtime contributions but plugin.wasm is not built yet";
     if (strict) errors.push(msg);
@@ -20650,8 +20827,9 @@ fn give(text: String) -> i64 {
 
 /// Takes back (and frees) a buffer the host filled through \`tiny_alloc\`.
 unsafe fn take(ptr: i32, len: i32) -> String {
-    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
-    String::from_utf8_lossy(&unsafe { Box::from_raw(raw) }).into_owned()
+    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len.max(0) as usize);
+    let bytes = unsafe { Box::from_raw(raw) }.into_vec();
+    String::from_utf8(bytes).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 /// A zeroed input buffer of exactly \`len\` bytes; the export that receives it frees it via \`take\`.
@@ -20687,7 +20865,7 @@ pub unsafe extern "C" fn tiny_on(ev: i32, ev_len: i32, ctx: i32, ctx_len: i32) -
     data: [],
     panel: ["read:workspace", "storage", "ui", "events"],
     net: ["read:workspace", "storage", "ui", "net:http"],
-    agent: ["read:workspace", "storage", "agent"],
+    agent: ["read:workspace", "storage", "ui", "agent"],
     full: ["read:workspace", "write:editor", "diagnostics", "storage", "ui", "events", "agent", "net:http"]
   }[template];
   const perms = flags.permissions ? String(flags.permissions).split(",").map((s) => s.trim()).filter(Boolean) : defaultPerms;
@@ -20847,14 +21025,18 @@ fn give(text: String) -> i64 {
 
 /// Takes back (and frees) a buffer the host filled through \`tiny_alloc\`.
 unsafe fn take(ptr: i32, len: i32) -> String {
-    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
-    String::from_utf8_lossy(&unsafe { Box::from_raw(raw) }).into_owned()
+    let raw = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len.max(0) as usize);
+    let bytes = unsafe { Box::from_raw(raw) }.into_vec();
+    String::from_utf8(bytes).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 pub fn host_call(op: &str, req_json: &str) -> String {
     let packed = unsafe { call(op.as_ptr(), op.len(), req_json.as_ptr(), req_json.len()) };
-    if packed <= 0 {
-        return String::from(r#"{"ok":false}"#);
+    if packed == -1 {
+        return String::from(r#"{"ok":false,"error":{"code":"host_error","message":"host call failed"}}"#);
+    }
+    if packed == 0 {
+        return String::new();
     }
     let ptr = (packed >> 32) as i32;
     let len = (packed & 0xffff_ffff) as i32;
@@ -20879,6 +21061,9 @@ pub unsafe extern "C" fn tiny_view(id_ptr: i32, id_len: i32) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tiny_event(kind_ptr: i32, kind_len: i32, json_ptr: i32, json_len: i32) -> i64 {
     let (kind, _payload) = unsafe { (take(kind_ptr, kind_len), take(json_ptr, json_len)) };
+    if kind == "agent:tool" {
+        return give(r#"{"ok":true,"plugin":"${id}","status":"ready"}"#.to_owned());
+    }
     if kind == "command:run" || kind == "ui:view-action" {
         let _ = host_call("ui.notify", r#"{"key":"run","title":"${title}","body":"Executed.","level":"info"}"#);
     }
@@ -20897,13 +21082,19 @@ function keygen(flags) {
   const keyId = String(flags["key-id"] || "publisher");
   if (!ID_REGEX.test(keyId)) out(2, { ok: false, error: `invalid --key-id "${keyId}"` });
   mkdirSync(outDir, { recursive: true });
+  const keyFile = join(outDir, `${keyId}.key`);
+  const pubFile = join(outDir, `${keyId}.pub`);
+  if (!flags.force && (existsSync(keyFile) || existsSync(pubFile))) {
+    out(2, {
+      ok: false,
+      error: `keypair "${keyId}" already exists in ${outDir} (pass --force to rotate and overwrite publisher identity)`
+    });
+  }
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });
   const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
   const pubRaw = spki.subarray(spki.length - 32);
   const seedRaw = pkcs8.subarray(pkcs8.length - 32);
-  const keyFile = join(outDir, `${keyId}.key`);
-  const pubFile = join(outDir, `${keyId}.pub`);
   writeFileSync(keyFile, `${seedRaw.toString("base64")}
 `, { mode: 384 });
   chmodSync(keyFile, 384);

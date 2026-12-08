@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::exec::{ExecSpec, ExitOutcome, GovernorInner, ManagedSession};
-use crate::proc_group::{kill_group, own_group};
+use crate::proc_group::{apply_heavy_priority, kill_group, own_group};
 
 const HEAVY_PREFIXES: &[&str] = &[
     "cargo", "rustc", "npm", "pnpm", "yarn", "bun", "npx", "tsc", "pytest", "go", "gradle", "mvn",
@@ -39,48 +39,79 @@ fn is_heavy_build(command: &str, args: Option<&[String]>) -> bool {
     false
 }
 
+/// Wraps a heavy build command with OS kernel background `QoS`:
+/// - macOS: `taskpolicy -b` (`PRIO_DARWIN_BG` efficiency-core + background disk/net `QoS`), falling
+///   back to `/usr/bin/nice -n 10`
+/// - Linux: `/usr/bin/ionice -c 3 /usr/bin/nice -n 10`, falling back to `/usr/bin/nice -n 10`
+/// - Other platforms: leaves the command unchanged (Windows sets `BELOW_NORMAL_PRIORITY_CLASS`).
+pub(crate) fn wrap_heavy_qos_command(program: &str, args: &[String]) -> (String, Vec<String>) {
+    #[cfg(target_os = "macos")]
+    for candidate in ["/usr/bin/taskpolicy", "/usr/sbin/taskpolicy"] {
+        if Path::new(candidate).exists() {
+            let mut wrapped = Vec::with_capacity(args.len() + 2);
+            wrapped.push("-b".to_owned());
+            wrapped.push(program.to_owned());
+            wrapped.extend(args.iter().cloned());
+            return (candidate.to_owned(), wrapped);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if Path::new("/usr/bin/ionice").exists() && Path::new("/usr/bin/nice").exists() {
+        let mut wrapped = Vec::with_capacity(args.len() + 5);
+        wrapped.extend([
+            "-c".to_owned(),
+            "3".to_owned(),
+            "/usr/bin/nice".to_owned(),
+            "-n".to_owned(),
+            "10".to_owned(),
+            program.to_owned(),
+        ]);
+        wrapped.extend(args.iter().cloned());
+        return ("/usr/bin/ionice".to_owned(), wrapped);
+    }
+
+    #[cfg(unix)]
+    if Path::new("/usr/bin/nice").exists() {
+        let mut wrapped = Vec::with_capacity(args.len() + 3);
+        wrapped.extend(["-n".to_owned(), "10".to_owned(), program.to_owned()]);
+        wrapped.extend(args.iter().cloned());
+        return ("/usr/bin/nice".to_owned(), wrapped);
+    }
+
+    (program.to_owned(), args.to_vec())
+}
+
 fn build_command(spec: &ExecSpec, heavy: bool) -> Command {
-    let mut cmd = if let Some(explicit_args) = &spec.args {
-        #[cfg(unix)]
-        if heavy && Path::new("/usr/bin/nice").is_file() {
-            let mut c = Command::new("/usr/bin/nice");
-            c.args(["-n", "10", "--", &spec.command]);
-            c.args(explicit_args);
-            c
-        } else {
-            let mut c = Command::new(&spec.command);
-            c.args(explicit_args);
-            c
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = heavy;
-            let mut c = Command::new(&spec.command);
-            c.args(explicit_args);
-            c
-        }
+    let (raw_prog, raw_args) = if let Some(explicit_args) = &spec.args {
+        (spec.command.clone(), explicit_args.clone())
     } else {
         #[cfg(unix)]
         {
-            if heavy && Path::new("/usr/bin/nice").is_file() {
-                let mut c = Command::new("/usr/bin/nice");
-                c.args(["-n", "10", "--", "/bin/sh", "-c", &spec.command]);
-                c
-            } else {
-                let mut c = Command::new("/bin/sh");
-                c.args(["-c", &spec.command]);
-                c
-            }
+            (
+                "/bin/sh".to_owned(),
+                vec!["-c".to_owned(), spec.command.clone()],
+            )
         }
         #[cfg(windows)]
         {
-            let _ = heavy;
-            let mut c = Command::new("cmd");
-            c.args(["/C", &spec.command]);
-            c
+            (
+                "cmd".to_owned(),
+                vec!["/C".to_owned(), spec.command.clone()],
+            )
         }
     };
+    let (prog, args) = if heavy {
+        wrap_heavy_qos_command(&raw_prog, &raw_args)
+    } else {
+        (raw_prog, raw_args)
+    };
+    let mut cmd = Command::new(&prog);
+    cmd.args(&args);
     own_group(&mut cmd);
+    if heavy {
+        apply_heavy_priority(&mut cmd);
+    }
     cmd.current_dir(&spec.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

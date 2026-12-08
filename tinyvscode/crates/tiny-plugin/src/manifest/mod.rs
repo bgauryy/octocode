@@ -26,7 +26,7 @@ use crate::{Permission, Placement, PluginCommand, PluginMenu, PluginView};
 
 pub const MANIFEST_V1: u32 = 1;
 
-const KNOWN_V1_EVENTS: &[&str] = &[
+pub const KNOWN_V1_EVENTS: &[&str] = &[
     "file:opened",
     "file:saved",
     "file:closed",

@@ -41,7 +41,7 @@ pub enum HostUiCall {
     },
     ReadEditor {
         relative: PathBuf,
-        reply: Sender<Option<EditorTextSnap>>,
+        reply: Sender<Result<Option<EditorTextSnap>, (&'static str, String)>>,
     },
     ApplyEdit {
         relative: PathBuf,
@@ -104,15 +104,22 @@ pub fn handle_host_ui(app: &mut App, req: HostUiRequest) {
             let _ = reply.send(snap);
         }
         HostUiCall::ReadEditor { relative, reply } => {
+            const MAX_EDITOR_READ_BYTES: usize = tiny_plugin::MAX_OUTPUT_BYTES - 1024;
             let full = app.root.join(&relative);
-            let snap = app.tabs.iter().find_map(|tab| match tab {
-                Tab::Editor(ed) if ed.path == full => Some(EditorTextSnap {
+            let snap = match app.tabs.iter().find_map(|tab| match tab {
+                Tab::Editor(ed) if ed.path == full => Some(ed),
+                _ => None,
+            }) {
+                Some(ed) if ed.text.len() > MAX_EDITOR_READ_BYTES => {
+                    Err(("too_large", format!("{} exceeds 4 MiB", relative.display())))
+                }
+                Some(ed) => Ok(Some(EditorTextSnap {
                     text: ed.text.clone(),
                     dirty: ed.dirty,
                     revision: ed.revision,
-                }),
-                _ => None,
-            });
+                })),
+                None => Ok(None),
+            };
             let _ = reply.send(snap);
         }
         HostUiCall::ApplyEdit {
@@ -170,6 +177,12 @@ fn apply_editor_edit(
                 "stale revision: expected {exp}, editor is at {}",
                 editor.revision
             ),
+        ));
+    }
+    if start_char.is_some() != end_char.is_some() {
+        return Err((
+            "invalid_args",
+            "`start_char` and `end_char` must be provided together".to_owned(),
         ));
     }
     if let (Some(start), Some(end)) = (start_char, end_char) {

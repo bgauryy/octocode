@@ -1,0 +1,178 @@
+# Manifest v1 full-surface showcase plugin: Workbench UX, Scoped Data, Events & Agent Suite.
+# Exercises Left Rail + Right Panel + Bottom Panel `ViewNode` widgets, 2 Footer status items,
+# context/status/panel menus, CSP-sandboxed HTML form, revision-checked `editor.apply_edit`,
+# inline diagnostics, global + workspace `storage.*`, `config.get`, paginated `fs.list`,
+# `terminal.propose`, all 16 named `[[on]]` events, and read-only + mutating MCP agent tools.
+manifest_version = 1
+id = "workbench"
+name = "Workbench Suite"
+version = "1.0.0"
+description = "Full-surface UX, scoped storage, revision-safe editor stamps, live 16-event inspector, CSP form, and MCP workspace tools."
+author = "tinyeditor"
+homepage = "https://github.com/bgauryy/tiny-editor"
+icon = "🧭"
+form = "pages/settings.html"
+
+permissions = [
+  "read:workspace",
+  "write:editor",
+  "diagnostics",
+  "storage",
+  "ui",
+  "events",
+  "agent",
+  "terminal",
+]
+
+[[trigger]]
+kind = "startup"
+
+[[trigger]]
+kind = "view"
+values = ["workbench.rail", "workbench.inspector", "workbench.events"]
+
+[[trigger]]
+kind = "agent_tool"
+values = ["inspect_workspace", "record_note"]
+
+[[command]]
+id = "workbench.stamp_header"
+title = "Workbench: Stamp Header Comment"
+
+[[command]]
+id = "workbench.clear_diagnostics"
+title = "Workbench: Clear Diagnostics"
+
+[[command]]
+id = "workbench.open_form"
+title = "Workbench: Open Preferences Form…"
+
+[[command]]
+id = "workbench.propose_check"
+title = "Workbench: Propose Workspace Check"
+
+[[keybinding]]
+command = "workbench.stamp_header"
+key = "Cmd/Ctrl+Alt+H"
+when = "editor"
+
+[[view]]
+id = "workbench.rail"
+title = "Workbench"
+placement = "rail"
+icon = "🧭"
+
+[[view]]
+id = "workbench.inspector"
+title = "Workbench UX"
+placement = "right"
+icon = "🧭"
+
+[[view]]
+id = "workbench.events"
+title = "Plugin Events"
+placement = "bottom"
+icon = "⚡"
+
+[[status]]
+id = "workbench.status_left"
+title = "Workbench"
+align = "left"
+priority = 30
+tooltip = "Workbench quick actions"
+click = { kind = "menu", menu = "workbench.footer" }
+
+[[status]]
+id = "workbench.status_right"
+title = "Workbench Prefs"
+align = "right"
+priority = 35
+tooltip = "Open Workbench CSP HTML Preferences"
+click = { kind = "open_form" }
+
+[[menu]]
+where = "status"
+target = "workbench.footer"
+command = "workbench.stamp_header"
+
+[[menu]]
+where = "status"
+target = "workbench.footer"
+command = "workbench.clear_diagnostics"
+
+[[menu]]
+where = "panel"
+target = "workbench.inspector"
+command = "workbench.open_form"
+
+[[menu]]
+where = "editor"
+command = "workbench.stamp_header"
+result = "notice"
+
+[[menu]]
+where = "file"
+command = "workbench.propose_check"
+
+[[on]]
+event = "file:opened"
+
+[[on]]
+event = "file:saved"
+
+[[on]]
+event = "file:closed"
+
+[[on]]
+event = "file:created"
+
+[[on]]
+event = "file:renamed"
+
+[[on]]
+event = "file:deleted"
+
+[[on]]
+event = "editor:active-changed"
+
+[[on]]
+event = "editor:selection-changed"
+
+[[on]]
+event = "git:status-changed"
+
+[[on]]
+event = "git:committed"
+
+[[on]]
+event = "git:branch-switched"
+
+[[on]]
+event = "action:invoked"
+
+[[on]]
+event = "ui:notification"
+
+[[on]]
+event = "ui:view-action"
+
+[[on]]
+event = "ui:form-submitted"
+
+[[on]]
+event = "agent:tool-called"
+
+[agent.context]
+summary = "Workbench Suite inspects workspace files, git branch, scoped notes, preferences, and live editor/git/UI event counts."
+
+[[agent.tool]]
+name = "inspect_workspace"
+description = "Return workspace file count, git branch, active editor, saved note, preferences, and observed event counts."
+read_only = true
+input_schema = { type = "object", properties = { prefix = { type = "string", description = "Optional path prefix filter for fs.list" } }, additionalProperties = false }
+
+[[agent.tool]]
+name = "record_note"
+description = "Save a workspace-scoped note in PLUGIN_KV and refresh Workbench UI panels."
+read_only = false
+input_schema = { type = "object", properties = { note = { type = "string", description = "Workspace note text to persist" } }, required = ["note"], additionalProperties = false }

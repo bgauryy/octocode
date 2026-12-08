@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::local_ipc::LocalStream;
 use crate::mcp::{Step, answer_common_with, initialize_client};
 use crate::plugin_tools;
 use crate::rpc;
@@ -29,7 +30,6 @@ use crate::socket::{self, SOCKET_ENV};
 use crate::tools::{self, error_result};
 use crate::window::{CLIENT_META_KEY, ClientInfo};
 
-#[cfg(unix)]
 mod concurrent;
 
 /// Runs the proxy on `stdin` and `stdout` until the agent closes `stdin`. `home` is the app's home
@@ -42,9 +42,8 @@ pub fn run_proxy(stdin: impl Read, stdout: impl Write, home: &Path, cwd: &Path) 
     Proxy::new(home, cwd, socket).run(&mut BufReader::new(stdin), &mut { stdout })
 }
 
-/// Concurrent Unix stdio proxy entrypoint that monitors `stdin` while forwarding `tools/call`
+/// Concurrent stdio proxy entrypoint that monitors `stdin` while forwarding `tools/call`
 /// so `notifications/cancelled` and `stdin` disconnect reach the active window call immediately.
-#[cfg(unix)]
 pub fn run_proxy_concurrent(
     stdin: impl Read + Send,
     mut stdout: impl Write,
@@ -68,25 +67,17 @@ pub struct Proxy {
 
 struct Connection {
     path: PathBuf,
-    reader: BufReader<Stream>,
+    reader: BufReader<LocalStream>,
 }
 
-#[cfg(unix)]
-type Stream = std::os::unix::net::UnixStream;
-#[cfg(not(unix))]
-type Stream = std::fs::File;
-
-#[cfg(unix)]
-fn connect(path: &Path) -> io::Result<Stream> {
-    Stream::connect(path)
-}
-
-#[cfg(not(unix))]
-fn connect(_path: &Path) -> io::Result<Stream> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Unix sockets are not available on this platform",
-    ))
+pub(crate) fn connect_local(path: &Path) -> io::Result<LocalStream> {
+    LocalStream::connect(path).map_err(|err| {
+        let kind = err
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>().map(io::Error::kind))
+            .unwrap_or(io::ErrorKind::Other);
+        io::Error::new(kind, format!("{err:#}"))
+    })
 }
 
 /// Why a call did not reach the window, or got no reply.
@@ -190,12 +181,26 @@ impl Proxy {
         rpc::response(id, error_result(&text))
     }
 
-    /// The sockets to try, in order: the override alone, or every discovered candidate.
+    /// The sockets to try, in order: the explicit socket override first, followed by any
+    /// discovered workspace sockets (deduplicated) so persistent shells reattached after a
+    /// window restart seamlessly find the new window serving the same folder.
     fn targets(&self) -> anyhow::Result<Vec<PathBuf>> {
-        match &self.socket {
-            Some(path) => Ok(vec![path.clone()]),
-            None => socket::candidates(&self.home, &self.cwd),
+        let mut out = Vec::new();
+        if let Some(path) = &self.socket {
+            out.push(path.clone());
         }
+        match socket::candidates(&self.home, &self.cwd) {
+            Ok(found) => {
+                for cand in found {
+                    if !out.contains(&cand) {
+                        out.push(cand);
+                    }
+                }
+            }
+            Err(err) if out.is_empty() => return Err(err),
+            Err(_) => {}
+        }
+        Ok(out)
     }
 
     /// Sends `line` to the window at `path`: on the kept connection when it is to `path` (sent
@@ -208,7 +213,7 @@ impl Proxy {
                 outcome => return outcome,
             }
         }
-        let stream = connect(path).map_err(|err| match err.kind() {
+        let stream = connect_local(path).map_err(|err| match err.kind() {
             io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound => Failure::Absent(err),
             _ => Failure::NotSent(err),
         })?;

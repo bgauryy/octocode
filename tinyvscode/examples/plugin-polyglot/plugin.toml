@@ -1,0 +1,60 @@
+# Manifest v1 declarative data-only example plugin: Polyglot Grammars & LSP Pack.
+# Demonstrates zero-Wasm (`0 B` guest memory, zero consent prompt) syntax highlighting
+# and language-server declarations signed with Ed25519 (`plugin.sig`).
+manifest_version = 1
+id = "polyglot"
+name = "Polyglot Grammars"
+version = "1.0.0"
+description = "Declarative syntax highlighting and language-server rules for Justfile, Protocol Buffers, and Prisma schemas—zero Wasm overhead."
+author = "tinyeditor"
+homepage = "https://github.com/bgauryy/tiny-editor"
+icon = "🎨"
+permissions = []
+
+[[language]]
+extensions = ["just"]
+line_comments = ["#"]
+quotes = ["\"", "'"]
+long_strings = [["\"\"\"", "\"\"\""], ["'''", "'''"]]
+keywords = ["alias", "export", "import", "mod", "set", "if", "else"]
+
+[[language]]
+extensions = ["proto"]
+line_comments = ["//"]
+block_comment = ["/*", "*/"]
+quotes = ["\"", "'"]
+keywords = [
+  "syntax", "edition", "package", "import", "public", "weak", "option",
+  "message", "enum", "service", "rpc", "returns", "stream", "oneof",
+  "repeated", "optional", "required", "reserved", "map",
+  "double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64",
+  "fixed32", "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes",
+]
+
+[[language]]
+extensions = ["prisma"]
+line_comments = ["//", "///"]
+quotes = ["\""]
+keywords = [
+  "datasource", "generator", "model", "enum", "type", "view",
+  "String", "Int", "BigInt", "Float", "Decimal", "Boolean", "DateTime", "Json", "Bytes",
+  "true", "false", "env",
+]
+
+[[server]]
+name = "protols"
+languages = ["proto"]
+command = "protols"
+runtime = "none"
+[[server.install]]
+kind = "cargo"
+package = "protols"
+
+[[server]]
+name = "prisma-language-server"
+languages = ["prisma"]
+command = "prisma-language-server --stdio"
+runtime = "node"
+[[server.install]]
+kind = "npm"
+package = "@prisma/language-server"

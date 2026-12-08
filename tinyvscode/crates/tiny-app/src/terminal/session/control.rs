@@ -50,46 +50,54 @@ impl Terminal {
         self.foreground_process.as_deref()
     }
 
-    /// Whether a foreground child job (e.g. `vim`, `cargo`, `npm`, `python`) is currently running
-    /// inside this shell.
+    pub fn program_status_snapshot(
+        &self,
+    ) -> (
+        Option<crate::terminal::image::ProgramRecord>,
+        Option<i32>,
+        &'static str,
+    ) {
+        self.images.lock().map_or((None, None, "unknown"), |s| {
+            let ps = &s.program_status;
+            (ps.dominant().cloned(), ps.last_exit_code, ps.phase.as_str())
+        })
+    }
+
     pub fn has_running_process(&self) -> bool {
         !self.exited && self.foreground_process.is_some()
     }
 
-    /// Computes the smart display title for this terminal tab:
-    /// 1. `custom_title` (if pinned by user; appends `· <proc>` when a foreground job runs)
-    /// 2. Active foreground child process name (e.g. `nvim`, `cargo`, `claude`)
-    /// 3. Shell-reported `OSC 0 / OSC 2` title (trimmed to 36 chars)
-    /// 4. `fallback_title` (e.g. `zsh 1`)
     pub fn smart_title(&self, custom_title: Option<&str>, fallback_title: &str) -> String {
         if let Some(custom) = custom_title.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(proc_name) = self.foreground_process.as_deref() {
-                return format!("{custom} · {proc_name}");
-            }
-            return custom.to_owned();
+            return match self.foreground_process.as_deref() {
+                Some(proc_name) => format!("{custom} · {proc_name}"),
+                None => custom.to_owned(),
+            };
         }
         if let Some(proc_name) = self.foreground_process.as_deref() {
             return proc_name.to_owned();
         }
-        if let Some(osc) = self
-            .osc_title
+        self.osc_title
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            return shorten_title(osc, 32);
-        }
-        fallback_title.to_owned()
+            .map_or_else(|| fallback_title.to_owned(), |osc| shorten_title(osc, 32))
     }
 
-    /// Sends bytes to the shell as if typed.
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let cow = bytes.into();
         let saw_newline = cow.contains(&b'\r') || cow.contains(&b'\n');
+        if let Ok(mut imgs) = self.images.lock() {
+            imgs.program_status.on_user_input();
+        }
         let _ = self.backend_tx.send(BackendMsg::Input(cow));
         if saw_newline {
             let _ = self.backend_tx.send(BackendMsg::CheckForeground);
         }
+    }
+
+    fn write_protocol_reply(&self, bytes: Vec<u8>) {
+        let _ = self.backend_tx.send(BackendMsg::Input(bytes.into()));
     }
 
     /// Pastes text, bracketed when the application asked for that.
@@ -160,6 +168,11 @@ impl Terminal {
         )
     }
 
+    /// Whether DEC mode `2026` synchronized output is currently holding mid-frame updates.
+    pub fn is_sync_holding(&self) -> bool {
+        self.sync_gate.is_holding()
+    }
+
     /// Whether new output or a bell arrived while this terminal was hidden or scrolled up.
     pub fn has_unread_output(&self) -> bool {
         self.bell || self.output_seq.load(Ordering::Relaxed) != self.seen_output_seq
@@ -196,6 +209,9 @@ impl Terminal {
                 InternalEvent::Exited => {
                     self.exited = true;
                     self.foreground_process = None;
+                    if let Ok(mut imgs) = self.images.lock() {
+                        imgs.program_status.on_process_exit();
+                    }
                 }
             }
         }
@@ -204,7 +220,7 @@ impl Terminal {
     /// One event the parser raised: replies to the program, title, bell, clipboard, exit.
     fn on_vte_event(&mut self, event: Event, palette: &Palette) {
         match event {
-            Event::PtyWrite(text) => self.write(text.into_bytes()),
+            Event::PtyWrite(text) => self.write_protocol_reply(text.into_bytes()),
             Event::ClipboardStore(_, text) => self.clipboard_out = Some(text),
             Event::ColorRequest(index, format) => {
                 let color = match u8::try_from(index) {
@@ -212,14 +228,14 @@ impl Terminal {
                     Err(_) if index == 257 => palette.background,
                     Err(_) => palette.foreground,
                 };
-                self.write(format(color).into_bytes());
+                self.write_protocol_reply(format(color).into_bytes());
             }
             Event::TextAreaSizeRequest(format) => {
                 let px = *self
                     .cell_pixels
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.write(format(window_size(self.size, px)).into_bytes());
+                self.write_protocol_reply(format(window_size(self.size, px)).into_bytes());
             }
             Event::Title(title) => {
                 self.osc_title = (!title.trim().is_empty()).then_some(title);
@@ -233,6 +249,9 @@ impl Terminal {
             Event::Exit | Event::ChildExit(_) => {
                 self.exited = true;
                 self.foreground_process = None;
+                if let Ok(mut imgs) = self.images.lock() {
+                    imgs.program_status.on_process_exit();
+                }
             }
             _ => {}
         }

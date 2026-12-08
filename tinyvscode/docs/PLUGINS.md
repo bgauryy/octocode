@@ -1,186 +1,127 @@
-# tinyeditor Plugin Platform (`manifest_version = 1`)
+# `tinyeditor` plugin platform (`manifest_version = 1`)
 
-`tinyeditor` plugins follow a Chrome-Extension-inspired package model: one self-contained folder per plugin under `~/.tinyeditor/plugins/<id>/`, governed by a strict `plugin.toml` manifest (`manifest_version = 1`), Ed25519 package signatures (`plugin.sig`), explicit install-time capability & network host consent (`PLUGIN_GRANTS`), a single extensible JSON-envelope WASM ABI (`tiny.call` / `tiny_event`), composable UI containers, and native MCP agent-tool exposure (`tinyeditor --mcp`).
+Each `tinyeditor` plugin installs as one folder under `~/.tinyeditor/plugins/<id>/` (or `$TINYEDITOR_PLUGINS/<id>/`), governed by `plugin.toml`, an Ed25519 signature (`plugin.sig`), install-time consent (`PLUGIN_GRANTS`), a single JSON-envelope WebAssembly ABI (`tiny.call` / `tiny_event`), declarative UI slots, and MCP tool exposure (`tinyeditor --mcp`).
 
-For AI-assisted scaffolding, Zod validation, Ed25519 signing, and `.tinyplugin` packaging, load the bundled [`create-plugin`](../skills/create-plugin/SKILL.md) skill (`tinyvscode/skills/create-plugin/`).
+Use the [`create-plugin`](../skills/create-plugin/SKILL.md) skill (`skills/create-plugin/scripts/plugin-tool.mjs`) to scaffold, validate, sign, and pack plugins.
 
----
-
-## 1. Architecture & Crate Separation
+## Architecture
 
 ```mermaid
 flowchart TB
-  zod["create-plugin (Zod v4 + Ed25519 CLI): scaffolds, validates plugin.toml/ViewNode/index.toml, signs plugin.sig"]
+  tool["create-plugin CLI: scaffolds, validates plugin.toml / ViewNode / index.toml, signs plugin.sig"]
   cfg["tiny-config: PLUGIN_GRANTS, global & workspace PLUGIN_KV (state.redb), [plugins.<id>], [keys]"]
-  plg["tiny-plugin: Manifest v1 + legacy api 2..4, Ed25519 sig.rs, package.rs installer, ViewNode, wasmi sandbox"]
-  agt["tiny-agent: reads .agent-tools.json, exposes plugin__<id>__<tool> over stdio MCP + Unix socket"]
-  app["tiny-app: PluginWorker queue, AppHost (fileops::confined + curl net.fetch), Rail/Right/Footer/Menu/WebTab UI"]
+  plg["tiny-plugin: Manifest v1 + legacy api 2..4, Ed25519 sig, staged installer, ViewNode, wasmi sandbox"]
+  agt["tiny-agent: reads .agent-tools.json, serves plugin__<id>__<tool> over stdio MCP"]
+  app["tiny-app: PluginWorker queue, AppHost (confined files + curl), Rail/Right/Bottom/Footer/Menu/WebTab UI"]
 
-  zod -. "builds & verifies" .-> plg
-  app --> plg
-  app --> cfg
-  app --> agt
+  tool -. "builds & checks" .-> plg
+  app --> plg & cfg & agt
 ```
 
-Each crate owns one responsibility with zero circular dependencies:
-- **`tiny-plugin`** parses and validates `plugin.toml` (`manifest_version = 1` + legacy `api = 2..4`), verifies `PACKAGE_SIG_V1` Ed25519 signatures, enforces `host_permissions` URL/SSRF rules, stages installs, and runs WASM under `200,000,000` fuel and `64 MiB` memory caps.
-- **`tiny-config`** persists user consent (`PLUGIN_GRANTS`) and scoped plugin data (`PLUGIN_KV` in `state.redb`) plus read-only `[plugins]` / `[plugins.<id>]` / `[keys]` settings from `~/.tinyeditor/config.toml`.
-- **`tiny-agent`** reads `~/.tinyeditor/plugins/.agent-tools.json` so `tinyeditor --mcp` serves `tools/list` in `< 0.2 ms` even when no window is open, without linking `wasmi`, `toml`, or `redb`.
-- **`tiny-app`** runs one serialized `PluginWorker` per active plugin, bridges UI/editor operations via bounded `Ticket` replies, renders declarative UI slots, and mediates `net.fetch` via OS `curl --config -`.
+| Crate | Responsibility |
+|---|---|
+| `tiny-plugin` | Parses `plugin.toml` (`manifest_version = 1` and legacy `api = 2..4`), checks `PACKAGE_SIG_V1` Ed25519 signatures over streamed `SHA-256` file digests, validates WebAssembly exports, enforces `host_permissions` and SSRF rules, stages atomic installs, and runs `wasmi` (`200,000,000` fuel, `64 MiB` memory). |
+| `tiny-config` | Stores user approval (`PLUGIN_GRANTS`) and scoped plugin key-value state (`PLUGIN_KV` in `state.redb`), plus read-only `[plugins]`, `[plugins.<id>]`, and `[keys]` settings from `config.toml`. |
+| `tiny-agent` | Reads `~/.tinyeditor/plugins/.agent-tools.json` and exposes `plugin__<id>__<tool>` tools over `tinyeditor --mcp`. |
+| `tiny-app` | Runs one serialized `PluginWorker` per active plugin, reconciles CLI lifecycle changes into open windows, enforces workspace path confinement, renders UI slots, and runs `net.fetch` through OS `curl`. |
 
----
-
-## 2. Package Layout & Zod Manifest Contract
-
-Every installed plugin lives in `~/.tinyeditor/plugins/<id>/` (override via `$TINYEDITOR_PLUGINS`):
+## Package layout and validation
 
 ```text
 ~/.tinyeditor/plugins/<id>/
-├── plugin.toml          # Required: manifest_version = 1 (validated by Zod & Rust serde)
-├── plugin.sig           # Ed25519 signature over PACKAGE_SIG_V1 SHA-256 tree digest
-├── plugin.wasm          # Optional: wasm32-unknown-unknown module (<= 64 MiB; omitted for data-only plugins)
-├── icon.png             # Optional: <= 128x128 PNG logo (<= 512 KiB) or Unicode glyph in plugin.toml
-├── pages/               # Optional: CSP-sandboxed local HTML forms (<= 1 MiB per page)
-│   └── settings.html
-├── skills/              # Optional: SKILL.md guides surfaced to MCP coding agents
-│   └── SKILL.md
-└── .install.toml        # Host-written provenance receipt (source, sha256, signer_pubkey, trust_tier)
+├── plugin.toml      # Required: manifest_version = 1 (or legacy api = 2..4)
+├── plugin.sig       # Ed25519 signature over PACKAGE_SIG_V1 tree digest
+├── plugin.wasm      # Optional: wasm32-unknown-unknown module (<= 64 MiB; omit for data packs)
+├── icon.png         # Optional: <= 128x128 PNG (<= 512 KiB), or set a glyph/emoji in plugin.toml
+├── pages/*.html     # Optional: CSP-locked local HTML forms (<= 1 MiB per page)
+├── skills/*.md      # Optional: agent guides surfaced through MCP context
+└── .install.toml    # Host-written install receipt
 ```
 
-### Dual Validation: Zod (`create-plugin`) + Rust (`tiny-plugin`)
-
-Authoring, CI, and registry PRs validate `plugin.toml`, `plugin.sig`, `ViewNode[]` JSON, and `plugins/index.toml` through **Zod v4** (`tinyvscode/skills/create-plugin/src/schema.mjs`, exported as JSON Schema at `tinyvscode/skills/create-plugin/assets/plugin-manifest-v1.schema.json`):
+Validate manifests, WebAssembly exports, `ViewNode` trees, and catalog indexes with the standalone tool:
 
 ```bash
-node tinyvscode/skills/create-plugin/scripts/plugin-tool.mjs validate --dir ./my-plugin --strict
-node tinyvscode/skills/create-plugin/scripts/plugin-tool.mjs schema --out ./plugin-manifest-v1.schema.json
+node skills/create-plugin/scripts/plugin-tool.mjs validate --dir ./my-plugin --strict
+node skills/create-plugin/scripts/plugin-tool.mjs schema --out ./plugin-manifest-v1.schema.json
 ```
 
-Both Zod (`z.strictObject` + `superRefine`) and Rust (`#[serde(deny_unknown_fields)]` + `PluginManifest::parse`) enforce identical invariants:
-- `id` matches `^[a-z0-9][a-z0-9_-]{0,63}$`; `version` is valid SemVer; `homepage` uses `https://`.
-- Unknown fields are rejected immediately so manifest typos never fail silently.
-- `"net:http"` requires non-empty `host_permissions` (`https://<domain>/<path>*` or loopback `http://127.0.0.1:<port>/*`), rejecting private LAN and cloud metadata IPs (`169.254.*`, `10.*`, `192.168.*`, `172.16-31.*`).
-- Every `[[keybinding]]` and `[[menu]]` references a declared `[[command]]` of the same plugin.
-- `[[on]]` requires `"events"` permission; `[agent]` / `[[agent.tool]]` requires `"agent"` permission; `result = "replace"` requires `"write:editor"` and `where = "editor"`.
-- At most `1` `placement = "rail"` view and at most `2` `[[status]]` footer items per plugin.
+Key manifest rules (enforced in both Zod and Rust):
+- Rejects unknown keys (`z.strictObject` and `#[serde(deny_unknown_fields)]`).
+- Requires `id` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, valid SemVer `version`, and `https://` `homepage`.
+- Requires non-empty `host_permissions` (`https://<domain>/<path>*` or `http://127.0.0.1:<port>/*`) whenever `"net:http"` is requested; rejects private LAN, link-local, CGNAT, ULA, and cloud metadata IPs.
+- Requires every `[[keybinding]]` and `[[menu]]` to reference a declared `[[command]]`.
+- Requires `"events"` for `[[on]]`, `"agent"` for `[agent]` / `[[agent.tool]]`, and `"write:editor"` with `where = "editor"` for `result = "replace"`.
+- Caps each plugin at one `placement = "rail"` view and two `[[status]]` items.
+- Data-only plugins omit `plugin.wasm` and declare `[[language]]` highlighting rules or `[[server]]` entries (`runtime` plus at least one `[[server.install]]` recipe).
+- Runtime plugins must export `memory`, `tiny_alloc: (i32) -> i32`, `tiny_view: (i32, i32) -> i64` when `[[view]]` or `[[status]]` is declared, and `tiny_event` (or `tiny_run` / `tiny_agent_tool`) with `(i32, i32, i32, i32) -> i64`.
 
----
+## Install, signing, consent, and lifecycle CLI
 
-## 3. Installation, Ed25519 Signing, Consent & Uninstall
+```bash
+tinyeditor --plugin list
+tinyeditor --plugin install [--dev] [--yes] <id | github:owner/repo[@ref] | path>
+tinyeditor --plugin uninstall [--purge-data] <id>
+tinyeditor --plugin keygen [--force] [out-dir]
+tinyeditor --plugin sign <plugin-dir> <publisher.key>
+tinyeditor --plugin check <plugin-dir>
+```
 
-### Sources
-1. **Official Formal Catalog (`https://github.com/bgauryy/tiny-editor/plugins`):**
-   - `tinyeditor --plugin install <id>` (or `registry:<id>` in the Plugins sidebar) fetches `plugins/index.toml` from `https://raw.githubusercontent.com/bgauryy/tiny-editor/main/plugins/index.toml` (override via `TINYEDITOR_PLUGIN_REGISTRY` or `[plugins] registry_url`).
-   - Requires a `VerifiedOfficial` Ed25519 signature matching `TINYEDITOR_OFFICIAL_PUBKEYS`.
-2. **GitHub Repositories (`github:<owner>/<repo>[@<tag>]` or `https://github.com/...`):**
-   - Downloads release `.tinyplugin` / `.tar.gz` / `.zip` into `.partial/<nonce>/`, verifies symlink containment (`verify_contained_tree`), checks `plugin.sig` (`VerifiedAuthor`), and pins `signer_pubkey` in `PLUGIN_GRANTS` (TOFU key continuity: future updates signed by a different key are rejected).
-3. **Local Folder or Archive (`/path/to/plugin` or `--dev /path/to/plugin`):**
-   - Copies/unpacks into `~/.tinyeditor/plugins/<id>/` (or links in `--dev` mode, badged `⚠ Unsigned` if unsigned).
+| Source | Behavior |
+|---|---|
+| Catalog `<id>` (`registry:<id>`) | Downloads from `plugins/index.toml` (`TINYEDITOR_PLUGIN_REGISTRY` or `[plugins] registry_url`); requires an official `VerifiedOfficial` signature. |
+| `github:<owner>/<repo>[@<tag>]` or GitHub URL | Normalizes release, tag, and tree URLs, sniffs `.tinyplugin` / `.tar.gz` / `.zip` headers, checks symlink containment and `plugin.sig` (`VerifiedAuthor`), and pins `signer_pubkey` in `PLUGIN_GRANTS`. |
+| Local folder or archive (`--dev` optional) | Stages into `plugins/<id>/` (or links in `--dev` mode; badged `Unsigned` when unsigned). |
 
-### Upgrades never leave a plugin half-installed
-- Staging (`<plugins_dir>/.partial/`) verifies the whole candidate before anything installed changes.
-- A commit holds the plugin's update lock (`<plugins_dir>/.<id>.lock`, an OS file lock released if the process dies), so updates and uninstalls of one plugin run one at a time.
-- It builds the complete replacement, `.install.toml` receipt included, as `.<id>.new` on the same filesystem, then swaps by rename: `<id>` → `.<id>.old`, `.<id>.new` → `<id>`, then removes `.<id>.old`. If a step fails, `.<id>.old` is moved back and the previous version keeps working.
-- After a crash, the next discovery (window start or any `--plugin` command) recovers: `.<id>.old` without `<id>` is restored, `.<id>.old` beside `<id>` is removed, and a leftover `.<id>.new` is deleted.
+Lifecycle guarantees:
+- **Atomic swap and crash recovery:** Staging verifies the candidate in `.partial/` under `.<id>.lock`, builds `.<id>.new`, renames `<id>` to `.<id>.old` and `.<id>.new` to `<id>`, and restores `.<id>.old` on failure or next startup.
+- **Consent and escalation guard:** Approval persists in `PLUGIN_GRANTS` (`state.redb`). Any added permission, widened `host_permissions` pattern, or changed signer key pauses the plugin in `NeedsApproval` until approved (`--yes` approves on CLI install).
+- **Key protection:** `--plugin keygen` writes `publisher.key` (`0600`) and `publisher.pub`, and refuses to overwrite existing keys without `--force`.
+- **Live window and MCP sync:** CLI `install` and `uninstall` update `<plugins_dir>/.lifecycle` and `.agent-tools.json` on every exit path. Open windows reconcile changes on background ticks and synchronously before MCP `context` or `plugin__*` calls.
+- **Clean uninstall and retry:** `uninstall` stops `PluginWorker`, stops in-flight `net.fetch` process groups, clears views/diagnostics/shortcuts/index entries, moves files to `trash/`, and with `--purge-data` wipes `PLUGIN_KV` and trashed copies even if retried after folder removal.
 
-### Pre-Activation Consent & Escalation Guard
-Before enabling an installed or updated plugin, `tinyeditor` displays its **Trust Tier**, **Permissions**, **`host_permissions` domains**, and **UI/Menu/Key/Agent Contributions**. Approval is stored in `PLUGIN_GRANTS` (`state.redb`). If an update adds any unapproved permission or `host_permissions` domain, the plugin pauses in `NeedsApproval` until the user reviews the diff.
-
-### Enable / Disable / Uninstall
-- Toggle `[On/Off]` or click `[🗑 Uninstall]` in `SideView::Plugins`, or run:
-  ```bash
-  tinyeditor --plugin list
-  tinyeditor --plugin install <source>
-  tinyeditor --plugin uninstall <id> [--purge-data]
-  tinyeditor --plugin check <dir>
-  ```
-- Uninstalling stops `PluginWorker`, kills any in-flight `net.fetch` process group, clears UI views, shortcuts, inline diagnostics, and `.agent-tools.json` entries, moves the package to `~/.tinyeditor/trash/`, and wipes `PLUGIN_KV` when `--purge-data` (or "Also delete saved plugin data") is selected.
-
----
-
-## 4. Data Flow & Scoped Storage
+## Host operations, storage, and confinement
 
 ```mermaid
 sequenceDiagram
-  participant W as WASM Plugin (wasmi)
-  participant PW as PluginWorker Thread
-  participant H as AppHost (host.rs)
-  participant S as Store (state.redb)
-  participant UI as App UI Thread
+  participant W as WebAssembly Plugin
+  participant PW as PluginWorker
+  participant H as AppHost
+  participant UI as UI Thread / Store
 
-  W->>PW: tiny.call("storage.set", {"scope":"workspace","key":"state","value":{...}})
-  PW->>H: check Grant("storage")
-  H->>S: plugin_set_scoped(id, Workspace(root), "state", bytes) [<= 1 MiB]
-  S-->>W: {"ok":true}
-
-  W->>PW: tiny.call("editor.apply_edit", {"path":"src/lib.rs","expected_revision":12,"edits":[...]})
-  PW->>H: check Grant("write:editor") + fileops::confined("src/lib.rs")
-  H->>UI: Msg::PluginHost(Ticket, ApplyEdit)
-  UI->>UI: verify Editor.revision == 12 -> apply 1 History undo step
-  UI-->>W: {"ok":true,"revision":13} (or {"ok":false,"code":"stale_revision"})
+  W->>PW: tiny.call(op, req_json)
+  PW->>H: check Grant + confined path
+  H->>UI: Store tx or bounded Ticket
+  UI-->>W: {"ok":true,"data":{...}} | {"ok":true} | {"ok":false,"error":{...}}
 ```
 
-- **Global vs Workspace `PLUGIN_KV`:**
-  - `scope = "global"` keys as `g\0<plugin_id>\0<key>` (`1 MiB` quota).
-  - `scope = "workspace"` keys as `w\0<plugin_id>\0<folder_key>\0<key>` (`1 MiB` quota per repo).
-- **Read-Only User Config:** Users place settings under `[plugins.<id>]` in `~/.tinyeditor/config.toml`; plugins read them via `tiny.call("config.get", {"key":"..."})`.
-- **Workspace Confinement:** All `fs.*` and `editor.*` paths resolve through `fileops::confined(root, rel_path)`—blocking `..`, escaping symlinks, and `.git/` internals uniformly.
+- **Envelopes:** Payload ops (`config.get`, `fs.read`, `fs.list`, `editor.active`, `editor.selection`, `editor.read`, `editor.apply_edit`, `git.status`, `git.diff`, `storage.get`, `storage.delete`, `storage.list`, `net.fetch`) return `{"ok":true,"data":{...}}`. Action ops (`log`, `editor.open`, `editor.set_diagnostics`, `editor.clear_diagnostics`, `storage.set`, `ui.notify`, `ui.open_form`, `ui.open_panel`, `ui.refresh_view`, `terminal.propose`) return `{"ok":true}`. Errors return `{"ok":false,"error":{"code":"...","message":"..."}}`.
+- **Bounds and pagination:** `fs.read` and `editor.read` reject files or buffers above `4 MiB` (`too_large`) before reading. `fs.list` returns sorted `{ files, truncated, next_after, total_matched }` (`<= 5,000` per page) and resumes from `"after": next_after`. `editor.set_diagnostics` requires an explicit `"diagnostics"` array.
+- **Scoped storage (`PLUGIN_KV`):** `"scope": "global"` and `"scope": "workspace"` each enforce a `1 MiB` UTF-8 quota per plugin. Read-only user settings live under `[plugins.<id>]` in `config.toml` (`config.get`).
+- **Confinement:** Every relative path passes through `fileops::confined`, blocking `..`, outside symlinks, and `.git/` internals.
 
----
+## UI slots, events, and execution
 
-## 5. UI Building Blocks
+| Surface | Manifest key | Behavior |
+|---|---|---|
+| Plugins view | Automatic | Shows PNG or color-emoji/glyph icon, trust badge, permissions, settings form button, enable switch, and uninstall action. |
+| Left rail / side / right / bottom | `[[view]] placement = "rail" \| "side" \| "right" \| "bottom"` | Renders `ViewNode[]` JSON (`heading`, `markdown`, `row`, `button`, `toggle`, `input`, `select`, `badge`, `code`); widget actions emit `ui:view-action`. |
+| Status footer | `[[status]]` (`<= 2`) | Aligns `left` or `right`; click runs `command`, `toggle_view`, `open_form`, or opens a `where = "status"` menu. |
+| Menus | `[[menu]]` | Injects commands into `file`, `folder`, `editor`, `tab`, `change`, `search`, `terminal`, `status`, `panel`, or `plugin_row`. |
+| Local HTML forms | `form = "pages/..."` | Opens in `WebTab` under `default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action tinyplugin:`; submitting `tinyplugin://submit` sends `ui:form-submitted`. |
 
-1. **Extension Manager (`SideView::Plugins`):** Search/install bar, pending consent banner, installed plugin cards with PNG/glyph icon, version, trust badge, permissions summary, `[⚙]` form button, enable toggle, and uninstall button.
-2. **Left Activity Rail (`placement = "rail"`, max `1` per plugin):** Adds an icon button to the left rail opening the plugin's dedicated sidebar view.
-3. **Tabbed Right Panel (`placement = "right"`):** Shared tab bar alongside Agent Activity (`[Activity] [🔎 Review] ⋯ ×`), persisted in `Session`, with a `⋯` panel menu (`MenuPlace::Panel`).
-4. **Declarative `ViewNode` Controls:** `tiny_view` returns a JSON array of `heading`, `markdown` (rendered natively via `md_view.rs`), `row`, `button`, `toggle`, `input`, `select`, `badge`, and `code` nodes. User interactions emit `ui:view-action` (`{ view, id, value }`) to `tiny_event` and refresh the view.
-5. **Interactive Footer (`[[status]]`, max `2`) & Dropdown Menus:** Left- or right-aligned status items sorted by `priority`. Clicking triggers `command`, `toggle_view`, `open_form`, or opens an anchored `Popup::menu` dropdown populated from `[[menu]] where = "status"`.
-6. **Context & Action Menus (`[[menu]]`):** Supports `file`, `folder`, `editor`, `tab`, `change`, `search`, `terminal`, `status`, `panel`, and `plugin_row`.
-7. **Sandboxed Local HTML Forms (`form = "pages/..."`):** Rendered in `WebTab` via `wry::WebViewBuilder::with_html` under `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action tinyplugin:`. All `http:`/`https:`/`file:` navigations are blocked; `<form action="tinyplugin://submit">` decodes fields into JSON and dispatches `ui:form-submitted` to `tiny_event`.
+Worker, buffer, and event rules:
+- **Lazy post-Frame-1 activation:** Modules compile off the UI thread when a `[[trigger]]` (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) matches. Each instance carries a generation; disable, reload, update, uninstall, or fault retires stale replies.
+- **Buffer contract:** Host allocates call inputs with `tiny_alloc(len)`; the guest frees inputs and returns `(ptr << 32) | len` (`-1` marks failure) pointing to a reusable guest reply buffer (`<= 4 MiB`).
+- **Queue (`64` slots) and coalescing:** Snapshot events (`editor:active-changed`, `editor:selection-changed`, `git:status-changed`) and view renders coalesce in place without consuming slots. Discrete events (`file:opened|saved|closed|created|renamed|deleted`, `git:committed|branch-switched`, `action:invoked`, `ui:notification|view-action|form-submitted`, `agent:tool-called`) run FIFO; `git:committed` and `git:branch-switched` fire only after the Git operation succeeds.
+- **Extension Bisect (`Help: Start Extension Bisect`):** Toggles candidate plugins in memory during trials and persists `Disabled` only when a single culprit is confirmed.
 
----
+## Scoped network and MCP tools
 
-## 6. Event Handling & Lazy Activation (`PluginWorker`)
+- **`net.fetch` (`net:http` + `host_permissions`):** Runs OS `curl --proto '=https,http' --max-redirs 0 --max-filesize 4194304 --connect-timeout 5 --config -` in its own process group. URL and headers pass over `stdin`; DNS resolves in Rust, rejects SSRF IP ranges, pins `connect-to`, and re-validates up to five `3xx` hops. Blocked in restricted folders when the plugin also holds `read:workspace`.
+- **MCP tools (`agent` permission):** `[[agent.tool]]` entries export to `.agent-tools.json` as `plugin__<id_underscored>__<name>`. `tinyeditor --mcp` validates `input_schema`, forwards calls over the window socket (`15 s` cap) with distinct failure states (*busy*, *cancelled before start*, *timed out after start*, *plugin stopped*), blocks non-`read_only` tools in restricted folders, and includes `[agent.context]` and `skills/*.md` in `context`.
 
-- **Zero Pre-Frame-1 Work:** Window startup paints Frame 1 before scanning manifests; WASM compiles lazily only when a `[[trigger]]` (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) matches.
-- **One activation path, one instance at a time:** the first command, event, view, startup trigger or MCP tool call starts one background activation (manifest read and module preparation never run on the UI thread); work that arrives meanwhile waits in a bounded per-plugin list (`64` discrete jobs, plus the newest snapshot of each kind and each view to render). Each instance has a generation. Disable, reload, uninstall, upgrade and faults retire it: its worker stops at its next job, and an activation result, worker reply or host message tagged with a retired generation is dropped. Reloading one plugin rediscovers the list but keeps every other plugin's running instance; work queued for the reloaded plugin moves to its new instance.
-- **Installs and uninstalls run off the UI thread,** one at a time per plugin (a second change of the same plugin waits for the first); the plugin's instance is retired while its files change. A grant that cannot be saved or removed is reported.
-- **Guest buffer ownership:** one worker calls a plugin's exports one at a time on one instance, which lives until that instance is retired.
-  - *Inputs:* before an export runs, the host allocates each argument with the plugin's `tiny_alloc(len)` (exactly `len` bytes), copies it in and passes `(ptr, len)`. The export owns those buffers and frees them (`Box::from_raw`), used or not. The host looks the export up first, so a missing export allocates nothing. A buffer a host import returns packed is also allocated by `tiny_alloc` and owned by the plugin.
-  - *Reply:* an export returns `(ptr << 32) | len` pointing at a guest-owned reply buffer that is valid until the next export call. The host copies the bytes as soon as the call returns (at most `4 MiB`). Plugins keep one reusable reply buffer and must not leak one per call; the bundled examples and the `create-plugin` scaffolds do this, and `tiny-plugin` tests assert committed guest pages stay flat across 1,000 repeated calls after warm-up.
-- **Bounded Per-Plugin Queue (`64` slots):** a command, menu entry, notification click or event that finds the queue full is refused, never dropped silently: the user sees one notice per plugin, replaced in place, with the refused count (an MCP call gets a "busy" error).
-  - **Coalesced Snapshots and views:** `editor:active-changed`, `editor:selection-changed`, `git:status-changed` and view refreshes need no queue slot: the newest snapshot of each kind (and one render per view) is kept and delivered after the job the worker is running, so the last snapshot arrives even when input stops while the queue is full.
-  - **FIFO Lifecycle Events:** `file:opened`, `file:saved`, `file:closed`, `file:created`, `file:renamed`, `file:deleted`, `git:committed`, `git:branch-switched`, `action:invoked`, `ui:notification`, `ui:view-action`, `ui:form-submitted`, and `agent:tool-called` match manifest `extensions`/`glob`/`commands` filters before waking `PluginWorker`.
+## Reference examples
 
----
-
-## 7. Scoped Network (`net:http` + `host_permissions`)
-
-- Declared in `plugin.toml` via `permissions = ["net:http"]` and `host_permissions = ["https://api.github.com/*"]`.
-- Invoked via `tiny.call("net.fetch", {"url":"...","method":"GET","headers":{...},"body":"...","timeout_ms":10000})`.
-- Executed on `PluginWorker` via OS `curl --proto '=https,http' --max-redirs 0 --max-filesize 4194304 --connect-timeout 5 --config -`:
-  - Passing URL and headers via `stdin` (`--config -`) keeps API tokens invisible to `ps`; request bodies stream from `0600` files inside `<home>/run/net` (`0700`) and are removed by an RAII guard on every exit path.
-  - Every hop resolves DNS in Rust, rejects loopback/private/link-local/CGNAT/ULA/IPv4-mapped SSRF addresses (`is_blocked_ssrf_ip`), and pins `curl` to the verified IP via `connect-to = "<host>:<port>:<ip>:<port>"` so DNS rebinding between check and connect cannot escape `host_permissions`.
-  - `curl` runs in a dedicated process group (`own_group`); timeouts, plugin retirement, or uninstall terminate the entire group immediately.
-  - Every `3xx` redirect (`<= 5` hops) is re-checked in Rust against `host_permissions` and SSRF IP denylists before following.
-  - In **restricted** (untrusted) workspace folders, `net.fetch` is blocked for plugins that also hold `read:workspace`.
-
----
-
-## 8. Plugin as Agent-Support (`tinyeditor --mcp`)
-
-Plugins with `"agent"` permission declare MCP tools and context in `plugin.toml`:
-
-```toml
-[[agent.tool]]
-name = "list_findings"
-description = "Return open review findings for the active repository."
-read_only = true
-input_schema = { type = "object", properties = { path = { type = "string" } }, additionalProperties = false }
-
-[agent.context]
-summary = "Tracks inline review findings and checklist items."
-```
-
-- The window and `tinyeditor --plugin install|uninstall` rewrite `~/.tinyeditor/plugins/.agent-tools.json` from the enabled plugins (one builder, `host::tool_index::agent_tool_specs`) whenever plugins load, toggle, install or uninstall; the CLI and the window report a failed index write, and a plugin fault also removes its tools. Each entry records its `plugin_dir`, and a proxy never lists a tool whose `<plugin_dir>/plugin.toml` is gone.
-- `tinyeditor --mcp` merges those specs into `tools/list` as `plugin__<id_underscored>__<tool_name>`, validates arguments against `input_schema`, forwards calls over the window's Unix socket to `PluginWorker` (`tiny_event("agent:tool", ...)`) and waits up to `15 s`. A call that could not run says so distinctly, so a retry of a state-changing tool is informed: *busy* (refused, did not run), *cancelled before it started* (withdrawn at dequeue, did not run), *started, outcome unknown* (timed out while running) or *plugin stopped* (with whether it had started). It refuses non-`read_only` tools in restricted folders, and includes `[agent.context]` + `skills/*.md` paths in `context`.
+- [`examples/plugin-polyglot`](../examples/plugin-polyglot): Zero-WebAssembly data pack (`Justfile`, `Protobuf`, `Prisma` highlighting + `protols` and `prisma-language-server` catalog entries).
+- [`examples/plugin-radar`](../examples/plugin-radar): Workspace marker scanner, rail/right views, inline diagnostics, and `plugin__radar__scan_markers`.
+- [`examples/plugin-workbench`](../examples/plugin-workbench): Full-surface showcase covering rail/right/bottom views, footer items, five menus, CSP HTML form, scoped KV, revision-checked edits, all 16 `[[on]]` events, and two MCP tools.

@@ -24,6 +24,10 @@ mod server;
 mod session;
 mod snapshot;
 #[cfg(unix)]
+mod subscriber;
+#[cfg(all(test, unix))]
+mod tests;
+#[cfg(unix)]
 mod wire;
 
 use std::path::{Path, PathBuf};
@@ -37,7 +41,9 @@ pub use client::{
     list_sessions, read_daemon_frame, reap_orphaned_sessions, spawn_session_reconcile,
     spawn_via_socket, try_connect,
 };
-pub use foreground::{ForegroundUpdate, inspect_foreground_process};
+pub use foreground::{
+    ForegroundResolver, ForegroundUpdate, inspect_foreground_process, poll_foreground_pid,
+};
 #[cfg(unix)]
 pub use server::run_daemon;
 pub use snapshot::{decode_cold_snapshot, encode_cold_snapshot};
@@ -63,15 +69,26 @@ pub struct SpawnSpec {
 
 pub fn socket_path(home: &Path) -> PathBuf {
     let preferred = home.join("run").join("pty-daemon.sock");
-    if preferred.as_os_str().len() <= 96 {
+    if preferred.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH {
         return preferred;
     }
+    #[cfg(unix)]
+    {
+        if let Ok(run_dir) = tiny_agent::socket::create_run_dir(home)
+            && let Ok(meta) = std::fs::metadata(&run_dir)
+        {
+            let uid = tiny_agent::socket::owner(&meta);
+            let dir =
+                tiny_agent::socket::fallback_dir(Path::new(tiny_agent::socket::FALLBACK_BASE), uid);
+            if tiny_agent::socket::create_private_dir(&dir, uid).is_ok() {
+                let canon = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+                let hash = tiny_agent::socket::root_hash(&canon);
+                return dir.join(format!("pty-{hash}.sock"));
+            }
+        }
+    }
     let hash = tiny_agent::socket::fnv1a64(home.to_string_lossy().as_bytes());
-    let user = std::env::var("USER").unwrap_or_else(|_| "u".to_owned());
-    let uhash = tiny_agent::socket::fnv1a64(user.as_bytes());
-    std::env::temp_dir()
-        .join(format!("te-pty-{uhash:08x}"))
-        .join(format!("d-{hash:016x}.sock"))
+    std::env::temp_dir().join(format!("te-pty-{hash:016x}.sock"))
 }
 
 #[cfg(not(unix))]

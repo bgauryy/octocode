@@ -12,6 +12,10 @@ use super::file_ops::Unsaved;
 use super::msg::Msg;
 use super::settings::CONFIG_TEMPLATE;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "open tabs live in a small Vec<Tab> mutated in place without value-copy churn"
+)]
 pub enum Tab {
     Diff,
     Editor(Editor),
@@ -21,6 +25,8 @@ pub enum Tab {
     Web(WebTab),
     /// What one commit changed, read-only.
     Commit(CommitView),
+    /// Unified multi-file agent changeset review (`Accept` / `Reject` / `Stage`).
+    MultiReview(Box<crate::scm::diff::multi_buffer::MultiBufferReview>),
     Output {
         title: String,
         text: String,
@@ -36,7 +42,11 @@ impl Tab {
             Self::Editor(editor) => Some(&editor.path),
             Self::Viewer(viewer) => Some(&viewer.path),
             Self::Web(tab) => tab.preview_of.as_deref(),
-            Self::Diff | Self::Output { .. } | Self::Commit(_) | Self::Welcome => None,
+            Self::Diff
+            | Self::Output { .. }
+            | Self::Commit(_)
+            | Self::MultiReview(_)
+            | Self::Welcome => None,
         }
     }
 }
@@ -92,7 +102,7 @@ impl App {
 
     /// Shows a file in a tab: as a preview when the system's web view can show it (images,
     /// SVG, PDF, HTML), else as text.
-    pub(super) fn open_file_at(&mut self, path: &Path, line: Option<u32>, activate: bool) {
+    pub(crate) fn open_file_at(&mut self, path: &Path, line: Option<u32>, activate: bool) {
         let full = self.resolve_workspace_path(path);
         if activate
             && let Some(cur) = self.current_jump_entry()
@@ -140,7 +150,12 @@ impl App {
             match &mut self.tabs[index] {
                 Tab::Editor(editor) => editor.scroll_to_line = line.or(editor.scroll_to_line),
                 Tab::Viewer(viewer) => viewer.scroll_to_line = line.or(viewer.scroll_to_line),
-                Tab::Diff | Tab::Output { .. } | Tab::Web(_) | Tab::Commit(_) | Tab::Welcome => {}
+                Tab::Diff
+                | Tab::Output { .. }
+                | Tab::Web(_)
+                | Tab::Commit(_)
+                | Tab::MultiReview(_)
+                | Tab::Welcome => {}
             }
             if activate {
                 self.active_tab = index;
@@ -192,7 +207,11 @@ impl App {
                 }
                 Tab::Viewer(viewer) => viewer.path = new,
                 Tab::Web(web) => *web = WebTab::preview(&new),
-                Tab::Diff | Tab::Output { .. } | Tab::Commit(_) | Tab::Welcome => {}
+                Tab::Diff
+                | Tab::Output { .. }
+                | Tab::Commit(_)
+                | Tab::MultiReview(_)
+                | Tab::Welcome => {}
             }
         }
         // The language server knows the file by its path: close the old one, open the new.

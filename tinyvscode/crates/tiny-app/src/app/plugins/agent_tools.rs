@@ -22,6 +22,7 @@ impl App {
                 .filter(|p| p.is_enabled())
                 .map(|p| (p.dir.as_path(), &p.manifest)),
         );
+        let plugins_dir = self.plugins_dir();
         if let Err(err) = plugin_tools::write_index_atomic(&self.home, &specs) {
             self.notify(
                 format!(
@@ -29,7 +30,11 @@ impl App {
                 ),
                 true,
             );
+        } else {
+            crate::host::tool_index::touch_lifecycle_stamp(&plugins_dir);
         }
+        self.plugin_updates.last_stamp =
+            crate::host::tool_index::plugins_stamp(&self.home, &plugins_dir);
     }
 
     /// Takes an MCP `plugin__<id>__<tool>` call and answers whether it was queued.

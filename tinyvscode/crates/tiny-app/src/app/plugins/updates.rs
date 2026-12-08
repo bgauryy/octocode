@@ -26,6 +26,7 @@ pub(crate) enum UpdateJob {
 pub(crate) struct Updates {
     running: HashSet<String>,
     waiting: HashMap<String, VecDeque<UpdateJob>>,
+    pub(crate) last_stamp: u128,
 }
 
 /// What an update did, for the UI thread.
@@ -127,17 +128,29 @@ fn run_update(
             let manifest = staged.manifest.clone();
             let trust = staged.trust.clone();
             let manifest_sha = staged.manifest_sha256.clone();
+            let needs_grant =
+                !manifest.permissions.is_empty() || !manifest.host_permissions.is_empty();
             let result = staged.commit(plugins_dir).map(|_| ());
-            if result.is_ok()
-                && let Some(store) = store
-            {
-                let grant = build_grant(&manifest, &trust, &manifest_sha, true);
-                if let Err(err) = store.set_plugin_grant(&manifest.id, &grant) {
-                    store_problems.push(format!(
-                        "Installed `{}`, but its approval was not saved ({err}); it will ask for \
-                         approval again",
-                        manifest.name
-                    ));
+            if result.is_ok() {
+                match store {
+                    Some(store) => {
+                        let grant = build_grant(&manifest, &trust, &manifest_sha, true);
+                        if let Err(err) = store.set_plugin_grant(&manifest.id, &grant) {
+                            store_problems.push(format!(
+                                "Installed `{}`, but its approval was not saved ({err}); it will ask for \
+                                 approval again",
+                                manifest.name
+                            ));
+                        }
+                    }
+                    None if needs_grant => {
+                        store_problems.push(format!(
+                            "Installed `{}`, but the state store is unavailable so its approval \
+                             was not saved",
+                            manifest.name
+                        ));
+                    }
+                    None => {}
                 }
             }
             Updated {
@@ -148,19 +161,40 @@ fn run_update(
             }
         }
         UpdateJob::Uninstall { purge_data } => {
-            let result = uninstall_plugin(plugins_dir, Some(trash), &id).map(|_| ());
-            if result.is_ok()
-                && let Some(store) = store
-            {
-                if let Err(err) = store.remove_plugin_grant(&id) {
-                    store_problems.push(format!(
-                        "Uninstalled `{id}`, but its approval was not removed ({err})"
-                    ));
+            let pkg_exists = std::fs::symlink_metadata(plugins_dir.join(&id)).is_ok();
+            let result = if pkg_exists || !purge_data {
+                uninstall_plugin(
+                    plugins_dir,
+                    if purge_data { None } else { Some(trash) },
+                    &id,
+                )
+                .map(|_| ())
+            } else {
+                Ok(())
+            };
+            if result.is_ok() {
+                if purge_data {
+                    let _ = crate::host::cli::purge_trashed_plugin_copies(trash, &id);
                 }
-                if purge_data && let Err(err) = store.plugin_clear_all(&id) {
-                    store_problems.push(format!(
-                        "Uninstalled `{id}`, but its stored data was not removed ({err})"
-                    ));
+                match store {
+                    Some(store) => {
+                        if let Err(err) = store.remove_plugin_grant(&id) {
+                            store_problems.push(format!(
+                                "Uninstalled `{id}`, but its approval was not removed ({err})"
+                            ));
+                        }
+                        if purge_data && let Err(err) = store.plugin_clear_all(&id) {
+                            store_problems.push(format!(
+                                "Uninstalled `{id}`, but its stored data was not removed ({err})"
+                            ));
+                        }
+                    }
+                    None => {
+                        store_problems.push(format!(
+                            "Uninstalled `{id}`, but the state store is unavailable so its \
+                             approval/data was not removed"
+                        ));
+                    }
                 }
             }
             Updated {

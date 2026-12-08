@@ -24,10 +24,16 @@ pub enum PatchAction {
 impl Repo {
     /// The diff of one path on one side of the index.
     pub fn diff(&self, change: &Change, kind: DiffKind) -> Result<FileDiff> {
-        let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "-U3"]
-            .iter()
-            .map(OsStr::new)
-            .collect();
+        let mut args: Vec<&OsStr> = [
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-U3",
+        ]
+        .iter()
+        .map(OsStr::new)
+        .collect();
         if self.is_restricted() {
             args.push(OsStr::new("--no-textconv"));
         }
@@ -59,7 +65,11 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        self.run(with_paths(&["add", "-A", "--"], paths)).map(drop)
+        self.run(with_paths(
+            &["--literal-pathspecs", "add", "-A", "--"],
+            paths,
+        ))
+        .map(drop)
     }
 
     pub fn stage_all(&self) -> Result<()> {
@@ -72,12 +82,18 @@ impl Repo {
             return Ok(());
         }
         if self.has_head() {
-            self.run(with_paths(&["reset", "-q", "HEAD", "--"], paths))
-                .map(drop)
+            self.run(with_paths(
+                &["--literal-pathspecs", "reset", "-q", "HEAD", "--"],
+                paths,
+            ))
+            .map(drop)
         } else {
             // Before the first commit there is no HEAD to reset to.
-            self.run(with_paths(&["rm", "-q", "--cached", "-r", "--"], paths))
-                .map(drop)
+            self.run(with_paths(
+                &["--literal-pathspecs", "rm", "-q", "--cached", "-r", "--"],
+                paths,
+            ))
+            .map(drop)
         }
     }
 
@@ -96,7 +112,10 @@ impl Repo {
             changes.iter().partition(|c| c.is_untracked());
         if !tracked.is_empty() {
             let paths: Vec<&Path> = tracked.iter().map(|c| c.path.as_path()).collect();
-            self.run(with_paths(&["checkout", "-q", "--"], &paths))?;
+            self.run(with_paths(
+                &["--literal-pathspecs", "checkout", "-q", "--"],
+                &paths,
+            ))?;
         }
         for change in untracked {
             let full = self.root.join(&change.path);

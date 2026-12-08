@@ -5,6 +5,8 @@ mod robustness;
 mod scripted;
 mod sync;
 mod units;
+mod workspace_symbol;
+mod zero_copy;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -32,6 +34,9 @@ const DEAF_SERVER: &str = include_str!("deaf_server.py");
 
 /// A server that keeps each document by applying what it is sent (see `sync.rs`).
 const SYNC_SERVER: &str = include_str!("sync_server.py");
+
+/// A server that records raw `didChange` frame sizes and `didSave` payloads (see `zero_copy.rs`).
+const DELTA_SERVER: &str = include_str!("delta_server.py");
 
 /// A single-threaded server: when a message bigger than a pipe starts arriving, it asks
 /// the client something and writes far more than a pipe holds before it reads on.

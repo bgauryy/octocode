@@ -246,6 +246,8 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
             allow_terminal: true,
             max_concurrent_builds: 2,
             exec_idle_timeout: Duration::from_secs(30),
+            build_semaphore: None,
+            external_mcp_servers: Vec::new(),
         },
         Box::new(MemoryFs {
             files: Arc::clone(&files),

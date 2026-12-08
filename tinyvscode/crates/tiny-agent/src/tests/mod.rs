@@ -5,9 +5,12 @@ mod acp;
 mod cancel;
 #[cfg(unix)]
 mod exec_acp;
+mod extended_tools;
+mod local_ipc;
 mod plugins;
 mod protocol;
 mod proxy;
+mod qos;
 mod sockets;
 mod tools;
 

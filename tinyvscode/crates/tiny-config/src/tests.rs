@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use super::{AgentProtocol, Config, ConfigFile, MenuBarMode};
+use super::{AgentProtocol, Config, ConfigFile, McpConfig, McpServerSpec, MenuBarMode};
 
 #[test]
 fn parses_every_key_and_reports_unknown_ones() {
@@ -141,4 +142,88 @@ fn parses_menu_welcome_and_workspace_pool_settings() {
     assert!(!config.startup_welcome);
     assert_eq!(config.workspace_warm_lsp, Config::MAX_WARM_LSP_SLOTS);
     assert_eq!(config.workspace_lsp_idle_secs, 30);
+}
+
+#[test]
+fn v7_parses_mcp_servers_github_and_sentry() {
+    let text = r#"
+        [mcp.servers.github]
+        command = "npx"
+        args = ["-y", "@modelcontextprotocol/server-github"]
+        env = { GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_test", LOG_LEVEL = "info" }
+
+        [mcp.servers.sentry]
+        command = "uvx"
+        args = ["mcp-server-sentry", "--auth-token", "tok"]
+        [mcp.servers.sentry.env]
+        SENTRY_ORG = "acme"
+    "#;
+    let (config, unknown) = Config::parse(text).unwrap();
+    assert!(unknown.is_empty(), "{unknown:?}");
+    assert_eq!(config.mcp.servers.len(), 2);
+
+    let github = &config.mcp.servers["github"];
+    assert_eq!(github.command, "npx");
+    assert_eq!(github.args, ["-y", "@modelcontextprotocol/server-github"]);
+    assert_eq!(
+        github.env,
+        BTreeMap::from([
+            (
+                "GITHUB_PERSONAL_ACCESS_TOKEN".to_owned(),
+                "ghp_test".to_owned()
+            ),
+            ("LOG_LEVEL".to_owned(), "info".to_owned()),
+        ])
+    );
+
+    let sentry = &config.mcp.servers["sentry"];
+    assert_eq!(sentry.command, "uvx");
+    assert_eq!(sentry.args, ["mcp-server-sentry", "--auth-token", "tok"]);
+    assert_eq!(
+        sentry.env,
+        BTreeMap::from([("SENTRY_ORG".to_owned(), "acme".to_owned())])
+    );
+}
+
+#[test]
+fn v7_rejects_reserved_tinyeditor_mcp_server() {
+    let text = r#"
+        [mcp.servers.tinyeditor]
+        command = "tinyeditor"
+        args = ["--mcp"]
+    "#;
+    let err = Config::parse(text).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "`[mcp.servers.tinyeditor]` is reserved for the built-in workspace MCP server"
+    );
+
+    let mut direct = McpConfig::default();
+    direct.servers.insert(
+        "tinyeditor".to_owned(),
+        McpServerSpec {
+            command: "echo".to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        },
+    );
+    assert!(direct.validate().is_err());
+}
+
+#[test]
+fn v7_rejects_mcp_server_with_empty_command() {
+    let empty_text = r#"
+        [mcp.servers.github]
+        command = "   "
+        args = ["-y"]
+    "#;
+    let err = Config::parse(empty_text).unwrap_err().to_string();
+    assert!(err.contains("github"), "{err}");
+
+    let missing_text = r#"
+        [mcp.servers.sentry]
+        args = ["--help"]
+    "#;
+    let err = Config::parse(missing_text).unwrap_err().to_string();
+    assert!(err.contains("sentry"), "{err}");
 }

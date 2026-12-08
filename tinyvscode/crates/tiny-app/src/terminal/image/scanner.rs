@@ -163,11 +163,12 @@ impl EscapeScanner {
             b'c' => {
                 passthrough.push(0x1B);
                 passthrough.push(b'c');
+                flush(passthrough, commands);
                 if self.sync_mode {
-                    flush(passthrough, commands);
                     self.sync_mode = false;
                     commands.push(ScannerCommand::EndSyncUpdate);
                 }
+                commands.push(ScannerCommand::FullReset);
                 self.state = ScanState::Ground;
             }
             0x1B => passthrough.push(0x1B),
@@ -315,6 +316,19 @@ impl EscapeScanner {
         if self.buf.starts_with(b"133;") {
             flush(passthrough, commands);
             osc::parse_osc133(&self.buf[4..], commands);
+            self.buf.clear();
+            return;
+        }
+        if self.buf.starts_with(b"7501;") {
+            flush(passthrough, commands);
+            if let Some(action) = super::program_status::parse_osc7501(&self.buf[5..]) {
+                match action {
+                    super::Osc7501Action::QueryCapability => {
+                        commands.push(ScannerCommand::PtyReply(b"\x1b]7501;1\x1b\\".to_vec()));
+                    }
+                    other => commands.push(ScannerCommand::ProgramStatus(other)),
+                }
+            }
             self.buf.clear();
             return;
         }

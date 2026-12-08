@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Location, REQUEST_TIMEOUT, RequestId, Server, path_of, uri};
 use crate::features::{
     self, CodeActionItem, Completion, Completions, DocumentSymbolItem, Hover, Position, Range,
-    Signatures, WorkspaceEdit,
+    Signatures, WorkspaceEdit, WorkspaceSymbolInfo,
 };
 
 /// `TextDocumentPositionParams` for a file and a position.
@@ -211,6 +211,26 @@ impl Server {
                 .map(|value| features::document_symbols_of(&value))
                 .map_err(|message| anyhow!(message)));
         })
+    }
+
+    /// Searches workspace symbols matching `query` (`workspace/symbol`).
+    /// `reply` runs on the reader thread with the parsed symbols.
+    pub fn workspace_symbols(
+        &mut self,
+        query: &str,
+        reply: impl FnOnce(Result<Vec<WorkspaceSymbolInfo>>) + Send + 'static,
+    ) -> Result<RequestId> {
+        self.call(
+            "workspace/symbol",
+            json!({ "query": query }),
+            move |answer| {
+                reply(
+                    answer
+                        .map(|value| features::workspace_symbols_of(&value))
+                        .map_err(|message| anyhow!(message)),
+                );
+            },
+        )
     }
 }
 

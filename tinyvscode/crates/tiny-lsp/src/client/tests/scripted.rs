@@ -134,6 +134,7 @@ fn the_client_advertises_what_it_handles_and_reads_the_capabilities() {
         &Capabilities {
             hover: true,
             definition: true,
+            workspace_symbol: true,
             completion: Some(CompletionOptions {
                 trigger_characters: vec![".".into(), ":".into()],
                 resolve: true,

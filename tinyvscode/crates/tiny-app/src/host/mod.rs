@@ -2,6 +2,7 @@
 //! lazy `[[trigger]]` activation, keybinding precedence, CSP forms, and `--plugin` CLI.
 
 pub mod cli;
+mod cli_sign;
 pub mod forms;
 pub mod keys;
 pub mod ops;
@@ -13,6 +14,8 @@ pub mod worker;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audit;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

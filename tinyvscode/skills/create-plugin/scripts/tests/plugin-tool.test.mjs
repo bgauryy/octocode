@@ -1,12 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const TOOL = fileURLToPath(new URL('../plugin-tool.mjs', import.meta.url));
+const TMP_BASE = fileURLToPath(new URL('../../../../../.octocode/tmp/plugin-tool-tests/', import.meta.url));
+
+function makeTmp(prefix) {
+  mkdirSync(TMP_BASE, { recursive: true });
+  return mkdtempSync(join(TMP_BASE, prefix));
+}
+
+function section(id, payload) {
+  return Buffer.concat([Buffer.from([id, payload.length]), payload]);
+}
+
+function exportEntry(name, kind, index) {
+  const bytes = Buffer.from(name, 'utf8');
+  return Buffer.concat([Buffer.from([bytes.length]), bytes, Buffer.from([kind, index])]);
+}
+
+/// Minimal valid Manifest-v1 Wasm module exporting `memory`, `tiny_alloc`, `tiny_view`, and `tiny_event`.
+function buildValidV1Wasm() {
+  const header = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const types = section(
+    1,
+    Buffer.from([
+      3,
+      0x60, 1, 0x7f, 1, 0x7f,                   // (i32) -> i32
+      0x60, 2, 0x7f, 0x7f, 1, 0x7e,             // (i32, i32) -> i64
+      0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7e, // (i32, i32, i32, i32) -> i64
+    ]),
+  );
+  const funcs = section(3, Buffer.from([3, 0, 1, 2]));
+  const mem = section(5, Buffer.from([1, 0, 1]));
+  const exportsPayload = Buffer.concat([
+    Buffer.from([4]),
+    exportEntry('memory', 2, 0),
+    exportEntry('tiny_alloc', 0, 0),
+    exportEntry('tiny_view', 0, 1),
+    exportEntry('tiny_event', 0, 2),
+  ]);
+  const exportsSec = section(7, exportsPayload);
+  const code = section(
+    10,
+    Buffer.from([
+      3,
+      4, 0, 0x41, 0x00, 0x0b,
+      4, 0, 0x42, 0x00, 0x0b,
+      4, 0, 0x42, 0x00, 0x0b,
+    ]),
+  );
+  return Buffer.concat([header, types, funcs, mem, exportsSec, code]);
+}
 
 function run(args) {
   const res = spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8' });
@@ -14,8 +62,8 @@ function run(args) {
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
 }
 
-test('init + Zod validate + keygen + sign + tamper detection + pack round-trip', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiny-create-plugin-'));
+test('init + Zod/Wasm validate + keygen protection + sign + tamper detection + pack round-trip', () => {
+  const root = makeTmp('roundtrip-');
   try {
     const dir = join(root, 'gh-issues');
     const keys = join(root, 'keys');
@@ -33,15 +81,34 @@ test('init + Zod validate + keygen + sign + tamper detection + pack round-trip',
     assert.equal(initRes.json.ok, true);
     assert.equal(initRes.json.validator, 'zod');
 
+    // Empty 8-byte `(module)` must be rejected because runtime contributions require ABI exports
     writeFileSync(join(dir, 'plugin.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    const emptyWasmRes = run(['validate', '--dir', dir]);
+    assert.equal(emptyWasmRes.status, 2);
+    assert.ok(emptyWasmRes.json.errors.some((e) => e.includes('memory')));
+    assert.ok(emptyWasmRes.json.errors.some((e) => e.includes('tiny_alloc')));
 
+    // Valid ABI-compliant Wasm passes validation
+    writeFileSync(join(dir, 'plugin.wasm'), buildValidV1Wasm());
     const valRes = run(['validate', '--dir', dir]);
-    assert.equal(valRes.status, 0);
+    assert.equal(valRes.status, 0, JSON.stringify(valRes.json));
     assert.equal(valRes.json.validator, 'zod');
 
     const keyRes = run(['keygen', '--out-dir', keys, '--key-id', 'official']);
     assert.equal(keyRes.status, 0);
-    assert.ok(!keyRes.stdout.includes(readFileSync(join(keys, 'official.key'), 'utf8').trim()));
+    const originalPub = readFileSync(join(keys, 'official.pub'), 'utf8');
+    const originalSecret = readFileSync(join(keys, 'official.key'), 'utf8');
+    assert.ok(!keyRes.stdout.includes(originalSecret.trim()));
+
+    // Running keygen twice without --force must refuse to overwrite publisher identity
+    const dupKeyRes = run(['keygen', '--out-dir', keys, '--key-id', 'official']);
+    assert.equal(dupKeyRes.status, 2);
+    assert.equal(readFileSync(join(keys, 'official.pub'), 'utf8'), originalPub);
+    assert.equal(readFileSync(join(keys, 'official.key'), 'utf8'), originalSecret);
+
+    // Passing --force rotates the keypair intentionally
+    const forceKeyRes = run(['keygen', '--out-dir', keys, '--key-id', 'official', '--force']);
+    assert.equal(forceKeyRes.status, 0);
 
     const signRes = run(['sign', '--dir', dir, '--key', join(keys, 'official.key'), '--key-id', 'official']);
     assert.equal(signRes.status, 0);
@@ -63,13 +130,12 @@ test('init + Zod validate + keygen + sign + tamper detection + pack round-trip',
   }
 });
 
-test('Zod rejects unknown keys, missing host_permissions, SSRF IPs, unreferenced commands, and symlinks', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiny-create-plugin-zod-'));
+test('Zod rejects unknown keys, duplicate agent tools, SSRF IPs, unreferenced commands, and symlinks', () => {
+  const root = makeTmp('zod-');
   try {
     const dir = join(root, 'bad-manifest');
     run(['init', '--dir', dir, '--id', 'bad-manifest', '--template', 'data']);
 
-    // Unknown top-level key rejected by z.strictObject
     writeFileSync(
       join(dir, 'plugin.toml'),
       `manifest_version = 1\nid = "bad-manifest"\nname = "Bad"\nversion = "0.1.0"\ndescription = "Test"\nextra_typo = true\n`,
@@ -79,7 +145,14 @@ test('Zod rejects unknown keys, missing host_permissions, SSRF IPs, unreferenced
     assert.equal(unknownKey.json.validator, 'zod');
     assert.ok(unknownKey.json.errors.some((e) => /unrecognized|extra_typo/i.test(e)));
 
-    // SSRF IP + unreferenced keybinding command rejected by Zod superRefine
+    writeFileSync(
+      join(dir, 'plugin.toml'),
+      `manifest_version = 1\nid = "bad-manifest"\nname = "Bad"\nversion = "0.1.0"\ndescription = "Test"\npermissions = ["agent"]\n\n[[agent.tool]]\nname = "scan"\ndescription = "First"\ninput_schema = { type = "object" }\n\n[[agent.tool]]\nname = "scan"\ndescription = "Duplicate"\ninput_schema = { type = "object" }\n`,
+    );
+    const dupTool = run(['validate', '--dir', dir]);
+    assert.equal(dupTool.status, 2);
+    assert.ok(dupTool.json.errors.some((e) => e.includes('duplicate [[agent.tool]] name "scan"')));
+
     writeFileSync(
       join(dir, 'plugin.toml'),
       `manifest_version = 1\nid = "bad-manifest"\nname = "Bad"\nversion = "0.1.0"\ndescription = "Test"\npermissions = ["net:http"]\nhost_permissions = ["http://169.254.169.254/*"]\n\n[[keybinding]]\ncommand = "missing_cmd"\nkey = "Cmd/Ctrl+K"\n`,
@@ -98,8 +171,8 @@ test('Zod rejects unknown keys, missing host_permissions, SSRF IPs, unreferenced
   }
 });
 
-test('validates ViewNode JSON, Registry index TOML, JSON Schema export, and legacy-v4', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiny-create-plugin-extras-'));
+test('validates ViewNode JSON, Registry index TOML, JSON Schema export, and all 6 scaffold templates', () => {
+  const root = makeTmp('extras-');
   try {
     const viewFile = join(root, 'view.json');
     writeFileSync(
@@ -129,29 +202,30 @@ test('validates ViewNode JSON, Registry index TOML, JSON Schema export, and lega
     assert.equal(schemaJson.type, 'object');
     assert.ok(schemaJson.properties.manifest_version);
 
-    const v4Dir = join(root, 'legacy-demo');
-    assert.equal(run(['init', '--dir', v4Dir, '--id', 'legacy-demo', '--template', 'legacy-v4']).status, 0);
-    assert.equal(run(['validate', '--dir', v4Dir]).status, 0);
+    for (const template of ['panel', 'net', 'agent', 'full', 'data', 'legacy-v4']) {
+      const tDir = join(root, `tpl-${template}`);
+      assert.equal(run(['init', '--dir', tDir, '--id', `tpl-${template}`, '--template', template]).status, 0);
+      assert.equal(run(['validate', '--dir', tDir]).status, 0);
+    }
+    const agentToml = readFileSync(join(root, 'tpl-agent', 'plugin.toml'), 'utf8');
+    assert.match(agentToml, /"ui"/, 'agent template must grant "ui" for its scaffolded view/status/ui.notify');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test('scaffolded Rust reuses one reply buffer and frees host input buffers', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiny-create-plugin-abi-'));
+  const root = makeTmp('abi-');
   try {
     for (const template of ['full', 'legacy-v4']) {
       const dir = join(root, template);
       assert.equal(run(['init', '--dir', dir, '--id', 'abi-demo', '--template', template]).status, 0);
       const lib = readFileSync(join(dir, 'src', 'lib.rs'), 'utf8');
-      // A leaked reply per export call grows guest memory for as long as the instance lives.
       assert.doesNotMatch(lib, /\.leak\(\)/, `${template}: no buffer may be leaked`);
       assert.match(lib, /static REPLY: std::cell::RefCell<Vec<u8>>/, `${template}: one reusable reply buffer`);
       assert.match(lib, /\*reply = text\.into_bytes\(\);/, `${template}: give replaces the previous reply`);
-      // `tiny_alloc` hands out an exact boxed slice that `take` turns back into a Box and drops.
       assert.match(lib, /Box::into_raw\(vec!\[0u8; len\.max\(0\) as usize\]\.into_boxed_slice\(\)\)/);
       assert.match(lib, /Box::from_raw\(raw\)/, `${template}: take frees the input buffer`);
-      // An export that ignores an input pointer never frees that buffer.
       assert.doesNotMatch(lib, /extern "C" fn \w+\([^)]*\b_\w+: i32/, `${template}: every input is taken`);
     }
   } finally {

@@ -18,13 +18,16 @@ pub(super) fn parse_osc7_cwd(raw: &[u8]) -> Option<PathBuf> {
     candidate.is_dir().then_some(candidate)
 }
 
-/// Reads the body after `133;`: `A` starts a prompt, `D[;exit_code]` finishes a command.
+/// Reads the body after `133;`: `A` starts a prompt, `B` starts input, `C` starts command output,
+/// and `D[;exit_code]` finishes a command.
 pub(super) fn parse_osc133(payload: &[u8], commands: &mut Vec<ScannerCommand>) {
     let Some(&kind) = payload.first() else {
         return;
     };
     match kind {
         b'A' => commands.push(ScannerCommand::PromptStart),
+        b'B' => commands.push(ScannerCommand::CommandInput),
+        b'C' => commands.push(ScannerCommand::CommandStart),
         b'D' => {
             let code = payload.strip_prefix(b"D;").and_then(|rest| {
                 let token = rest.split(|&b| b == b';').next().unwrap_or(rest);

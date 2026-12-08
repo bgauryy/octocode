@@ -334,10 +334,25 @@ fn draw_card_icon(
         mix(theme.panel, theme.accent, 0.22),
     );
     let monogram: String = plugin
-        .name()
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_else(|| "P".to_owned(), |c| c.to_uppercase().to_string());
+        .manifest
+        .icon
+        .as_deref()
+        .filter(|g| {
+            !g.is_empty()
+                && !std::path::Path::new(g)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        })
+        .map_or_else(
+            || {
+                plugin
+                    .name()
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .map_or_else(|| "P".to_owned(), |c| c.to_uppercase().to_string())
+            },
+            ToOwned::to_owned,
+        );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

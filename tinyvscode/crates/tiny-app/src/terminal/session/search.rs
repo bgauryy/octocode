@@ -15,6 +15,10 @@ const MAX_HITS: usize = 2_000;
 impl Terminal {
     /// Searches scrollback and visible screen lines using smart-case matching (case-sensitive
     /// when `query` contains an uppercase character; case-insensitive otherwise).
+    ///
+    /// Scans newest-to-oldest so the visible screen and recent output are never hidden behind
+    /// `MAX_HITS` early scrollback lines, and builds UTF-8 byte-to-column maps strictly on rows
+    /// that actually match `needle`. Returned matches are ordered `(abs_line, col_start)` ascending.
     pub fn search(&self, query: &str) -> Vec<SearchMatch> {
         if query.is_empty() {
             return Vec::new();
@@ -35,27 +39,31 @@ impl Terminal {
         let top = term.topmost_line().0;
         let bottom = term.bottommost_line().0;
         let cols = term.columns();
-        let mut hits = Vec::new();
+        let mut rev_hits = Vec::new();
+        let mut row_hits = Vec::new();
         let mut row_text = String::with_capacity(cols);
-        let mut byte_to_col: Vec<(usize, u16, u16)> = Vec::with_capacity(cols);
+        let mut byte_to_col: Vec<(usize, u16, u16)> = Vec::new();
 
-        for l in top..=bottom {
-            searchable_row(
-                &grid[Line(l)],
-                cols,
-                case_sensitive,
-                &mut row_text,
-                &mut byte_to_col,
-            );
+        for l in (top..=bottom).rev() {
+            let row = &grid[Line(l)];
+            extract_row_text(row, cols, case_sensitive, &mut row_text);
             let trimmed = row_text.trim_end_matches(' ');
-            if trimmed.len() < needle_str.len() {
+            if trimmed.len() < needle_str.len() || !trimmed.contains(needle_str) {
                 continue;
             }
-            if find_in_row(trimmed, needle_str, &byte_to_col, l, &mut hits) {
-                return hits;
+            build_byte_to_col(row, cols, case_sensitive, &mut byte_to_col);
+            row_hits.clear();
+            find_in_row(trimmed, needle_str, &byte_to_col, l, &mut row_hits);
+            for hit in row_hits.drain(..).rev() {
+                rev_hits.push(hit);
+                if rev_hits.len() >= MAX_HITS {
+                    rev_hits.reverse();
+                    return rev_hits;
+                }
             }
         }
-        hits
+        rev_hits.reverse();
+        rev_hits
     }
 
     /// Exports up to `max_lines` of scrollback + visible screen text for cold persistence in
@@ -94,18 +102,29 @@ impl Terminal {
     }
 }
 
-/// Writes the text of `row` into `row_text` (lower-cased unless `case_sensitive`) and, per
-/// cell, where its text starts and the columns it covers into `byte_to_col`.
-fn searchable_row(
-    row: &Row<Cell>,
-    cols: usize,
-    case_sensitive: bool,
-    row_text: &mut String,
-    byte_to_col: &mut Vec<(usize, u16, u16)>,
-) {
+/// Finds the rightmost non-blank column of `row` so trailing padding cells are skipped upfront.
+fn occupied_cols(row: &Row<Cell>, cols: usize) -> usize {
+    let mut end = cols;
+    while end > 0 {
+        let cell = &row[Column(end - 1)];
+        if cell.c != ' '
+            || cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            || cell.zerowidth().is_some()
+        {
+            break;
+        }
+        end -= 1;
+    }
+    end
+}
+
+/// Extracts only the searchable text of `row` without building per-cell column spans.
+fn extract_row_text(row: &Row<Cell>, cols: usize, case_sensitive: bool, row_text: &mut String) {
     row_text.clear();
-    byte_to_col.clear();
-    for c in 0..cols {
+    let occ = occupied_cols(row, cols);
+    for c in 0..occ {
         let cell = &row[Column(c)];
         if cell
             .flags
@@ -113,12 +132,6 @@ fn searchable_row(
         {
             continue;
         }
-        let start_b = row_text.len();
-        let w = if cell.flags.contains(Flags::WIDE_CHAR) {
-            2u16
-        } else {
-            1u16
-        };
         if case_sensitive {
             row_text.push(cell.c);
             if let Some(zw) = cell.zerowidth() {
@@ -132,9 +145,50 @@ fn searchable_row(
                 }
             }
         }
-        if row_text.len() > start_b {
+    }
+}
+
+/// Builds `(byte_offset, col_start, col_end)` strictly for rows that matched `needle`.
+fn build_byte_to_col(
+    row: &Row<Cell>,
+    cols: usize,
+    case_sensitive: bool,
+    byte_to_col: &mut Vec<(usize, u16, u16)>,
+) {
+    byte_to_col.clear();
+    let occ = occupied_cols(row, cols);
+    let mut byte_cursor = 0usize;
+    for c in 0..occ {
+        let cell = &row[Column(c)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        let start_b = byte_cursor;
+        let w = if cell.flags.contains(Flags::WIDE_CHAR) {
+            2u16
+        } else {
+            1u16
+        };
+        byte_cursor += char_search_bytes(cell.c, case_sensitive);
+        if let Some(zw) = cell.zerowidth() {
+            for &z in zw {
+                byte_cursor += char_search_bytes(z, case_sensitive);
+            }
+        }
+        if byte_cursor > start_b {
             byte_to_col.push((start_b, col_u16(c), col_u16(c) + w));
         }
+    }
+}
+
+fn char_search_bytes(ch: char, case_sensitive: bool) -> usize {
+    if case_sensitive || ch.is_ascii() {
+        ch.len_utf8()
+    } else {
+        ch.to_lowercase().map(char::len_utf8).sum()
     }
 }
 
@@ -146,15 +200,14 @@ fn push_lowercase(text: &mut String, ch: char) {
     }
 }
 
-/// Adds every match of `needle` in the text of line `l` to `hits`. Returns `true` when
-/// [`MAX_HITS`] is reached.
+/// Collects every match of `needle` on line `l` in left-to-right column order.
 fn find_in_row(
     trimmed: &str,
     needle: &str,
     byte_to_col: &[(usize, u16, u16)],
     l: i32,
     hits: &mut Vec<SearchMatch>,
-) -> bool {
+) {
     let mut from = 0;
     while let Some(rel) = trimmed[from..].find(needle) {
         let match_start = from + rel;
@@ -173,9 +226,6 @@ fn find_in_row(
                 col_start: cs,
                 col_end: ce.max(cs + 1),
             });
-            if hits.len() >= MAX_HITS {
-                return true;
-            }
         }
         from = match_start
             + trimmed[match_start..]
@@ -183,5 +233,4 @@ fn find_in_row(
                 .next()
                 .map_or(1, char::len_utf8);
     }
-    false
 }

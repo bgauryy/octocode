@@ -263,6 +263,28 @@ impl App {
         self.refresh_status();
     }
 
+    pub(super) fn on_branch_switched(
+        &mut self,
+        branch: &str,
+        notice: &'static str,
+        result: Result<()>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.notify(notice, false);
+                self.emit_plugin_event(
+                    "git:branch-switched",
+                    None,
+                    None,
+                    serde_json::json!({ "branch": branch }),
+                );
+            }
+            Err(err) => self.fail(err),
+        }
+        self.own_action = true;
+        self.refresh_status();
+    }
+
     pub(super) fn on_committed(&mut self, result: Result<()>) {
         match result {
             Ok(()) => {

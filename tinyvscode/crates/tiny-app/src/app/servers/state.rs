@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::app::server_worker::Jobs;
+use crate::app::server_worker::{Jobs, LspJob};
 
 /// A language server's identity in this window. The workspace root is the window's, and
 /// `[lsp]` gives a server nothing but its command line, so the line's words (program,
@@ -85,6 +85,8 @@ pub(crate) struct Servers {
     pub(crate) applied: HashMap<PathBuf, Applied>,
     /// Server generations that already emitted an `lsp_max_rss_mb` warning toast.
     pub(crate) rss_warned_generations: HashSet<u64>,
+    /// Headless `MCP` `lsp` queries waiting for a cold server auto-start (`<= 32` per server).
+    pub(crate) pending_headless: HashMap<ServerId, Vec<LspJob>>,
     /// The last generation given out; each start takes the next.
     pub(crate) serial: u64,
 }

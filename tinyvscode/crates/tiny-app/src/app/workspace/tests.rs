@@ -221,3 +221,67 @@ fn viewer_goto_line_and_split_pane_jump_navigation() {
     let after = app.current_jump_entry().unwrap();
     assert_eq!(after.line, 420);
 }
+
+#[cfg(unix)]
+#[test]
+fn parked_workspace_terminal_exit_clamps_active_index_and_eviction_persists_terminals() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::TempDir::new().unwrap();
+    let ws_a = tempfile::TempDir::new().unwrap();
+    let ws_b = tempfile::TempDir::new().unwrap();
+    let (store_inner, _) = tiny_config::Store::open(home.path()).unwrap();
+    let store = Arc::new(store_inner);
+    store.trust(ws_a.path()).unwrap();
+    store.trust(ws_b.path()).unwrap();
+
+    let mut app = App::for_test(home.path().to_path_buf(), ws_a.path().to_path_buf(), true);
+    app.store = Some(Arc::clone(&store));
+
+    // Open two shells in Workspace A: shell 0 stays alive, shell 1 is active (`active_terminal = 1`)
+    // and exits while Workspace A is parked in the background.
+    app.new_terminal(Some("keep-alive".into()), None);
+    app.new_terminal(Some("short-lived".into()), Some("exit".into()));
+    assert_eq!(app.terminals.len(), 2);
+    assert_eq!(app.active_terminal, 1);
+    let survivor_id = app.terminals[0].id;
+
+    // Switch to Workspace B while shell 1 is exiting in Workspace A.
+    let spec_a = app.workspace_spec.clone();
+    let spec_b = WorkspaceSpec::SingleFolder(ws_b.path().canonicalize().unwrap());
+    app.switch_workspace(spec_b);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.pump_parked_terminals();
+        if app.parked_workspaces[0].terminals.len() == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "short-lived parked shell did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        app.parked_workspaces[0].active_terminal, 0,
+        "parked active_terminal must clamp in-bounds when active background shell exits"
+    );
+
+    // Persist parked workspaces (as on eviction / exit) and verify store reflects the survivor!
+    app.persist_parked_workspaces();
+    let saved_ft = store
+        .folder_terminals(&ws_a.path().canonicalize().unwrap())
+        .unwrap()
+        .expect("parked terminals must be persisted");
+    assert_eq!(saved_ft.tabs.len(), 1);
+    assert_eq!(saved_ft.tabs[0].id, survivor_id);
+    assert_eq!(saved_ft.active, 0);
+
+    // Switch back to Workspace A and ensure active_terminal is valid (`0`).
+    app.switch_workspace(spec_a);
+    assert_eq!(app.terminals.len(), 1);
+    assert_eq!(app.active_terminal, 0);
+    app.force_close_terminal(0);
+}

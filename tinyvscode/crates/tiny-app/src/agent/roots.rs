@@ -60,6 +60,19 @@ impl WorkspaceRoots {
         })
     }
 
+    pub(crate) fn single(root: &Path, exclude_globs: Vec<String>) -> Self {
+        let name = root
+            .file_name()
+            .map_or_else(|| "root".to_owned(), |s| s.to_string_lossy().into_owned());
+        let entries = RootEntry::new(root.to_path_buf(), name, false)
+            .map(|e| vec![e])
+            .unwrap_or_default();
+        Self {
+            entries,
+            exclude_globs,
+        }
+    }
+
     pub(crate) fn is_multi(&self) -> bool {
         self.entries.len() > 1
     }

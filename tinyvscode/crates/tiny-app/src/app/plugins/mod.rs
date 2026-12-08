@@ -216,24 +216,45 @@ impl LoadedPlugin {
         self.icon_texture.as_ref()
     }
 
-    /// Decodes the plugin's `icon.png` once (via the terminal PNG decoder) and caches an `egui` texture.
+    /// Decodes the plugin's `icon.png` (or system color-emoji glyph when `icon = "📡"` etc.)
+    /// once and caches an `egui` texture for cards and activity-rail badges.
     pub(crate) fn icon_texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+        static PLUGIN_EMOJI: std::sync::OnceLock<Option<crate::look::fonts::ColorEmojiFont>> =
+            std::sync::OnceLock::new();
         if !self.icon_checked {
             self.icon_checked = true;
             let rel = self.manifest.icon.as_deref().unwrap_or("icon.png");
-            let path = self.dir.join(rel);
-            if let Ok(bytes) = std::fs::read(&path)
+            if crate::editor::fileops::confined(&self.dir, std::path::Path::new(rel)).is_ok()
+                && let Ok(bytes) = std::fs::read(self.dir.join(rel))
                 && bytes.len() <= 256 * 1024
                 && let Some(decoded) = crate::terminal::image::decode_png_or_pnm(&bytes)
             {
                 let size = [decoded.width as usize, decoded.height as usize];
                 let image = ColorImage::from_rgba_unmultiplied(size, &decoded.rgba);
-                let handle = ctx.load_texture(
+                self.icon_texture = Some(ctx.load_texture(
                     format!("plugin-icon-{}", self.id),
                     image,
                     TextureOptions::LINEAR,
-                );
-                self.icon_texture = Some(handle);
+                ));
+            } else if let Some(ch) = self
+                .manifest
+                .icon
+                .as_deref()
+                .or_else(|| self.manifest.views.iter().find_map(|v| v.icon.as_deref()))
+                .and_then(|s| s.chars().next())
+                .filter(|&ch| crate::look::fonts::is_likely_emoji(ch))
+                && let Some(decoded) = PLUGIN_EMOJI
+                    .get_or_init(crate::look::fonts::ColorEmojiFont::open_system)
+                    .as_ref()
+                    .and_then(|font| font.rasterize_char(ch))
+            {
+                let size = [decoded.width as usize, decoded.height as usize];
+                let image = ColorImage::from_rgba_unmultiplied(size, &decoded.rgba);
+                self.icon_texture = Some(ctx.load_texture(
+                    format!("plugin-emoji-{}", self.id),
+                    image,
+                    TextureOptions::LINEAR,
+                ));
             }
         }
         self.icon_texture.as_ref()

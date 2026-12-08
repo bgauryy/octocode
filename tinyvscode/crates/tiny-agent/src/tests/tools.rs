@@ -308,3 +308,49 @@ fn revision_cas_dirty_tab_guard_and_lsp_diagnostics_schemas_behave() {
     );
     assert_eq!(lsp_sym["result"]["isError"], false);
 }
+
+#[test]
+fn search_carries_overflow_disclosure_to_final_page_for_5000_vs_5001_hits() {
+    let mut session = Session::default();
+    let body_5000 = "hit\n".repeat(5_000);
+    let mut win_exact = FakeWindow::with_files(&[("exact.txt", &body_5000, false)]);
+    win_exact.stop_after = Some(5_000);
+
+    let last_exact = call_tool(
+        &mut session,
+        &mut win_exact,
+        json!({ "name": "search", "arguments": { "text": "hit", "offset": 4_900, "limit": 100 } }),
+    );
+    let exact_val: Value = serde_json::from_str(&result_texts(&last_exact)[0]).unwrap();
+    assert_eq!(exact_val["total"], 5_000);
+    assert_eq!(exact_val["matches"].as_array().unwrap().len(), 100);
+    assert!(exact_val.get("nextOffset").is_none());
+    assert_eq!(exact_val["unreadBeyond"], false);
+    assert!(exact_val.get("unread").is_none());
+
+    let body_5001 = "hit\n".repeat(5_001);
+    let mut win_over = FakeWindow::with_files(&[("over.txt", &body_5001, false)]);
+    win_over.stop_after = Some(5_000);
+
+    let first_over = call_tool(
+        &mut session,
+        &mut win_over,
+        json!({ "name": "search", "arguments": { "text": "hit", "limit": 100 } }),
+    );
+    let first_val: Value = serde_json::from_str(&result_texts(&first_over)[0]).unwrap();
+    assert_eq!(first_val["total"], 5_000);
+    assert_eq!(first_val["nextOffset"], 100);
+    assert_eq!(first_val["unreadBeyond"], true);
+
+    let last_over = call_tool(
+        &mut session,
+        &mut win_over,
+        json!({ "name": "search", "arguments": { "text": "hit", "offset": 4_900, "limit": 100 } }),
+    );
+    let last_val: Value = serde_json::from_str(&result_texts(&last_over)[0]).unwrap();
+    assert_eq!(last_val["total"], 5_000);
+    assert_eq!(last_val["matches"].as_array().unwrap().len(), 100);
+    assert!(last_val.get("nextOffset").is_none());
+    assert_eq!(last_val["unreadBeyond"], true);
+    assert!(last_val["unread"].as_str().unwrap().contains("5000"));
+}

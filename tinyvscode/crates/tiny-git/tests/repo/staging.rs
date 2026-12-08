@@ -186,3 +186,79 @@ fn stage_hunk_larger_than_os_pipe_buffer() {
     repo.apply_hunk(&diff, 0, PatchAction::Stage).unwrap();
     assert_eq!(index_content(dir.path()), big);
 }
+
+#[test]
+fn glob_magic_filenames_stage_diff_unstage_and_discard_literally_without_touching_neighbors() {
+    let (dir, repo) = repo_with_commit();
+    fs::write(dir.path().join("1.txt"), "neighbor-one\n").unwrap();
+    fs::write(dir.path().join("[1].txt"), "bracket-v1\n").unwrap();
+    repo.stage_all().unwrap();
+    repo.commit("seed", false).unwrap();
+
+    fs::write(dir.path().join("1.txt"), "neighbor-one-edited\n").unwrap();
+    fs::write(dir.path().join("[1].txt"), "bracket-v2\n").unwrap();
+
+    // Stage ONLY `[1].txt` — neighbor `1.txt` must remain unstaged!
+    repo.stage(&["[1].txt"]).unwrap();
+    let st = repo.status().unwrap();
+    let staged: Vec<Change> = st.staged().cloned().collect();
+    let unstaged: Vec<Change> = st.unstaged().cloned().collect();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].path, std::path::Path::new("[1].txt"));
+    assert_eq!(unstaged.len(), 1);
+    assert_eq!(unstaged[0].path, std::path::Path::new("1.txt"));
+
+    // Staged diff on `[1].txt` must inspect only `[1].txt`.
+    let staged_diff = repo.diff(&staged[0], DiffKind::Staged).unwrap();
+    assert_eq!(staged_diff.hunks.len(), 1);
+
+    // Unstage `[1].txt` while `1.txt` is also staged: stage `1.txt`, then unstage `[1].txt`.
+    repo.stage(&["1.txt"]).unwrap();
+    repo.unstage(&["[1].txt"]).unwrap();
+    let st2 = repo.status().unwrap();
+    let staged2: Vec<Change> = st2.staged().cloned().collect();
+    assert_eq!(staged2.len(), 1);
+    assert_eq!(staged2[0].path, std::path::Path::new("1.txt"));
+
+    // Discard unstaged `[1].txt` without discarding `1.txt`.
+    repo.unstage_all().unwrap();
+    let st3 = repo.status().unwrap();
+    let bracket_change = st3
+        .unstaged()
+        .find(|c| c.path == std::path::Path::new("[1].txt"))
+        .cloned()
+        .unwrap();
+    repo.discard(&[bracket_change]).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("[1].txt")).unwrap(),
+        "bracket-v1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("1.txt")).unwrap(),
+        "neighbor-one-edited\n"
+    );
+
+    // Commit an edit affecting both `1.txt` and `[1].txt`, plus a commit affecting ONLY `1.txt`:
+    // `file_log` and `show_file_diff` on `[1].txt` must never match `1.txt`.
+    fs::write(dir.path().join("[1].txt"), "bracket-v3\n").unwrap();
+    repo.stage_all().unwrap();
+    repo.commit("both-updated", false).unwrap();
+    let both_hash = repo.log(1).unwrap()[0].hash.clone();
+
+    let single_diff = repo
+        .show_file_diff(&both_hash, std::path::Path::new("[1].txt"))
+        .unwrap();
+    assert!(single_diff.contains("bracket-v3"), "{single_diff}");
+    assert!(
+        !single_diff.contains("neighbor-one-edited"),
+        "show_file_diff leaked sibling file: {single_diff}"
+    );
+
+    fs::write(dir.path().join("1.txt"), "neighbor-only-commit\n").unwrap();
+    repo.stage(&["1.txt"]).unwrap();
+    repo.commit("only-neighbor", false).unwrap();
+
+    let bracket_commits = repo.file_log(std::path::Path::new("[1].txt"), 10).unwrap();
+    let subjects: Vec<&str> = bracket_commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["both-updated", "seed"]);
+}

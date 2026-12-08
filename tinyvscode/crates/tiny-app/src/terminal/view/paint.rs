@@ -188,14 +188,16 @@ impl TermView {
         let offset = i32::try_from(snapshot.display_offset)
             .expect("invariant: the display offset fits the grid's i32 line index");
         let vis_lines = i32::from(terminal.size().lines);
-        for (idx, hit) in search_hits.iter().enumerate() {
+        let first_vis = search_hits.partition_point(|h| h.abs_line.saturating_add(offset) < 0);
+        for (rel_idx, hit) in search_hits[first_vis..].iter().enumerate() {
+            let idx = first_vis + rel_idx;
             let vis_row = hit.abs_line.saturating_add(offset);
+            if vis_row >= vis_lines {
+                break;
+            }
             let Ok(row) = u16::try_from(vis_row) else {
                 continue;
             };
-            if vis_row >= vis_lines {
-                continue;
-            }
             let hx = rect.left() + f32::from(hit.col_start) * cell.x;
             let hw = f32::from(hit.col_end.saturating_sub(hit.col_start).max(1)) * cell.x;
             let hy = rect.top() + f32::from(row) * cell.y;

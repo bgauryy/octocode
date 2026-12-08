@@ -84,18 +84,34 @@ pub fn compute_package_digest(dir: &Path) -> Result<([u8; 32], String)> {
 
     let mut hasher = Sha256::new();
     hasher.update(TREE_DOMAIN);
+    let mut buf = vec![0u8; 64 * 1024];
     for (rel, full) in &files {
-        let bytes =
-            std::fs::read(full).with_context(|| format!("could not read {}", full.display()))?;
+        let file_digest = hash_file_streaming(full, &mut buf)
+            .with_context(|| format!("could not read {}", full.display()))?;
         let path_bytes = rel.as_bytes();
         let len = u32::try_from(path_bytes.len())
             .map_err(|_| anyhow!("relative path too long: {rel}"))?;
         hasher.update(len.to_be_bytes());
         hasher.update(path_bytes);
-        hasher.update(Sha256::digest(&bytes));
+        hasher.update(file_digest);
     }
     let raw: [u8; 32] = hasher.finalize().into();
     Ok((raw, hex_encode(&raw)))
+}
+
+fn hash_file_streaming(path: &Path, buf: &mut [u8]) -> std::io::Result<[u8; 32]> {
+    use std::io::Read as _;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut file_hasher = Sha256::new();
+    loop {
+        let n = file.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        file_hasher.update(&buf[..n]);
+    }
+    Ok(file_hasher.finalize().into())
 }
 
 fn collect_files(

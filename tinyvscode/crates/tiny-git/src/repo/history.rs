@@ -108,6 +108,7 @@ impl Repo {
             return Ok(Vec::new());
         }
         let out = self.run([
+            "--literal-pathspecs".to_owned(),
             "log".to_owned(),
             "--follow".to_owned(),
             format!("-{limit}"),
@@ -124,6 +125,7 @@ impl Repo {
         let rel = path.strip_prefix(self.root()).unwrap_or(path);
         let rel_str = rel.to_string_lossy().into_owned();
         let out = self.run([
+            "--literal-pathspecs",
             "show",
             "--format=",
             "--no-color",

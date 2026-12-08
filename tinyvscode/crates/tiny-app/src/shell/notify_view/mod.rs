@@ -244,13 +244,23 @@ impl Notifications {
         *last_toast_rect = Some(shown.response.rect);
     }
 
-    /// Applies this frame's clicks to the center and returns the answers, for the app to route
-    /// by source. "Don't ask again" is recorded in `store` and answered like any button.
+    /// Applies this frame's clicks (plus any overflow-evicted prompts) to the center and returns
+    /// the answers, for the app to route by source. "Don't ask again" is recorded in `store` and
+    /// answered like any button.
     pub(crate) fn apply(&mut self, store: &mut dyn NeverStore) -> Vec<Answer> {
+        let mut answers: Vec<Answer> = self
+            .center
+            .take_evicted()
+            .into_iter()
+            .map(|(key, source)| Answer {
+                key,
+                button: None,
+                source,
+            })
+            .collect();
         if self.events.is_empty() {
-            return Vec::new();
+            return answers;
         }
-        let mut answers = Vec::new();
         for event in std::mem::take(&mut self.events) {
             match event {
                 Event::Click { key, button } => {

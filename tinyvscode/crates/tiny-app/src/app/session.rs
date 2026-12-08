@@ -1,5 +1,7 @@
 //! The session: what the window had open, saved and restored.
 
+mod writer;
+
 use std::time::Instant;
 
 use tiny_config::{Session, SessionTab, TERMINAL_SNAPSHOT_BYTES};
@@ -29,7 +31,7 @@ impl App {
                 path: selected.change.path.clone(),
                 staged: selected.kind == DiffKind::Staged,
             }),
-            Tab::Output { .. } | Tab::Commit(_) | Tab::Welcome => None,
+            Tab::Output { .. } | Tab::Commit(_) | Tab::MultiReview(_) | Tab::Welcome => None,
         };
         let tabs: Vec<SessionTab> = self.tabs.iter().filter_map(tab).collect();
         let active = self.tabs.get(self.active_tab).and_then(tab);
@@ -172,24 +174,33 @@ impl App {
         } else {
             self.current_folder_terminals()
         };
-        let session_changed = session != self.saved_session;
-        let terms_changed = !self.restricted && ft != self.saved_folder_terminals;
-        if !wait && !session_changed && !terms_changed {
-            return;
-        }
-        self.saved_session = session.clone();
-        self.saved_folder_terminals = ft.clone();
         let Some(store) = self.store.clone() else {
             return;
         };
-        let spec = self.workspace_spec.clone();
-        let root = self.root.clone();
+        let slot = writer::slot_for(
+            &self.home,
+            &self.workspace_spec,
+            &self.saved_session,
+            &self.saved_folder_terminals,
+        );
+        let payload = writer::SavePayload {
+            spec: self.workspace_spec.clone(),
+            root: self.root.clone(),
+            session: session.clone(),
+            terms: (!self.restricted).then(|| ft.clone()),
+        };
         if wait {
-            if session_changed && let Err(err) = store.save_workspace_session(&spec, &session) {
+            let restricted = self.restricted;
+            let res = slot.flush_sync_with(payload, |job, write_sess| {
+                writer::persist_to_store(&store, job, write_sess, !restricted)
+            });
+            if let Err(err) = res {
                 eprintln!("tinyeditor: {err:#}");
+            } else {
+                self.saved_session = session;
+                self.saved_folder_terminals = ft;
             }
             if !self.restricted {
-                let _ = store.save_folder_terminals(&root, &ft);
                 for tab in &self.terminals {
                     let text = tab.terminal.export_scrollback_text(400);
                     if let Some(bytes) = crate::terminal::daemon::encode_cold_snapshot(
@@ -201,18 +212,16 @@ impl App {
                     }
                 }
             }
-        } else {
-            let save_sess = session_changed.then_some(session);
-            let save_ft = terms_changed.then_some(ft);
-            self.spawn(move || {
-                let mut res = Ok(());
-                if let Some(s) = save_sess {
-                    res = store.save_workspace_session(&spec, &s);
+        } else if slot.enqueue(payload) {
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                if let Err(err) =
+                    slot.drain_with(|job, ws, wt| writer::persist_to_store(&store, job, ws, wt))
+                {
+                    let _ = tx.send(Msg::Quiet(Err(err)));
+                    ctx.request_repaint();
                 }
-                if let Some(f) = save_ft {
-                    res = res.and_then(|()| store.save_folder_terminals(&root, &f));
-                }
-                Msg::Quiet(res)
             });
         }
     }

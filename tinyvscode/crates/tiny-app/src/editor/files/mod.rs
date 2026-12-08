@@ -21,9 +21,9 @@ pub use tree::{
 };
 pub use viewer::{Recolored, Viewer};
 
-/// The largest file opened for editing. The editor keeps the whole text in one widget and lays
-/// it out again on every keystroke, which is quick up to about this size.
-pub const MAX_EDITOR_BYTES: u64 = 512 << 10;
+/// The largest file opened for editing (`16 MiB`). Large editable buffers (> `2,000` lines)
+/// render through `PieceBuffer` + viewport-windowed `ScrollArea` layout (`O(viewport_rows)`).
+pub const MAX_EDITOR_BYTES: u64 = 16 << 20;
 /// The largest file opened at all. Larger than [`MAX_EDITOR_BYTES`] opens read-only in a
 /// viewer that draws only the lines in view.
 pub const MAX_VIEWER_BYTES: u64 = 64 << 20;

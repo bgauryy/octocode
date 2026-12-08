@@ -173,6 +173,7 @@ fn aside_path(home: &Path) -> PathBuf {
 
 impl Store {
     pub fn open(home: &Path) -> Result<(Self, Option<String>)> {
+        std::fs::create_dir_all(home).map_err(failed)?;
         let path = home.join("state.redb");
         match Self::create(&path) {
             Ok(store) => Ok((store, None)),

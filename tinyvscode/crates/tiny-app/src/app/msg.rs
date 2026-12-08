@@ -23,6 +23,12 @@ pub enum Msg {
     Diff(Selected, Result<FileDiff>),
     /// A git command that changed something finished; the text is shown as a notice.
     Done(Result<String>),
+    /// A git checkout or branch creation finished; `git:branch-switched` fires only on `Ok`.
+    BranchSwitched {
+        branch: String,
+        notice: &'static str,
+        result: Result<()>,
+    },
     Committed(Result<()>),
     /// Background work with nothing to show unless it failed.
     Quiet(Result<()>),

@@ -1,13 +1,17 @@
 //! Confined `.tinyplugin` (`USTAR` `.tar.gz`), `.zip`, and directory unpacking.
+//!
+//! Streams compressed entries directly to disk with bounded `Read::take` copies so unpacking a
+//! large plugin archive never buffers the whole archive or decompressed tarball in memory.
 
-use std::io::Read as _;
+use std::io::{BufReader, BufWriter, Read, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 
 pub(super) const MAX_UNPACKED_BYTES: u64 = 80 << 20;
 const MAX_ARCHIVE_FILES: usize = 256;
+const MAX_META_HEADER_BYTES: u64 = 64 * 1024;
 
 pub(super) fn locate_manifest_root(unpacked: &Path) -> Result<PathBuf> {
     if unpacked.join("plugin.toml").is_file() {
@@ -44,9 +48,11 @@ fn sanitize_archive_rel(raw: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn unpack_archive(archive: &Path, dest: &Path) -> Result<()> {
-    let is_zip = archive
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let is_zip = sniff_is_zip(archive).unwrap_or_else(|| {
+        archive
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    });
     if is_zip {
         unpack_zip(archive, dest)
     } else {
@@ -54,16 +60,28 @@ pub(super) fn unpack_archive(archive: &Path, dest: &Path) -> Result<()> {
     }
 }
 
+fn sniff_is_zip(archive: &Path) -> Option<bool> {
+    let mut f = std::fs::File::open(archive).ok()?;
+    let mut magic = [0u8; 4];
+    let n = f.read(&mut magic).ok()?;
+    if n >= 4 && magic[0] == b'P' && magic[1] == b'K' && matches!(magic[2], 3 | 5 | 7) {
+        return Some(true);
+    }
+    if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+        return Some(false);
+    }
+    None
+}
+
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<()> {
     let file = std::fs::File::open(archive)?;
-    let mut zip = zip::ZipArchive::new(file).context("invalid `.zip` archive")?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).context("invalid `.zip` archive")?;
     if zip.len() > MAX_ARCHIVE_FILES {
         bail!("archive has too many entries (max {MAX_ARCHIVE_FILES})");
     }
     let mut total = 0u64;
     for idx in 0..zip.len() {
         let mut entry = zip.by_index(idx)?;
-        // zip 9: an entry's name is fallible (it may not decode).
         let name = entry.name()?.into_owned();
         if entry.is_symlink() {
             bail!("archive contains forbidden symlink `{name}`");
@@ -77,79 +95,96 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<()> {
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut bytes = Vec::new();
-        (&mut entry)
-            .take(MAX_UNPACKED_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        total = total.saturating_add(bytes.len() as u64);
+        let budget_left = MAX_UNPACKED_BYTES.saturating_sub(total);
+        let mut out = BufWriter::new(std::fs::File::create(&out_path)?);
+        let copied = std::io::copy(&mut (&mut entry).take(budget_left + 1), &mut out)?;
+        total = total.saturating_add(copied);
         if total > MAX_UNPACKED_BYTES {
+            drop(out);
+            let _ = std::fs::remove_file(&out_path);
             bail!("unpacked archive exceeds {MAX_UNPACKED_BYTES} bytes");
         }
-        std::fs::write(&out_path, &bytes)?;
+        out.flush()?;
     }
     Ok(())
 }
 
-/// Safe pure-Rust `USTAR` `.tar.gz` / `.tinyplugin` unpacker (rejects symlinks, hardlinks, devices, and `..`).
+/// Safe streaming pure-Rust `USTAR` `.tar.gz` / `.tinyplugin` unpacker (rejects symlinks,
+/// hardlinks, devices, and `..`).
 fn unpack_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
-    let raw = std::fs::read(archive)?;
-    let mut gz = GzDecoder::new(raw.as_slice());
-    let mut tar_bytes = Vec::new();
-    (&mut gz)
-        .take(MAX_UNPACKED_BYTES + 512 * 1024)
-        .read_to_end(&mut tar_bytes)
-        .context("could not gunzip `.tinyplugin` / `.tar.gz` archive")?;
-
-    let mut offset = 0usize;
+    let file = std::fs::File::open(archive)?;
+    let mut gz = GzDecoder::new(BufReader::new(file));
+    let mut header = [0u8; 512];
     let mut files = 0usize;
     let mut total = 0u64;
     let mut pax_path: Option<String> = None;
 
-    while offset + 512 <= tar_bytes.len() {
-        let header = &tar_bytes[offset..offset + 512];
-        offset += 512;
-        if header.iter().all(|b| *b == 0) {
+    while read_header_or_eof(&mut gz, &mut header)
+        .context("could not gunzip `.tinyplugin` / `.tar.gz` archive")?
+    {
+        if header.iter().all(|&b| b == 0) {
             break;
         }
         let size = parse_tar_octal(&header[124..136])?;
         let typeflag = header[156];
-        let data_end = offset
-            .checked_add(usize::try_from(size).context("tar entry too large")?)
-            .ok_or_else(|| anyhow!("tar entry overflow"))?;
-        if data_end > tar_bytes.len() {
-            bail!("truncated tar archive");
-        }
-        let content = &tar_bytes[offset..data_end];
-        let padded = size.div_ceil(512) * 512;
-        offset = offset.saturating_add(usize::try_from(padded).unwrap_or(usize::MAX));
+        let pad = (512 - (size % 512)) % 512;
 
-        if let Some(handled) = consume_tar_meta_header(typeflag, content, &mut pax_path)
-            && handled
-        {
+        if matches!(typeflag, b'g' | b'L' | b'x') {
+            if size > MAX_META_HEADER_BYTES {
+                bail!("tar metadata header exceeds {MAX_META_HEADER_BYTES} bytes");
+            }
+            let mut meta_buf = vec![0u8; usize::try_from(size).unwrap_or(0)];
+            gz.read_exact(&mut meta_buf)
+                .context("truncated tar metadata entry")?;
+            skip_exact(&mut gz, pad)?;
+            consume_tar_meta_header(typeflag, &meta_buf, &mut pax_path);
             continue;
         }
 
-        let raw_name = resolve_tar_entry_name(header, &mut pax_path)?;
-        extract_tar_member(
-            typeflag, &raw_name, content, size, dest, &mut files, &mut total,
+        let raw_name = resolve_tar_entry_name(&header, &mut pax_path)?;
+        stream_tar_member(
+            &mut gz, typeflag, &raw_name, size, pad, dest, &mut files, &mut total,
         )?;
     }
     Ok(())
 }
 
-fn consume_tar_meta_header(
-    typeflag: u8,
-    content: &[u8],
-    pax_path: &mut Option<String>,
-) -> Option<bool> {
+fn read_header_or_eof(r: &mut impl Read, buf: &mut [u8; 512]) -> std::io::Result<bool> {
+    let mut read = 0usize;
+    while read < 512 {
+        let n = r.read(&mut buf[read..])?;
+        if n == 0 {
+            if read == 0 {
+                return Ok(false);
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated tar header",
+            ));
+        }
+        read += n;
+    }
+    Ok(true)
+}
+
+fn skip_exact(r: &mut impl Read, mut count: u64) -> Result<()> {
+    let mut scratch = [0u8; 512];
+    while count > 0 {
+        let step = usize::try_from(count.min(512)).unwrap_or(512);
+        r.read_exact(&mut scratch[..step])
+            .context("truncated tar archive")?;
+        count -= step as u64;
+    }
+    Ok(())
+}
+
+fn consume_tar_meta_header(typeflag: u8, content: &[u8], pax_path: &mut Option<String>) {
     match typeflag {
-        b'g' => Some(true),
         b'L' => {
             let s = std::str::from_utf8(content)
                 .unwrap_or("")
                 .trim_end_matches('\0');
             *pax_path = Some(s.to_owned());
-            Some(true)
         }
         b'x' => {
             if let Ok(text) = std::str::from_utf8(content) {
@@ -161,9 +196,8 @@ fn consume_tar_meta_header(
                     }
                 }
             }
-            Some(true)
         }
-        _ => None,
+        _ => {}
     }
 }
 
@@ -180,11 +214,16 @@ fn resolve_tar_entry_name(header: &[u8], pax_path: &mut Option<String>) -> Resul
     }
 }
 
-fn extract_tar_member(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tar entry stream carries size, block padding, destination and running caps"
+)]
+fn stream_tar_member(
+    gz: &mut impl Read,
     typeflag: u8,
     raw_name: &str,
-    content: &[u8],
     size: u64,
+    pad: u64,
     dest: &Path,
     files: &mut usize,
     total: &mut u64,
@@ -193,6 +232,7 @@ fn extract_tar_member(
         b'5' => {
             let rel = sanitize_archive_rel(raw_name)?;
             std::fs::create_dir_all(dest.join(rel))?;
+            skip_exact(gz, size.saturating_add(pad))?;
         }
         0 | b'0' => {
             *files += 1;
@@ -208,12 +248,23 @@ fn extract_tar_member(
             if *total > MAX_UNPACKED_BYTES {
                 bail!("unpacked archive exceeds {MAX_UNPACKED_BYTES} bytes");
             }
-            std::fs::write(&out_path, content)?;
+            let mut out = BufWriter::new(std::fs::File::create(&out_path)?);
+            let copied =
+                std::io::copy(&mut gz.take(size), &mut out).context("truncated tar archive")?;
+            if copied != size {
+                drop(out);
+                let _ = std::fs::remove_file(&out_path);
+                bail!("truncated tar archive");
+            }
+            out.flush()?;
+            skip_exact(gz, pad)?;
         }
         b'1' | b'2' => {
             bail!("archive contains forbidden link entry `{raw_name}`");
         }
-        _ => {}
+        _ => {
+            skip_exact(gz, size.saturating_add(pad))?;
+        }
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 import json, sys
 client = {}
+root_uri = "file:///"
 held = []
 replies = []
 def answer(message, result):
@@ -30,6 +31,7 @@ while True:
     method = message.get("method")
     if method == "initialize":
         client = message["params"]["capabilities"]
+        root_uri = message["params"].get("rootUri") or "file:///"
         write({"jsonrpc": "2.0", "id": 99, "method": "workspace/configuration", "params": {"items": [{"section": "a"}, {"section": "b"}]}})
         write({"jsonrpc": "2.0", "id": 98, "method": "custom/unknown", "params": {}})
         write({"jsonrpc": "2.0", "id": "progress", "method": "window/workDoneProgress/create", "params": {"token": "t"}})
@@ -37,6 +39,7 @@ while True:
         write({"jsonrpc": "2.0", "id": None, "method": "window/logMessage", "params": {"type": 3, "message": "a notification with a null id"}})
         write(answer(message, {"capabilities": {
             "hoverProvider": True, "definitionProvider": {"workDoneProgress": False},
+            "workspaceSymbolProvider": {"workDoneProgress": True},
             "completionProvider": {"triggerCharacters": [".", ":"], "resolveProvider": True},
             "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}}}))
     elif method == "textDocument/hover":
@@ -90,6 +93,22 @@ while True:
         else:
             target = uri.rsplit("/", 1)[0] + "/other.rs"
             write({"jsonrpc": "2.0", "id": message["id"], "result": [{"uri": target, "range": {"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 9}}}]})
+    elif method == "workspace/symbol":
+        query = message["params"].get("query", "")
+        if query == "Null":
+            write(answer(message, None))
+        else:
+            symbols = [
+                {"name": "AlphaStruct", "kind": 23, "containerName": "alpha_mod",
+                    "location": {"uri": root_uri + "/src/alpha.rs",
+                        "range": {"start": {"line": 4, "character": 11}, "end": {"line": 4, "character": 22}}}},
+                {"name": "alpha_fn", "kind": 12,
+                    "location": {"uri": root_uri + "/src/alpha.rs"}},
+                {"name": "BetaConst", "kind": 14,
+                    "location": {"uri": root_uri + "/src/beta.rs",
+                        "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 15}}}},
+            ]
+            write(answer(message, [s for s in symbols if query.lower() in s["name"].lower()]))
     elif method == "exit":
         break
     elif method is None:

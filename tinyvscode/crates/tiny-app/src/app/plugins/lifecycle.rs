@@ -37,8 +37,11 @@ impl App {
         errors: &[(PathBuf, String)],
     ) {
         self.merge_discovered(discovered);
+        self.reapply_active_bisect();
         self.rebuild_plugin_contributions();
         self.sync_agent_tools_index();
+        self.plugin_updates.last_stamp =
+            crate::host::tool_index::plugins_stamp(&self.home, &self.plugins_dir());
 
         if let Some((path, err)) = errors.first() {
             self.notify(
@@ -224,6 +227,30 @@ impl App {
                 self.plugins[index].state = PluginRuntimeState::Faulted(msg.clone());
                 self.notify(format!("Plugin `{id}` failed to activate: {msg}"), true);
             }
+        }
+    }
+
+    /// Reconciles installed plugins and grants when `--plugin` CLI or another window modified
+    /// `<plugins_dir>` or `PLUGIN_GRANTS`. When `sync_now` is `true` (e.g. an incoming MCP
+    /// `context` or `plugin__<id>__<tool>` request), discovery runs synchronously so the caller
+    /// immediately observes the latest installed/uninstalled plugins without restarting.
+    pub(crate) fn reconcile_plugins_if_changed(&mut self, sync_now: bool) {
+        if !self.plugins_loaded && !sync_now {
+            return;
+        }
+        let plugins_dir = self.plugins_dir();
+        let current = crate::host::tool_index::plugins_stamp(&self.home, &plugins_dir);
+        if current == self.plugin_updates.last_stamp {
+            return;
+        }
+        self.plugin_updates.last_stamp = current;
+        if sync_now {
+            let trusted = self.config.plugins.trusted_keys.clone();
+            let (discovered, errors) =
+                discover_plugins(&plugins_dir, &trusted, self.store.as_deref());
+            self.on_plugins(discovered, &errors);
+        } else {
+            self.load_plugins();
         }
     }
 }

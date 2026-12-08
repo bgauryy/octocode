@@ -8,19 +8,23 @@
 
 mod data;
 pub mod ed25519;
+mod eval_pure;
 mod linker;
 pub mod manifest;
 pub mod net;
 pub mod package;
+mod running;
 mod runtime;
 pub mod sig;
 #[cfg(test)]
 mod tests;
 pub mod view;
+mod wasm_check;
 
 use std::path::{Path, PathBuf};
 
 pub use data::{LanguageDecl, ServerDecl};
+pub use eval_pure::{MAX_EVAL_WASM_BYTES, eval_pure};
 pub use manifest::PluginManifest;
 pub use runtime::Plugin;
 use serde::{Deserialize, Serialize};

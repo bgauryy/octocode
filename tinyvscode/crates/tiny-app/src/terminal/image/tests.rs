@@ -226,3 +226,79 @@ fn dec_mode_2026_sync_output_and_decrqm_work_chunked_and_compound() {
         .count();
     assert_eq!((begins, ends), (2, 2));
 }
+
+#[test]
+fn osc_7501_query_upsert_lifetime_reset_and_hierarchical_clear() {
+    use super::program_status::{PaneProgramStatus, ProgramState};
+
+    let mut scanner = EscapeScanner::new();
+    let mut pass = Vec::new();
+    let mut cmds = Vec::new();
+    // 1. Capability query `?` + blocked record with base64 `Apply?` (`QXBwbHk/`) + child sub-task
+    //    + done record, followed by `OSC 133;D;130` and `OSC 133;A` prompt start.
+    scanner.feed(
+        b"\x1b]7501;?\x1b\\\
+          \x1b]7501;state=blocked:id=agent/perm:kind=permission:app=claude:msg=QXBwbHk/\x1b\\\
+          \x1b]7501;state=working:id=agent/sub:progress=65\x07\
+          \x1b]7501;state=done:id=build:app=cargo\x1b\\",
+        &mut pass,
+        &mut cmds,
+    );
+
+    let mut status = PaneProgramStatus::default();
+    let mut replies = Vec::new();
+    for cmd in cmds.drain(..) {
+        match cmd {
+            ScannerCommand::PtyReply(r) => replies.push(r),
+            ScannerCommand::ProgramStatus(act) => status.apply_osc7501(act),
+            _ => {}
+        }
+    }
+    assert_eq!(replies, vec![b"\x1b]7501;1\x1b\\".to_vec()]);
+    let dom = status.dominant().expect("dominant blocked record");
+    assert_eq!(dom.state, ProgramState::Blocked);
+    assert_eq!(dom.msg.as_deref(), Some("Apply?"));
+    assert_eq!(status.records().len(), 3);
+
+    // `OSC 133;D;130` + `OSC 133;A` must drop `working` and `blocked` while keeping `done`.
+    scanner.feed(
+        b"\x1b]133;D;130\x1b\\\x1b]133;A\x1b\\",
+        &mut pass,
+        &mut cmds,
+    );
+    for cmd in cmds.drain(..) {
+        match cmd {
+            ScannerCommand::CommandFinished(c) => status.on_command_finished(c),
+            ScannerCommand::PromptStart => status.on_prompt_start(),
+            _ => {}
+        }
+    }
+    assert_eq!(status.last_exit_code, Some(130));
+    assert_eq!(status.records().len(), 1);
+    assert_eq!(status.dominant().unwrap().state, ProgramState::Done);
+
+    // Hierarchical `state=clear:id=tree` removes `tree` and `tree/leaf` while leaving `other`.
+    scanner.feed(
+        b"\x1b]7501;state=error:id=tree\x1b\\\
+          \x1b]7501;state=error:id=tree/leaf\x1b\\\
+          \x1b]7501;state=error:id=other\x1b\\\
+          \x1b]7501;state=clear:id=tree\x1b\\",
+        &mut pass,
+        &mut cmds,
+    );
+    for cmd in cmds.drain(..) {
+        if let ScannerCommand::ProgramStatus(act) = cmd {
+            status.apply_osc7501(act);
+        }
+    }
+    assert_eq!(
+        status
+            .records()
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["build", "other"]
+    );
+    status.on_user_input();
+    assert!(status.records().is_empty());
+}

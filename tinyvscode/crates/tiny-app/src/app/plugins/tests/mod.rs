@@ -2,6 +2,7 @@
 //! and the window's messages applied one at a time so a test can hold or reorder them.
 
 mod activation;
+mod audit_flows;
 mod first_use;
 mod updates;
 
@@ -32,12 +33,14 @@ fn install_copy(from: &Path, to: &Path) {
             std::fs::copy(from.join(name), to.join(name)).unwrap();
         }
     }
-    let pages = from.join("pages");
-    if pages.is_dir() {
-        std::fs::create_dir_all(to.join("pages")).unwrap();
-        for entry in std::fs::read_dir(&pages).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), to.join("pages").join(entry.file_name())).unwrap();
+    for sub in ["pages", "skills"] {
+        let src_sub = from.join(sub);
+        if src_sub.is_dir() {
+            std::fs::create_dir_all(to.join(sub)).unwrap();
+            for entry in std::fs::read_dir(&src_sub).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), to.join(sub).join(entry.file_name())).unwrap();
+            }
         }
     }
 }
@@ -116,6 +119,11 @@ impl Rig {
                     crate::host::ops_ui::handle_host_ui(&mut self.app, request);
                 }
             }
+            Msg::BranchSwitched {
+                branch,
+                notice,
+                result,
+            } => self.app.on_branch_switched(&branch, notice, result),
             _ => {}
         }
     }

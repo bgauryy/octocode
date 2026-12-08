@@ -33,6 +33,14 @@ impl App {
         let started = match result {
             Ok(started) => started,
             Err(err) => {
+                if let Some(queued) = self.lsp.pending_headless.remove(&server) {
+                    let msg = format!("language server {server} failed to start: {err:#}");
+                    for job in queued {
+                        if let LspJob::Headless { reply, .. } = job {
+                            let _ = reply.0.send(Err(anyhow::anyhow!(msg.clone())));
+                        }
+                    }
+                }
                 // Reported once; started again only by a restart or a new choice.
                 self.lsp.failed.insert(server);
                 return self.fail(err);
@@ -75,9 +83,26 @@ impl App {
                 self.server_for_key(&self.file_key(path)).as_ref() == Some(&server)
             })
         };
-        let used = !matching.is_empty();
+        let queued_headless = self
+            .lsp
+            .pending_headless
+            .remove(&server)
+            .unwrap_or_default();
+        let used = !matching.is_empty() || !queued_headless.is_empty();
         for (path, text) in matching {
             self.lsp_sync(&path, text, false);
+        }
+        for job in queued_headless {
+            if let LspJob::Headless {
+                ref path, action, ..
+            } = job
+                && action != tiny_agent::window::LspAction::Symbols
+            {
+                self.lsp.sent(path, server.clone());
+            }
+            if let Some(running) = self.lsp.running.get(&server) {
+                running.jobs.push(job);
+            }
         }
         if !used {
             self.drop_server(&server);
@@ -129,6 +154,7 @@ impl App {
         }
         self.rebuild_diagnostics_for(&path);
         self.lsp.applied.insert(path, incoming);
+        self.agent.diag_pulse.bump();
     }
 
     /// An editor's question goes to the server its file was sent to; an answer goes to the
@@ -136,12 +162,30 @@ impl App {
     pub(super) fn on_lsp_event(&mut self, path: PathBuf, event: crate::lsp::Event) {
         match event {
             crate::lsp::Event::Ask(request) => {
+                let pending_deltas = self
+                    .tabs
+                    .iter_mut()
+                    .find_map(|tab| match tab {
+                        Tab::Editor(ed) if ed.path == path && !ed.pending_deltas.is_empty() => {
+                            Some(ed.take_lsp_deltas())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let running = self
                     .lsp
                     .documents
                     .get(&path)
                     .and_then(|server| self.lsp.running.get(server));
                 if let Some(running) = running {
+                    if !pending_deltas.is_empty() {
+                        running.jobs.push(LspJob::SyncDelta {
+                            path: path.clone(),
+                            deltas: pending_deltas,
+                            fallback_text: None,
+                            saved: false,
+                        });
+                    }
                     running.jobs.push(LspJob::Ask { path, request });
                 }
             }

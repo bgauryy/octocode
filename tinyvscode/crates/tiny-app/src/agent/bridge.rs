@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use eframe::egui;
 use serde_json::Value;
 use tiny_agent::event::{AgentEvent, Outcome};
 use tiny_agent::window::{
     CallContext, DiagnosticsQuery, Edit, LspQuery, Notice, ReadResult, SearchQuery, SearchResult,
-    Window,
+    WasmEvalQuery, Window,
 };
 
 mod search;
@@ -20,22 +20,23 @@ mod search;
 pub(super) use search::{clear_last_search_metrics, last_search_metrics, search_batches_seen};
 
 use super::changeset::ChangesetTracker;
-use super::fs_access::read_disk;
+use super::fs_access::read_disk_paged;
 use super::locks::{FileLocks, edit_disk_locked, write_disk_locked};
-use super::lsp_tools::{execute_lsp_plan, run_plugin_tool};
+use super::lsp_tools::{execute_lsp_plan, run_plugin_tool, run_wasm_eval};
 use super::roots::{ResolvedPath, WorkspaceRoots};
-use super::{Call, REPLY_WAIT, Request, Ticket, UNNAMED_CLIENT};
+use super::{Call, DiagPulse, REPLY_WAIT, Request, Ticket, UNNAMED_CLIENT};
 use crate::app::Msg;
 
 static NEXT_EVENT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The [`Window`] of one connection.
 #[derive(Clone)]
-pub(super) struct Bridge {
+pub(crate) struct Bridge {
     pub(super) home: std::path::PathBuf,
     pub(super) roots: Arc<RwLock<WorkspaceRoots>>,
     pub(super) locks: FileLocks,
     pub(super) changesets: ChangesetTracker,
+    pub(super) diag_pulse: Arc<DiagPulse>,
     pub(super) tx: Sender<Msg>,
     pub(super) ctx: egui::Context,
 }
@@ -192,8 +193,7 @@ impl Window for Bridge {
                 Some(None) => Some(false),
                 None => None,
             };
-            let text = read_disk(&resolved.full, &resolved.shown)?;
-            Ok(ReadResult::from_text(&text, line, limit, unsaved))
+            read_disk_paged(&resolved.full, &resolved.shown, line, limit, unsaved)
         })();
         self.record_step(
             Self::client_name(call),
@@ -281,6 +281,12 @@ impl Window for Bridge {
     }
 
     fn diagnostics(&mut self, call: &CallContext, query: &DiagnosticsQuery) -> Result<Value> {
+        if query.wait_for_diagnostics_ms > 0 {
+            let since = self.diag_pulse.current();
+            let wait_ms = query.wait_for_diagnostics_ms.min(5_000);
+            self.diag_pulse
+                .wait_since(since, std::time::Duration::from_millis(wait_ms));
+        }
         let q = query.clone();
         let res = self
             .ask(|reply| Call::Diagnostics { query: q, reply })
@@ -322,20 +328,7 @@ impl Window for Bridge {
         line: Option<usize>,
         diff: bool,
     ) -> Result<String> {
-        let res = (|| {
-            let resolved = self.resolve(path)?;
-            if !diff && !resolved.full.is_file() {
-                bail!("{path} is not a file of the open folder");
-            }
-            self.ask(|reply| Call::Open {
-                full: resolved.full,
-                shown: resolved.shown,
-                line,
-                diff,
-                reply,
-            })
-            .unwrap_or_else(|| Err(no_answer("nothing was opened")))
-        })();
+        let res = super::lsp_tools::run_open(self, path, line, diff);
         self.record_step(
             Self::client_name(call),
             "open",
@@ -348,21 +341,22 @@ impl Window for Bridge {
     }
 
     fn notify(&mut self, call: &CallContext, notice: &Notice) -> Result<Option<String>> {
-        let (answer, answers) = channel();
         let client = Self::client_name(call).to_owned();
-        let res = (|| {
-            self.ask(|posted| Call::Notify {
-                notice: notice.clone(),
-                client: client.clone(),
-                posted,
-                answer,
-            })
-            .ok_or_else(|| no_answer("the notification was not posted"))?;
-            answers
-                .recv()
-                .map_err(|_| anyhow!("the window closed before the user answered"))
-        })();
+        let res = super::lsp_tools::run_notify(self, notice, &client);
         self.record_step(&client, "notify", None, None, false, &res);
+        res
+    }
+
+    fn wasm_eval(&mut self, call: &CallContext, query: &WasmEvalQuery) -> Result<Value> {
+        let res = run_wasm_eval(self, query);
+        self.record_step(
+            Self::client_name(call),
+            "wasm_eval",
+            query.wasm_path.as_deref(),
+            None,
+            false,
+            &res,
+        );
         res
     }
 

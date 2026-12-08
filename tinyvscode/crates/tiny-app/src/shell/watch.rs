@@ -90,16 +90,24 @@ pub fn watch_repo(
         let pause = (started.elapsed() * REFRESH_COST).clamp(shortest, REFRESH_MAX.max(shortest));
         next = Instant::now() + pause;
 
+        // Compare by reference before cloning `Status` / `FileDiff` on unchanged focused polls.
         // An error is always reported: it has no "same as last time".
-        let seen = match (&status, &diff) {
+        let unchanged = !asked
+            && match (&status, &diff, &reported) {
+                (Ok(s), None, Some((prev_s, None))) => s == prev_s,
+                (Ok(s), Some((_, Ok(d))), Some((prev_s, Some(prev_d)))) => {
+                    s == prev_s && d == prev_d
+                }
+                _ => false,
+            };
+        if unchanged {
+            continue;
+        }
+        reported = match (&status, &diff) {
             (Ok(status), None) => Some((status.clone(), None)),
             (Ok(status), Some((_, Ok(diff)))) => Some((status.clone(), Some(diff.clone()))),
             _ => None,
         };
-        if !asked && seen.is_some() && seen == reported {
-            continue;
-        }
-        reported = seen;
         if tx.send(Msg::Status(status)).is_err() {
             return;
         }

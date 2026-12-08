@@ -98,6 +98,11 @@ impl eframe::App for App {
         // so background and agent requests complete while hidden without starving UI frames.
         let logic_started = Instant::now();
         self.receive_scheduled(ctx);
+        if self.disk_checked.elapsed() >= DISK_CHECK_EVERY {
+            self.check_disk();
+        }
+        self.pump_terminals();
+        self.answer_notifications();
         self.pending_logic_elapsed += logic_started.elapsed();
         // A scripted run closes its window once the picture is saved, without asking.
         if self.smoke.as_ref().is_some_and(Smoke::finished) {
@@ -172,6 +177,8 @@ impl eframe::App for App {
             }
         }
         self.save_session(true);
+        self.persist_parked_workspaces();
+        self.restore_abandoned_bisect_on_exit();
         self.agent.stop_socket();
         self.parked_workspaces.clear();
         self.plugins.clear();

@@ -18,11 +18,20 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
-use crate::exec::ExecGovernor;
+use crate::exec::{BuildSemaphore, ExecGovernor};
 pub use types::{
     AcpCapabilities, AcpEvent, FsAccess, PermissionOption, SessionSummary, ToolUpdate,
 };
 use worker::{PendingKind, Shared, read_stderr, read_stdout, split_command};
+
+/// User-configured external `MCP` server entry (`[mcp.servers.<name>]`) forwarded to `ACP` sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalMcpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
 
 /// Parameters used to launch an `ACP` agent child process for one workspace root.
 #[derive(Debug, Clone)]
@@ -41,6 +50,10 @@ pub struct SpawnOptions {
     pub max_concurrent_builds: usize,
     /// Idle-output stall timeout before killing a silent `terminal/*` process group.
     pub exec_idle_timeout: Duration,
+    /// Optional shared [`BuildSemaphore`] throttled across multiple windows/sessions.
+    pub build_semaphore: Option<Arc<BuildSemaphore>>,
+    /// Additional external `MCP` servers appended after `"tinyeditor"` in `session/new` & `session/load`.
+    pub external_mcp_servers: Vec<ExternalMcpServer>,
 }
 
 impl SpawnOptions {
@@ -54,6 +67,8 @@ impl SpawnOptions {
             allow_terminal,
             max_concurrent_builds: 2,
             exec_idle_timeout: Duration::from_mins(2),
+            build_semaphore: None,
+            external_mcp_servers: Vec::new(),
         }
     }
 }
@@ -98,7 +113,10 @@ impl AcpClient {
 
         let governor = options
             .allow_terminal
-            .then(|| ExecGovernor::new(options.max_concurrent_builds, options.exec_idle_timeout));
+            .then(|| match options.build_semaphore {
+                Some(sem) => ExecGovernor::with_semaphore(sem, options.exec_idle_timeout),
+                None => ExecGovernor::new(options.max_concurrent_builds, options.exec_idle_timeout),
+            });
 
         let shared = Arc::new(Mutex::new(Shared {
             stdin: Some(stdin),
@@ -130,8 +148,11 @@ impl AcpClient {
             });
         }
 
-        let mcp_servers =
-            build_mcp_servers(options.proxy_exe.as_deref(), options.socket.as_deref());
+        let mcp_servers = build_mcp_servers(
+            options.proxy_exe.as_deref(),
+            options.socket.as_deref(),
+            &options.external_mcp_servers,
+        );
         let client = Self {
             child,
             root: options.root,
@@ -301,21 +322,43 @@ impl Drop for AcpClient {
     }
 }
 
-fn build_mcp_servers(proxy_exe: Option<&Path>, socket: Option<&Path>) -> Value {
-    let Some(exe) = proxy_exe else {
-        return json!([]);
-    };
-    let mut env = Vec::new();
-    if let Some(sock) = socket {
-        env.push(json!({
-            "name": "TINYEDITOR_SOCKET",
-            "value": sock.to_string_lossy(),
+pub(crate) fn build_mcp_servers(
+    proxy_exe: Option<&Path>,
+    socket: Option<&Path>,
+    external: &[ExternalMcpServer],
+) -> Value {
+    let mut servers = Vec::new();
+    if let Some(exe) = proxy_exe {
+        let mut env = Vec::new();
+        if let Some(sock) = socket {
+            env.push(json!({
+                "name": "TINYEDITOR_SOCKET",
+                "value": sock.to_string_lossy(),
+            }));
+        }
+        servers.push(json!({
+            "name": "tinyeditor",
+            "command": exe.to_string_lossy(),
+            "args": ["--mcp"],
+            "env": env,
         }));
     }
-    json!([{
-        "name": "tinyeditor",
-        "command": exe.to_string_lossy(),
-        "args": ["--mcp"],
-        "env": env,
-    }])
+    for server in external {
+        let name = server.name.trim();
+        if name.is_empty() || name == "tinyeditor" || server.command.trim().is_empty() {
+            continue;
+        }
+        let env_array: Vec<Value> = server
+            .env
+            .iter()
+            .map(|(k, v)| json!({ "name": k, "value": v }))
+            .collect();
+        servers.push(json!({
+            "name": name,
+            "command": server.command,
+            "args": server.args,
+            "env": env_array,
+        }));
+    }
+    Value::Array(servers)
 }

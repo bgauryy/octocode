@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,8 +13,12 @@ use alacritty_terminal::tty;
 use anyhow::{Context, Result, bail};
 
 use super::client::ping_socket;
-use super::session::{SessionShared, apply_winsize, lock, pump_client_inputs, spawn_pty_reader};
+use super::session::{
+    EXITED_NONE, SessionOutput, SessionShared, apply_winsize, lock, pump_client_inputs,
+    spawn_pty_reader,
+};
 use super::socket_path;
+use super::subscriber::{Subscriber, encode_wire_frame};
 use super::wire::{
     DaemonSessionInfo, TAG_ATTACH, TAG_ERROR, TAG_KILL, TAG_KILLED, TAG_LIST, TAG_NOT_FOUND,
     TAG_PING, TAG_PONG, TAG_READY, TAG_SESSIONS, TAG_SPAWN, encode_ready, encode_sessions, get_str,
@@ -28,6 +32,7 @@ pub(super) struct DaemonState {
     pub(super) sessions: Mutex<HashMap<u64, Arc<SessionShared>>>,
     active_clients: AtomicU64,
     next_id: AtomicU64,
+    next_attach_gen: AtomicU64,
     shutdown: AtomicBool,
 }
 
@@ -40,6 +45,7 @@ impl DaemonState {
             sessions: Mutex::new(HashMap::new()),
             active_clients: AtomicU64::new(0),
             next_id: AtomicU64::new(seed.max(1)),
+            next_attach_gen: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -169,6 +175,7 @@ fn maybe_schedule_idle_exit(state: &Arc<DaemonState>, sock: &Path) {
                 if let Ok(mut map) = state_cl.sessions.lock() {
                     for (_, sess) in map.drain() {
                         sess.killed.store(true, Ordering::SeqCst);
+                        sess.abort_subscriber();
                     }
                 }
                 state_cl.shutdown.store(true, Ordering::SeqCst);
@@ -196,17 +203,23 @@ fn handle_client(mut stream: UnixStream, state: &Arc<DaemonState>) -> Result<()>
     }
 }
 
+/// Reads session status purely from atomic fields so slow/paused subscriber sockets never stall
+/// session listing.
 fn handle_list(stream: &mut UnixStream, state: &DaemonState) -> Result<()> {
     let mut items: Vec<DaemonSessionInfo> = state
         .sessions
         .lock()
         .map(|map| {
             map.iter()
-                .map(|(&id, sess)| DaemonSessionInfo {
-                    id,
-                    shell_pid: sess.shell_pid,
-                    attached: sess.subscriber.lock().is_ok_and(|g| g.is_some()),
-                    exited: sess.exited.lock().ok().and_then(|g| *g),
+                .map(|(&id, sess)| {
+                    let raw_exit = sess.exited_state.load(Ordering::Acquire);
+                    DaemonSessionInfo {
+                        id,
+                        shell_pid: sess.shell_pid,
+                        attached: sess.attached_gen.load(Ordering::Acquire) != 0,
+                        exited: (raw_exit != EXITED_NONE)
+                            .then(|| i32::try_from(raw_exit).unwrap_or(0)),
+                    }
                 })
                 .collect()
         })
@@ -216,7 +229,7 @@ fn handle_list(stream: &mut UnixStream, state: &DaemonState) -> Result<()> {
     Ok(())
 }
 
-/// Ends a session: its shell gets `SIGHUP` and its window stops hearing from it.
+/// Ends a session: disconnects any subscriber and signals its shell process group + leader.
 fn handle_kill(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -> Result<()> {
     let mut cur = 0;
     let Some(id) = get_u64(payload, &mut cur) else {
@@ -225,15 +238,17 @@ fn handle_kill(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -> 
     let removed = state.sessions.lock().ok().and_then(|mut m| m.remove(&id));
     if let Some(sess) = removed {
         sess.killed.store(true, Ordering::SeqCst);
-        if let Ok(mut sub) = sess.subscriber.lock() {
-            *sub = None;
+        sess.abort_subscriber();
+        if sess.shell_pid > 1 {
+            let pgrp = format!("-{}", sess.shell_pid);
+            let pid = sess.shell_pid.to_string();
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-HUP", "--", &pgrp, &pid])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-HUP", &sess.shell_pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
     }
     write_frame(stream, TAG_KILLED, &[])?;
     Ok(())
@@ -293,28 +308,35 @@ fn handle_spawn(stream: &mut UnixStream, payload: &[u8], state: &Arc<DaemonState
     let pty_writer = pty.file().try_clone()?;
     let pty_ctrl = pty.file().try_clone()?;
     let out_clone = stream.try_clone()?;
+    let generation = state.next_attach_gen.fetch_add(1, Ordering::Relaxed).max(1);
+    let attached_gen = Arc::new(AtomicU64::new(generation));
+    let sub = Subscriber::create(id, generation, out_clone, Arc::clone(&attached_gen))?;
+    let ready_frame = encode_wire_frame(TAG_READY, &encode_ready(id, shell_pid, None, None, &[]));
+    let _ = sub.enqueue_raw_frame(ready_frame);
 
     let session = Arc::new(SessionShared {
         shell_pid,
         pty_writer: Mutex::new(pty_writer),
         pty_ctrl,
-        replay: Mutex::new(VecDeque::new()),
-        fg_proc: Mutex::new(None),
-        exited: Mutex::new(None),
-        subscriber: Mutex::new(Some(out_clone)),
+        output: Mutex::new(SessionOutput {
+            replay: VecDeque::new(),
+            fg_proc: None,
+            exited: None,
+            subscriber: Some(sub),
+        }),
+        attached_gen,
+        exited_state: AtomicI64::new(EXITED_NONE),
         killed: AtomicBool::new(false),
     });
     lock(&state.sessions).insert(id, Arc::clone(&session));
 
-    let ready = encode_ready(id, shell_pid, None, None, &[]);
-    write_frame(stream, TAG_READY, &ready)?;
-
     spawn_pty_reader(id, pty, Arc::clone(&session), Arc::clone(state));
-    pump_client_inputs(stream, &session);
+    pump_client_inputs(stream, &session, generation);
     Ok(())
 }
 
-/// Hands a running session to a window: its replay, foreground process and exit, then input.
+/// Hands a running session to a window through a single ordered subscriber queue so `TAG_READY`
+/// and subsequent live output never race or interleave.
 fn handle_attach(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -> Result<()> {
     let mut cur = 0;
     let Some(id) = get_u64(payload, &mut cur) else {
@@ -332,28 +354,40 @@ fn handle_attach(stream: &mut UnixStream, payload: &[u8], state: &DaemonState) -
     apply_winsize(&session.pty_ctrl, cols, lines, cell_width, cell_height);
 
     let out_clone = stream.try_clone()?;
-    let (replay_vec, fg_proc, exited) = {
-        let replay_guard = lock(&session.replay);
-        let bytes: Vec<u8> = replay_guard.iter().copied().collect();
-        let fg = lock(&session.fg_proc).clone();
-        let ex = *lock(&session.exited);
-        *lock(&session.subscriber) = Some(out_clone);
-        (bytes, fg, ex)
+    let generation = state.next_attach_gen.fetch_add(1, Ordering::Relaxed).max(1);
+    let new_sub = Subscriber::create(id, generation, out_clone, Arc::clone(&session.attached_gen))?;
+
+    let (prev_sub, exited_ready) = {
+        let mut out = lock(&session.output);
+        let prev = out.subscriber.take();
+        let (s1, s2) = out.replay.as_slices();
+        let replay_vec = [s1, s2].concat();
+        let ready = encode_ready(
+            id,
+            session.shell_pid,
+            out.fg_proc.as_deref(),
+            out.exited,
+            &replay_vec,
+        );
+        if out.exited.is_some() {
+            session.attached_gen.store(0, Ordering::Release);
+            (prev, Some(ready))
+        } else {
+            let _ = new_sub.enqueue_raw_frame(encode_wire_frame(TAG_READY, &ready));
+            out.subscriber = Some(Arc::clone(&new_sub));
+            session.attached_gen.store(generation, Ordering::Release);
+            (prev, None)
+        }
     };
-
-    let ready = encode_ready(
-        id,
-        session.shell_pid,
-        fg_proc.as_deref(),
-        exited,
-        &replay_vec,
-    );
-    write_frame(stream, TAG_READY, &ready)?;
-
-    if exited.is_some() {
+    if let Some(old) = prev_sub {
+        old.abort();
+    }
+    if let Some(ready) = exited_ready {
+        new_sub.abort();
+        write_frame(stream, TAG_READY, &ready)?;
         lock(&state.sessions).remove(&id);
         return Ok(());
     }
-    pump_client_inputs(stream, &session);
+    pump_client_inputs(stream, &session, generation);
     Ok(())
 }

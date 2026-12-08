@@ -209,3 +209,42 @@ fn unread_counts_and_mark_read() {
     assert_eq!(center.unread(), 0);
     assert_eq!(keys(&center), ["a", "b"], "active toasts stay visible");
 }
+
+#[test]
+fn overflow_eviction_reports_actionable_prompts_without_losing_caller() {
+    use std::time::Duration;
+
+    use crate::Button;
+
+    let store = FakeStore::default();
+    let mut center = Center::new(Limits {
+        visible: 1,
+        expire_after: Duration::from_secs(10),
+        history: 1,
+    });
+    // Slot 0 (visible): info toast
+    center.post(info("v0"), &store);
+    // Slot 1 (waiting): actionable agent prompt with buttons
+    let mut prompt = Notification::new(
+        "p1",
+        "Allow run?",
+        Level::Info,
+        Source::Agent("claude".into()),
+    );
+    prompt.buttons.push(Button {
+        id: "yes".into(),
+        label: "Allow".into(),
+        primary: true,
+    });
+    center.post(prompt, &store);
+    assert!(center.take_evicted().is_empty());
+
+    // Posting a third active toast overflows `cap = visible + history = 2` and evicts `p1`.
+    center.post(info("p2"), &store);
+    let evicted = center.take_evicted();
+    assert_eq!(
+        evicted,
+        vec![("p1".to_owned(), Source::Agent("claude".into()))]
+    );
+    assert!(center.take_evicted().is_empty());
+}

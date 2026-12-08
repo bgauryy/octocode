@@ -236,3 +236,103 @@ fn a_save_replaces_the_file_whole_and_keeps_what_is_not_content() {
     write_file(&fresh, b"hi").unwrap();
     assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "hi");
 }
+
+#[test]
+fn partial_staged_write_and_rename_failures_preserve_original_and_adopt_saved_path_stays_clean() {
+    use std::io::Write as _;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let target = dir.path().join("important.txt");
+    let original = b"17-byte-original\n";
+    assert_eq!(original.len(), 17);
+    std::fs::write(&target, original).unwrap();
+    let old_meta = std::fs::metadata(&target).unwrap();
+
+    // 1. Partial 4,096-byte write failure during an 8,192-byte staged replacement must delete temp
+    //    and leave the 17-byte original completely untouched.
+    let temp1 = dir.path().join(".partial.tinyeditor-save");
+    let f1 = std::fs::File::create(&temp1).unwrap();
+    let big = vec![b'X'; 8192];
+    let err1 = crate::editor::files::save::commit_staged(
+        f1,
+        &temp1,
+        &target,
+        &target,
+        Some(&old_meta),
+        &big,
+        |f, b| {
+            f.write_all(&b[..4096])?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated 4096-byte quota limit",
+            ))
+        },
+        |from, to| std::fs::rename(from, to),
+    )
+    .unwrap_err();
+    assert!(err1.to_string().contains("could not write"), "{err1}");
+    assert!(!temp1.exists(), "failed staged write must remove temp file");
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+
+    // 2. Rename failure after writing temp must also leave original untouched and remove temp.
+    let temp2 = dir.path().join(".rename-fail.tinyeditor-save");
+    let f2 = std::fs::File::create(&temp2).unwrap();
+    let err2 = crate::editor::files::save::commit_staged(
+        f2,
+        &temp2,
+        &target,
+        &target,
+        Some(&old_meta),
+        &big,
+        std::io::Write::write_all,
+        |_from, _to| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated rename refusal",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert!(err2.to_string().contains("could not write"), "{err2}");
+    assert!(!temp2.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+
+    // 3. `Save As` (`adopt_saved_path`): single write transitions path, language, stamp, and clean
+    //    flags with zero false `dirty` or `disk_changed`, and subsequent autosave writes new path.
+    let mut editor = Editor::open(&target).unwrap();
+    editor.text = "fn saved_as() -> i32 { 42 }\n".to_owned();
+    editor.typed(Instant::now());
+    assert!(editor.dirty);
+
+    let dest = dir.path().join("promoted.rs");
+    write_file(&dest, editor.text.as_bytes()).unwrap();
+    editor.adopt_saved_path(dest.clone());
+    assert_eq!(editor.path, dest);
+    assert!(!editor.dirty && !editor.disk_changed && !editor.deleted);
+    assert!(editor.save_error.is_none());
+    assert!(
+        editor.language.is_some(),
+        ".rs extension must adopt Rust highlighting"
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        original,
+        "source file must remain intact"
+    );
+
+    editor.reload_if_changed();
+    assert!(
+        !editor.dirty && !editor.disk_changed,
+        "freshly adopted stamp must not report disk_changed"
+    );
+
+    editor.text.push_str("// second edit\n");
+    editor.typed(Instant::now());
+    editor.save(false).unwrap();
+    assert!(
+        std::fs::read_to_string(&dest)
+            .unwrap()
+            .contains("// second edit")
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+}

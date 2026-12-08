@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Workbench Preferences</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 24px;
+    color: #e6edf3;
+    background: #0d1117;
+    max-width: 520px;
+  }
+  h2 { margin: 0 0 6px; font-size: 16px; }
+  p.sub { margin: 0 0 18px; color: #8b949e; }
+  label { display: block; margin-bottom: 14px; font-weight: 500; }
+  input, select {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 7px 10px;
+    margin-top: 5px;
+    background: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+  }
+  button {
+    padding: 7px 16px;
+    background: #238636;
+    color: #ffffff;
+    border: 0;
+    border-radius: 6px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+</style>
+<h2>Workbench Preferences</h2>
+<p class="sub">Runs under CSP <code>default-src 'none'</code>; submits via <code>tinyplugin://submit/preferences</code>.</p>
+<form id="prefs-form" action="tinyplugin://submit/preferences" method="get">
+  <label>Header Stamp Prefix
+    <input id="banner_prefix" name="banner_prefix" value="// Managed by Workbench">
+  </label>
+  <label>Inspection Profile
+    <select id="profile" name="profile">
+      <option value="balanced" selected>balanced</option>
+      <option value="strict">strict</option>
+      <option value="minimal">minimal</option>
+    </select>
+  </label>
+  <button id="submit-btn" type="submit">Save Preferences</button>
+</form>
+</html>

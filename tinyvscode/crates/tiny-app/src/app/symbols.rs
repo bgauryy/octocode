@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 #[path = "symbols_scan.rs"]
 mod scan;
 
-pub use scan::{extract_file_symbols, extract_line_symbol, scan_workspace_symbols_with_meta};
+pub use scan::{
+    extract_file_symbols, extract_line_symbol, scan_workspace_symbols_filtered,
+    scan_workspace_symbols_with_meta,
+};
 
 pub(crate) const MAX_SYMBOLS: usize = 30_000;
 

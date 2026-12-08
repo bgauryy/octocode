@@ -7,6 +7,7 @@ fn capabilities_accept_booleans_and_option_objects() {
     let parsed = capabilities_of(&json!({ "capabilities": {
         "hoverProvider": { "workDoneProgress": true },
         "definitionProvider": true,
+        "workspaceSymbolProvider": { "workDoneProgress": true },
         "completionProvider": { "triggerCharacters": [".", ":"], "resolveProvider": true },
         "signatureHelpProvider": { "triggerCharacters": ["("], "retriggerCharacters": [","] }
     }}));
@@ -15,6 +16,7 @@ fn capabilities_accept_booleans_and_option_objects() {
         Capabilities {
             hover: true,
             definition: true,
+            workspace_symbol: true,
             completion: Some(CompletionOptions {
                 trigger_characters: vec![".".into(), ":".into()],
                 resolve: true,
@@ -27,8 +29,12 @@ fn capabilities_accept_booleans_and_option_objects() {
             ..Capabilities::default()
         }
     );
+    let bool_ws = capabilities_of(&json!({ "capabilities": {
+        "workspaceSymbolProvider": true
+    }}));
+    assert!(bool_ws.workspace_symbol);
     let none = capabilities_of(&json!({ "capabilities": {
-        "hoverProvider": false, "completionProvider": null
+        "hoverProvider": false, "workspaceSymbolProvider": false, "completionProvider": null
     }}));
     assert_eq!(none, Capabilities::default());
     assert_eq!(capabilities_of(&Value::Null), Capabilities::default());

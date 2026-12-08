@@ -50,11 +50,10 @@ impl Bridge {
             Some(Some((text, _))) => text,
             _ => read_disk(&resolved.full, &resolved.shown)?,
         };
-        let found = tiny_search::search_text(Path::new(&resolved.shown), &text, engine)?;
-        let unread_beyond = found.len() > tiny_search::MAX_MATCHES;
+        let (found, unread_beyond) =
+            tiny_search::search_text_bounded(Path::new(&resolved.shown), &text, engine)?;
         let matches = found
             .into_iter()
-            .take(tiny_search::MAX_MATCHES)
             .map(|m| SearchMatch {
                 path: resolved.shown.clone(),
                 line: m.line as usize,
@@ -118,9 +117,13 @@ impl Bridge {
         }
         let held_full: HashSet<PathBuf> = unsaved.iter().map(|(full, _)| full.clone()).collect();
 
-        let (mut matches, unread_beyond) = scan_folders(&targets, &engine, &held_full, call)?;
-        append_unsaved(&roots, &unsaved, &engine, &mut matches)?;
+        let (mut matches, mut unread_beyond) = scan_folders(&targets, &engine, &held_full, call)?;
+        unread_beyond |= append_unsaved(&roots, &unsaved, &engine, &mut matches)?;
         matches.sort_by(|a, b| (a.path.as_str(), a.line).cmp(&(b.path.as_str(), b.line)));
+        if matches.len() > tiny_search::MAX_MATCHES {
+            matches.truncate(tiny_search::MAX_MATCHES);
+            unread_beyond = true;
+        }
         Ok(SearchResult {
             matches,
             unread_beyond,
@@ -181,18 +184,21 @@ fn append_unsaved(
     unsaved: &[(PathBuf, String)],
     engine: &tiny_search::Query,
     matches: &mut Vec<SearchMatch>,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut unread_beyond = false;
     for (full, text) in unsaved {
         let Some(rel_str) = roots.relative_shown(full) else {
             continue;
         };
-        for found in tiny_search::search_text(Path::new(&rel_str), text, engine)? {
+        let (found, more) = tiny_search::search_text_bounded(Path::new(&rel_str), text, engine)?;
+        unread_beyond |= more;
+        for item in found {
             matches.push(SearchMatch {
                 path: rel_str.clone(),
-                line: found.line as usize,
-                text: found.text,
+                line: item.line as usize,
+                text: item.text,
             });
         }
     }
-    Ok(())
+    Ok(unread_beyond)
 }

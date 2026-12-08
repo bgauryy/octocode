@@ -61,32 +61,85 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let Ok(mut file) = std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)
-    else {
-        return in_place();
+    {
+        Ok(file) => file,
+        Err(err) if old.is_some() && can_fallback_temp_open(&err) => return in_place(),
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not write {}", path.display()));
+        }
     };
-    let replaced = (|| -> std::io::Result<bool> {
-        if let Some(old) = &old {
-            if !same_owner_and_links(old, &file.metadata()?) {
-                return Ok(false);
-            }
+    if let Some(old) = &old {
+        let Ok(temp_meta) = file.metadata() else {
+            let _ = std::fs::remove_file(&temp);
+            return in_place();
+        };
+        if !same_owner_and_links(old, &temp_meta) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return in_place();
+        }
+    }
+    commit_staged(
+        file,
+        &temp,
+        &target,
+        path,
+        old.as_ref(),
+        bytes,
+        |f, b| {
+            f.write_all(b)?;
+            f.sync_all()
+        },
+        |from, to| std::fs::rename(from, to),
+    )
+}
+
+/// Only directory-level refusal to create a sibling temp file (`0555` directory or special fs
+/// while `target` itself already opened writable) may fall back to `in_place()`. Storage/quota/IO
+/// errors (`ENOSPC`, `EDQUOT`, `EROFS`, `EIO`, `EMFILE`) must never truncate `target`.
+fn can_fallback_temp_open(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "injectable write/rename closures allow deterministic partial-write and rename failure tests"
+)]
+pub(super) fn commit_staged<W, R>(
+    mut file: std::fs::File,
+    temp: &Path,
+    target: &Path,
+    display_path: &Path,
+    old: Option<&std::fs::Metadata>,
+    bytes: &[u8],
+    write_and_sync: W,
+    rename_into_place: R,
+) -> Result<()>
+where
+    W: FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    R: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    let staged = (|| -> std::io::Result<()> {
+        if let Some(old) = old {
             file.set_permissions(old.permissions())?;
         }
-        file.write_all(bytes)?;
+        write_and_sync(&mut file, bytes)?;
         drop(file);
-        std::fs::rename(&temp, &target)?;
-        Ok(true)
-    })();
-    if let Ok(true) = replaced {
+        rename_into_place(temp, target)?;
         Ok(())
-    } else {
-        // The new file was not usable; the old one is untouched.
-        let _ = std::fs::remove_file(&temp);
-        in_place()
+    })();
+    if let Err(err) = staged {
+        let _ = std::fs::remove_file(temp);
+        return Err(err).with_context(|| format!("could not write {}", display_path.display()));
     }
+    Ok(())
 }
 
 /// Whether a new file can take the old one's place without changing who owns it or cutting

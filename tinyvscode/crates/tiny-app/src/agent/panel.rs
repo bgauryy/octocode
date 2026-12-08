@@ -176,6 +176,7 @@ impl App {
             return;
         }
         let mut revert_client: Option<String> = None;
+        let mut review_client: Option<String> = None;
         design::padded(ui, |ui| {
             for (client, count) in summaries {
                 ui.horizontal(|ui| {
@@ -184,6 +185,15 @@ impl App {
                             .size(design::SMALL)
                             .color(self.theme.text),
                     );
+                    if ui
+                        .small_button(RichText::new("Review").size(design::SMALL))
+                        .on_hover_text(
+                            "Open unified multi-file hunk review (Accept / Reject / Stage)",
+                        )
+                        .clicked()
+                    {
+                        review_client = Some(client.clone());
+                    }
                     if ui
                         .small_button(RichText::new("Revert").size(design::SMALL))
                         .on_hover_text("Restore pre-edit snapshots for this agent changeset")
@@ -195,9 +205,39 @@ impl App {
             }
         });
         ui.separator();
+        if let Some(client) = review_client {
+            self.open_agent_multi_review(&client);
+        }
         if let Some(client) = revert_client {
             self.revert_agent_changeset(&client);
         }
+    }
+
+    pub(crate) fn open_agent_multi_review(&mut self, client: &str) {
+        use crate::scm::diff::multi_buffer::{MultiBufferReview, ReviewFileEntry};
+        let Some(cs) = self.agent.changesets.peek_client(client) else {
+            return;
+        };
+        let entries: Vec<ReviewFileEntry> = cs
+            .files
+            .into_iter()
+            .map(|f| {
+                let before_text = f.read_before_text().unwrap_or_default();
+                let after_text = std::fs::read_to_string(&f.full).unwrap_or_default();
+                let rel_path = f.root_rel.to_string_lossy().into_owned();
+                ReviewFileEntry {
+                    root: f.root,
+                    rel_path,
+                    full_path: f.full,
+                    before_text,
+                    after_text,
+                    collapsed: false,
+                }
+            })
+            .collect();
+        self.open_tab(crate::app::Tab::MultiReview(Box::new(
+            MultiBufferReview::new(client, entries),
+        )));
     }
 
     pub(crate) fn revert_agent_changeset(&mut self, client: &str) {
@@ -206,7 +246,7 @@ impl App {
         };
         let mut restored = 0usize;
         for entry in cs.files.into_iter().rev() {
-            match entry.before {
+            match entry.read_before_text() {
                 Some(original) => {
                     if crate::editor::fileops::write_file(
                         &entry.root,

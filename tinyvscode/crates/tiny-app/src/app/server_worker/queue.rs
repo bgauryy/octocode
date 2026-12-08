@@ -103,10 +103,13 @@ pub(super) fn enqueue(jobs: &mut VecDeque<LspJob>, job: LspJob) {
             queued.path() != path
                 || matches!(
                     queued,
-                    LspJob::Sync { saved: true, .. } | LspJob::Close(_) | LspJob::Headless { .. }
+                    LspJob::Sync { saved: true, .. }
+                        | LspJob::SyncDelta { saved: true, .. }
+                        | LspJob::Close(_)
+                        | LspJob::Headless { .. }
                 )
         }),
-        LspJob::Sync { .. } | LspJob::Headless { .. } => {}
+        LspJob::Sync { .. } | LspJob::SyncDelta { .. } | LspJob::Headless { .. } => {}
     }
     jobs.push_back(job);
     merge_syncs(jobs, &path);

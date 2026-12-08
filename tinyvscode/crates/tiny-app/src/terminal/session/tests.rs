@@ -213,3 +213,172 @@ fn osc133_prompts_and_images_keep_scrolling_past_full_scrollback_cap() {
     assert_eq!(snap.prompts.len(), 1);
     assert_eq!(snap.prompts[0].exit_code, None);
 }
+
+#[test]
+fn dec_2026_multi_read_sync_defers_intermediate_wakes_and_search_keeps_newest_hits() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&wakes);
+    let wake: Waker = Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    // Emit 2,500 matching lines followed by a newest screen marker, then test DEC 2026 across two
+    // separate writes separated by 35 ms.
+    let script = concat!(
+        "stty -echo;",
+        "awk 'BEGIN { for (i = 0; i < 2500; i++) printf \"hit_token_%04d\\n\", i }';",
+        "printf '\\033[?2026hFIRST_HALF ';",
+        "printf 'ENTERED_SYNC' > /dev/null;",
+        "sleep 0.08;",
+        "printf 'SECOND_HALF\\033[?2026l\\n'"
+    );
+    let mut terminal = Terminal::spawn(
+        &std::env::temp_dir(),
+        Some((
+            "/bin/sh".to_owned(),
+            vec!["-c".to_owned(), script.to_owned()],
+        )),
+        GridSize {
+            columns: 80,
+            lines: 24,
+        },
+        wake,
+        10_000,
+        None,
+    )
+    .unwrap();
+
+    // Wait until `FIRST_HALF ` has entered the grid and `SyncGate` is actively holding, then
+    // verify zero additional wakes fire while `sleep 0.08` holds `?2026h` open across chunks.
+    let enter_deadline = Instant::now() + Duration::from_secs(5);
+    while !terminal.is_sync_holding() {
+        assert!(Instant::now() < enter_deadline, "never entered ?2026h hold");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    wakes.store(0, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(terminal.is_sync_holding());
+    let mid_wakes = wakes.load(Ordering::SeqCst);
+    assert_eq!(
+        mid_wakes, 0,
+        "intermediate PTY activity inside ?2026h bypassed SyncGate ({mid_wakes} wakes)"
+    );
+    wait_for(&mut terminal, |t| {
+        t.exited() && t.screen_text().contains("FIRST_HALF SECOND_HALF")
+    });
+    assert!(wakes.load(Ordering::SeqCst) >= 1);
+
+    // Even with 2,500 > MAX_HITS (2,000) matches in scrollback, the newest match (`hit_token_2499`)
+    // near the bottom of the buffer must be reachable rather than hidden behind old hits.
+    let hits = terminal.search("hit_token_");
+    assert_eq!(hits.len(), 2_000);
+    terminal.scroll_to_abs_line(hits.last().unwrap().abs_line);
+    assert!(
+        terminal.screen_text().contains("hit_token_2499"),
+        "newest hit was hidden by early scrollback cap; screen:\n{}",
+        terminal.screen_text()
+    );
+}
+
+#[cfg(unix)]
+fn start_test_daemon_home() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("tiny-rq-{}-{nanos}", std::process::id()));
+    let (home, folder) = (tmp.join("home"), tmp.join("ws"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let home_bg = home.clone();
+    std::thread::spawn(move || {
+        let _ = crate::terminal::daemon::run_daemon(&home_bg);
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while crate::terminal::daemon::try_connect(&home).is_none() {
+        assert!(Instant::now() < deadline, "daemon never listened");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (tmp, home, folder)
+}
+
+#[cfg(unix)]
+#[test]
+fn reattach_replay_suppresses_stale_queries_while_live_queries_still_reply() {
+    let (tmp, home, folder) = start_test_daemon_home();
+    let grid = GridSize {
+        columns: 80,
+        lines: 24,
+    };
+    let script = concat!(
+        "stty -echo; sleep 0.12;",
+        "printf '\\033]11;?\\007\\033[6nBEFORE_REATTACH\\n'; read trigger;",
+        "stty -icanon min 0 time 2;",
+        "stale=$(dd bs=64 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n');",
+        "printf 'STALE_HEX=[%s]\\n' \"$stale\"; printf '\\033[6n';",
+        "stty -icanon min 1 time 20;",
+        "live=$(dd bs=32 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n');",
+        "printf 'LIVE_HEX=[%s]\\n' \"$live\""
+    );
+    let prog = Some((
+        "/bin/sh".to_owned(),
+        vec!["-c".to_owned(), script.to_owned()],
+    ));
+    let first = Terminal::spawn_persistent(
+        &home,
+        &folder,
+        &folder,
+        0,
+        None,
+        prog,
+        grid,
+        Arc::new(|| {}),
+        1_000,
+        None,
+    )
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let id = loop {
+        if let Some(id) = first.daemon_id() {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "daemon_id not assigned");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    drop(first);
+    std::thread::sleep(Duration::from_millis(200));
+
+    let shell = Some(("/bin/sh".to_owned(), Vec::new()));
+    let mut terminal = Terminal::spawn_persistent(
+        &home,
+        &folder,
+        &folder,
+        id,
+        None,
+        shell,
+        grid,
+        Arc::new(|| {}),
+        1_000,
+        None,
+    )
+    .unwrap();
+    wait_for(&mut terminal, |t| {
+        t.screen_text().contains("BEFORE_REATTACH")
+    });
+    terminal.write(b"go\n".to_vec());
+    wait_for(&mut terminal, |t| {
+        t.exited() && t.screen_text().contains("LIVE_HEX=[")
+    });
+    let screen = terminal.screen_text();
+    assert!(
+        screen.contains("STALE_HEX=[]"),
+        "stale query reply leaked:\n{screen}"
+    );
+    assert!(
+        screen.contains("LIVE_HEX=[1b5b"),
+        "live query unanswered:\n{screen}"
+    );
+    terminal.mark_kill_on_close();
+    drop(terminal);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

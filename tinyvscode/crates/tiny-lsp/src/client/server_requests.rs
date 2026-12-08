@@ -53,7 +53,8 @@ pub(super) fn build_initialize_params(
         "capabilities": {
             "workspace": {
                 "workspaceFolders": true,
-                "workspaceEdit": { "documentChanges": true }
+                "workspaceEdit": { "documentChanges": true },
+                "symbol": {}
             },
             "textDocument": {
                 "publishDiagnostics": {},

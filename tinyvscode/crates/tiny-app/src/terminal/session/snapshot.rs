@@ -209,35 +209,16 @@ fn add_cell(runs: &mut Vec<Run>, cell: &Indexed<&Cell>, paint: &Paint) {
     let can_join = zerowidth.is_none_or(<[char]>::is_empty)
         && !crate::terminal::box_draw::is_procedural_glyph(ch)
         && ((ch.is_ascii() && width == 1) || is_cursive_joining_script(ch));
-    let mut text = String::from(ch);
-    if let Some(zw) = zerowidth {
-        text.extend(zw);
-    }
-    push_run(
-        runs,
-        Run {
-            column: col_u16(cell.point.column.0),
-            text,
-            width,
-            fg,
-            bg,
-            bold: flags.contains(Flags::BOLD),
-            italic: flags.contains(Flags::ITALIC),
-            underline: flags.intersects(Flags::ALL_UNDERLINES),
-            strike: flags.contains(Flags::STRIKEOUT),
-            hyperlink,
-        },
-        can_join,
-    );
-}
+    let column = col_u16(cell.point.column.0);
+    let bold = flags.contains(Flags::BOLD);
+    let italic = flags.contains(Flags::ITALIC);
+    let underline = flags.intersects(Flags::ALL_UNDERLINES);
+    let strike = flags.contains(Flags::STRIKEOUT);
 
-/// Appends `run`, a single character, to the last run when `can_join` and it continues it in
-/// the same script and style; pushes it otherwise.
-fn push_run(runs: &mut Vec<Run>, run: Run, can_join: bool) {
-    let ch = run.text.chars().next().unwrap_or(' ');
+    // Merge into the previous run in place before allocating a per-cell String.
     if can_join
         && let Some(last) = runs.last_mut()
-        && last.column + last.width == run.column
+        && last.column + last.width == column
         && ((ch.is_ascii() && last.text.is_ascii())
             || (is_cursive_joining_script(ch) && last.text.chars().all(is_cursive_joining_script)))
         && (
@@ -248,21 +229,29 @@ fn push_run(runs: &mut Vec<Run>, run: Run, can_join: bool) {
             last.underline,
             last.strike,
             &last.hyperlink,
-        ) == (
-            run.fg,
-            run.bg,
-            run.bold,
-            run.italic,
-            run.underline,
-            run.strike,
-            &run.hyperlink,
-        )
+        ) == (fg, bg, bold, italic, underline, strike, &hyperlink)
     {
         last.text.push(ch);
-        last.width += run.width;
+        last.width += width;
         return;
     }
-    runs.push(run);
+
+    let mut text = String::from(ch);
+    if let Some(zw) = zerowidth {
+        text.extend(zw);
+    }
+    runs.push(Run {
+        column,
+        text,
+        width,
+        fg,
+        bg,
+        bold,
+        italic,
+        underline,
+        strike,
+        hyperlink,
+    });
 }
 
 fn is_cursive_joining_script(ch: char) -> bool {

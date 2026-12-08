@@ -1,46 +1,49 @@
-Load when exposing plugin tools/skills to coding agents (`tinyeditor --mcp`), signing packages with Ed25519 (`plugin.sig`), or publishing to `https://github.com/bgauryy/tiny-editor/plugins`.
+Load when exposing plugin tools to coding agents (`tinyeditor --mcp`), signing packages (`plugin.sig`), or publishing to the catalog.
 
-# Agent MCP Tools, Signing, and Publishing
+# Agent MCP tools, signing, and publishing
 
-## 1. Plugin-as-agent-support (`[[agent.tool]]` & `skills/`)
+## MCP tools (`[[agent.tool]]` and `skills/`)
 
-Add `"agent"` to `permissions` in `plugin.toml` to contribute tools and context to Claude, Cursor, Codex, or any MCP client connected through `tinyeditor --mcp`:
+Add `"agent"` to `permissions` in `plugin.toml` to expose tools on `tinyeditor --mcp`:
 
 ```toml
 [[agent.tool]]
-name = "list_issues"                    # exposed on MCP as plugin__<id_underscored>__list_issues
-description = "List cached GitHub issues for the active repository with file anchors."
-read_only = true                        # set false if the tool mutates buffers, storage, or remote state
+name = "list_issues"                    # exposed as plugin__<id_underscored>__list_issues
+description = "List cached issues for the active repository."
+read_only = true
 input_schema = { type = "object", properties = { state = { type = "string" } }, additionalProperties = false }
 
 [agent.context]
-summary = "Provides repository issue tracking and PR checklist state."
+summary = "Tracks repository issues and checklist items."
 ```
 
-- When an agent calls `plugin__<id>__<name>`, `PluginWorker` invokes `tiny_event("agent:tool", "{\"name\":\"list_issues\",\"arguments\":{...}}")` with a `500 ms` budget (`30 s` if `net:http` runs) and returns your JSON response as MCP tool output.
-- Ship optional workflow instructions in `skills/SKILL.md`; `tiny-app` indexes enabled plugins' tools and skill paths in `~/.tinyeditor/plugins/.agent-tools.json` so `tools/list` works even before a window opens.
-- Non-`read_only` tools are automatically refused in restricted (untrusted) folders.
+- `tinyeditor --mcp` validates `input_schema`, routes calls to `tiny_event("agent:tool", "{\"name\":\"list_issues\",\"arguments\":{...}}")`, and returns the JSON output.
+- Enabled plugin tools and `skills/*.md` paths sync to `~/.tinyeditor/plugins/.agent-tools.json` on both window changes and `--plugin install|uninstall`.
+- Non-`read_only` tools are refused in restricted folders.
 
-## 2. Cryptographic signing (`plugin.sig` — `PACKAGE_SIG_V1`)
-
-Every published plugin carries an Ed25519 `plugin.sig` over the deterministic `PACKAGE_SIG_V1` SHA-256 tree digest of its shipped files:
+## Ed25519 signing (`PACKAGE_SIG_V1`)
 
 ```bash
-# One-time publisher key generation (writes <key-id>.key mode 0600 + <key-id>.pub; secret never printed)
+# Generate publisher keypair (mode 0600; refuses overwrite without --force)
 node <skill-folder>/scripts/plugin-tool.mjs keygen --out-dir ~/.tinyeditor/keys --key-id publisher
+# Or with the editor CLI (writes publisher.key and publisher.pub):
+tinyeditor --plugin keygen [--force] ~/.tinyeditor/keys
 
-# Sign after building plugin.wasm and editing plugin.toml / pages / skills
+# Sign after building plugin.wasm and editing manifest/assets
 node <skill-folder>/scripts/plugin-tool.mjs sign --dir <dir> --key ~/.tinyeditor/keys/publisher.key --key-id author:<fingerprint>
+# Or with the editor CLI:
+tinyeditor --plugin sign <dir> ~/.tinyeditor/keys/publisher.key
 
-# Build a deterministic .tinyplugin archive and verify strict compliance
+# Verify and pack .tinyplugin archive
+tinyeditor --plugin check <dir>
 node <skill-folder>/scripts/plugin-tool.mjs pack --dir <dir> --out <out-dir>/<id>.tinyplugin
 ```
 
-- **Official plugins** in `https://github.com/bgauryy/tiny-editor/plugins` are counter-signed by the `tinyeditor` official registry key (`VerifiedOfficial`).
-- **GitHub / third-party plugins** (`github:<owner>/<repo>[@<tag>]`) verify `plugin.sig` on install and pin `public_key` in `PLUGIN_GRANTS` (`VerifiedAuthor`), rejecting future updates if the key changes unexpectedly.
-- **Local development** uses `tinyeditor --plugin install --dev <dir>` (or `--allow-unsigned` when testing archives locally).
+- **Catalog installs (`<id>`):** Require an official `VerifiedOfficial` signature.
+- **GitHub installs (`github:<owner>/<repo>[@<tag>]`):** Verify `plugin.sig` (`VerifiedAuthor`) and pin `signer_pubkey` in `PLUGIN_GRANTS`.
+- **Local testing:** Install local folders or archives directly with `tinyeditor --plugin install [--dev] [--yes] <dir-or-archive>`.
 
-## 3. Publishing to `https://github.com/bgauryy/tiny-editor/plugins`
+## Catalog entry (`plugins/index.toml`)
 
-1. Place source and assets under `plugins/<id>/` in `https://github.com/bgauryy/tiny-editor`.
-2. Run `validate --strict` and `pack` via `scripts/plugin-tool.mjs`, then record `id`, `version`, `description`, `permissions`, `host_permissions`, `archive_sha256`, `package_sha256`, and `public_key` in `plugins/index.toml`.
+1. Place plugin files under `plugins/<id>/` in `https://github.com/bgauryy/tiny-editor`.
+2. Run `validate --strict` and `pack` with `scripts/plugin-tool.mjs`, then record `id`, `version`, `description`, `permissions`, `host_permissions`, `archive_sha256`, `package_sha256`, and `public_key` in `plugins/index.toml` (`validate-index --file plugins/index.toml`).

@@ -59,24 +59,24 @@ impl App {
             Action::Stash => self.mutate("Changes stashed", |repo| repo.stash("")),
             Action::PopStash => self.mutate("Stash applied", |repo| repo.pop_stash(0)),
             Action::Checkout(branch) => {
-                let branch_ev = branch.clone();
-                self.mutate("Branch switched", move |repo| repo.checkout(&branch));
-                self.emit_plugin_event(
-                    "git:branch-switched",
-                    None,
-                    None,
-                    serde_json::json!({ "branch": branch_ev }),
-                );
+                self.with_repo(move |repo| {
+                    let result = repo.checkout(&branch);
+                    Msg::BranchSwitched {
+                        branch,
+                        notice: "Branch switched",
+                        result,
+                    }
+                });
             }
             Action::CreateBranch(name) => {
-                let branch_ev = name.clone();
-                self.mutate("Branch created", move |repo| repo.create_branch(&name));
-                self.emit_plugin_event(
-                    "git:branch-switched",
-                    None,
-                    None,
-                    serde_json::json!({ "branch": branch_ev }),
-                );
+                self.with_repo(move |repo| {
+                    let result = repo.create_branch(&name);
+                    Msg::BranchSwitched {
+                        branch: name,
+                        notice: "Branch created",
+                        result,
+                    }
+                });
             }
             Action::OpenFile(path) => self.open_file_at(&path, None, true),
             Action::OpenFileAt(path, line) => self.open_file_at(&path, Some(line), true),

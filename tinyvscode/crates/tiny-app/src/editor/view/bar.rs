@@ -61,7 +61,7 @@ pub(super) fn unsaved_bar(ui: &mut Ui, editor: &Editor) -> Option<OnDisk> {
 
 /// The bar of a text with merge conflicts: how many, and buttons that resolve the first.
 pub(super) fn conflict_bar(ui: &mut Ui, editor: &mut Editor) {
-    let conflicts = editor.view.conflicts(&editor.text);
+    let conflicts = editor.view.conflicts(&editor.text, editor.revision);
     if conflicts == 0 {
         return;
     }

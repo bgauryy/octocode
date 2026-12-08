@@ -13,7 +13,10 @@ use super::bridge::shown;
 use crate::app::{App, BottomView, Msg};
 use crate::markdown::view::MdView;
 
-const DEFAULT_AGENT_COMMAND: &str = "claude";
+#[path = "acp_slots.rs"]
+pub(crate) mod acp_slots;
+
+pub(crate) const DEFAULT_AGENT_COMMAND: &str = "claude";
 
 /// Which tab the right-hand agent panel is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +70,9 @@ pub(crate) struct AcpSession {
     pub(crate) draft: String,
     pub(crate) phase: AcpPhase,
     pub(crate) focus_input: bool,
+    /// `0` = primary workspace root; `1..=4` = isolated `AgentSandbox` worktree slots.
+    pub(crate) active_slot: usize,
+    pub(crate) worktree_slots: Vec<acp_slots::WorktreeAgentSlot>,
     next_rev: u64,
 }
 
@@ -144,6 +150,9 @@ impl App {
         }
         let roots = self.build_workspace_roots();
         self.agent.update_roots(roots);
+        let sem = self
+            .agent
+            .shared_build_semaphore(self.config.agent.max_concurrent_builds);
         let bridge = self
             .agent
             .make_bridge(self.home.clone(), self.tx.clone(), self.ctx.clone());
@@ -157,6 +166,8 @@ impl App {
             exec_idle_timeout: std::time::Duration::from_secs(
                 self.config.agent.exec_idle_timeout_secs,
             ),
+            build_semaphore: Some(sem),
+            external_mcp_servers: acp_slots::external_mcp_from_config(&self.config.mcp),
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         match AcpClient::spawn(options, Box::new(bridge), move |ev| {

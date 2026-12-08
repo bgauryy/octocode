@@ -140,6 +140,7 @@ pub struct DiagnosticsQuery {
     pub severity: Option<String>,
     pub offset: usize,
     pub limit: usize,
+    pub wait_for_diagnostics_ms: u64,
 }
 
 /// Sub-operation of the read-only `lsp` tool.
@@ -148,6 +149,8 @@ pub enum LspAction {
     Symbols,
     Definition,
     Hover,
+    References,
+    DocumentSymbols,
 }
 
 /// Query arguments for the read-only `lsp` tool.
@@ -159,6 +162,14 @@ pub struct LspQuery {
     pub line: Option<usize>,
     pub column: Option<usize>,
     pub limit: usize,
+}
+
+/// Query arguments for the read-only `wasm_eval` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WasmEvalQuery {
+    pub wasm_base64: Option<String>,
+    pub wasm_path: Option<String>,
+    pub input_json: String,
 }
 
 /// What the app does for each tool. Calls come from a connection thread; an implementer that
@@ -215,9 +226,15 @@ pub trait Window {
         Ok(json!({ "diagnostics": [], "total": 0, "serverStatus": "none" }))
     }
 
-    /// Read-only workspace symbols or headless LSP `definition` / `hover` without stealing focus.
+    /// Read-only workspace symbols or headless LSP `definition` / `hover` / `references` / `documentSymbols`
+    /// without stealing focus.
     fn lsp(&mut self, _call: &CallContext, _query: &LspQuery) -> Result<Value> {
         Ok(json!({ "items": [], "serverStatus": "none" }))
+    }
+
+    /// Evaluates a pure WebAssembly module in a sandboxed runtime with no host imports.
+    fn wasm_eval(&mut self, _call: &CallContext, _query: &WasmEvalQuery) -> Result<Value> {
+        bail!("wasm_eval is not available in this window")
     }
 
     /// Dynamic `MCP` tools contributed by enabled plugins (`plugin__<id>__<tool>`).

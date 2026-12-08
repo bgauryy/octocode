@@ -306,15 +306,19 @@ impl App {
                                 continue;
                             }
                             let active = index == self.active_terminal;
-                            let tooltip = terminal_row_tooltip(tab);
-                            let tab_ui = design::tab(
+                            let mut tab_ui = design::tab(
                                 ui,
                                 TabKind::Panel,
                                 &tab.title,
                                 active,
                                 tab.terminal.has_unread_output() && !active,
-                                &tooltip,
+                                "",
                             );
+                            if !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+                                tab_ui.response = tab_ui.response.on_hover_ui(|ui| {
+                                    ui.label(terminal_row_tooltip(tab));
+                                });
+                            }
                             let count = self.terminals.len();
                             menu::attach(
                                 ui,

@@ -4,7 +4,9 @@ use std::collections::{HashMap, VecDeque};
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
-use super::{CellSizing, DecodedImage, ImagePlacement, MAX_IMAGE_STORE_BYTES, PromptMark};
+use super::{
+    CellSizing, DecodedImage, ImagePlacement, MAX_IMAGE_STORE_BYTES, PaneProgramStatus, PromptMark,
+};
 
 struct StoredImage {
     decoded: DecodedImage,
@@ -20,6 +22,7 @@ pub struct TerminalImageStore {
     images: HashMap<u32, StoredImage>,
     placements: Vec<ImagePlacement>,
     prompts: VecDeque<PromptMark>,
+    pub program_status: PaneProgramStatus,
     total_bytes: usize,
     next_ephemeral_id: u32,
     seq: u64,
@@ -85,6 +88,7 @@ impl TerminalImageStore {
             images: HashMap::new(),
             placements: Vec::new(),
             prompts: VecDeque::new(),
+            program_status: PaneProgramStatus::default(),
             total_bytes: 0,
             // Auto-assigned IDs start high so they never collide with small user-supplied IDs.
             next_ephemeral_id: 0x8000_0000,
