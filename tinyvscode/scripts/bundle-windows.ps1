@@ -49,7 +49,7 @@ $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("tinyeditor-" + [guid]::Ne
 New-Item -ItemType Directory -Path (Join-Path $stage "fonts") -Force | Out-Null
 Copy-Item -LiteralPath $Bin -Destination (Join-Path $stage "tinyeditor.exe")
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination (Join-Path $stage "LICENSE")
-$fontDir = Join-Path $root "crates/tiny-app/assets/fonts"
+$fontDir = Join-Path $root "crates/tiny-ui/assets/fonts"
 foreach ($name in @("LICENSE-Hack.txt", "LICENSE-Inter.txt", "LICENSE-codicons.txt", "LICENSE-providers.txt")) {
   Copy-Item -LiteralPath (Join-Path $fontDir $name) -Destination (Join-Path $stage "fonts/$name")
 }

@@ -6,15 +6,16 @@ use std::sync::Arc;
 use eframe::egui::{self, ScrollArea, Ui};
 
 use super::acp::AcpPhase;
-use super::transcript::draw_chat_entry;
+use super::transcript::draw_entries;
 use crate::app::App;
-use crate::look::{design, icons};
 use crate::markdown::view::fence_path;
 use crate::shell::smoke::publish_button;
+use tiny_ui::{design, icons};
+
+const CHAT_MEASURE: f32 = 680.0;
 
 impl App {
     pub(crate) fn agent_chat_body(&mut self, ui: &mut Ui) {
-        self.drain_worktree_acp_events();
         if self.restricted && ui.button("Review workspace trust in Settings").clicked() {
             self.actions.push(crate::app::Action::OpenSettings);
         }
@@ -22,67 +23,72 @@ impl App {
         if self.session_navigation(ui) {
             return;
         }
-        if !self.agent.acp.worktree_slots.is_empty() {
-            self.draw_slot_bar(ui);
-        }
+        self.draw_slot_bar(ui);
 
         let active_slot = self.agent.acp.clamp_active_slot();
         let bounds = ui.available_rect_before_wrap();
-        let (transcript, composer) = chat_regions(bounds, super::composer::HEIGHT);
         let scroll_id = self.chat_scroll_id(ui, active_slot);
+        let (transcript, composer) =
+            chat_regions(bounds, self.chat_footer_height(ui, active_slot, scroll_id));
         let languages = Arc::clone(&self.languages);
         let language_of = |tag: &str| languages.shared(&fence_path(tag));
         let colors = (self.theme.text, self.theme.weak_text, self.theme.added);
 
         let mut clicked_target: Option<(String, Option<u32>, bool)> = None;
 
-        let show_starters = self.agent.acp.slot_mut(active_slot).is_some_and(|s| {
-            *s.phase == AcpPhase::Idle && s.entries.is_empty() && s.draft.is_empty()
-        }) && !self.restricted
-            && !self.workspace_spec.is_empty();
-        let suggested = (show_starters && active_slot == 0)
-            .then(|| self.suggested_chat_file())
-            .flatten();
+        let (show_starters, suggested) = self.chat_starter(active_slot);
         let mut starter = None;
-        let mut reader = ui.new_child(egui::UiBuilder::new().max_rect(transcript));
+        let mut content = self.chat_content(active_slot);
+        let mut reader = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(scroll_id)
+                .max_rect(transcript),
+        );
+        set_chat_type(&mut reader, bounds.width());
+        reader.visuals_mut().hyperlink_color = self.theme.link;
         reader.shrink_clip_rect(transcript);
-        ScrollArea::vertical()
-            .id_salt(scroll_id)
-            .stick_to_bottom(true)
-            .auto_shrink(false)
-            .show(&mut reader, |ui| {
-                let (entries, phase) = if active_slot == 0 {
-                    (&mut self.agent.acp.entries, self.agent.acp.phase)
-                } else {
-                    let wt = &mut self.agent.acp.worktree_slots[active_slot - 1];
-                    (&mut wt.entries, wt.phase)
-                };
-                if show_starters {
-                    starter = super::empty_chat::show(ui, suggested.as_deref());
-                }
-                if entries.is_empty() {
-                    match phase {
-                        AcpPhase::Starting => {
-                            ui.weak("Connecting to agent…");
-                        }
-                        AcpPhase::LoadingSaved => {
-                            ui.weak("Opening conversation…");
-                        }
-                        _ => {}
-                    }
-                }
-                for (idx, entry) in entries.iter_mut().enumerate() {
-                    draw_chat_entry(ui, idx, entry, &language_of, colors, &mut clicked_target);
-                    ui.add_space(design::UNIT * 3.0);
-                }
-                if phase == AcpPhase::Busy {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(design::TEXT));
-                        ui.weak("Working…");
-                    });
-                }
-            });
+        super::transcript::scroll::show(&mut reader, scroll_id, |ui| {
+            let (entries, phase, omitted, awaiting_approval) = if active_slot == 0 {
+                (
+                    &mut self.agent.acp.entries,
+                    self.agent.acp.phase,
+                    self.agent.acp.omitted_entries,
+                    !self.agent.acp.pending.is_empty(),
+                )
+            } else {
+                let wt = &mut self.agent.acp.worktree_slots[active_slot - 1];
+                (
+                    &mut wt.entries,
+                    wt.phase,
+                    wt.omitted_entries,
+                    !wt.pending.is_empty(),
+                )
+            };
+            if show_starters {
+                starter = super::empty_chat::show(ui, suggested.as_deref());
+            }
+            draw_entries(
+                ui,
+                entries,
+                super::transcript::TurnDisplay {
+                    omitted,
+                    scroll_id,
+                    phase,
+                    can_animate_thought: phase == AcpPhase::Busy && !awaiting_approval,
+                },
+                &language_of,
+                colors,
+                &mut content,
+                &mut clicked_target,
+            );
+        });
 
+        if let Some(url) = content.clicked.as_deref() {
+            match content.folder.action(url) {
+                Ok(action) => self.actions.push(action),
+                Err(e) => self.notify(format!("Could not open chat link. {e}"), true),
+            }
+        }
         if let Some(prompt) = starter
             && let Some(s) = self.agent.acp.slot_mut(active_slot)
         {
@@ -95,8 +101,46 @@ impl App {
 
         let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(composer));
         footer.shrink_clip_rect(composer);
-        self.draw_acp_composer(&mut footer);
+        self.draw_acp_composer(&mut footer, scroll_id);
         ui.advance_cursor_after_rect(bounds);
+    }
+
+    fn chat_footer_height(&mut self, ui: &Ui, slot: usize, chat: egui::Id) -> f32 {
+        let has_draft = self
+            .agent
+            .acp
+            .slot_mut(slot)
+            .is_some_and(|state| !state.draft.is_empty());
+        super::composer::height(ui, has_draft, chat) + self.context_chip_height()
+    }
+
+    fn chat_starter(&mut self, active_slot: usize) -> (bool, Option<String>) {
+        let show = !self.restricted
+            && !self.workspace_spec.is_empty()
+            && self.agent.acp.slot_mut(active_slot).is_some_and(|slot| {
+                *slot.phase == AcpPhase::Idle && slot.entries.is_empty() && slot.draft.is_empty()
+            });
+        let file = (show && active_slot == 0)
+            .then(|| self.suggested_chat_file())
+            .flatten();
+        (show, file)
+    }
+
+    fn chat_content(&self, active_slot: usize) -> crate::markdown::chat::ChatContent {
+        let folder = if active_slot == 0 {
+            crate::markdown::chat::Folder::Workspace(Arc::clone(&self.agent.roots))
+        } else {
+            crate::markdown::chat::Folder::Worktree(
+                self.agent.acp.worktree_slots[active_slot - 1]
+                    .sandbox
+                    .worktree_path
+                    .clone(),
+            )
+        };
+        crate::markdown::chat::ChatContent {
+            folder,
+            clicked: None,
+        }
     }
 
     fn pending_permissions(&mut self, ui: &mut Ui) {
@@ -113,20 +157,28 @@ impl App {
             .max_height(ui.available_height() * 0.45)
             .min_scrolled_height(0.0)
             .show(ui, |ui| {
-                for request in state.pending.iter() {
+                for request in state.pending.iter_mut() {
                     ui.push_id(request.request_id, |ui| {
                         super::transcript::draw_permission_card(
                             ui,
                             request.request_id,
+                            request.kind,
                             &request.title,
                             &request.options,
+                            &mut request.custom_draft,
                             &mut choice,
                         );
                     });
                 }
             });
-        if let Some((id, option)) = choice {
-            self.answer_active_acp_permission(id, &option);
+        match choice {
+            Some(super::transcript::PromptReply::Select(id, option)) => {
+                self.answer_active_acp_permission(id, &option);
+            }
+            Some(super::transcript::PromptReply::Custom(id, text)) => {
+                self.answer_active_acp_custom(id, &text);
+            }
+            None => {}
         }
     }
 
@@ -149,6 +201,9 @@ impl App {
     }
 
     fn draw_slot_bar(&mut self, ui: &mut Ui) {
+        if self.agent.acp.worktree_slots.is_empty() {
+            return;
+        }
         let mut close_wt: Option<usize> = None;
         let active_slot = self.agent.acp.clamp_active_slot();
         ui.horizontal(|ui| {
@@ -198,9 +253,30 @@ impl App {
     }
 }
 
+/// Keep conversation text comfortable at editor width and leave the workbench chrome compact.
+fn set_chat_type(ui: &mut Ui, width: f32) {
+    use egui::TextStyle;
+
+    let body = if width < 480.0 {
+        design::TEXT
+    } else {
+        design::TEXT + 1.0
+    };
+    let styles = &mut ui.style_mut().text_styles;
+    for (style, minimum) in [
+        (TextStyle::Body, body),
+        (TextStyle::Monospace, body - 1.0),
+        (TextStyle::Small, design::SMALL),
+    ] {
+        if let Some(font) = styles.get_mut(&style) {
+            font.size = font.size.max(minimum);
+        }
+    }
+}
+
 fn chat_regions(bounds: egui::Rect, composer_height: f32) -> (egui::Rect, egui::Rect) {
     let edge = if bounds.width() < 400.0 { 8.0 } else { 16.0 };
-    let width = (bounds.width() - 2.0 * edge).clamp(0.0, 800.0);
+    let width = (bounds.width() - 2.0 * edge).clamp(0.0, CHAT_MEASURE);
     let left = bounds.center().x - width / 2.0;
     let bottom = (bounds.bottom() - 8.0).max(bounds.top());
     let top = (bottom - composer_height).max(bounds.top());
@@ -223,12 +299,12 @@ mod tests {
         for (width, height) in [(220.0, 55.0), (300.0, 500.0), (1250.0, 800.0)] {
             let bounds =
                 egui::Rect::from_min_size(egui::pos2(77.0, 30.0), egui::vec2(width, height));
-            let (stream, composer) = chat_regions(bounds, super::super::composer::HEIGHT);
+            let (stream, composer) = chat_regions(bounds, 62.0);
             assert!(bounds.contains_rect(composer) && bounds.contains_rect(stream));
             assert!(stream.bottom() <= composer.top());
             assert_eq!(stream.x_range(), composer.x_range());
             assert!((bounds.bottom() - composer.bottom() - 8.0).abs() < f32::EPSILON);
-            assert!(composer.width() <= 800.0);
+            assert!(composer.width() <= CHAT_MEASURE);
         }
     }
 }
@@ -237,7 +313,7 @@ mod tests {
 mod compact_tests {
     use super::*;
     use crate::shell::smoke::button_rect;
-    use tiny_agent::acp::ModelOptions;
+    use tiny_core::agent::acp::ModelOptions;
 
     #[test]
     fn short_composer_fits_send_and_the_selected_model() {
@@ -249,23 +325,44 @@ mod compact_tests {
             current: "long".into(),
             choices: vec![("long".into(), "Long model name ".repeat(32))],
         });
-        let ctx = crate::look::typeface::test_context();
-        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 55.0));
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(bounds),
-                ..Default::default()
-            },
-            |ui| {
-                app.agent_chat_body(ui);
-            },
-        )
-        .textures_delta
-        .clear();
-        let send = button_rect(&ctx, "Send").unwrap();
-        let model = button_rect(&ctx, "Session model").unwrap();
-        assert!(bounds.contains_rect(send), "{send:?}");
-        assert!(bounds.contains_rect(model), "{model:?}");
-        assert!(model.right() <= send.left(), "{model:?} overlaps {send:?}");
+        app.config.agent.default_profile = Some("bound".into());
+        for (kind, direct) in [
+            (tiny_core::config::AgentKind::Api, true),
+            (tiny_core::config::AgentKind::Acp, false),
+            (tiny_core::config::AgentKind::Terminal, false),
+            (tiny_core::config::AgentKind::Codex, false),
+        ] {
+            app.config.agent.profiles.insert(
+                "bound".into(),
+                tiny_core::config::AgentProfile {
+                    kind,
+                    models: vec!["long".into()],
+                    ..Default::default()
+                },
+            );
+            for session in [None, Some("restored")] {
+                app.agent.acp.session_id = session.map(str::to_owned);
+                let ctx = tiny_ui::typeface::test_context();
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 55.0));
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.agent_chat_body(ui);
+                    },
+                )
+                .textures_delta
+                .clear();
+                let send = button_rect(&ctx, "Send").unwrap();
+                let model = button_rect(&ctx, "Session model");
+                assert_eq!(model.is_some(), direct);
+                let Some(model) = model else { continue };
+                assert!(bounds.contains_rect(send), "{send:?}");
+                assert!(bounds.contains_rect(model), "{model:?}");
+                assert!(model.right() <= send.left(), "{model:?} overlaps {send:?}");
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use tiny_git::LineKind;
+use tiny_core::git::LineKind;
 
 use super::{CONTEXT_LINES, MAX_DP_CELLS, ReviewHunk};
 

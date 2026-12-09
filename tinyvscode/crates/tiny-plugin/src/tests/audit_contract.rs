@@ -158,6 +158,8 @@ fn github_urls_and_zip_catalog_archives_without_zip_extension_unpack_cleanly() {
 #[derive(Default)]
 struct WorkbenchMockHost {
     kv: std::collections::BTreeMap<String, String>,
+    /// The workspace's files, sorted; empty: the two of the small fixture.
+    files: Vec<String>,
 }
 
 impl Host for WorkbenchMockHost {
@@ -184,8 +186,25 @@ impl Host for WorkbenchMockHost {
         let v: serde_json::Value = serde_json::from_str(req_json).unwrap_or_default();
         let scope = v.get("scope").and_then(|s| s.as_str()).unwrap_or("global");
         match op {
-            "fs.list" => {
+            "fs.list" if self.files.is_empty() => {
                 r#"{"ok":true,"data":{"files":["src/lib.rs","Cargo.toml"],"truncated":false,"next_after":null,"total_matched":2}}"#.to_owned()
+            }
+            // Pages as the app's host does: sorted, after a cursor, at most `limit`.
+            "fs.list" => {
+                let after = v.get("after").and_then(|s| s.as_str()).unwrap_or("");
+                let limit = v.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(5000);
+                let limit = usize::try_from(limit).unwrap_or(5000).min(5000);
+                let start = self.files.partition_point(|item| item.as_str() <= after);
+                let rest = &self.files[start..];
+                let page = &rest[..rest.len().min(limit)];
+                let truncated = rest.len() > limit;
+                serde_json::json!({"ok":true,"data":{
+                    "files": page,
+                    "truncated": truncated,
+                    "next_after": truncated.then(|| page.last()).flatten(),
+                    "total_matched": self.files.len(),
+                }})
+                .to_string()
             }
             "git.status" => r#"{"ok":true,"data":{"branch":"main","staged":[],"changed":[]}}"#.to_owned(),
             "config.get" => r#"{"ok":true,"data":{"value":"// Custom Banner"}}"#.to_owned(),
@@ -314,4 +333,31 @@ fn workbench_replies_reuse_guest_memory_after_warm_up() {
         end, warm,
         "workbench agent_tool: guest pages grew from {warm} to {end}"
     );
+}
+
+/// The views of the Workbench example cost the same in a large workspace as in a small one:
+/// they ask the host for a count and a few names, never for every path. Listing 5,000 paths
+/// to count them used up the call's instruction budget ("all fuel consumed").
+#[test]
+fn workbench_views_render_in_a_workspace_of_many_files() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-workbench");
+    let files: Vec<String> = (0..20_000)
+        .map(|at| format!("packages/native/crates/runtime/src/module_{at:06}/file.rs"))
+        .collect();
+    let host = WorkbenchMockHost {
+        files,
+        ..Default::default()
+    };
+    let mut plugin = Plugin::from_folder(&dir, Box::new(host)).unwrap();
+    for view in ["workbench.rail", "workbench.inspector"] {
+        let nodes = plugin
+            .view_nodes(view)
+            .unwrap_or_else(|err| panic!("{view}: {err:#}"));
+        let text = format!("{nodes:?}");
+        assert!(
+            text.contains("20000"),
+            "{view} shows the file count: {text}"
+        );
+    }
 }

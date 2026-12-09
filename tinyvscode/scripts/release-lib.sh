@@ -85,8 +85,8 @@ release_stage_licenses() {
   local dest="$1" root="$2"
   mkdir -p "$dest/fonts"
   cp "$root/LICENSE" "$dest/LICENSE"
-  cp "$root/crates/tiny-app/assets/fonts/LICENSE-Hack.txt" "$dest/fonts/LICENSE-Hack.txt"
-  cp "$root/crates/tiny-app/assets/fonts/LICENSE-Inter.txt" "$dest/fonts/LICENSE-Inter.txt"
-  cp "$root/crates/tiny-app/assets/fonts/LICENSE-codicons.txt" "$dest/fonts/LICENSE-codicons.txt"
-  cp "$root/crates/tiny-app/assets/fonts/LICENSE-providers.txt" "$dest/fonts/LICENSE-providers.txt"
+  cp "$root/crates/tiny-ui/assets/fonts/LICENSE-Hack.txt" "$dest/fonts/LICENSE-Hack.txt"
+  cp "$root/crates/tiny-ui/assets/fonts/LICENSE-Inter.txt" "$dest/fonts/LICENSE-Inter.txt"
+  cp "$root/crates/tiny-ui/assets/fonts/LICENSE-codicons.txt" "$dest/fonts/LICENSE-codicons.txt"
+  cp "$root/crates/tiny-ui/assets/fonts/LICENSE-providers.txt" "$dest/fonts/LICENSE-providers.txt"
 }

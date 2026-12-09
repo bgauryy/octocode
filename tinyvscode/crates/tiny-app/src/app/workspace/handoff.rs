@@ -1,5 +1,5 @@
 //! Single-window CLI handoff (`tinyeditor -r <path>` / `--reuse-window`): switches the most
-//! recently active `tinyeditor` window in place over [`tiny_agent::LocalListener`] (private
+//! recently active `tinyeditor` window in place over [`tiny_core::agent::LocalListener`] (private
 //! mode-`0600` Unix socket on macOS/Linux; authenticated `127.0.0.1` loopback token file on
 //! Windows). Falls back to `/tmp/tinyeditor-<uid>/<home_hash>-<pid>.ctl` on Unix when `<home>/run`
 //! exceeds `sockaddr_un.sun_path` (`103` bytes on macOS).
@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime};
 
 use eframe::egui::{Context, ViewportCommand};
-use tiny_agent::{LocalListener, LocalStream};
+use tiny_core::agent::{LocalListener, LocalStream};
 
 use crate::app::msg::Msg;
 
@@ -36,7 +36,7 @@ impl Drop for HandoffListener {
 /// private `/tmp/tinyeditor-<uid>` fallback when a Unix `home` path is too long).
 pub(crate) fn start_listener(home: &Path, tx: Sender<Msg>, ctx: Context) -> HandoffListener {
     let stop = Arc::new(AtomicBool::new(false));
-    let fallback = Path::new(tiny_agent::socket::FALLBACK_BASE);
+    let fallback = Path::new(tiny_core::agent::socket::FALLBACK_BASE);
     if let Some(path) = bind_local_listener_in(
         home,
         fallback,
@@ -58,7 +58,7 @@ pub(crate) fn start_listener(home: &Path, tx: Sender<Msg>, ctx: Context) -> Hand
 }
 
 fn choose_handoff_socket_path(home: &Path, fallback_base: &Path, pid: u32) -> Option<PathBuf> {
-    let run_dir = tiny_agent::socket::create_run_dir(home).ok()?;
+    let run_dir = tiny_core::agent::socket::create_run_dir(home).ok()?;
     let direct = run_dir.join(format!("window-{pid}.ctl"));
     #[cfg(not(unix))]
     {
@@ -67,16 +67,17 @@ fn choose_handoff_socket_path(home: &Path, fallback_base: &Path, pid: u32) -> Op
     }
     #[cfg(unix)]
     {
-        if direct.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH {
+        if direct.as_os_str().as_encoded_bytes().len() <= tiny_core::agent::socket::MAX_SOCKET_PATH
+        {
             return Some(direct);
         }
-        let uid = tiny_agent::socket::owner(&std::fs::metadata(&run_dir).ok()?);
+        let uid = tiny_core::agent::socket::owner(&std::fs::metadata(&run_dir).ok()?);
         let canon_home = home.canonicalize().ok()?;
-        let home_hash = tiny_agent::socket::root_hash(&canon_home);
-        let dir = tiny_agent::socket::fallback_dir(fallback_base, uid);
-        tiny_agent::socket::create_private_dir(&dir, uid).ok()?;
+        let home_hash = tiny_core::agent::socket::root_hash(&canon_home);
+        let dir = tiny_core::agent::socket::fallback_dir(fallback_base, uid);
+        tiny_core::agent::socket::create_private_dir(&dir, uid).ok()?;
         let fallback = dir.join(format!("{home_hash}-{pid}.ctl"));
-        (fallback.as_os_str().as_encoded_bytes().len() <= tiny_agent::socket::MAX_SOCKET_PATH)
+        (fallback.as_os_str().as_encoded_bytes().len() <= tiny_core::agent::socket::MAX_SOCKET_PATH)
             .then_some(fallback)
     }
 }
@@ -185,24 +186,24 @@ fn collect_ctl_candidates(dir: &Path, prefix: &str, out: &mut Vec<(SystemTime, P
 pub fn try_handoff_to_existing_window(home: &Path, target: Option<&Path>, trust: bool) -> bool {
     try_handoff_in(
         home,
-        Path::new(tiny_agent::socket::FALLBACK_BASE),
+        Path::new(tiny_core::agent::socket::FALLBACK_BASE),
         target,
         trust,
     )
 }
 
 fn try_handoff_in(home: &Path, fallback_base: &Path, target: Option<&Path>, trust: bool) -> bool {
-    let run_dir = tiny_agent::socket::run_dir(home);
+    let run_dir = tiny_core::agent::socket::run_dir(home);
     let mut candidates = Vec::new();
     collect_ctl_candidates(&run_dir, "window-", &mut candidates);
     #[cfg(unix)]
     if let (Ok(meta), Ok(canon_home)) = (std::fs::symlink_metadata(&run_dir), home.canonicalize())
         && meta.is_dir()
     {
-        let uid = tiny_agent::socket::owner(&meta);
-        let dir = tiny_agent::socket::fallback_dir(fallback_base, uid);
-        if tiny_agent::socket::check_private_dir(&dir, uid).is_ok() {
-            let prefix = format!("{}-", tiny_agent::socket::root_hash(&canon_home));
+        let uid = tiny_core::agent::socket::owner(&meta);
+        let dir = tiny_core::agent::socket::fallback_dir(fallback_base, uid);
+        if tiny_core::agent::socket::check_private_dir(&dir, uid).is_ok() {
+            let prefix = format!("{}-", tiny_core::agent::socket::root_hash(&canon_home));
             collect_ctl_candidates(&dir, &prefix, &mut candidates);
         }
     }

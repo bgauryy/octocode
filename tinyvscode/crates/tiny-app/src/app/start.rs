@@ -1,6 +1,8 @@
 //! Opening a window: settings, the state store, the workspace or Welcome home screen,
 //! the repository watcher, then the saved session and the plugins.
 
+mod prepare;
+
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,13 +11,15 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use tiny_config::{Config, ConfigFile, FolderTerminals, Session, Store, WorkspaceSpec};
-use tiny_git::{Repo, Status};
+use tiny_core::config::{Config, ConfigFile, FolderTerminals, Session, Store, WorkspaceSpec};
+use tiny_core::git::Status;
+
+use tiny_ui::theme::Theme;
 
 use crate::agent::Agent;
+use crate::app::themes::Themes;
 use crate::editor::files::Node;
 use crate::editor::highlight::Registry;
-use crate::look::theme::{Theme, Themes};
 use crate::lsp::offer::LspOffers;
 use crate::shell::notify_view::Notifications;
 use crate::shell::search_view::SearchState;
@@ -23,18 +27,19 @@ use crate::shell::smoke::Smoke;
 use crate::shell::watch::watch_repo;
 
 use super::actions::BottomView;
-use super::frame::FrameStats;
+use super::frame_stats::FrameStats;
+#[cfg(test)]
 use super::settings::{open_store, read_config};
 use super::tabs::{SideView, Tab};
 use super::workspace::JumpHistory;
 use super::{App, Timing};
 
-/// What [`App::new_spec`] reads before the window's state is made.
+/// What [`App::creator`] reads before the window's state is made.
 struct Start {
     base_home: PathBuf,
     active_profile: String,
     home: PathBuf,
-    spec: WorkspaceSpec,
+    workspace: prepare::Workspace,
     initial_file: Option<PathBuf>,
     trust: bool,
     started: Instant,
@@ -46,71 +51,51 @@ struct Start {
 }
 
 impl App {
-    pub fn new_spec(
-        cc: &eframe::CreationContext<'_>,
+    /// Read the profile and open the database while the native window and GL context initialize.
+    pub fn creator(
         spec: WorkspaceSpec,
         initial_file: Option<PathBuf>,
         trust: bool,
         started: Instant,
-    ) -> Self {
-        let ctx = cc.egui_ctx.clone();
-        crate::look::typeface::install(&ctx);
-        let mut problems = Vec::new();
-        if let Err(err) = crate::shell::quit::install(&ctx) {
-            problems.push(format!("Cmd+Q will not ask about unsaved edits: {err}"));
-        }
-        let base_home = tiny_config::home();
-        if let Err(err) = tiny_config::ensure_home(&base_home) {
-            problems.push(format!("{err:#}"));
-        }
-        let store = open_store(&base_home, &mut problems);
-        let active_profile = crate::cli_profile()
-            .map(str::to_owned)
-            .or_else(|| {
-                crate::env("PROFILE")
-                    .and_then(|s| s.into_string().ok())
-                    .and_then(|raw| tiny_config::sanitize_profile_name(&raw).ok())
-            })
-            .or_else(|| {
-                (!spec.is_empty())
-                    .then(|| store.as_ref()?.workspace_profile(&spec.storage_key()))
-                    .flatten()
-            })
-            .unwrap_or_else(|| "default".to_owned());
-        let home = tiny_config::create_profile(&base_home, &active_profile)
-            .unwrap_or_else(|_| base_home.clone());
-        let (config, config_file) = read_config(&home, &mut problems);
-        Self::open(
-            ctx,
-            Start {
-                base_home,
-                active_profile,
-                home,
-                spec,
-                initial_file,
-                trust,
-                started,
-                config,
-                config_file,
-                store,
-                problems,
-            },
-        )
+        drafts: Arc<tiny_core::crash::Drafts>,
+    ) -> eframe::AppCreator<'static> {
+        let prepared =
+            std::thread::spawn(move || Start::prepare(spec, initial_file, trust, started));
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            tiny_ui::typeface::install(&ctx);
+            let quit = crate::shell::quit::install(&ctx);
+            let mut start = prepared
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            if let Err(err) = quit {
+                start
+                    .problems
+                    .push(format!("Cmd+Q will not ask about unsaved edits: {err}"));
+            }
+            let mut app = Self::open(ctx, start);
+            app.drafts = drafts;
+            Ok(Box::new(app))
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(home: PathBuf, folder: PathBuf, trust: bool) -> Self {
-        let _ = tiny_config::ensure_home(&home);
+        let _ = tiny_core::config::ensure_home(&home);
         let mut problems = Vec::new();
         let (config, config_file) = read_config(&home, &mut problems);
         let store = open_store(&home, &mut problems);
         Self::open(
-            crate::look::typeface::test_context(),
+            tiny_ui::typeface::test_context(),
             Start {
                 base_home: home.clone(),
                 active_profile: "default".to_owned(),
                 home,
-                spec: WorkspaceSpec::SingleFolder(folder),
+                workspace: prepare::Workspace::load(
+                    WorkspaceSpec::SingleFolder(folder),
+                    trust,
+                    store.as_deref(),
+                ),
                 initial_file: None,
                 trust,
                 started: Instant::now(),
@@ -124,16 +109,12 @@ impl App {
 
     fn open(ctx: Context, mut start: Start) -> Self {
         let initial_file = start.initial_file.take();
-        if start.spec.is_empty() {
-            let mut problems = std::mem::take(&mut start.problems);
-            let mut app = Self::fresh(
-                ctx,
-                start,
-                WorkspaceSpec::NoWorkspace,
-                None,
-                PathBuf::new(),
-                false,
-            );
+        let session = start.workspace.session.take();
+        let welcome = start.workspace.spec.is_empty();
+        let mut problems = std::mem::take(&mut start.problems);
+        let mut app = Self::fresh(ctx, start);
+        app.update_viewport_title();
+        if welcome {
             app.tabs = vec![Tab::Welcome];
             app.show_sidebar = false;
             app.show_terminal = false;
@@ -147,30 +128,6 @@ impl App {
             return app;
         }
 
-        let raw_first = start
-            .spec
-            .primary_root()
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let first = raw_first.canonicalize().unwrap_or(raw_first);
-        let trusted = start.trust || super::workspace::trusted_in(start.store.as_deref(), &first);
-        let repo = Repo::discover_as(&first, !trusted).ok();
-        let root = match &start.spec {
-            WorkspaceSpec::SingleFolder(_) => {
-                repo.as_ref().map_or(first.as_path(), Repo::root).to_owned()
-            }
-            WorkspaceSpec::MultiRoot { .. } | WorkspaceSpec::NoWorkspace => first,
-        };
-        let normalized_spec = match &start.spec {
-            WorkspaceSpec::SingleFolder(_) => WorkspaceSpec::SingleFolder(root.clone()),
-            other => other.clone(),
-        };
-        let session = start
-            .store
-            .as_ref()
-            .and_then(|store| store.workspace_session(&normalized_spec).ok().flatten());
-        let mut problems = std::mem::take(&mut start.problems);
-        let mut app = Self::fresh(ctx, start, normalized_spec, repo, root, trusted);
         app.rebuild_extra_roots();
         problems.extend(app.apply_config());
         if let Some(session) = session {
@@ -193,14 +150,7 @@ impl App {
         clippy::too_many_lines,
         reason = "one line per field of `App`; splitting the literal would only scatter them"
     )]
-    fn fresh(
-        ctx: Context,
-        start: Start,
-        workspace_spec: WorkspaceSpec,
-        repo: Option<Repo>,
-        root: PathBuf,
-        trusted: bool,
-    ) -> Self {
+    fn fresh(ctx: Context, start: Start) -> Self {
         let Start {
             base_home,
             active_profile,
@@ -210,6 +160,14 @@ impl App {
             config,
             config_file,
             store,
+            workspace:
+                prepare::Workspace {
+                    spec: workspace_spec,
+                    repo,
+                    root,
+                    trusted,
+                    ..
+                },
             ..
         } = start;
         let (tx, rx) = channel();
@@ -222,10 +180,16 @@ impl App {
             std::thread::spawn(move || watch_repo(&repo, &pokes, &focused, &pause, &tx, &ctx));
             poke
         });
-        let handoff_listener = (crate::env("SMOKE").is_none() && !cfg!(test)).then(|| {
+        // A scripted run's pictures must not catch a moving frame.
+        tiny_ui::design::motion::set_scripted(tiny_core::app_env("SMOKE").is_some());
+        let handoff_listener = (tiny_core::app_env("SMOKE").is_none() && !cfg!(test)).then(|| {
             super::workspace::handoff::start_listener(&base_home, tx.clone(), ctx.clone())
         });
         let (home_for_lsp, ctx_for_lsp) = (home.clone(), ctx.clone());
+        let build_semaphore =
+            tiny_core::agent::exec::BuildSemaphore::new(config.agent.max_concurrent_builds);
+        let mut initial_agent = Agent::default();
+        initial_agent.build_semaphore = Some(Arc::clone(&build_semaphore));
         let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
         let tree = if workspace_spec.is_empty() {
             Node::empty()
@@ -272,6 +236,7 @@ impl App {
             saved_folder_terminals: FolderTerminals::default(),
             session_terminals: (Vec::new(), true),
             session_checked: Instant::now(),
+            drafts: Arc::default(),
             restore_diff: None,
             restore_active: None,
             side_width: None,
@@ -332,7 +297,8 @@ impl App {
             trash_items: Vec::new(),
             trash_labels: Vec::new(),
             notifications: Notifications::new(),
-            agent: Agent::default(),
+            agent: initial_agent,
+            build_semaphore,
             lsp_offers: LspOffers::new(&home_for_lsp, {
                 let ctx = ctx_for_lsp;
                 Arc::new(move || ctx.request_repaint())
@@ -360,7 +326,7 @@ impl App {
             last_plugin_active: None,
             actions: Vec::new(),
             smoke: Smoke::from_env(),
-            timing: crate::env("TIMING").map(|_| Timing {
+            timing: tiny_core::app_env("TIMING").map(|_| Timing {
                 started,
                 first_frame: false,
                 first_ui_pass: false,
@@ -369,7 +335,7 @@ impl App {
                 first_explorer: false,
                 workspace_ready: false,
             }),
-            frames: crate::env("TIMING").map(|_| FrameStats::new()),
+            frames: tiny_core::app_env("TIMING").map(|_| FrameStats::new()),
             smoke_lines: Vec::new(),
         }
     }
@@ -382,7 +348,7 @@ const SANDBOX_MAX_AGE: Duration = Duration::from_hours(7 * 24);
 /// unmerged work, on a worker.
 fn spawn_sandbox_sweep(home: PathBuf) {
     std::thread::spawn(move || {
-        tiny_git::AgentSandbox::sweep_stale(&home, SANDBOX_MAX_AGE);
+        tiny_core::git::AgentSandbox::sweep_stale(&home, SANDBOX_MAX_AGE);
     });
 }
 

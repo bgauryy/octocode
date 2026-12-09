@@ -1,6 +1,7 @@
 //! Socket bind/discovery, long-home fallback, stale socket skip, and bounded line reader tests.
 
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -34,7 +35,11 @@ fn long_home_falls_back_to_private_dir_and_discovers_it() {
     let long_seg = "x".repeat(95);
     let home = base.path().join(long_seg);
     let root = TempDir::new("fb-root");
-    let fallback_base = TempDir::new("fb-tmp");
+    // Unix `sockaddr_un.sun_path` caps total socket length at 103 bytes on Darwin (`FALLBACK_BASE = "/tmp"`).
+    let fallback_base = tempfile::Builder::new()
+        .prefix("ta-fb-")
+        .tempdir_in(socket::FALLBACK_BASE)
+        .unwrap();
 
     let sock = socket::bind_path_in(&home, root.path(), 500_001, fallback_base.path()).unwrap();
     assert!(sock.starts_with(fallback_base.path()));
@@ -42,6 +47,27 @@ fn long_home_falls_back_to_private_dir_and_discovers_it() {
 
     let found = socket::discover_in(&home, root.path(), fallback_base.path()).unwrap();
     assert_eq!(found.as_deref(), Some(sock.as_path()));
+}
+
+#[test]
+fn relative_home_publishes_an_endpoint_independent_of_working_directory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().canonicalize().unwrap().join("home");
+    let cwd = std::env::current_dir().unwrap();
+    let common = cwd.ancestors().find(|dir| home.starts_with(dir)).unwrap();
+    let mut relative_home = PathBuf::new();
+    for _ in cwd.strip_prefix(common).unwrap().components() {
+        relative_home.push("..");
+    }
+    relative_home.push(home.strip_prefix(common).unwrap());
+
+    let endpoint = socket::bind_path(&relative_home, fixture.path(), std::process::id()).unwrap();
+    assert!(
+        endpoint.is_absolute(),
+        "published endpoint: {}",
+        endpoint.display()
+    );
+    socket::check_socket_path(&endpoint).unwrap();
 }
 
 #[test]
@@ -58,11 +84,13 @@ fn proxy_skips_stale_refused_socket_and_reports_closed_connection() {
     assert_eq!(reply["result"]["isError"], true);
     assert!(result_texts(&reply)[0].contains("socket file(s) were found"));
 
-    // Now start a live listener that accepts and closes without replying.
+    // Now start a live listener that accepts, reads the request frame, and closes without replying.
     let drop_sock = socket::bind_path(home.path(), root.path(), 600_002).unwrap();
     let listener = UnixListener::bind(&drop_sock).unwrap();
     let dropper = std::thread::spawn(move || {
-        let (_conn, _) = listener.accept().unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(conn);
+        let _ = crate::rpc::read_line(&mut reader);
     });
     let mut direct = Proxy::new(home.path(), root.path(), Some(drop_sock));
     let lost = direct.answer(&call.to_string()).unwrap();

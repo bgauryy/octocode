@@ -8,8 +8,8 @@ use eframe::egui::{Context, FontId};
 use super::conflicts::tint_conflicts;
 use super::selection::{editor_target, sorted};
 use super::*;
-use crate::look::theme::Theme;
 use crate::shell::menu::{Selection, Target};
+use tiny_ui::theme::Theme;
 
 #[test]
 fn the_menu_target_has_the_lines_and_text_of_the_selection() {
@@ -47,7 +47,7 @@ fn a_replaced_selection_is_one_undo_step() {
     let path = dir.path().join("a.txt");
     std::fs::write(&path, "b\na\nc").unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let id = Id::unique("test-editor");
     editor.view.widget = Some(id);
     let selection = Selection {
@@ -73,7 +73,7 @@ fn a_replaced_selection_is_one_undo_step() {
             )
         })
     };
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     editor.view.widget = Some(id);
     select(&ctx, id, 0, 3);
     assert_eq!(
@@ -153,7 +153,7 @@ fn viewport_windowed_galley_covers_large_450k_buffer_and_reuses_cache_under_fram
     }
     assert!(big.len() >= 450_000);
 
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let colors = CodeColors::of(&Theme::dark());
     let font = FontId::monospace(13.0);
     let lang = highlight::builtin_shared(std::path::Path::new("large.rs"));
@@ -197,7 +197,7 @@ fn viewport_windowed_galley_covers_large_450k_buffer_and_reuses_cache_under_fram
 
 #[test]
 fn same_length_in_place_edit_invalidates_the_galley() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let colors = CodeColors::of(&Theme::dark());
     let font = FontId::monospace(13.0);
     let mut cache = Cache::default();

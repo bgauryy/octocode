@@ -4,6 +4,9 @@ mod dnd;
 #[cfg(test)]
 mod dnd_tests;
 mod draw;
+#[cfg(test)]
+mod ignored_tests;
+mod load;
 mod nav;
 mod state;
 #[cfg(test)]
@@ -14,16 +17,26 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 pub use draw::note_tree_viewport_focus;
-pub use state::{double_click_scripted, path_moved, selected, tree_focused};
+#[cfg(any(test, feature = "scripted"))]
+pub use state::double_click_scripted;
 use state::{followed_id, scroll_to_id, selected_id};
+pub use state::{path_moved, selected, tree_focused};
 
 /// A directory or file of the tree. Directories read their children when first expanded.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of a row: its kind, whether a rule hides it, its fold and its load"
+)]
 pub struct Node {
     name: String,
     path: PathBuf,
     is_dir: bool,
+    /// Hidden by an ignore rule (`.gitignore`, …), or under a folder that is: drawn faded.
+    ignored: bool,
     expanded: bool,
+    loading: bool,
     children: Option<Vec<Node>>,
+    requested_loads: Vec<PathBuf>,
 }
 
 impl Node {
@@ -32,8 +45,11 @@ impl Node {
             name: String::new(),
             path: PathBuf::new(),
             is_dir: false,
+            ignored: false,
             expanded: false,
+            loading: false,
             children: Some(Vec::new()),
+            requested_loads: Vec::new(),
         }
     }
 
@@ -50,8 +66,11 @@ impl Node {
             name: String::new(),
             path: path.to_owned(),
             is_dir: true,
+            ignored: false,
             expanded: true,
+            loading: false,
             children: None,
+            requested_loads: Vec::new(),
         }
     }
 
@@ -68,56 +87,7 @@ impl Node {
     pub fn adopt_loaded_root(&mut self, root_path: &Path, loaded: Self) {
         if self.path == root_path && self.children.is_none() {
             self.children = loaded.children;
-        }
-    }
-
-    fn load(&mut self) {
-        let mut children: Vec<Node> = std::fs::read_dir(&self.path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name == ".git" {
-                    return None;
-                }
-                let is_dir = entry.file_type().ok()?.is_dir();
-                Some(Node {
-                    name,
-                    path: entry.path(),
-                    is_dir,
-                    expanded: false,
-                    children: None,
-                })
-            })
-            .collect();
-        // Directories first, then by name without regard to case. The key is made once per
-        // entry: a folder can hold tens of thousands.
-        children.sort_by_cached_key(|node| (!node.is_dir, node.name.to_lowercase()));
-        self.children = Some(children);
-    }
-
-    /// Re-reads every expanded directory, keeping what is expanded.
-    pub fn refresh(&mut self) {
-        if !self.is_dir || !self.expanded || self.children.is_none() {
-            return;
-        }
-        // The folders that were open, as a set: a folder can hold tens of thousands of entries.
-        let open: std::collections::HashSet<PathBuf> = self
-            .children
-            .take()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|node| node.expanded)
-            .map(|node| node.path)
-            .collect();
-        self.load();
-        for child in self.children.iter_mut().flatten() {
-            if child.is_dir && open.contains(&child.path) {
-                child.expanded = true;
-                child.children = Some(Vec::new());
-                child.refresh();
-            }
+            self.loading = false;
         }
     }
 
@@ -131,7 +101,26 @@ impl Node {
         }
     }
 
-    /// Opens or closes the directory at `path`.
+    /// Opens or closes the directory at `path`, queuing an off-thread read when expanding an
+    /// unloaded folder so UI frames never block on `std::fs::read_dir`.
+    pub(super) fn toggle_async(&mut self, ctx: &egui::Context, path: &Path) {
+        if let Some(load_path) = toggle_node_async(self, path) {
+            self.requested_loads.push(load_path);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Expands the visible directory at `dir`, queuing an off-thread read when its children
+    /// have not yet been loaded.
+    pub(super) fn expand_dir_async(&mut self, ctx: &egui::Context, dir: &Path) {
+        if let Some(load_path) = expand_node_async(self, dir) {
+            self.requested_loads.push(load_path);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Opens or closes the directory at `path` synchronously.
+    #[cfg(test)]
     fn toggle(&mut self, path: &Path) {
         for child in self.children.iter_mut().flatten() {
             if child.path == path {
@@ -246,6 +235,42 @@ impl Node {
             node = next;
         }
     }
+}
+
+fn toggle_node_async(node: &mut Node, path: &Path) -> Option<PathBuf> {
+    for child in node.children.iter_mut().flatten() {
+        if child.path == path {
+            child.expanded = !child.expanded;
+            if child.expanded && child.children.is_none() && !child.loading {
+                child.loading = true;
+                return Some(child.path.clone());
+            }
+            return None;
+        }
+        if child.is_dir && path.starts_with(&child.path) {
+            return toggle_node_async(child, path);
+        }
+    }
+    None
+}
+
+fn expand_node_async(node: &mut Node, dir: &Path) -> Option<PathBuf> {
+    if node.path == dir {
+        if node.is_dir {
+            node.expanded = true;
+            if node.children.is_none() && !node.loading {
+                node.loading = true;
+                return Some(node.path.clone());
+            }
+        }
+        return None;
+    }
+    for child in node.children.iter_mut().flatten() {
+        if child.is_dir && dir.starts_with(&child.path) {
+            return expand_node_async(child, dir);
+        }
+    }
+    None
 }
 
 /// What a gesture in the tree asks of the app.

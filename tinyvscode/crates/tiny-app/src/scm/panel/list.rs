@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, TextFormat, Ui, Vec2};
-use tiny_git::{Change, DiffKind};
+use tiny_core::git::{Change, DiffKind};
 
 use super::Group;
 use crate::app::{Action, App, Selected};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::Theme;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::Theme;
 
 /// Where a row's text starts: past the chevron of the section headers.
 const HEADER_TEXT: f32 = 2.5 * design::UNIT + design::INDENT;
@@ -20,10 +20,7 @@ const CHILD_TEXT: f32 = HEADER_TEXT + design::INDENT;
 /// deleted in its removed color, renames in the accent, and the rest in the yellow and
 /// magenta of its terminal palette, which every theme picks to read on its panels.
 fn letter_color(theme: &Theme, letter: char) -> Color32 {
-    let ansi = |index: usize| {
-        let color = theme.terminal.ansi[index];
-        Color32::from_rgb(color.r, color.g, color.b)
-    };
+    let ansi = |index: usize| theme.terminal.ansi[index];
     match letter {
         'A' | 'U' => theme.added,
         'D' => theme.removed,
@@ -261,15 +258,20 @@ impl App {
         );
         let hash_left = rect.right() - f32::from(design::PAD) - hash.size().x;
         design::paint_left(ui, rect, hash_left, hash);
-        let mut text = egui::text::LayoutJob::default();
+        let mut left = rect.left() + CHILD_TEXT;
+        let right = hash_left - 2.0 * design::UNIT;
         if !commit.graph.is_empty() {
-            text.append(
+            let mut graph = egui::text::LayoutJob::default();
+            graph.append(
                 &commit.graph,
                 0.0,
                 TextFormat::simple(FontId::monospace(design::SMALL), self.theme.accent),
             );
+            let graph = design::one_line(ui, graph, (right - left) * 0.4);
+            let width = graph.size().x;
+            design::paint_left(ui, rect, left, graph);
+            left += width + design::UNIT;
         }
-        let mut subject_gap = 0.0;
         if let Some(first_ref) = commit
             .refs
             .split(',')
@@ -277,31 +279,21 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            // The branch or tag as a tinted chip in the row's own font, as VS Code's graph
-            // labels its refs: `HEAD -> main` reads as `main`, `tag: v1` as `v1`.
+            // The branch or tag as a tag, as VS Code's graph labels its refs:
+            // `HEAD -> main` reads as `main`, `tag: v1` as `v1`.
             let name = first_ref
                 .strip_prefix("HEAD -> ")
                 .or_else(|| first_ref.strip_prefix("tag: "))
                 .unwrap_or(first_ref);
-            let chip = TextFormat {
-                background: crate::look::theme::mix(self.theme.panel, self.theme.accent, 0.16),
-                ..TextFormat::simple(FontId::proportional(design::SMALL), self.theme.text)
-            };
-            text.append(&format!("\u{2009}{name}\u{2009}"), 0.0, chip);
-            subject_gap = 1.5 * design::UNIT;
-        }
-        let mut left = rect.left() + CHILD_TEXT;
-        let right = hash_left - 2.0 * design::UNIT;
-        if !text.is_empty() {
-            let prefix = design::one_line(ui, text, (right - left) * 0.4);
-            let width = prefix.size().x;
-            design::paint_left(ui, rect, left, prefix);
-            left += width;
+            let colors = (design::tag_fill(ui, self.theme.accent), self.theme.text);
+            let room = (right - left) * 0.4;
+            let tag = design::tag(ui, left, rect.center().y, name, colors, room);
+            left = tag.right() + 1.5 * design::UNIT;
         }
         let mut text = egui::text::LayoutJob::default();
         text.append(
             &commit.subject,
-            subject_gap,
+            0.0,
             TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), self.theme.text),
         );
         text.append(
@@ -371,7 +363,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let mut app = App::for_test(home.path().into(), root.path().into(), true);
-        app.commits = vec![tiny_git::Commit {
+        app.commits = vec![tiny_core::git::Commit {
             refs: format!("HEAD -> {}", "long/".repeat(40)),
             subject: "Fix".into(),
             hash: "76d9cf1".into(),

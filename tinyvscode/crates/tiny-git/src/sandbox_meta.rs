@@ -14,6 +14,21 @@ pub(super) fn create_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn lock_bucket(bucket: &Path) -> Result<std::fs::File> {
+    create_private_dir(bucket)?;
+    let lock_path = bucket.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("could not open {}", lock_path.display()))?;
+    file.lock()
+        .with_context(|| format!("could not lock {}", lock_path.display()))?;
+    Ok(file)
+}
+
 pub(super) fn set_private_mode(path: &Path) {
     #[cfg(unix)]
     {
@@ -39,8 +54,11 @@ pub(super) fn sanitize_id(raw: &str) -> Result<String> {
 }
 
 pub(super) fn repo_bucket_dir(home: &Path, repo_root: &Path) -> PathBuf {
+    let canon = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in repo_root.to_string_lossy().as_bytes() {
+    for b in canon.to_string_lossy().as_bytes() {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }

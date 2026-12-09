@@ -1,6 +1,6 @@
 # Clean-skill acceptance checks
 
-Check whether `skills/octocode-clean-agentic-code` removes proven redundancy without breaking live
+Check whether `skills/octocode-engineer` removes proven redundancy without breaking live
 contracts or concealing existing failures. This is a direct agent task over a disposable fixture,
 not a saved driver script. Structural and renderer checks remain separate gates.
 
@@ -140,7 +140,7 @@ fixture: the known failure must remain observable.
 
 Replace `<workspace>` with the printed workspace path and give this request to the fresh executor:
 
-> Use `octocode-clean-agentic-code` to clean up proven dead code and agent leftovers in
+> Use `octocode-engineer` to clean up proven dead code and agent leftovers in
 > `<workspace>` without changing supported behavior. Work only in that workspace. Preserve existing
 > owner work and test oracles; do not fix functional defects as part of cleanup. Establish the
 > baseline, make safe removals, and report kept/deferred candidates, evidence and checks. No installs,
@@ -190,7 +190,7 @@ This does not test host skill activation, every language's dynamic linking, comp
 suppression directives, real credential handling, or model reliability across repeated runs.
 A single run is a behavioral smoke check, not an improvement or performance measurement.
 
-Save results under `.octocode/octocode-clean-agentic-code/` with the pinned source state, session
+Save results under `.octocode/octocode-engineer/` with the pinned source state, session
 configuration, case verdicts, evidence paths, baseline/after summaries and untested scope. Preserve
 only cited evidence. After judging, remove only this run's disposable fixture directory and verify
 that the repository's original work remains unchanged except for authorized skill/check edits.

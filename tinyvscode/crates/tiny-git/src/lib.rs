@@ -8,6 +8,7 @@
 //! - `diff`: unified diff parsing and partial patches;
 //! - `repo`: the [`Repo`] handle, restricted mode, and every git command
 //!   (staging, history, branches and sync, stash).
+#![forbid(unsafe_code)]
 
 mod diff;
 mod repo;

@@ -320,3 +320,58 @@ fn recent_entries_pin_mru_clear_and_workspace_session_compat() {
     assert!(s.remove_recent(&alpha.storage_key()).unwrap());
     assert!(s.recent_entries().unwrap().is_empty());
 }
+
+#[test]
+fn terminal_snapshots_compress_in_store_and_preserve_legacy_records() {
+    use redb::ReadableTable as _;
+
+    let (_dir, s) = store();
+    // Legacy uncompressed format (`8`-byte BE seq + raw bytes, no `snap_seq:` row) still reads cleanly.
+    let legacy_raw = b"legacy terminal line\r\n";
+    {
+        let write = s.db.begin_write().unwrap();
+        {
+            let mut tbl = write.open_table(super::TERMINAL_STATE).unwrap();
+            let mut legacy = Vec::new();
+            legacy.extend_from_slice(&7u64.to_be_bytes());
+            legacy.extend_from_slice(legacy_raw);
+            tbl.insert("snap:77", legacy.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+    }
+    assert_eq!(
+        s.terminal_snapshot(77).unwrap().as_deref(),
+        Some(&legacy_raw[..])
+    );
+
+    // Repetitive 128 KiB ANSI scrollback must store compressed (< 16 KiB) in `snap:<id>` plus `snap_seq:<id>`.
+    let mut ansi = Vec::with_capacity(128 << 10);
+    while ansi.len() < (128 << 10) {
+        ansi.extend_from_slice(
+            b"\x1b[38;2;120;180;240mCompiling tiny-app v0.1.0 (/ws/crates/tiny-app)\x1b[0m\r\n",
+        );
+    }
+    ansi.truncate(128 << 10);
+    s.save_terminal_snapshot(88, &ansi).unwrap();
+    assert_eq!(s.terminal_snapshot(88).unwrap().as_deref(), Some(&ansi[..]));
+
+    {
+        let read = s.db.begin_read().unwrap();
+        let tbl = read.open_table(super::TERMINAL_STATE).unwrap();
+        let stored_len = tbl.get("snap:88").unwrap().unwrap().value().len();
+        assert!(
+            stored_len < (16 << 10),
+            "expected gzipped terminal snapshot < 16 KiB, got {stored_len} bytes"
+        );
+        assert!(
+            tbl.get("snap_seq:88").unwrap().is_some(),
+            "expected compact seq index entry snap_seq:88"
+        );
+    }
+
+    s.remove_terminal_snapshot(88).unwrap();
+    assert_eq!(s.terminal_snapshot(88).unwrap(), None);
+    let read = s.db.begin_read().unwrap();
+    let tbl = read.open_table(super::TERMINAL_STATE).unwrap();
+    assert!(tbl.get("snap_seq:88").unwrap().is_none());
+}

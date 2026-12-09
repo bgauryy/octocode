@@ -5,19 +5,23 @@ use eframe::egui::text::CCursor;
 use eframe::egui::{self, Align2, Context, Id, Order, Pos2, Rect, ScrollArea, Ui, pos2};
 
 use super::Drawn;
-use crate::look::design;
+use tiny_ui::design;
 
-/// The on-screen rectangle of the row at character `at`, from that character on.
+/// The on-screen rectangle of the row at global character `at`, from that character on.
 pub(crate) fn anchor(drawn: &Drawn<'_>, at: usize) -> Rect {
+    let local = at.saturating_sub(drawn.char_offset);
     drawn
         .galley
-        .pos_from_cursor(CCursor::new(at))
+        .pos_from_cursor(CCursor::new(local))
         .translate(drawn.origin.to_vec2())
 }
 
 /// Full horizontal band of the active caret line inside `drawn.viewport`.
 pub(crate) fn active_line_bounds(drawn: &Drawn<'_>) -> Option<Rect> {
     let caret = drawn.caret?;
+    if caret < drawn.char_offset || caret > drawn.char_offset.saturating_add(drawn.window_chars) {
+        return None;
+    }
     let row = anchor(drawn, caret);
     Some(Rect::from_min_max(
         pos2(drawn.viewport.left(), row.top()),

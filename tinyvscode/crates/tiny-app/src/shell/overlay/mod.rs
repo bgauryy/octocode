@@ -5,8 +5,8 @@
 
 use eframe::egui::{self, Context};
 
-use crate::app::{Action, App};
-use crate::look::design;
+use crate::app::App;
+use tiny_ui::design;
 
 mod file_nav;
 mod lean_overlays;
@@ -46,9 +46,9 @@ pub enum OverlayKind {
     /// `Ctrl+G` or `:line[:col]` in Quick Open (`Go to Line…`).
     GotoLine,
     /// `Shift+F12` LSP references picker.
-    References(Vec<tiny_lsp::Location>),
+    References(Vec<tiny_core::lsp::Location>),
     /// `Cmd/Ctrl+.` LSP quick fixes / code actions picker.
-    CodeActions(Vec<tiny_lsp::CodeActionItem>),
+    CodeActions(Vec<tiny_core::lsp::CodeActionItem>),
     /// `Cmd/Ctrl+Shift+B` (`Tasks: Run Task…`).
     Tasks,
     /// `View: Show File Timeline` (Git commits + local file-save snapshots).
@@ -123,6 +123,8 @@ pub struct Overlay {
     /// The prompt's name was sent and its result has not come back yet.
     waiting: bool,
     tasks_cache: LoadState<Vec<crate::app::tasks_runner::TaskEntry>>,
+    /// The folder listing behind the Open Path candidates, read when the typed path changes.
+    path_candidates: Option<open_path::PathCandidates>,
     timeline_cache: Option<(
         std::path::PathBuf,
         LoadState<Vec<crate::editor::timeline::TimelineEntry>>,
@@ -154,6 +156,7 @@ impl Overlay {
             error: None,
             waiting: false,
             tasks_cache: LoadState::Idle,
+            path_candidates: None,
             timeline_cache: None,
         }
     }
@@ -192,8 +195,9 @@ impl Overlay {
         matches!(self.kind, OverlayKind::Prompt(_))
     }
 
+    #[cfg(any(test, feature = "scripted"))]
     /// For a scripted run: types `name` into the prompt and presses Enter.
-    pub fn type_name(&mut self, name: &str) -> Option<Action> {
+    pub fn type_name(&mut self, name: &str) -> Option<crate::app::Action> {
         let OverlayKind::Prompt(what) = &self.kind else {
             return None;
         };
@@ -204,7 +208,7 @@ impl Overlay {
         }
         self.waiting = true;
         self.error = None;
-        Some(Action::Named(what.clone(), name.to_owned()))
+        Some(crate::app::Action::Named(what.clone(), name.to_owned()))
     }
 
     /// The name was refused: the prompt stays open with the reason under the box.

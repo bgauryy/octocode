@@ -2,14 +2,14 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Pos2, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Id, Pos2, ScrollArea, Sense, Ui, Vec2};
 
 use super::{facts, note};
 use crate::app::{Action, App, Tab};
-use crate::look::design;
-use crate::look::icons;
 use crate::shell::commands::Keymap;
 use crate::shell::overlay::OverlayKind;
+use tiny_ui::design;
+use tiny_ui::icons;
 
 impl App {
     pub(super) fn breadcrumb(&self, ui: &mut Ui, path: &Path) -> egui::Rect {
@@ -129,7 +129,7 @@ impl App {
     pub(super) fn problems_panel_view(&mut self, ui: &mut Ui) {
         self.terminal_focused = false;
         let focused = self.problems_keyboard_focus(ui);
-        let flat: Vec<(&Path, &tiny_lsp::Diagnostic)> = self
+        let flat: Vec<(&Path, &tiny_core::lsp::Diagnostic)> = self
             .diagnostics
             .iter()
             .flat_map(|(p, list)| list.iter().map(move |item| (p.as_path(), item)))
@@ -166,19 +166,14 @@ impl App {
         let cur = self.ui_state.problems_cursor;
         let mut clicked_idx = None;
         ui.add_space(design::UNIT);
-        ScrollArea::vertical()
-            .id_salt("bottom-problems")
-            .auto_shrink(false)
-            .show_rows(ui, design::ROW, flat.len(), |ui, range| {
-                if reveal {
-                    let row_y = ui.max_rect().top()
-                        + (design::points(cur) - design::points(range.start)) * design::ROW;
-                    let row = egui::Rect::from_min_size(
-                        egui::pos2(ui.max_rect().left(), row_y),
-                        egui::vec2(ui.available_width(), design::ROW),
-                    );
-                    ui.scroll_to_rect(row, None);
-                }
+        tiny_ui::list::virtual_list(
+            ui,
+            Id::unique("bottom-problems"),
+            design::ROW,
+            flat.len(),
+            reveal.then_some(cur),
+            None,
+            |ui, range| {
                 design::tight(ui, |ui| {
                     for idx in range {
                         let (path, item) = flat[idx];
@@ -189,7 +184,8 @@ impl App {
                         }
                     }
                 });
-            });
+            },
+        );
         if let Some(idx) = clicked_idx {
             self.ui_state.problems_cursor = idx;
         }
@@ -228,17 +224,17 @@ impl App {
 
 fn problem_row(
     ui: &mut Ui,
-    theme: &crate::look::theme::Theme,
+    theme: &tiny_ui::theme::Theme,
     rel: &Path,
-    item: &tiny_lsp::Diagnostic,
+    item: &tiny_core::lsp::Diagnostic,
     selected: bool,
     focused: bool,
 ) -> bool {
     let (rect, resp) = design::list_row(ui, selected);
     let dot_col = match item.severity {
-        tiny_lsp::Severity::Error => ui.visuals().error_fg_color,
-        tiny_lsp::Severity::Warning => ui.visuals().warn_fg_color,
-        tiny_lsp::Severity::Information | tiny_lsp::Severity::Hint => theme.accent,
+        tiny_core::lsp::Severity::Error => ui.visuals().error_fg_color,
+        tiny_core::lsp::Severity::Warning => ui.visuals().warn_fg_color,
+        tiny_core::lsp::Severity::Information | tiny_core::lsp::Severity::Hint => theme.accent,
     };
     ui.painter().circle_filled(
         Pos2::new(rect.left() + 3.0 * design::UNIT, rect.center().y),
@@ -267,7 +263,7 @@ fn problem_row(
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             design::RADIUS,
-            egui::Stroke::new(1.0, ui.visuals().selection.stroke.color),
+            design::focus_stroke(ui),
             egui::StrokeKind::Inside,
         );
     } else {

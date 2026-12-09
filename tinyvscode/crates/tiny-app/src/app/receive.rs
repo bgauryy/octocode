@@ -16,10 +16,25 @@ use super::tabs::Tab;
 impl App {
     #[cfg(test)]
     pub(crate) fn receive(&mut self) {
+        self.dispatch_tree_loads();
         while let Ok(msg) = self.rx.try_recv() {
             self.take(msg);
         }
         self.poll_parked_workspaces();
+    }
+
+    /// Spawns off-UI-thread directory reads for any subfolders expanded since the last tick.
+    fn dispatch_tree_loads(&mut self) {
+        let mut folders = self.tree.take_requested_loads();
+        for extra in &mut self.extra_roots {
+            folders.extend(extra.tree.take_requested_loads());
+        }
+        for folder in folders {
+            self.spawn(move || {
+                let children = crate::editor::files::Node::read_children(&folder);
+                Msg::FolderChildrenLoaded { folder, children }
+            });
+        }
     }
 
     /// Fair round-robin, time- and count-budgeted message drain across the active workspace
@@ -87,6 +102,8 @@ impl App {
             }
         }
 
+        self.dispatch_tree_loads();
+        self.poll_chat_events();
         self.pump_parked_terminals();
         if capped {
             ctx.request_repaint();
@@ -109,36 +126,19 @@ impl App {
             Msg::Committed(result) => self.on_committed(result),
             Msg::Quiet(Err(err)) => self.fail(err),
             Msg::Quiet(Ok(())) => {}
-            Msg::PluginWork {
-                plugin,
-                generation,
-                reply,
-            } => self.on_plugin_work(&plugin, generation, reply),
-            Msg::PluginHost {
-                plugin,
-                generation,
-                msg,
-            } => {
-                // A retired instance's host messages are dropped.
-                if self.is_current_plugin(&plugin, generation) {
-                    self.take(*msg);
-                }
-            }
-            Msg::PluginActivated {
-                id,
-                generation,
-                result,
-            } => self.on_plugin_activated(&id, generation, *result),
-            Msg::PluginUpdated(updated) => self.on_plugin_updated(*updated),
-            msg @ (Msg::PluginDiagnostics { .. }
+            msg @ (Msg::PluginWork { .. }
+            | Msg::PluginHost { .. }
+            | Msg::PluginActivated { .. }
+            | Msg::PluginUpdated(_)
+            | Msg::PluginDiagnostics { .. }
             | Msg::PluginOpenForm { .. }
             | Msg::PluginShowPanel { .. }
             | Msg::PluginRefreshView { .. }
             | Msg::PluginOpenFile { .. }
-            | Msg::PluginStaged(_)) => self.take_plugin_v1_msg(msg),
-            Msg::HostUi(req) => crate::host::ops_ui::handle_host_ui(self, req),
-            Msg::PluginTerminal { plugin, command } => self.on_plugin_terminal(plugin, command),
-            Msg::PluginNotification(notification) => self.post_notification(*notification),
+            | Msg::PluginStaged(_)
+            | Msg::HostUi(_)
+            | Msg::PluginTerminal { .. }
+            | Msg::PluginNotification(_)) => self.take_plugin_msg(msg),
             Msg::Recolored(path, recolored) => self.on_recolored(&path, recolored),
             Msg::HighlightAdded { title, result } => self.on_highlight_added(&title, result),
             Msg::SearchBatch(generation, batch) => self.search.add(generation, batch),
@@ -186,9 +186,11 @@ impl App {
             msg @ (Msg::PickedPath { .. }
             | Msg::HandoffOpen { .. }
             | Msg::RootTreeLoaded { .. }
+            | Msg::FolderChildrenLoaded { .. }
             | Msg::SymbolsLoaded { .. }
             | Msg::TasksLoaded(_)
             | Msg::TimelineLoaded { .. }
+            | Msg::ProcessExplorer(_)
             | Msg::Trash(_)
             | Msg::AskDelete { .. }
             | Msg::ImportsRewritten { .. }
@@ -210,8 +212,9 @@ impl App {
             Msg::Saved {
                 path,
                 revision,
+                explicit,
                 result,
-            } => self.on_saved(&path, revision, result),
+            } => self.on_saved(&path, revision, explicit, result),
             Msg::PickedPath { purpose, path } => {
                 self.actions
                     .push(super::Action::PickedPath { purpose, path });
@@ -222,6 +225,15 @@ impl App {
             Msg::RootTreeLoaded { root, tree } => {
                 self.tree.adopt_loaded_root(&root, tree);
                 self.note_explorer_loaded();
+            }
+            Msg::FolderChildrenLoaded { folder, children } => {
+                let mut remaining = self.tree.adopt_loaded_folder(&folder, children);
+                for extra in &mut self.extra_roots {
+                    let Some(left) = remaining else {
+                        break;
+                    };
+                    remaining = extra.tree.adopt_loaded_folder(&folder, left);
+                }
             }
             Msg::SymbolsLoaded {
                 generation,
@@ -243,6 +255,7 @@ impl App {
                     overlay.set_timeline_loaded(path, entries);
                 }
             }
+            Msg::ProcessExplorer(report) => self.on_process_explorer_report(report),
             _ => {}
         }
     }
@@ -276,8 +289,29 @@ impl App {
         }
     }
 
-    fn take_plugin_v1_msg(&mut self, msg: Msg) {
+    fn take_plugin_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::PluginWork {
+                plugin,
+                generation,
+                reply,
+            } => self.on_plugin_work(&plugin, generation, reply),
+            Msg::PluginHost {
+                plugin,
+                generation,
+                msg,
+            } => {
+                // A retired instance's host messages are dropped.
+                if self.is_current_plugin(&plugin, generation) {
+                    self.take(*msg);
+                }
+            }
+            Msg::PluginActivated {
+                id,
+                generation,
+                result,
+            } => self.on_plugin_activated(&id, generation, *result),
+            Msg::PluginUpdated(updated) => self.on_plugin_updated(*updated),
             Msg::PluginDiagnostics {
                 plugin,
                 path,
@@ -294,6 +328,9 @@ impl App {
             }
             Msg::PluginOpenFile { path, line } => self.open_file_at(&path, line, true),
             Msg::PluginStaged(result) => self.on_plugin_staged(result),
+            Msg::HostUi(req) => crate::host::ops_ui::handle_host_ui(self, req),
+            Msg::PluginTerminal { plugin, command } => self.on_plugin_terminal(plugin, command),
+            Msg::PluginNotification(notification) => self.post_notification(*notification),
             _ => {}
         }
     }

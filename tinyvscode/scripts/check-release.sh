@@ -28,7 +28,7 @@ fi
 
 [ -f LICENSE ] || { say "LICENSE is missing"; fail=1; }
 for license in LICENSE-Hack.txt LICENSE-Inter.txt LICENSE-codicons.txt LICENSE-providers.txt; do
-  [ -f "crates/tiny-app/assets/fonts/$license" ] || { say "missing font license $license"; fail=1; }
+  [ -f "crates/tiny-ui/assets/fonts/$license" ] || { say "missing font license $license"; fail=1; }
 done
 
 grep -q 'CFBundleInfoDictionaryVersion' scripts/macos/Info.plist || {

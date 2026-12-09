@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use anyhow::Result;
-use tiny_config::Store;
-use tiny_plugin::package::{StagedInstall, uninstall_plugin};
+use tiny_core::config::Store;
+use tiny_core::plugin::package::{StagedInstall, uninstall_plugin};
 
 use super::super::App;
 use super::super::msg::Msg;

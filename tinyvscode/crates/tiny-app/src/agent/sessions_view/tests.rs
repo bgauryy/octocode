@@ -1,5 +1,5 @@
 use super::*;
-use tiny_agent::acp::{AcpEvent, PermissionOption};
+use tiny_core::agent::acp::{AcpEvent, PermissionOption};
 
 #[test]
 fn history_keeps_running_controls_inside_narrow_and_wide_panes() {
@@ -12,6 +12,7 @@ fn history_keeps_running_controls_inside_narrow_and_wide_panes() {
     app.on_acp_event(AcpEvent::PermissionRequest {
         session_id: "active".into(),
         request_id: 1,
+        kind: tiny_core::agent::acp::PromptKind::Permission,
         title: "Write file?".into(),
         options: vec![PermissionOption {
             option_id: "allow".into(),
@@ -20,7 +21,7 @@ fn history_keeps_running_controls_inside_narrow_and_wide_panes() {
         }],
     });
     for width in [220.0, 300.0, 850.0, 300.0] {
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         ctx.run_ui(
             egui::RawInput {
@@ -41,11 +42,12 @@ fn history_keeps_running_controls_inside_narrow_and_wide_panes() {
 #[test]
 fn search_filters_row_actions_and_empty_results_have_separate_targets() {
     use crate::shell::smoke::button_rect;
-    use tiny_agent::acp::{AcpCapabilities, SessionSummary};
+    use tiny_core::agent::acp::{AcpCapabilities, SessionSummary};
     let rows = ["First", "Second", "Archive test"].map(|title| SessionSummary {
         id: title.into(),
         title: title.into(),
         updated_at: None,
+        updated_at_unix: None,
     });
     let source = Source {
         caps: &AcpCapabilities {
@@ -68,7 +70,7 @@ fn search_filters_row_actions_and_empty_results_have_separate_targets() {
             ("", true, vec!["Archive test"]),
             ("missing", false, vec![]),
         ] {
-            let ctx = crate::look::typeface::test_context();
+            let ctx = tiny_ui::typeface::test_context();
             ctx.enable_accesskit();
             let mut browser = SessionBrowser {
                 query: query.into(),
@@ -130,8 +132,233 @@ fn search_filters_row_actions_and_empty_results_have_separate_targets() {
             );
             assert!(toggle.height() >= design::ROW && toggle.right() <= width);
             for pair in rects.windows(2) {
-                assert!((pair[1].top() - pair[0].bottom()).abs() < 1.0);
+                assert!((pair[1].top() - pair[0].bottom() - design::UNIT).abs() < 1.0);
             }
         }
+    }
+}
+
+#[test]
+fn history_labels_session_ages_at_each_boundary() {
+    const DAY: u64 = 86_400;
+    for (age, label) in [
+        (0, "Last 24 hours"),
+        (DAY - 1, "Last 24 hours"),
+        (DAY, "Last 7 days"),
+        (7 * DAY, "Last 30 days"),
+        (30 * DAY, "Older"),
+    ] {
+        assert_eq!(row::age_group(age), label);
+    }
+}
+
+#[test]
+fn archive_restore_and_busy_current_session_work_in_both_layouts() {
+    use crate::shell::smoke::button_rect;
+    use tiny_core::agent::acp::{AcpCapabilities, SessionSummary};
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = tiny_core::config::Store::open(home.path()).unwrap();
+    let title = "Investigate the slow release build and validate the resulting package";
+    let rows =
+        [("other", "Another session"), ("current", title)].map(|(id, title)| SessionSummary {
+            id: id.into(),
+            title: title.into(),
+            updated_at: Some("today".into()),
+            updated_at_unix: Some(1),
+        });
+    let source = Source {
+        caps: &AcpCapabilities {
+            can_load_session: true,
+            ..Default::default()
+        },
+        rows: &rows,
+        idle: false,
+        connected: true,
+        current: Some("current"),
+        path: home.path(),
+        namespace: "account",
+        store: Some(&store),
+    };
+    for (narrow, width) in [(true, 180.0), (false, 248.0)] {
+        let mut browser = SessionBrowser {
+            open: Some(true),
+            ..Default::default()
+        };
+        let ctx = tiny_ui::typeface::test_context();
+        let draw = |browser: &mut SessionBrowser, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(browser.draw(ui, &source, narrow).unwrap().is_none());
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let click = |browser: &mut SessionBrowser, name: &str| {
+            let pos = button_rect(&ctx, name).unwrap().center();
+            for pressed in [true, false] {
+                draw(
+                    browser,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            draw(browser, vec![]);
+        };
+        draw(&mut browser, vec![]);
+        click(&mut browser, "session:Another session");
+        assert_eq!(browser.open, Some(true));
+        click(&mut browser, "Archive session");
+        assert!(store.choice(&source.key("current")).unwrap().is_some());
+        click(&mut browser, "Archived sessions");
+        click(&mut browser, "Restore session");
+        assert!(store.choice(&source.key("current")).unwrap().is_none());
+        click(&mut browser, "Recent sessions");
+        click(&mut browser, &format!("session:{title}"));
+        assert_eq!(browser.open, Some(!narrow));
+    }
+}
+
+#[test]
+fn compact_history_preserves_a_disconnect_action_while_stopping() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    app.agent.acp.phase = AcpPhase::Cancelling;
+    app.agent.acp.browser.open = Some(true);
+    let ctx = tiny_ui::typeface::test_context();
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 300.0));
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(bounds),
+            ..Default::default()
+        },
+        |ui| {
+            assert!(app.session_navigation(ui));
+        },
+    )
+    .textures_delta
+    .clear();
+    assert!(bounds.contains_rect(crate::shell::smoke::button_rect(&ctx, "Disconnect").unwrap()));
+}
+
+#[test]
+fn a_long_history_lays_out_the_rows_on_show_and_filters_without_allocating() {
+    use tiny_core::agent::acp::{AcpCapabilities, SessionSummary};
+    let rows: Vec<_> = (0..2_000)
+        .map(|n| SessionSummary {
+            id: format!("id-{n}"),
+            title: format!("Session Number {n}"),
+            updated_at: None,
+            updated_at_unix: None,
+        })
+        .collect();
+    let source = Source {
+        caps: &AcpCapabilities {
+            can_list_sessions: true,
+            can_load_session: true,
+            ..Default::default()
+        },
+        rows: &rows,
+        idle: true,
+        connected: true,
+        current: None,
+        path: std::path::Path::new("."),
+        namespace: "test",
+        store: None,
+    };
+    let ctx = tiny_ui::typeface::test_context();
+    let mut browser = SessionBrowser::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 220.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            browser.draw(ui, &source, true).unwrap();
+        },
+    );
+    out.textures_delta.clear();
+    let texts = out
+        .shapes
+        .iter()
+        .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+        .count();
+    assert!(
+        texts < 60,
+        "{texts} texts laid out for 2,000 rows in a 220-point list"
+    );
+    assert!(
+        out.shapes.len() < 300,
+        "{} shapes emitted for 2,000 rows in a 220-point list",
+        out.shapes.len()
+    );
+    assert_eq!(browser.cache.builds, 1);
+
+    // Repeating a frame with unchanged list and query must not re-filter or re-lowercase.
+    let mut second = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 220.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            browser.draw(ui, &source, true).unwrap();
+        },
+    );
+    second.textures_delta.clear();
+    assert_eq!(browser.cache.builds, 1);
+
+    // Changing the query triggers a single filter pass.
+    browser.query = "1999".into();
+    let mut third = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 220.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            browser.draw(ui, &source, true).unwrap();
+        },
+    );
+    third.textures_delta.clear();
+    assert_eq!(browser.cache.builds, 2);
+    assert_eq!(browser.cache.entries.len(), 1);
+
+    for (title, needle, found) in [
+        ("Fix THE Parser", "the par", true),
+        ("Fix the parser", "", true),
+        ("Ünïcode Title", "ünï", true),
+        ("Straße", "sse", false),
+        ("short", "longer than it", false),
+    ] {
+        assert_eq!(
+            filters::contains_lowercased(title, needle),
+            title.to_lowercase().contains(needle),
+            "{title:?} / {needle:?}"
+        );
+        assert_eq!(filters::contains_lowercased(title, needle), found);
     }
 }

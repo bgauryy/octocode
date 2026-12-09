@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tiny_agent::acp::AcpEvent;
+use tiny_core::agent::acp::AcpEvent;
 
 use super::{JumpEntry, MAX_WARM_WORKSPACES, ParkedSummary, ParkedWorkspace, WorkspaceAttention};
 use crate::app::App;
@@ -109,8 +109,9 @@ impl App {
             };
             let mut evicted = self.parked_workspaces.remove(evict_idx);
             if let Some(store) = &self.store {
-                evicted.persist_terminals(store);
+                evicted.persist_terminals_off_thread(store);
             }
+            evicted.release_ui_state(&self.ctx);
             evicted.agent.stop_socket();
             evicted.stop_lsp();
         }
@@ -196,14 +197,16 @@ impl App {
                             }
                         }
                     }
+                    Msg::Status(Ok(status)) => {
+                        parked.scm_rows = crate::scm::panel::rows(&status, parked.collapsed, 0);
+                        parked.status = status;
+                        parked.status_seen = true;
+                    }
                     Msg::Acp(generation, ev) => {
                         parked.note_agent_event(generation, ev, &mut notices);
                     }
                     win_msg @ (Msg::HandoffOpen { .. }
                     | Msg::PickedPath { .. }
-                    | Msg::PluginWork { .. }
-                    | Msg::PluginHost { .. }
-                    | Msg::PluginActivated { .. }
                     | Msg::PluginUpdated(_)
                     | Msg::PluginStaged(_)
                     | Msg::Plugins(..)) => forwarded.push(win_msg),
@@ -218,7 +221,9 @@ impl App {
             self.take(msg);
         }
         for call in deferred_plugin_tools {
-            self.start_agent_plugin_tool(call);
+            let _ = call.accepted.send(Err(anyhow::anyhow!(
+                "plugin MCP tools run against the active workspace; switch the window to this workspace first"
+            )));
         }
         for text in notices {
             self.notify(text, false);
@@ -228,11 +233,14 @@ impl App {
 
     pub(crate) fn pump_parked_terminals(&mut self) {
         let mut dead_ids = Vec::new();
+        let palette = crate::terminal::ansi_palette(&self.theme.terminal);
         for parked in &mut self.parked_workspaces {
             for idx in (0..parked.terminals.len()).rev() {
                 let tab = &mut parked.terminals[idx];
                 tab.terminal.set_visible(false);
-                tab.terminal.pump(&self.theme.terminal);
+                if !tab.terminal.pump(&palette) && !tab.terminal.exited() {
+                    continue;
+                }
                 let next_title = tab
                     .terminal
                     .smart_title(tab.custom_title.as_deref(), &tab.fallback_title);
@@ -324,6 +332,7 @@ impl App {
             .position(|p| p.spec.storage_key() == key)
         {
             let mut removed = self.parked_workspaces.remove(idx);
+            removed.release_ui_state(&self.ctx);
             removed.agent.stop_socket();
             removed.stop_lsp();
             let ids = removed.kill_shells();
@@ -354,9 +363,14 @@ impl ParkedWorkspace {
             AcpEvent::TurnFinished { .. } => {
                 Some((WorkspaceAttention::AgentFinished, "Coding agent finished"))
             }
-            AcpEvent::PermissionRequest { .. } => Some((
+            AcpEvent::PermissionRequest { kind, .. } => Some((
                 WorkspaceAttention::PermissionNeeded,
-                "Coding agent needs permission",
+                match kind {
+                    tiny_core::agent::acp::PromptKind::Question => "Coding agent asked a question",
+                    tiny_core::agent::acp::PromptKind::Permission => {
+                        "Coding agent needs permission"
+                    }
+                },
             )),
             _ => None,
         };
@@ -364,6 +378,6 @@ impl ParkedWorkspace {
             self.attention = attention;
             notices.push(format!("[{}] {message}", self.spec.display_name()));
         }
-        session.pending_events.push_back(event);
+        session.push_pending_event(event);
     }
 }

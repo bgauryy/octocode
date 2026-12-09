@@ -1,0 +1,110 @@
+//! Only compact, public tool metadata belongs in conversation cards. Consent uses the full proposal.
+mod receipts;
+use super::{ToolCall, Value, json};
+
+pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
+    match call.name {
+        "mcp" if call.args["type"] == "list" => ("search", "List MCP"),
+        "mcp" => ("other", "Call MCP tool"),
+        "codemod" => ("execute", "Run codemod"),
+        "read" => ("read", "Read file"),
+        "edit" => ("edit", "Edit file"),
+        "write" => ("edit", "Write file"),
+        "search" => ("search", "Search workspace"),
+        "lsp" => ("read", "Query language server"),
+        "bash" if call.args["action"] == "start" => ("execute", "Start background command"),
+        "bash" if call.args["action"] == "poll" => ("execute", "Poll background command"),
+        "bash" if call.args["action"] == "kill" => ("execute", "Stop background command"),
+        "bash" => ("execute", "Run shell command"),
+        "memory" if matches!(call.args["action"].as_str(), Some("search" | "list")) => {
+            ("search", "Query repo memory")
+        }
+        "memory" => ("edit", "Update repo memory"),
+        "a2a" if super::a2a_tool::is_read_only(&call.args) => ("search", "Inspect A2A peers"),
+        "a2a" => ("other", "Coordinate A2A peers"),
+        "swarm" => ("other", "Run subagent swarm"),
+        "compact" => ("other", "Compact conversation"),
+        "list_skills" => ("read", "List available skills"),
+        "activate_skill" => ("read", "Activate skill"),
+        "read_skill_file" => ("read", "Read skill resource"),
+        "ask" => ("other", "Ask user"),
+        name => ("other", name),
+    }
+}
+
+pub(super) fn tool(call: &ToolCall<'_>, status: &str) -> Value {
+    let (kind, title) = presentation(call);
+    let mut event = json!({"sessionUpdate":if status=="pending" {"tool_call"}else{"tool_call_update"}, "toolCallId": call.id,"title":title,"kind":kind,"status":status});
+    if let Some(request) = receipts::request(call) {
+        event["_meta"][crate::acp::PUBLIC_TOOL_REQUEST] = json!(request);
+    }
+    if call.name == "ask"
+        && let Some(heading) = call.args["title"].as_str().filter(|s| !s.is_empty())
+    {
+        event["title"] = json!(format!("Ask user · {heading}"));
+    }
+    if matches!(call.name, "activate_skill" | "read_skill_file")
+        && let Some(id) = call.args["id"].as_str()
+    {
+        event["title"] = json!(format!("{title} · {id}"));
+    }
+    if matches!(call.name, "read" | "edit" | "write" | "lsp")
+        && let Some(path) = call.args["path"].as_str()
+    {
+        event["locations"] = json!([{"path":path}]);
+        if let Some(line) = call.args["line"].as_u64() {
+            event["locations"][0]["line"] = json!(line);
+        }
+    }
+    event
+}
+
+pub(super) fn finished(
+    call: &ToolCall<'_>,
+    result: &super::Result<Value>,
+    visible: bool,
+    key: Option<&str>,
+) -> Value {
+    let success = result.as_ref().is_ok_and(|value| value["isError"] != true);
+    let mut update = tool(call, if success { "completed" } else { "failed" });
+    match result {
+        Err(err) => update["error"] = json!(super::redact(&err.to_string(), key)),
+        Ok(value) if success && (!visible || call.name == "list_skills") => {
+            if let Some(receipt) = receipts::skill(call, value) {
+                update["content"] = receipt;
+            }
+        }
+        Ok(value) if visible => {
+            let blocks: Vec<_> = value["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .map(|text| json!({"type":"content","content":{"type":"text","text":text}}))
+                .collect();
+            if !blocks.is_empty() {
+                update["content"] = Value::Array(blocks);
+            } else if let Some(receipt) = receipts::structured(call, value) {
+                update["content"] = receipt;
+            }
+        }
+        _ => {}
+    }
+    update
+}
+
+pub(super) fn omit_skill_bodies(results: &mut [(Value, Value)]) -> bool {
+    // Remote skill instructions are verified and approved for this turn. A resumed chat
+    // keeps the origin and revision receipt, and must approve a fresh read for the bytes.
+    let mut omitted = false;
+    for (raw, result) in results {
+        let Some(name) = raw["function"]["name"].as_str() else {
+            continue;
+        };
+        omitted |= super::skill_receipt::strip(name, result);
+    }
+    omitted
+}
+
+pub(super) use crate::rpc::contains_secret;

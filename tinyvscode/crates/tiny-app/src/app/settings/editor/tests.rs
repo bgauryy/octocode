@@ -1,6 +1,6 @@
 use super::{App, Form, Section, SettingsEditor, Tab, operations::Change};
 use crate::app::Action;
-use tiny_config::{AgentKind, AgentProfile, ApiWire, AuthKind, PersonalSettings};
+use tiny_core::config::{AgentKind, AgentProfile, ApiWire, AuthKind, PersonalSettings};
 
 #[test]
 fn settings_menu_and_profile_gear_share_the_tab_without_connecting() {
@@ -112,7 +112,7 @@ fn compact_section_chooser_keeps_the_clicked_section_on_the_next_frame() {
         unreachable!("Settings tab")
     };
     editor.settings = editor.pending.take().unwrap().recv().unwrap().settings;
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut frame = |events| {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(380., 600.))),
@@ -237,7 +237,7 @@ fn short_settings_pane_exposes_the_primary_action_without_scrolling() {
             (Section::Mcp, "Add MCP Server"),
         ] {
             editor.section = section;
-            let ctx = crate::look::typeface::test_context();
+            let ctx = tiny_ui::typeface::test_context();
             let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 168.));
             let mut output = ctx.run_ui(
                 egui::RawInput {

@@ -1,4 +1,4 @@
-//! ACP select options classified by the server as its session model selector.
+//! ACP select options classified by the server as its session `model` and `mode` selectors.
 use super::{AcpClient, AcpEvent, PendingKind};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -10,12 +10,15 @@ pub struct ModelOptions {
     pub choices: Vec<(String, String)>,
 }
 
+/// Session mode selector (such as `permission_mode`: Ask / Auto-edit / Read-only).
+pub type ModeOptions = ModelOptions;
+
 fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
-fn parse(option: &Value) -> Option<ModelOptions> {
-    if option["category"] != "model" || option["type"] != "select" {
+fn parse_category(option: &Value, category: &str) -> Option<ModelOptions> {
+    if option["category"] != category || option["type"] != "select" {
         return None;
     }
     let mut choices = Vec::new();
@@ -54,7 +57,25 @@ pub(super) fn update(session_id: String, frame: &Value, ack: bool) -> Option<Acp
     let options = frame["configOptions"].as_array()?;
     Some(AcpEvent::Models {
         session_id,
-        options: options.iter().find_map(parse),
+        options: options.iter().find_map(|o| parse_category(o, "model")),
+        ack,
+    })
+}
+
+pub(super) fn mode_update(session_id: String, frame: &Value, ack: bool) -> Option<AcpEvent> {
+    let options = frame["configOptions"].as_array()?;
+    Some(AcpEvent::Modes {
+        session_id,
+        options: options.iter().find_map(|o| parse_category(o, "mode")),
+        ack,
+    })
+}
+
+pub(super) fn cache_update(session_id: String, frame: &Value, ack: bool) -> Option<AcpEvent> {
+    let options = frame["configOptions"].as_array()?;
+    Some(AcpEvent::CachePolicies {
+        session_id,
+        options: options.iter().find_map(|o| parse_category(o, "cache")),
         ack,
     })
 }
@@ -81,9 +102,58 @@ impl AcpClient {
         );
         Ok(())
     }
+
+    pub fn set_mode(&self, session: &str, options: &ModeOptions, value: &str) -> Result<()> {
+        ensure!(
+            options.choices.iter().any(|(id, _)| id == value),
+            "Mode is unavailable in this session"
+        );
+        let params = json!({"sessionId":session,"configId":options.config_id,"value":value});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut state| state.send_request(
+                    "session/set_config_option",
+                    &params,
+                    PendingKind::SetMode {
+                        session_id: session.to_owned()
+                    }
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
+
+    pub fn set_cache_policy(
+        &self,
+        session: &str,
+        options: &ModeOptions,
+        value: &str,
+    ) -> Result<()> {
+        ensure!(
+            options.choices.iter().any(|(id, _)| id == value),
+            "Cache policy is unavailable in this session"
+        );
+        let params = json!({"sessionId":session,"configId":options.config_id,"value":value});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut state| state.send_request(
+                    "session/set_config_option",
+                    &params,
+                    PendingKind::SetCachePolicy {
+                        session_id: session.to_owned()
+                    }
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
 }
 
-/// Publish the initial catalog, including a confirmed absence, for each new or restored chat.
+/// Publish initial model, mode, and cache catalogs, including confirmed absence, for each new or restored chat.
 pub(super) fn session_ready(
     session_id: String,
     result: &Value,
@@ -94,6 +164,20 @@ pub(super) fn session_ready(
     });
     emit(
         update(session_id.clone(), result, false).unwrap_or(AcpEvent::Models {
+            session_id: session_id.clone(),
+            options: None,
+            ack: false,
+        }),
+    );
+    emit(
+        mode_update(session_id.clone(), result, false).unwrap_or(AcpEvent::Modes {
+            session_id: session_id.clone(),
+            options: None,
+            ack: false,
+        }),
+    );
+    emit(
+        cache_update(session_id.clone(), result, false).unwrap_or(AcpEvent::CachePolicies {
             session_id,
             options: None,
             ack: false,
@@ -107,14 +191,15 @@ mod tests {
     #[test]
     fn model_controls_require_an_advertised_select_and_exact_current_value() {
         let mut setting = json!({"id":"custom-model","name":"Pick a model","category":"mode","type":"select","currentValue":"one","options":[{"value":"one","name":"One"}]});
-        assert!(parse(&setting).is_none());
+        assert!(parse_category(&setting, "model").is_none());
+        assert_eq!(parse_category(&setting, "mode").unwrap().current, "one");
         setting["category"] = json!("model");
-        assert_eq!(parse(&setting).unwrap().current, "one");
+        assert_eq!(parse_category(&setting, "model").unwrap().current, "one");
         setting["currentValue"] = json!("unknown");
-        assert!(parse(&setting).is_none());
+        assert!(parse_category(&setting, "model").is_none());
         setting["currentValue"] = json!("one");
         let duplicate = setting["options"][0].clone();
         setting["options"].as_array_mut().unwrap().push(duplicate);
-        assert!(parse(&setting).is_none());
+        assert!(parse_category(&setting, "model").is_none());
     }
 }

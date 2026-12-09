@@ -93,8 +93,7 @@ pub fn search_cancellable(
     )
 }
 
-/// Searches `root` like [`search`], also returning [`SearchMetrics`].
-pub fn search_with_metrics(
+fn search_with_metrics(
     root: &Path,
     query: &Query,
     cancelled: &dyn Fn() -> bool,
@@ -240,6 +239,7 @@ fn walk_and_search(
     let searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(0))
         .line_number(true)
+        .heap_limit(Some(16 << 20))
         .build();
     walker_with_excludes(root, exclude_globs)
         .build_parallel()

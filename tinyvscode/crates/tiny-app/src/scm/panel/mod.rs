@@ -3,11 +3,11 @@
 mod commit_box;
 mod list;
 
-use eframe::egui::{Key, Modifiers, RichText, ScrollArea, Ui};
-use tiny_git::{Change, DiffKind, Status};
+use eframe::egui::{Id, Key, Modifiers, RichText, Ui};
+use tiny_core::git::{Change, DiffKind, Status};
 
 use crate::app::App;
-use crate::look::design;
+use tiny_ui::design;
 
 /// A collapsible section of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,19 +115,23 @@ impl App {
         let rows = std::mem::take(&mut self.scm_rows);
         let mut actions = Vec::new();
         self.handle_scm_keys(ui, &rows, &mut actions);
+        let cursor = self.ui_state.scm_cursor;
+        let reveal = if self.ui_state.scm_keyboard.take() == Some(true) {
+            self.ui_state.scm_keyboard = Some(false);
+            Some(cursor)
+        } else {
+            None
+        };
+        let shown = self.ui_state.scm_keyboard.is_some();
         design::tight(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show_rows(
+            tiny_ui::list::virtual_list(
                 ui,
+                Id::unique("scm-rows"),
                 design::ROW,
                 rows.len(),
+                reveal,
+                None,
                 |ui, range| {
-                    let cursor = self.ui_state.scm_cursor;
-                    if self.ui_state.scm_keyboard.take() == Some(true) {
-                        // A key moved the cursor this frame: keep its row in view.
-                        design::motion::reveal_row(ui, range.start, cursor, design::ROW, false);
-                        self.ui_state.scm_keyboard = Some(false);
-                    }
-                    let shown = self.ui_state.scm_keyboard.is_some();
                     for (index, row) in rows[range.clone()].iter().enumerate() {
                         let top = ui.cursor().top();
                         match *row {
@@ -142,7 +146,7 @@ impl App {
                             ScmRow::Commit(index) => self.commit_row(ui, index, &mut actions),
                         }
                         if shown && range.start + index == cursor {
-                            design::focus_outline(ui, top..=ui.cursor().top());
+                            tiny_ui::list::cursor_outline(ui, top);
                         }
                     }
                 },
@@ -219,7 +223,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use tiny_git::parse_status;
+    use tiny_core::git::parse_status;
 
     use super::*;
 

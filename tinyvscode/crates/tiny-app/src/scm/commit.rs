@@ -1,12 +1,12 @@
 //! A read-only view of what one commit changed.
 
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{Align2, Color32, FontId, Rect, ScrollArea, Sense, TextStyle, Ui, Vec2, pos2};
+use eframe::egui::{Align2, Color32, FontId, Id, Rect, Sense, TextStyle, Ui, Vec2, pos2};
 
 use crate::editor::highlight::{self, CodeColors, Language, State};
-use crate::look::design;
-use crate::look::theme::{Theme, mix};
 use crate::scm::diff::{NUMBER_CHARS, points};
+use tiny_ui::design;
+use tiny_ui::theme::{Theme, mix};
 
 /// What a line of the commit's diff is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +105,7 @@ impl Look<'_> {
     /// One line of the commit's diff in `rect`.
     fn line(&self, ui: &Ui, rect: Rect, line: &Line) {
         let theme = self.theme;
-        let tint =
-            |color: Color32| Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45);
+        let tint = |color: Color32| tiny_ui::theme::tint(color, design::LINE_WASH);
         let (background, color, sign) = match line.kind {
             Kind::File => (Some(self.file_band), theme.text, ""),
             Kind::Hunk => (Some(self.hunk_band), theme.weak_text, ""),
@@ -273,16 +272,19 @@ impl CommitView {
         let content = look.gutter + (points(self.longest) + 2.0) * char_w;
         let previous = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
-        ScrollArea::both()
-            .id_salt(("commit", &self.hash))
-            .auto_shrink(false)
-            .show_rows(ui, row_h, self.lines.len(), |ui, range| {
-                let width = content.max(ui.available_width());
-                for line in &self.lines[range] {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
-                    look.line(ui, rect, line);
-                }
-            });
+        let config = tiny_ui::list::ListConfig::new(
+            Id::unique(("commit", &self.hash)),
+            row_h,
+            self.lines.len(),
+        )
+        .horizontal(true);
+        tiny_ui::list::virtual_list_with(ui, config, |ui, range| {
+            let width = content.max(ui.available_width());
+            for line in &self.lines[range] {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+                look.line(ui, rect, line);
+            }
+        });
         ui.spacing_mut().item_spacing = previous;
         asked
     }

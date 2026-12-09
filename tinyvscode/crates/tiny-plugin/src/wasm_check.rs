@@ -19,7 +19,7 @@ fn has_func_sig(module: &Module, name: &str, params: &[ValType], results: &[ValT
 /// Validates imports, exported linear `"memory"`, `"tiny_alloc"`, and every entrypoint required
 /// by the contributions declared in `manifest` (used by `--plugin check` and `stage_install`).
 pub(crate) fn validate_wasm_contract(wasm: &[u8], manifest: &PluginManifest) -> Result<()> {
-    let (_engine, module) = validate_wasm_imports(wasm, &manifest.permissions)?;
+    let module = validate_wasm_imports(wasm, &manifest.permissions)?;
     let has_memory = module
         .exports()
         .any(|e| e.name() == "memory" && matches!(e.ty(), ExternType::Memory(_)));

@@ -29,11 +29,20 @@ impl Repo {
     }
 
     pub fn checkout(&self, branch: &str) -> Result<()> {
-        self.run(["checkout", "-q", branch, "--"]).map(drop)
+        let trimmed = branch.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            anyhow::bail!("invalid branch name `{branch}`");
+        }
+        self.run(["checkout", "-q", "--end-of-options", trimmed, "--"])
+            .map(drop)
     }
 
     pub fn create_branch(&self, name: &str) -> Result<()> {
-        self.run(["checkout", "-q", "-b", name]).map(drop)
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            anyhow::bail!("invalid branch name `{name}`");
+        }
+        self.run(["checkout", "-q", "-b", trimmed]).map(drop)
     }
 
     /// `fetch`, `pull` or `push`; returns what git printed.
@@ -51,5 +60,25 @@ impl Repo {
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Ok(text.trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Repo;
+
+    #[test]
+    fn checkout_and_create_branch_reject_option_prefixed_or_blank_names() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        let repo = Repo::discover_as(dir.path(), true).unwrap();
+        assert!(repo.checkout("-f").is_err());
+        assert!(repo.checkout("   ").is_err());
+        assert!(repo.create_branch("-f").is_err());
+        assert!(repo.create_branch("").is_err());
     }
 }

@@ -4,18 +4,18 @@ use std::time::Instant;
 
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Context};
-use tiny_lsp::Completion;
+use tiny_core::lsp::Completion;
 
 use crate::editor::files::Editor;
 use crate::editor::view::{select, show};
-use crate::look::design;
 use crate::lsp::State;
 use crate::lsp::completion::List;
+use tiny_ui::design;
 
 impl State {
     /// Opens a suggestion list as a server's answer would.
     fn open_list(&mut self, items: Vec<Completion>, start: usize, asked_at: usize, prefix: &str) {
-        let completions = tiny_lsp::Completions {
+        let completions = tiny_core::lsp::Completions {
             incomplete: false,
             items,
         };
@@ -72,7 +72,7 @@ fn an_open_suggestion_list_takes_its_keys_before_the_text_does() {
     let path = dir.path().join("a.rs");
     std::fs::write(&path, "ab\ncd").unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let id = editor.view.widget.unwrap();
     let caret_at = |editor: &mut Editor, at: usize| {
@@ -138,7 +138,7 @@ fn cmd_click_asks_for_the_definition_and_leaves_the_caret() {
             sent.lock().unwrap().push(request.ask);
         }) as crate::lsp::Sink
     };
-    let capabilities = tiny_lsp::Capabilities {
+    let capabilities = tiny_core::lsp::Capabilities {
         definition: true,
         ..Default::default()
     };
@@ -146,7 +146,7 @@ fn cmd_click_asks_for_the_definition_and_leaves_the_caret() {
         .view
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), sink);
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let id = editor.view.widget.unwrap();
     select(&ctx, id, 6, 6);
@@ -191,7 +191,7 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
     let path = dir.path().join("a.rs");
     std::fs::write(&path, "let alpha = 1;\n").unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let capabilities = tiny_lsp::Capabilities {
+    let capabilities = tiny_core::lsp::Capabilities {
         hover: true,
         ..Default::default()
     };
@@ -199,7 +199,7 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
         .view
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), Arc::new(|_| {}));
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     editor_frame(&ctx, &mut editor, Vec::new());
     let origin = editor.view.lsp.origin.unwrap();
     let font = egui::FontId::monospace(design::TEXT);
@@ -214,7 +214,7 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
     let long_doc = "Line of hover docs.\n\n".repeat(40);
     editor.view.lsp.answer(
         seq,
-        crate::lsp::Answer::Hover(Some(tiny_lsp::Hover {
+        crate::lsp::Answer::Hover(Some(tiny_core::lsp::Hover {
             markdown: long_doc,
             range: None,
         })),
@@ -257,7 +257,7 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
     let seq = editor.view.lsp.waiting.hover.unwrap();
     editor.view.lsp.answer(
         seq,
-        crate::lsp::Answer::Hover(Some(tiny_lsp::Hover {
+        crate::lsp::Answer::Hover(Some(tiny_core::lsp::Hover {
             markdown: "Doc.".to_owned(),
             range: None,
         })),
@@ -278,4 +278,77 @@ fn hover_stays_while_scrolling_inside_it_and_closes_on_escape_or_outside_press()
         ],
     );
     assert!(editor.view.lsp.hover.is_none());
+}
+
+#[test]
+fn windowed_large_editor_renders_lsp_popups_and_accepts_completions() {
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("huge.rs");
+    let mut source = String::with_capacity(140_000);
+    for i in 1..=3_000 {
+        let _ = writeln!(source, "pub fn item_{i:04}() -> usize {{ {i} }}");
+    }
+    std::fs::write(&path, &source).unwrap();
+    let mut editor = Editor::open(&path).unwrap();
+    assert!(
+        crate::editor::view::windowed_edit::is_windowed(&editor),
+        "3,000-line file must exercise the viewport-windowed editor"
+    );
+
+    let capabilities = tiny_core::lsp::Capabilities {
+        hover: true,
+        definition: true,
+        completion: Some(tiny_core::lsp::CompletionOptions {
+            trigger_characters: vec![".".into()],
+            resolve: false,
+        }),
+        ..Default::default()
+    };
+    editor
+        .view
+        .lsp
+        .attach(Arc::new(capabilities), Arc::default(), Arc::new(|_| {}));
+    editor
+        .view
+        .lsp
+        .set_diagnostics(Arc::new(vec![tiny_core::lsp::Diagnostic {
+            line: 2_501,
+            column: 8,
+            end_line: 2_501,
+            end_column: 17,
+            severity: tiny_core::lsp::Severity::Error,
+            message: "windowed diagnostic".into(),
+        }]));
+
+    // Scroll to line 2,500 and place caret inside `item_2500` (`pub fn ` = 7 chars -> `item` = +4 chars).
+    editor.scroll_to_line = Some(2_500);
+    let (_, line_2500_char) = editor.buf.line_start_offsets(2_499);
+    let word_start = line_2500_char + 7;
+    let caret = word_start + 4;
+    editor.cursor = Some(caret);
+
+    let ctx = tiny_ui::typeface::test_context();
+    editor_frame(&ctx, &mut editor, Vec::new());
+
+    // Open a completion popup on line 2,500 of the 3,000-line windowed buffer.
+    let items = vec![Completion::new("item_replaced_2500")];
+    editor.view.lsp.open_list(items, word_start, caret, "item");
+    editor_frame(&ctx, &mut editor, Vec::new());
+    assert!(
+        !editor.view.lsp.popup_rects().is_empty(),
+        "windowed editor (> 2,000 lines) must render LSP completion popups"
+    );
+
+    // Focus editor widget and press Enter: accepts completion at line 2,500!
+    let id = editor.view.widget.unwrap();
+    ctx.memory_mut(|m| m.request_focus(id));
+    editor_frame(&ctx, &mut editor, key(egui::Key::Enter));
+    let updated_line = editor.buf.slice_lines(2_499..2_500).text;
+    assert!(
+        updated_line.contains("pub fn item_replaced_2500"),
+        "expected completion accepted at line 2,500, got: {updated_line:?}"
+    );
 }

@@ -98,7 +98,8 @@ pub fn copy_selection(ctx: &Context, editor: &mut Editor, cut: bool) -> Option<S
     if start == end {
         return None;
     }
-    let text: String = editor.text.chars().skip(start).take(end - start).collect();
+    let (from, to) = (editor.buf.char_to_byte(start), editor.buf.char_to_byte(end));
+    let text = editor.text.get(from..to)?.to_owned();
     ctx.copy_text(text.clone());
     if cut {
         let selection = Selection {
@@ -119,19 +120,14 @@ pub fn replace(
     text: &str,
 ) -> Result<(), &'static str> {
     let (start, end) = selection.range;
-    let byte = |chars: usize| {
-        editor
-            .text
-            .char_indices()
-            .nth(chars)
-            .map_or(editor.text.len(), |(at, _)| at)
-    };
-    let (from, to) = (byte(start), byte(end));
+    let (from, to) = (editor.buf.char_to_byte(start), editor.buf.char_to_byte(end));
     if editor.text.get(from..to) != Some(selection.text.as_str()) {
         return Err("the selected text changed since the menu opened");
     }
-    editor.text.replace_range(from..to, text);
-    editor.changed(Instant::now());
+    if crate::editor::files::would_exceed_editor_cap(editor.text.len(), to - from, text.len()) {
+        return Err("the edit exceeds the 16 MiB editor limit");
+    }
+    editor.apply_byte_edit(from..to, text, Instant::now());
     if let Some(id) = editor.view.widget {
         let mut state = TextEditState::load(ctx, id).unwrap_or_default();
         let end = start + text.chars().count();

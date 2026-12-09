@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tiny_lsp::Diagnostic;
+use tiny_core::lsp::Diagnostic;
 
 use super::super::super::App;
 use super::super::super::tabs::Tab;

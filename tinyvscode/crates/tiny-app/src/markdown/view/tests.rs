@@ -6,11 +6,12 @@ use std::sync::Arc;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, FontFamily, Rect, Vec2};
 
+use tiny_core::grammar::{self, Language};
+
 use super::paint::char_at;
 use super::parse::parse;
 use super::{Block, CODE_CHUNK, GAP, ITEM_GAP, Kind, Look, MARKER, MAX_TEXT, MdView, fence_path};
-use crate::editor::highlight::{self, Language};
-use crate::look::design::{TITLE, UNIT};
+use tiny_ui::design::{TITLE, UNIT};
 
 /// Whether two sizes are equal; they come from the same constants.
 fn same(a: f32, b: f32) -> bool {
@@ -21,11 +22,11 @@ const HOVER: &str = "```rust\npub fn new() -> HashMap<K, V>\n```\n\n---\n\nCreat
                      `HashMap`.\n\n# Examples\n\n```\nlet m = HashMap::new();\n```";
 
 fn language_of(tag: &str) -> Option<Arc<Language>> {
-    highlight::builtin_shared(&fence_path(tag))
+    grammar::builtin_shared(&fence_path(tag))
 }
 
 fn look() -> Look {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut look = None;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| look = Some(Look::of(ui)));
     output.textures_delta.clear();
@@ -36,6 +37,15 @@ fn look() -> Look {
 fn text(block: &Block) -> String {
     let pieces: Vec<_> = block.jobs.iter().map(|job| job.text.as_str()).collect();
     pieces.join("\n")
+}
+
+#[test]
+fn a_chat_table_keeps_all_rows_in_one_block() {
+    let mut look = look();
+    look.chat = true;
+    let markdown = "| Signal | Reading |\n| --- | ---: |\n| Voltage | 7 |\n| Current | 18 |";
+    let blocks = parse(markdown, &look, &language_of);
+    assert_eq!(blocks.len(), 1);
 }
 
 /// One frame drawing `view` in a column `width` wide; the rectangle it took.
@@ -163,7 +173,7 @@ fn lists_quotes_links_and_emphasis_keep_their_shape() {
 
 #[test]
 fn the_layout_is_kept_until_the_text_or_the_width_changes() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     let first = frame(&ctx, &mut view, HOVER, 300.0);
     assert!(first.height() > 0.0 && first.width() <= 300.0);
@@ -187,7 +197,7 @@ fn the_layout_is_kept_until_the_text_or_the_width_changes() {
 
 #[test]
 fn empty_text_draws_nothing() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     for markdown in ["", "  \n\t \n"] {
         let mut view = MdView::default();
         let taken = frame(&ctx, &mut view, markdown, 300.0);
@@ -198,7 +208,7 @@ fn empty_text_draws_nothing() {
 
 #[test]
 fn block_ids_do_not_depend_on_which_blocks_are_on_screen() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     let markdown = (0..12)
         .map(|n| format!("Paragraph {n}.\n\n"))
@@ -218,7 +228,7 @@ fn block_ids_do_not_depend_on_which_blocks_are_on_screen() {
 
 #[test]
 fn a_view_that_missed_a_pass_lays_out_again() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     frame(&ctx, &mut view, HOVER, 300.0);
     frame(&ctx, &mut view, HOVER, 300.0);
@@ -234,7 +244,7 @@ fn a_view_that_missed_a_pass_lays_out_again() {
 
 #[test]
 fn a_link_is_found_under_either_half_of_its_glyphs() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let body = look().body;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         let job =
@@ -265,7 +275,7 @@ fn raw_html_keeps_its_line_breaks() {
 
 #[test]
 fn a_list_column_fits_its_widest_marker() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     let taken = frame(
         &ctx,
@@ -315,7 +325,7 @@ fn long_code_is_drawn_in_pieces_and_huge_text_is_cut() {
 
 #[test]
 fn a_short_text_is_only_as_wide_as_itself() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     let taken = frame(&ctx, &mut view, "word", 300.0);
     assert!(taken.width() > 0.0 && taken.width() < 300.0, "{taken:?}");
@@ -359,7 +369,7 @@ fn fence_tags_map_to_files_the_highlighter_knows() {
 
 #[test]
 fn show_keyed_rebuilds_only_when_its_key_changes() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut view = MdView::default();
     let run = |view: &mut MdView, key: u64, md: &str| {
         let mut out = ctx.run_ui(

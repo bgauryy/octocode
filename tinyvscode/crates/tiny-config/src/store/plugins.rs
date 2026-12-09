@@ -78,6 +78,14 @@ fn scope_prefix(plugin: &str, scope: PluginScope<'_>) -> String {
     }
 }
 
+/// The prefix of a plugin's legacy unscoped rows, `<plugin>\0`. Plugins named `g` and `w`
+/// have none: `g\0` and `w\0` open every plugin's scoped rows, so their legacy rows would
+/// read, count against their cap and clear the rows of all the others. Their unscoped values
+/// live in their global scope instead.
+fn legacy_prefix(plugin: &str) -> Option<String> {
+    (!matches!(plugin, "g" | "w")).then(|| format!("{plugin}\0"))
+}
+
 impl Store {
     /// Saved [`Grant`] for `plugin_id`, if any.
     pub fn plugin_grant(&self, plugin_id: &str) -> Result<Option<Grant>> {
@@ -129,17 +137,22 @@ impl Store {
 
     /// Legacy unscoped read (`<plugin>\0<name>`).
     pub fn plugin_get(&self, plugin: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(prefix) = legacy_prefix(plugin) else {
+            return self.plugin_get_scoped(plugin, PluginScope::Global, name);
+        };
         let read = self.db.begin_read().map_err(failed)?;
         let table = read.open_table(PLUGIN_KV).map_err(failed)?;
         let found = table
-            .get(format!("{plugin}\0{name}").as_str())
+            .get(format!("{prefix}{name}").as_str())
             .map_err(failed)?;
         Ok(found.map(|value| value.value().to_vec()))
     }
 
     /// Legacy unscoped write (`<plugin>\0<name>`), capped at [`PLUGIN_STORAGE_BYTES`].
     pub fn plugin_set(&self, plugin: &str, name: &str, value: &[u8]) -> Result<()> {
-        let prefix = format!("{plugin}\0");
+        let Some(prefix) = legacy_prefix(plugin) else {
+            return self.plugin_set_scoped(plugin, PluginScope::Global, name, value);
+        };
         self.write_kv_capped(plugin, &prefix, &format!("{prefix}{name}"), value)
     }
 
@@ -157,8 +170,9 @@ impl Store {
             return Ok(Some(found.value().to_vec()));
         }
         if matches!(scope, PluginScope::Global)
+            && let Some(prefix) = legacy_prefix(plugin)
             && let Some(legacy) = table
-                .get(format!("{plugin}\0{name}").as_str())
+                .get(format!("{prefix}{name}").as_str())
                 .map_err(failed)?
         {
             return Ok(Some(legacy.value().to_vec()));
@@ -247,11 +261,10 @@ impl Store {
 
     /// Purges all global, workspace, and legacy `PLUGIN_KV` entries for `plugin` (`--purge-data`).
     pub fn plugin_clear_all(&self, plugin: &str) -> Result<usize> {
-        let prefixes = [
-            format!("g\0{plugin}\0"),
-            format!("w\0{plugin}\0"),
-            format!("{plugin}\0"),
-        ];
+        let prefixes: Vec<String> = [format!("g\0{plugin}\0"), format!("w\0{plugin}\0")]
+            .into_iter()
+            .chain(legacy_prefix(plugin))
+            .collect();
         let write = self.db.begin_write().map_err(failed)?;
         let mut removed = 0usize;
         {
@@ -274,5 +287,42 @@ impl Store {
         }
         write.commit().map_err(failed)?;
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `g` and `w` are valid plugin ids, and `g\0`, `w\0` open the scoped rows of every
+    /// plugin. A plugin with one of those names once read another plugin's rows through its
+    /// legacy keys, and removing it removed everyone's.
+    #[test]
+    fn a_plugin_named_like_a_scope_reaches_only_its_own_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(dir.path()).unwrap();
+        let folder = Path::new("/work/project");
+        let (global, workspace) = (PluginScope::Global, PluginScope::Workspace(folder));
+        store
+            .plugin_set_scoped("notes", global, "k", b"global")
+            .unwrap();
+        store
+            .plugin_set_scoped("notes", workspace, "k", b"workspace")
+            .unwrap();
+
+        for scope_name in ["g", "w"] {
+            // A name shaped like another plugin's key finds nothing.
+            assert_eq!(store.plugin_get(scope_name, "notes\0k").unwrap(), None);
+            store.plugin_set(scope_name, "k", b"mine").unwrap();
+            assert_eq!(
+                store.plugin_get(scope_name, "k").unwrap().as_deref(),
+                Some(&b"mine"[..])
+            );
+            // Removing it removes its one row, and nobody else's.
+            assert_eq!(store.plugin_clear_all(scope_name).unwrap(), 1);
+        }
+        let kept = |scope| store.plugin_get_scoped("notes", scope, "k").unwrap();
+        assert_eq!(kept(global).as_deref(), Some(&b"global"[..]));
+        assert_eq!(kept(workspace).as_deref(), Some(&b"workspace"[..]));
     }
 }

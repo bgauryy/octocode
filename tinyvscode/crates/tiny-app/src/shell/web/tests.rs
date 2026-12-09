@@ -51,11 +51,24 @@ fn file_urls_are_encoded() {
 
 #[test]
 fn previews_go_by_extension() {
-    for name in ["a.PNG", "b.jpeg", "c.svg", "d.pdf", "e.html"] {
+    for name in ["a.PNG", "b.jpeg", "c.ico", "d.pdf"] {
         assert!(is_previewed(Path::new(name)), "{name}");
+        assert!(
+            !crate::app::App::has_live_preview(Path::new(name)),
+            "{name}"
+        );
     }
-    for name in ["a.rs", "b.md", "png", "c.png.txt", "Makefile"] {
+    // Text with a preview opens as text, and the preview is one click away.
+    for name in ["b.md", "c.svg", "e.html", "f.HTM", "README.markdown"] {
         assert!(!is_previewed(Path::new(name)), "{name}");
+        assert!(crate::app::App::has_live_preview(Path::new(name)), "{name}");
+    }
+    for name in ["a.rs", "png", "c.png.txt", "Makefile"] {
+        assert!(!is_previewed(Path::new(name)), "{name}");
+        assert!(
+            !crate::app::App::has_live_preview(Path::new(name)),
+            "{name}"
+        );
     }
 }
 

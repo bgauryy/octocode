@@ -210,6 +210,13 @@ fn build_net_response(
 }
 
 pub(super) fn parse_http_response(raw: &[u8]) -> Result<(u16, BTreeMap<String, String>, Vec<u8>)> {
+    parse_http_response_bounded(raw, MAX_RESPONSE_BODY_BYTES)
+}
+
+pub(crate) fn parse_http_response_bounded(
+    raw: &[u8],
+    max_body_bytes: usize,
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>)> {
     let mut rest = raw;
     loop {
         let (sep_pos, sep_len) =
@@ -233,8 +240,8 @@ pub(super) fn parse_http_response(raw: &[u8]) -> Result<(u16, BTreeMap<String, S
             }
         }
         let body = rest[sep_pos + sep_len..].to_vec();
-        if body.len() > MAX_RESPONSE_BODY_BYTES {
-            bail!("response body exceeds {MAX_RESPONSE_BODY_BYTES} bytes");
+        if body.len() > max_body_bytes {
+            bail!("response body exceeds {max_body_bytes} bytes");
         }
         return Ok((status, headers, body));
     }
@@ -252,7 +259,7 @@ fn find_header_end(bytes: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-fn resolve_redirect(base_url: &str, location: &str) -> Result<String> {
+pub(crate) fn resolve_redirect(base_url: &str, location: &str) -> Result<String> {
     let loc = location.trim();
     if loc.starts_with("https://") || loc.starts_with("http://") {
         return Ok(loc.to_owned());

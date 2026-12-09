@@ -147,17 +147,22 @@ pub enum ViewNode {
     },
 }
 
+/// Maximum `ViewNode` items rendered per plugin view refresh so oversized payloads stay responsive.
+pub const MAX_VIEW_NODES: usize = 1_000;
+
 /// Parses `tiny_view` output as `JSON` `ViewNode[]` when it starts with `[`, falling back cleanly
 /// to legacy `row\tlabel\tdetail\taction` and plain-text lines.
 pub fn parse_view_nodes(text: &str) -> Vec<ViewNode> {
     let trimmed = text.trim();
     if trimmed.starts_with('[')
-        && let Ok(nodes) = serde_json::from_str::<Vec<ViewNode>>(trimmed)
+        && let Ok(mut nodes) = serde_json::from_str::<Vec<ViewNode>>(trimmed)
     {
+        nodes.truncate(MAX_VIEW_NODES);
         return nodes;
     }
     parse_view(text)
         .into_iter()
+        .take(MAX_VIEW_NODES)
         .map(|item| match item {
             ViewItem::Text(line) => ViewNode::Markdown { text: line },
             ViewItem::Row {
@@ -175,4 +180,19 @@ pub fn parse_view_nodes(text: &str) -> Vec<ViewNode> {
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_VIEW_NODES, parse_view_nodes};
+
+    #[test]
+    fn parse_view_nodes_caps_excessive_node_arrays() {
+        let items: Vec<serde_json::Value> = (0..MAX_VIEW_NODES + 250)
+            .map(|i| serde_json::json!({ "kind": "markdown", "text": format!("row {i}") }))
+            .collect();
+        let raw = serde_json::to_string(&items).unwrap();
+        let parsed = parse_view_nodes(&raw);
+        assert_eq!(parsed.len(), MAX_VIEW_NODES);
+    }
 }

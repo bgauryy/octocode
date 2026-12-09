@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tiny_search::Query;
+use tiny_core::search::Query;
 
 use crate::editor::fileops::confined;
 
@@ -62,7 +62,7 @@ impl App {
                 continue;
             };
             if let Ok((replaced, count)) =
-                tiny_search::replace_all_text(&ed.text, &query, &replacement)
+                tiny_core::search::replace_all_text(&ed.text, &query, &replacement)
                 && count > 0
             {
                 ed.text = replaced;
@@ -108,7 +108,8 @@ fn replace_on_disk(files: &[PathBuf], query: &Query, replacement: &str) -> Repla
         let Ok(src) = std::fs::read_to_string(path) else {
             continue;
         };
-        let Ok((replaced, count)) = tiny_search::replace_all_text(&src, query, replacement) else {
+        let Ok((replaced, count)) = tiny_core::search::replace_all_text(&src, query, replacement)
+        else {
             continue;
         };
         if count == 0 {

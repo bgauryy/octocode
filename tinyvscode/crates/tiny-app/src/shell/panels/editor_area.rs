@@ -5,77 +5,18 @@ use eframe::egui::{
 };
 
 use super::note;
+use super::output::output_content;
 use crate::app::{Action, App, Tab};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
 use crate::scm::diff;
 use crate::shell::overlay::OverlayKind;
-
-const VIRTUALIZE_OVER: usize = 16 * 1024;
-
-fn output_content(ui: &mut Ui, text: &str, active: usize) {
-    ui.add_space(design::UNIT);
-    let area = ScrollArea::both()
-        .id_salt(("output", active))
-        .auto_shrink(false);
-    if text.len() <= VIRTUALIZE_OVER {
-        area.show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).monospace())
-                    .selectable(true)
-                    .extend(),
-            );
-        });
-    } else {
-        let cache_id = egui::Id::unique(("output-line-spans", active));
-        let key = (text.len(), tiny_agent::socket::fnv1a64(text.as_bytes()));
-        let spans: std::sync::Arc<Vec<(usize, usize)>> = ui
-            .data(|d| {
-                d.get_temp::<((usize, u64), std::sync::Arc<Vec<(usize, usize)>>)>(cache_id)
-                    .filter(|(k, _)| *k == key)
-                    .map(|(_, s)| s)
-            })
-            .unwrap_or_else(|| {
-                let mut built = Vec::new();
-                let mut start = 0usize;
-                for raw in text.split('\n') {
-                    let line = raw.strip_suffix('\r').unwrap_or(raw);
-                    built.push((start, start + line.len()));
-                    start += raw.len() + 1;
-                }
-                if text.ends_with('\n') && built.last().is_some_and(|(a, b)| a == b) {
-                    built.pop();
-                }
-                let arc = std::sync::Arc::new(built);
-                ui.data_mut(|d| d.insert_temp(cache_id, (key, std::sync::Arc::clone(&arc))));
-                arc
-            });
-        let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let row_h = ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0;
-        let previous = ui.spacing().item_spacing.y;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(ui, row_h, spans.len(), |ui, range| {
-            for &(start, end) in &spans[range] {
-                let line = text.get(start..end).unwrap_or_default();
-                let shown = if line.len() > 4096 {
-                    &line[..line.floor_char_boundary(4096)]
-                } else {
-                    line
-                };
-                ui.add_sized(
-                    [ui.available_width(), row_h],
-                    egui::Label::new(RichText::new(shown).monospace())
-                        .selectable(true)
-                        .extend(),
-                );
-            }
-        });
-        ui.spacing_mut().item_spacing.y = previous;
-    }
-}
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 /// A row of the empty editor's command list: a list row with room for its keycaps.
 const WELCOME_ROW: f32 = design::ROW + design::UNIT;
+/// The space between the empty editor's name and the app's mark under it, and the least
+/// kept clear above and below the whole block before the mark shrinks.
+const MARK_GAP: f32 = 4.0 * design::UNIT;
 
 impl App {
     pub(super) fn central(&mut self, ui: &mut Ui) {
@@ -223,7 +164,7 @@ impl App {
 
     fn show_tab_at(&mut self, ui: &mut Ui, index: usize) {
         if matches!(self.tabs.get(index), Some(Tab::Editor(_) | Tab::Viewer(_))) {
-            self.editor_breadcrumb(ui, index);
+            self.editor_header(ui, index);
         }
         match self.tabs.get_mut(index) {
             Some(Tab::Diff) => self.diff_content(ui),
@@ -244,10 +185,7 @@ impl App {
                 let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                 let galley = design::label_galley(
                     ui,
-                    &format!(
-                        "{}  Read-only: too large to edit here, or not UTF-8 text",
-                        icons::INFO
-                    ),
+                    &format!("{}  {}", icons::INFO, viewer.note),
                     design::SMALL,
                     self.theme.weak_text,
                     rect.width(),
@@ -294,7 +232,7 @@ impl App {
                     }
                     Some(MultiReviewAction::StageFile { file_idx }) => {
                         if let Some(f) = review.files.get(file_idx)
-                            && let Ok(repo) = tiny_git::Repo::discover_as(&f.root, true)
+                            && let Ok(repo) = tiny_core::git::Repo::discover_as(&f.root, true)
                         {
                             let _ = repo.stage(&[std::path::PathBuf::from(&f.rel_path)]);
                             self.files_changed();
@@ -314,17 +252,55 @@ impl App {
         }
     }
 
+    /// The row above an editor: its breadcrumbs and, for a file that has a live preview
+    /// (Markdown, HTML, SVG), a Preview button at the right.
+    fn editor_header(&mut self, ui: &mut Ui, index: usize) {
+        let previewed = match self.tabs.get(index) {
+            Some(Tab::Editor(editor))
+                if crate::shell::web::EMBEDDED && App::has_live_preview(&editor.path) =>
+            {
+                editor.path.clone()
+            }
+            _ => return self.editor_breadcrumb(ui, index),
+        };
+        // One shortcut previews all three kinds; it is listed under the Markdown command.
+        let tip = crate::shell::commands::Keymap::hint(
+            ui.ctx(),
+            "Open Preview to the Side",
+            "Markdown: Open Preview",
+        );
+        let row = Vec2::new(ui.available_width(), design::ROW);
+        let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, right_to_left, |ui| {
+            ui.add_space(f32::from(design::PAD));
+            let preview = IconButton::new("Preview", &tip).size(design::SMALL);
+            if ui.add(preview).clicked() {
+                self.actions.push(Action::PreviewFile(previewed));
+            }
+            let left_to_right = egui::Layout::left_to_right(egui::Align::Center);
+            ui.with_layout(left_to_right, |ui| self.editor_breadcrumb(ui, index));
+        });
+    }
+
     fn empty_state(&mut self, ui: &mut Ui) {
         let entries: Vec<_> = crate::shell::commands::COMMANDS
             .iter()
             .filter(|command| command.welcome)
             .collect();
-        let height =
-            design::points(entries.len()) * WELCOME_ROW + design::HERO + 10.0 * design::UNIT;
+        let text = design::points(entries.len()) * WELCOME_ROW + design::HERO + 10.0 * design::UNIT;
         ScrollArea::vertical()
             .id_salt("empty-workbench")
             .auto_shrink(false)
             .show(ui, |ui| {
+                // The mark takes the room the name and the commands leave, and goes when
+                // that is too little to read it.
+                let room = ui.available_height() - text - 2.0 * MARK_GAP;
+                let mark = if room < design::LOGO / 2.0 {
+                    0.0
+                } else {
+                    room.min(design::LOGO)
+                };
+                let height = text + if mark > 0.0 { mark + MARK_GAP } else { 0.0 };
                 ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -352,48 +328,52 @@ impl App {
                             self.actions.push(Action::Open(OverlayKind::Recent));
                         }
                     }
+                    if mark > 0.0 {
+                        ui.add_space(MARK_GAP);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(mark), Sense::hover());
+                        let (ink, paper) = (self.theme.watermark(), self.theme.background);
+                        design::logo::mark(ui.painter(), rect, ink, paper);
+                    }
                     ui.add_space(5.0 * design::UNIT);
                     for command in entries {
-                        let width = (ui.available_width() - 2.0 * f32::from(design::PAD))
-                            .clamp(0.0, design::WELCOME_WIDTH);
-                        let size = Vec2::new(width, WELCOME_ROW);
-                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                        if response.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(design::RADIUS),
-                                design::hover_fill(ui),
-                            );
-                        }
-                        let pad = 2.0 * design::UNIT;
-                        let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
-                        let keys_left = design::keycaps(
-                            ui,
-                            rect.right() - pad,
-                            rect.center().y,
-                            width * 0.4,
-                            &keys,
-                        );
-                        let title = design::label_galley(
-                            ui,
-                            command.title,
-                            design::TEXT,
-                            self.theme.link,
-                            keys_left - rect.left() - 2.0 * pad,
-                        );
-                        design::paint_left(ui, rect, rect.left() + pad, title);
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, command.title)
-                        });
-                        design::focus_ring(ui, &response);
-                        if response
-                            .on_hover_text(format!("{} ({keys})", command.title))
-                            .clicked()
-                        {
-                            self.actions.push((command.action)());
-                        }
+                        self.empty_state_command(ui, command);
                     }
                 });
             });
+    }
+
+    /// A command of the empty editor: its name, its keys, and a click that runs it.
+    fn empty_state_command(&mut self, ui: &mut Ui, command: &crate::shell::commands::Command) {
+        let width =
+            (ui.available_width() - 2.0 * f32::from(design::PAD)).clamp(0.0, design::WELCOME_WIDTH);
+        let size = Vec2::new(width, WELCOME_ROW);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(design::RADIUS),
+                design::hover_fill(ui),
+            );
+        }
+        let pad = 2.0 * design::UNIT;
+        let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
+        let keys_left =
+            design::keycaps(ui, rect.right() - pad, rect.center().y, width * 0.4, &keys);
+        let title = design::label_galley(
+            ui,
+            command.title,
+            design::TEXT,
+            self.theme.link,
+            keys_left - rect.left() - 2.0 * pad,
+        );
+        design::paint_left(ui, rect, rect.left() + pad, title);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, command.title));
+        design::focus_ring(ui, &response);
+        if response
+            .on_hover_text(format!("{} ({keys})", command.title))
+            .clicked()
+        {
+            self.actions.push((command.action)());
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use tiny_notify::NeverStore;
+use tiny_core::notify::NeverStore;
 
 use crate::lsp::offer::Plan;
 use crate::shell::notify_view::NeverChoices;
@@ -32,7 +32,7 @@ impl App {
         &mut self,
         server: ServerId,
         generation: u64,
-        result: Result<tiny_lsp::Server>,
+        result: Result<tiny_core::lsp::Server>,
     ) {
         if self.lsp.starting.get(&server) != Some(&generation) {
             return;
@@ -104,7 +104,7 @@ impl App {
             if let LspJob::Headless {
                 ref path, action, ..
             } = job
-                && action != tiny_agent::window::LspAction::Symbols
+                && action != tiny_core::agent::window::LspAction::Symbols
             {
                 self.lsp.sent(path, server.clone());
             }
@@ -146,7 +146,7 @@ impl App {
         generation: u64,
         path: PathBuf,
         version: Option<i32>,
-        diagnostics: Vec<tiny_lsp::Diagnostic>,
+        diagnostics: Vec<tiny_core::lsp::Diagnostic>,
     ) {
         let incoming = Applied {
             generation,

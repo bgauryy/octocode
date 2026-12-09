@@ -2,7 +2,7 @@
 use super::{App, profile_key};
 use crate::agent::AgentTab;
 use crate::app::ui_state::RightPanelFocus;
-use tiny_config::AgentKind;
+use tiny_core::config::AgentKind;
 
 pub(super) struct DockBinding {
     pub(super) name: String,
@@ -18,32 +18,29 @@ impl App {
             .current_profile_name()
             .unwrap_or("Default agent")
             .to_owned();
-        let title =
-            crate::look::providers::profile_label(&label, self.config.agent.profiles.get(&label));
+        let title = crate::agent::provider_icons::profile_label(
+            &label,
+            self.config.agent.profiles.get(&label),
+        );
         if self.in_split_dock() {
-            let galley = crate::look::design::label_galley(
+            let galley = tiny_ui::design::label_galley(
                 ui,
                 &title,
-                crate::look::design::TEXT,
+                tiny_ui::design::TEXT,
                 ui.visuals().text_color(),
                 limit - 8.0,
             );
             let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(galley.size().x + 8.0, crate::look::design::toolbar::TARGET),
+                egui::vec2(galley.size().x + 8.0, tiny_ui::design::toolbar::TARGET),
                 egui::Sense::hover(),
             );
-            crate::look::design::paint_centered(
-                ui,
-                rect.center(),
-                galley,
-                ui.visuals().text_color(),
-            );
+            tiny_ui::design::paint_centered(ui, rect.center(), galley, ui.visuals().text_color());
             response.on_hover_text(&label);
             return;
         }
-        let trigger = crate::look::design::toolbar::control(
+        let trigger = tiny_ui::design::toolbar::control(
             ui,
-            &format!("{title} {}", crate::look::icons::EXPANDED),
+            &format!("{title} {}", tiny_ui::icons::EXPANDED),
             &format!("Chat profile · {label}"),
             false,
             limit,
@@ -52,12 +49,9 @@ impl App {
         let mut selected = None;
         egui::Popup::menu(&trigger).show(|ui| {
             for (name, profile) in &self.config.agent.profiles {
-                if self.dock_profile() == Some(name.as_str()) {
-                    continue;
-                }
                 let item = ui.selectable_label(
                     name == &label,
-                    crate::look::providers::profile_label(name, Some(profile)).as_ref(),
+                    crate::agent::provider_icons::profile_label(name, Some(profile)).as_ref(),
                 );
                 crate::shell::smoke::publish_button(
                     ui.ctx(),
@@ -94,7 +88,6 @@ impl App {
 
     pub(crate) fn split_chat(&mut self, name: &str) {
         if self.chat_editor_index().is_none()
-            || self.current_profile_name() == Some(name)
             || !self
                 .config
                 .agent
@@ -110,10 +103,9 @@ impl App {
         };
         self.agent
             .connections
-            .inactive
+            .docked
             .entry(key.clone())
             .or_default()
-            .0
             .focus_input = true;
         self.agent.connections.dock = Some(DockBinding {
             name: name.to_owned(),
@@ -128,11 +120,14 @@ impl App {
         let Some(dock) = self.agent.connections.dock.take() else {
             return draw(self);
         };
-        let Some((secondary, terminal)) = self.agent.connections.inactive.remove(&dock.key) else {
-            return draw(self);
-        };
+        let secondary = self
+            .agent
+            .connections
+            .docked
+            .remove(&dock.key)
+            .expect("selected dock has its own session");
         let primary = std::mem::replace(&mut self.agent.acp, secondary);
-        let primary_terminal = std::mem::replace(&mut self.agent.terminal_id, terminal);
+        let primary_terminal = self.agent.terminal_id.take();
         let primary_key = self.agent.connections.active.replace(dock.key.clone());
         let primary_selection = self.agent.connections.selection.replace(dock.name.clone());
         self.agent.connections.drawing_dock = true;
@@ -141,11 +136,11 @@ impl App {
         self.agent.connections.selection = primary_selection;
         self.agent.connections.active = primary_key;
         let secondary = std::mem::replace(&mut self.agent.acp, primary);
-        let terminal = std::mem::replace(&mut self.agent.terminal_id, primary_terminal);
+        self.agent.terminal_id = primary_terminal;
         self.agent
             .connections
-            .inactive
-            .insert(dock.key.clone(), (secondary, terminal));
+            .docked
+            .insert(dock.key.clone(), secondary);
         self.agent.connections.dock = Some(dock);
         result
     }

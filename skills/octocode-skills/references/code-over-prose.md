@@ -1,20 +1,17 @@
-Load when a skill step describes an exact operation the agent would do by hand, or when adding a script to a skill.
+Load when deciding whether a skill step belongs in `scripts/` or prose, or when pruning bloated scripts from a skill.
 
-# Code over prose
+# Code over prose — and pruning unneeded scripts
 
-Text is for judgment: what to choose, when to stop, how to read a result. Code is for exact operations. When a step's result must be exactly right, recurs on every run, or takes more than one mechanical step, write a script and make the step call it; do not describe the algorithm for the agent to perform by hand.
+Prose owns **judgment** (choosing options, scoping risk, interpreting evidence). Scripts own **recurring exact mechanics** that host tools do not already provide. Every script adds bundle weight, CLI surface, and maintenance cost — keep only scripts that pay rent on real agent runs.
 
-| Use a script when the step… | Keep it as text when the step… |
+| Write & keep a script when the step… | Keep in prose / host tools (delete the script!) when it… |
 |---|---|
-| parses or validates JSON, YAML, schemas or tool output; extracts fields | chooses between options or judges meaning |
-| counts, sums, sorts, deduplicates, diffs, hashes or does date math | writes, reviews or summarizes for a reader |
-| walks pagination, retries, or merges and rewrites files | is one fixed command: give it verbatim |
-| calls an HTTP API with a fixed request shape or reads a credential | is already done by a tool the host has (Octocode MCP tools, a linter) |
-| checks that links, paths, anchors or a manifest exist and match | sets scope, permissions or a stop condition |
+| Scans, lints, or validates multi-rule repository or skill invariants in one fast pass (`skill-review.mjs`, `scan-signals.mjs`) | Duplicates an existing CLI or MCP tool (`octocode-mcp skill install`, `lspSearch`, `graphQuery`, `knip`, `cargo shear`) |
+| Aggregates git/corpus data with exact math an agent cannot eyeball (`hotspots.mjs`) | Forces the agent to dump tool replies or JUnit/LCOV files to disk only to diff or union a handful of items |
+| Walks multi-page API cursors, enforces SSRF/network guards, or renders standalone HTML (`render-report.mjs`) | Solves a rare offline curve-fit or textbook equation that fits in a 1-line formula |
 
-How:
+## Rules for scripts that earn their place
 
-1. Put it in `scripts/<verb-noun>.mjs`: Node ESM with built-ins only, or a dependency bundled into `scripts/` by the skill's own private `package.json` (see `skills/common/README.md`), so the installed skill runs with nothing else. Read credentials only through the skill's `keys.mjs` (`getKey`).
-2. Give it `--help` with inputs, outputs, effects and exit codes. Print JSON on stdout; fail with a stable error code (exit 2 for invalid input, 1 for a failed run); never print a secret. Keep a test under `scripts/tests/`.
-3. In the step that needs it, write the exact command, its working directory, what it changes and how to read its result and failures. Link the script. Do not restate its logic in prose; point to `--help` for options.
-4. Replace the prose procedure with that call and run it. A script the text never routes is code the agent will not use: the checker warns on it.
+1. **Zero external runtime setup:** Place ESM code in `scripts/<verb-noun>.mjs` using Node built-ins (or dependencies pre-bundled by the skill's private `package.json`) so standalone installs work immediately. Read keys only through bundled `keys.mjs` (`getKey`).
+2. **Self-describing CLI & exit codes:** Support `--help` listing usage, every flag, output shape, side effects, and exit codes (`0` ok, `1` check/finding failure, `2` invalid input). Emit structured JSON on stdout, never print secrets, write temporary files only under `<workspace>/.octocode/tmp/<skill-name>/`, and cover behavior in `scripts/tests/*.test.mjs`.
+3. **Route from Markdown without restating code:** Document the exact invocation command and how to interpret exit codes in `SKILL.md` or its 1-hop `references/*.md` guide; `skill-review.mjs --commands` flags unrouted scripts (`script-usage-missing`) and undocumented flags (`command-flag-unknown`).

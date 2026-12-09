@@ -22,6 +22,22 @@ pub struct Range {
 /// The protocol position of a character index (counted in Rust `char`s); an index past the
 /// end is the end of the text.
 pub fn position_of(text: &str, char_index: usize) -> Position {
+    let bytes = text.as_bytes();
+    if text.is_ascii() && !bytes.contains(&b'\r') {
+        let clamped = char_index.min(bytes.len());
+        let head = &bytes[..clamped];
+        let mut lines = 0u32;
+        for &b in head {
+            if b == b'\n' {
+                lines = lines.saturating_add(1);
+            }
+        }
+        let col_start = head.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        return Position {
+            line: lines,
+            character: u32::try_from(clamped - col_start).unwrap_or(u32::MAX),
+        };
+    }
     let mut position = Position::default();
     let mut chars = text.chars().take(char_index).peekable();
     while let Some(c) = chars.next() {
@@ -45,6 +61,23 @@ pub fn position_of(text: &str, char_index: usize) -> Position {
 /// a column past the line's end is the line's end (before its `\n`, `\r\n` or `\r`); a
 /// column inside a surrogate pair is the start of that character.
 pub fn char_index_of(text: &str, position: Position) -> usize {
+    let bytes = text.as_bytes();
+    if text.is_ascii() && !bytes.contains(&b'\r') {
+        let mut line_start = 0usize;
+        let mut rem_lines = position.line;
+        while rem_lines > 0 {
+            let Some(rel_nl) = bytes[line_start..].iter().position(|&b| b == b'\n') else {
+                return bytes.len();
+            };
+            line_start += rel_nl + 1;
+            rem_lines -= 1;
+        }
+        let line_len = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(bytes.len() - line_start);
+        return line_start + (position.character as usize).min(line_len);
+    }
     let mut index = 0usize;
     let mut chars = text.chars().peekable();
     let mut line = 0u32;

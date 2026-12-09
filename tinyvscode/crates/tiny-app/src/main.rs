@@ -1,10 +1,10 @@
 //! tinyeditor: code, Git, persistent shells, workspaces and coding agents in one native window.
+#![deny(unsafe_code)]
 
 mod agent;
 mod app;
 mod editor;
 mod host;
-mod look;
 mod lsp;
 mod markdown;
 mod scm;
@@ -16,7 +16,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use eframe::egui;
-use tiny_config::WorkspaceSpec;
+use tiny_core::config::WorkspaceSpec;
 
 const HELP: &str = "\
 tinyeditor [OPTIONS] [FOLDER | WORKSPACE.code-workspace | FILE]
@@ -28,12 +28,14 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
   -n, --new-window     Open a new window even when launched without a target
   --profile NAME       Open in an isolated stack profile (<home>/profiles/NAME)
   --trust              Trust FOLDER: let git and the shell run what the folder configures
-  --headless           Serve FOLDER's workspace MCP tools headlessly without opening a GUI window
-  --agents CMD ...     List and manage personal agent profiles, MCP servers and credentials
-                       pi-source [on|off|default|set FILE], workspace-mcp, list, use ID
+  --headless [FOLDER]  Serve FOLDER's workspace MCP tools headlessly without opening a GUI window
+  --agents CMD ...     Manage agent profiles, MCP servers, Pi sources and credentials
+                       list, use ID, save-profile ID, save-server ID, remove-profile ID,
+                       remove-server ID, set-key ..., pi-source ..., import-pi FILE, workspace-mcp
   --agent-api ID       Serve a personal API agent over ACP on stdin/stdout
   --agent-mcp ID       Serve a personal API agent's chat tools over MCP
   --share-skills DIR    Serve skills under one absolute directory through a resource-only MCP server
+  --workspace-skills  Serve skills for the trusted workspace attached through TINYEDITOR_SOCKET
   --mcp-server ID      Connect to one enabled personal MCP server over stdin/stdout
   --test-mcp-server ID Open a saved server explicitly for a connection test
   --mcp                Serve the tools of the window open on FOLDER (default: the current
@@ -68,18 +70,13 @@ pub fn cli_profile() -> Option<&'static str> {
 }
 
 fn effective_cli_home() -> PathBuf {
-    let base = tiny_config::home();
+    let base = tiny_core::config::home();
     let prof = cli_profile().map(str::to_owned).or_else(|| {
-        env("PROFILE")
+        tiny_core::app_env("PROFILE")
             .and_then(|s| s.into_string().ok())
-            .and_then(|raw| tiny_config::sanitize_profile_name(&raw).ok())
+            .and_then(|raw| tiny_core::config::sanitize_profile_name(&raw).ok())
     });
-    tiny_config::resolve_profile_home(&base, prof.as_deref()).unwrap_or(base)
-}
-
-/// An environment variable of this app, `TINYEDITOR_<name>`. Empty counts as unset.
-pub fn env(name: &str) -> Option<OsString> {
-    std::env::var_os(format!("TINYEDITOR_{name}")).filter(|value| !value.is_empty())
+    tiny_core::config::resolve_profile_home(&base, prof.as_deref()).unwrap_or(base)
 }
 
 #[expect(
@@ -108,6 +105,24 @@ struct CliFlags {
     headless: bool,
 }
 
+/// The app's icon, the octopus robot, for the window and the Dock. Drawn by
+/// `scripts/make-icon.py`; without it the window gets the toolkit's default icon.
+fn app_icon() -> egui::IconData {
+    let png = include_bytes!("../assets/icon/icon-256.png");
+    image::load_from_memory_with_format(png, image::ImageFormat::Png).map_or_else(
+        |_| egui::IconData::default(),
+        |icon| {
+            let icon = icon.into_rgba8();
+            let (width, height) = icon.dimensions();
+            egui::IconData {
+                rgba: icon.into_raw(),
+                width,
+                height,
+            }
+        },
+    )
+}
+
 /// `--keys`: the shortcuts of this platform, then how to change one.
 #[expect(clippy::print_stdout, reason = "--keys answers on the terminal")]
 fn print_keys() {
@@ -130,9 +145,16 @@ fn share_skills(mut args: impl Iterator<Item = OsString>) {
     if args.next().is_some() {
         fail("Unexpected arguments after --share-skills DIR");
     }
-    if let Err(err) = tiny_agent::skills::serve(std::path::Path::new(&path)) {
+    if let Err(err) = tiny_core::agent::mcp::skills_server::serve(std::path::Path::new(&path)) {
         fail(format!("{err:#}"));
     }
+}
+
+fn run_subcommand(res: anyhow::Result<()>) -> Option<CliFlags> {
+    if let Err(err) = res {
+        fail(format!("{err:#}"));
+    }
+    None
 }
 
 #[expect(
@@ -164,11 +186,11 @@ fn parse_cli() -> Option<CliFlags> {
                 share_skills(args);
                 return None;
             }
+            Some("--workspace-skills") => {
+                return run_subcommand(tiny_core::agent::connect_cli::workspace_skills(args));
+            }
             Some("--workspace-mcp-server") => {
-                if let Err(err) = agent::workspace_mcp_cli::run(args) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::agent::workspace_mcp_cli::run(args));
             }
             Some("--mcp") => flags.mcp = true,
             Some("--pty-daemon") => flags.daemon = true,
@@ -178,7 +200,7 @@ fn parse_cli() -> Option<CliFlags> {
                 None => fail("--install needs the path of an extension folder or .vsix file"),
             },
             Some("--profile") => match args.next().and_then(|s| s.into_string().ok()) {
-                Some(raw) => match tiny_config::sanitize_profile_name(&raw) {
+                Some(raw) => match tiny_core::config::sanitize_profile_name(&raw) {
                     Ok(clean) => {
                         let _ = CLI_PROFILE.set(clean);
                     }
@@ -187,39 +209,38 @@ fn parse_cli() -> Option<CliFlags> {
                 None => fail("--profile needs a profile name (e.g. rust, python, web)"),
             },
             Some("--plugin") => {
-                let home = effective_cli_home();
-                if let Err(err) = host::cli::run_plugin_cli(&home, args) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::plugin_host::cli::run_plugin_cli(
+                    &effective_cli_home(),
+                    args,
+                ));
             }
             Some("--agent-mcp") => {
-                if let Err(err) = agent::agent_mcp::run(args, &effective_cli_home()) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::agent::agent_mcp::run(
+                    args,
+                    &effective_cli_home(),
+                ));
             }
             Some(
                 mode @ ("--agent-login" | "--agent-terminal" | "--agent-api" | "--mcp-server"
                 | "--test-mcp-server"),
             ) => {
-                if let Err(err) = agent::connect_cli::run(mode, args, &effective_cli_home()) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::agent::connect_cli::run(
+                    mode,
+                    args,
+                    &effective_cli_home(),
+                ));
             }
             Some("--agents") => {
-                if let Err(err) = agent::manage_cli::run(&effective_cli_home(), args) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::agent::manage_cli::run(
+                    &effective_cli_home(),
+                    args,
+                ));
             }
             Some("--sandbox") => {
-                let home = effective_cli_home();
-                if let Err(err) = scm::sandbox_cli::run_sandbox_cli(&home, args) {
-                    fail(format!("{err:#}"));
-                }
-                return None;
+                return run_subcommand(tiny_core::plugin_host::sandbox_cli::run_sandbox_cli(
+                    &effective_cli_home(),
+                    args,
+                ));
             }
             Some(option) if option.starts_with('-') => {
                 fail(format!("unknown option {option}; see --help"))
@@ -240,6 +261,7 @@ fn main() -> eframe::Result {
         return Ok(());
     };
     let home = effective_cli_home();
+    let drafts = tiny_core::crash::install(&tiny_core::config::home());
 
     if flags.daemon {
         if let Err(err) = terminal::daemon::run_daemon(&home) {
@@ -249,7 +271,7 @@ fn main() -> eframe::Result {
     }
 
     if flags.headless {
-        if let Err(err) = app::headless::run_headless(&home, flags.target, flags.trust) {
+        if let Err(err) = tiny_core::headless::run_headless(&home, flags.target, flags.trust) {
             fail(format!("{err:#}"));
         }
         return Ok(());
@@ -260,7 +282,7 @@ fn main() -> eframe::Result {
             .target
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        let res = tiny_agent::proxy::run_proxy_concurrent(
+        let res = tiny_core::agent::proxy::run_proxy_concurrent(
             std::io::stdin(),
             std::io::stdout().lock(),
             &home,
@@ -274,7 +296,7 @@ fn main() -> eframe::Result {
 
     if let Some(source) = flags.install {
         let themes = home.join("themes");
-        match look::theme::install::install(&source, &themes) {
+        match app::themes::install::install(&source, &themes) {
             Ok(names) => {
                 for name in names {
                     println!("Installed theme \"{name}\". Use it with: theme = \"{name}\"");
@@ -300,33 +322,34 @@ fn main() -> eframe::Result {
     }
 
     let (spec, initial_file) = resolve_initial_target(&flags);
-    let title = if spec.is_empty() {
-        "tinyeditor".to_owned()
-    } else {
-        format!("{} — tinyeditor", spec.display_name())
-    };
+    let title = app::workspace::window_title(&spec);
+    let creator = app::App::creator(spec, initial_file, flags.trust, started, drafts);
+    let isolate_pointer = tiny_core::app_env("TIMING").is_some()
+        && tiny_core::app_env("BUDGET_INPUT").as_deref() == Some(std::ffi::OsStr::new("isolated"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0])
-            .with_active(env("SMOKE").is_none() || env("SMOKE_FOCUS").is_some()),
+            .with_icon(app_icon())
+            .with_mouse_passthrough(isolate_pointer)
+            .with_active(
+                !isolate_pointer
+                    && (tiny_core::app_env("SMOKE").is_none()
+                        || tiny_core::app_env("SMOKE_FOCUS").is_some()),
+            ),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: isolate_pointer.then(|| -> eframe::EventLoopBuilderHook {
+            Box::new(|builder| {
+                use winit::platform::macos::EventLoopBuilderExtMacOS as _;
+
+                // Winit applies application activation separately from viewport focus.
+                builder.with_activate_ignoring_other_apps(false);
+            })
+        }),
         ..Default::default()
     };
-    let trust = flags.trust;
-    eframe::run_native(
-        "tinyeditor",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::App::new_spec(
-                cc,
-                spec,
-                initial_file,
-                trust,
-                started,
-            )))
-        }),
-    )
+    eframe::run_native("tinyeditor", options, creator)
 }
 
 fn resolve_initial_target(flags: &CliFlags) -> (WorkspaceSpec, Option<PathBuf>) {
@@ -334,7 +357,7 @@ fn resolve_initial_target(flags: &CliFlags) -> (WorkspaceSpec, Option<PathBuf>) 
         return (WorkspaceSpec::NoWorkspace, None);
     }
     let gui_empty_launch = flags.target.is_none()
-        && env("SMOKE").is_none()
+        && tiny_core::app_env("SMOKE").is_none()
         && (!std::io::stdin().is_terminal() || flags.new_window);
     if gui_empty_launch {
         return (WorkspaceSpec::NoWorkspace, None);
@@ -345,7 +368,7 @@ fn resolve_initial_target(flags: &CliFlags) -> (WorkspaceSpec, Option<PathBuf>) 
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let canon = raw.canonicalize().unwrap_or(raw);
-    if tiny_config::is_workspace_file(&canon) || canon.is_dir() {
+    if tiny_core::config::is_workspace_file(&canon) || canon.is_dir() {
         match WorkspaceSpec::from_open_target(&canon) {
             Ok(spec) => (spec, None),
             Err(err) => fail(format!("{err:#}")),
@@ -360,5 +383,17 @@ fn resolve_initial_target(flags: &CliFlags) -> (WorkspaceSpec, Option<PathBuf>) 
             "{} is not a folder or .code-workspace file",
             canon.display()
         ));
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn the_embedded_icon_decodes_to_a_square_picture() {
+        let icon = super::app_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // The corners are outside the rounded square: transparent.
+        assert_eq!(icon.rgba[3], 0);
     }
 }

@@ -3,7 +3,7 @@ use std::path::Path;
 use eframe::egui;
 
 use super::*;
-use crate::look::design;
+use tiny_ui::design;
 
 thread_local! {
     static DND_CLOCK: std::cell::Cell<f64> = const { std::cell::Cell::new(10.0) };
@@ -41,6 +41,13 @@ fn row_y(idx: u16) -> f32 {
     (f32::from(idx) + 0.5) * design::ROW
 }
 
+fn drain_tree_loads(tree: &mut Node) {
+    for folder in tree.take_requested_loads() {
+        let children = Node::read_children(&folder);
+        let _ = tree.adopt_loaded_folder(&folder, children);
+    }
+}
+
 #[test]
 fn drag_and_drop_auto_expands_collapsed_folder_and_moves_file() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-app-tests");
@@ -53,7 +60,7 @@ fn drag_and_drop_auto_expands_collapsed_folder_and_moves_file() {
     std::fs::write(root.join("a.rs"), "fn main() {}\n").unwrap();
 
     let mut tree = Node::root(root);
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     step_tree(&ctx, &mut tree, Vec::new(), egui::Modifiers::NONE);
 
     // Drag `a.rs` (row 2) UP onto collapsed `src/` (row 1); hold >= SPRING_EXPAND_SECS.
@@ -99,6 +106,11 @@ fn drag_and_drop_auto_expands_collapsed_folder_and_moves_file() {
         tree.children.as_ref().unwrap()[1].expanded,
         "hovering collapsed folder during drag must spring it open"
     );
+    assert!(
+        !tree.children.as_ref().unwrap()[1].is_loaded(),
+        "spring-loaded expand must defer directory reads off the UI thread"
+    );
+    drain_tree_loads(&mut tree);
 
     // Row 2 is now `src/nested/`; drop `a.rs` directly into `src/nested/`.
     let over_nested = egui::pos2(80.0, row_y(2));
@@ -139,7 +151,7 @@ fn modifier_drag_copies_folder_and_refuses_cycle_drop() {
 
     let mut tree = Node::root(root);
     tree.expand_dir(&root.join("src"));
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     step_tree(&ctx, &mut tree, Vec::new(), egui::Modifiers::NONE);
 
     let copy_mods = egui::Modifiers {
@@ -245,7 +257,7 @@ fn adding_folder_and_keyboard_navigation_open_and_show_folder_contents() {
     assert!(app.extra_roots[0].tree.is_loaded());
 
     let mut tree = Node::root(ws1.path());
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     step_tree(&ctx, &mut tree, Vec::new(), egui::Modifiers::NONE);
     let at = egui::pos2(60.0, row_y(0));
     step_tree(
@@ -291,6 +303,7 @@ fn adding_folder_and_keyboard_navigation_open_and_show_folder_contents() {
     assert!(!tree.children.as_ref().unwrap()[0].expanded);
     send_key(egui::Key::ArrowRight, &mut tree);
     assert!(tree.children.as_ref().unwrap()[0].expanded);
+    drain_tree_loads(&mut tree);
     send_key(egui::Key::ArrowDown, &mut tree);
     assert_eq!(selected(&ctx), Some(ws1.path().join("folder_a/inside.rs")));
     let opened = send_key(egui::Key::Enter, &mut tree);

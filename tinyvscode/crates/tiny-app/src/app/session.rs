@@ -4,8 +4,8 @@ mod writer;
 
 use std::time::Instant;
 
-use tiny_config::{Session, SessionTab, TERMINAL_SNAPSHOT_BYTES};
-use tiny_git::DiffKind;
+use tiny_core::config::{Session, SessionTab};
+use tiny_core::git::DiffKind;
 
 use crate::shell::web::WebTab;
 
@@ -206,16 +206,7 @@ impl App {
                 self.saved_folder_terminals = ft;
             }
             if !self.restricted {
-                for tab in &self.terminals {
-                    let text = tab.terminal.export_scrollback_text(400);
-                    if let Some(bytes) = crate::terminal::daemon::encode_cold_snapshot(
-                        &text,
-                        TERMINAL_SNAPSHOT_BYTES,
-                    ) {
-                        let id = tab.terminal.daemon_id().unwrap_or(tab.id);
-                        let _ = store.save_terminal_snapshot(id, &bytes);
-                    }
-                }
+                super::terminals::persist_terminal_snapshots(&self.terminals, &store);
             }
         } else if slot.enqueue(payload) {
             let tx = self.tx.clone();

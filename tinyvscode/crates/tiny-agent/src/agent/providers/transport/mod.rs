@@ -1,0 +1,373 @@
+use super::{MAX_CONTEXT_BYTES, Message, Request, State, Wire};
+use anyhow::{Result, anyhow, ensure};
+mod http;
+use http::HttpStatus;
+use std::sync::Mutex;
+use url::{Host, Url};
+
+pub(in crate::agent) fn base_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| anyhow!("Invalid provider URL"))?;
+    let local = match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "Provider requires HTTPS or loopback HTTP"
+    );
+    ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "Invalid provider URL components"
+    );
+    Ok(url)
+}
+
+fn endpoint(request: &Request, streaming: bool) -> Result<Url> {
+    let mut url = base_url(&request.base_url)?;
+    ensure!(!request.model.is_empty(), "Provider model is required");
+    let mut path = url
+        .path_segments_mut()
+        .map_err(|()| anyhow!("Invalid provider URL path"))?;
+    path.pop_if_empty();
+    match request.wire {
+        Wire::OpenAiChat => {
+            path.extend(["chat", "completions"]);
+        }
+        Wire::AnthropicMessages { .. } => {
+            path.push("messages");
+        }
+        Wire::GeminiGenerateContent => {
+            let method = if streaming {
+                "streamGenerateContent"
+            } else {
+                "generateContent"
+            };
+            path.extend(["models", &format!("{}:{method}", request.model)]);
+        }
+    }
+    drop(path);
+    if streaming && matches!(request.wire, Wire::GeminiGenerateContent) {
+        url.query_pairs_mut().append_pair("alt", "sse");
+    }
+    Ok(url)
+}
+
+fn option(config: &mut String, name: &str, value: &str) {
+    config.push_str(name);
+    config.push_str(" = \"");
+    for c in value.chars() {
+        if matches!(c, '"' | '\\') {
+            config.push('\\');
+        }
+        config.push(c);
+    }
+    config.push_str("\"\n");
+}
+
+#[derive(serde::Serialize)]
+struct StreamBody<'a> {
+    #[serde(flatten)]
+    payload: &'a serde_json::Value,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+#[derive(serde::Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+fn body_config(request: &Request, payload: &serde_json::Value, streaming: bool) -> Result<String> {
+    let mut config = headers(
+        request.wire,
+        &endpoint(request, streaming)?,
+        request.secret.as_deref(),
+    )?;
+    let data = if streaming && !matches!(request.wire, Wire::GeminiGenerateContent) {
+        serde_json::to_string(&StreamBody {
+            payload,
+            stream: true,
+            stream_options: matches!(request.wire, Wire::OpenAiChat).then_some(StreamOptions {
+                include_usage: true,
+            }),
+        })?
+    } else {
+        payload.to_string()
+    };
+    ensure!(
+        data.len() <= MAX_CONTEXT_BYTES,
+        "Encoded conversation exceeds context byte limit"
+    );
+    option(&mut config, "data-raw", &data);
+    Ok(config)
+}
+
+pub(in crate::agent) fn send_tool_step(
+    request: &Request,
+    body: &mut serde_json::Value,
+    shared: &Mutex<State>,
+) -> Result<serde_json::Value> {
+    inference(request, body, shared, true)
+}
+
+pub(in crate::agent) fn send_prewarm_step(
+    request: &Request,
+    body: &mut serde_json::Value,
+    shared: &Mutex<State>,
+) -> Result<serde_json::Value> {
+    inference(request, body, shared, false)
+}
+
+pub(in crate::agent) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<String> {
+    let mut config = String::new();
+    option(&mut config, "url", url.as_str());
+    let loopback = match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    if loopback {
+        option(&mut config, "noproxy", "*");
+    }
+    option(&mut config, "header", "Content-Type: application/json");
+    if matches!(wire, Wire::AnthropicMessages { .. }) {
+        option(&mut config, "header", "anthropic-version: 2023-06-01");
+    }
+    if let Some(key) = secret {
+        ensure!(
+            !key.is_empty() && key.bytes().all(|c| c.is_ascii_graphic()),
+            "Invalid credential"
+        );
+        let prefix = match wire {
+            Wire::OpenAiChat => "Authorization: Bearer ",
+            Wire::AnthropicMessages { .. } => "x-api-key: ",
+            Wire::GeminiGenerateContent => "x-goog-api-key: ",
+        };
+        option(&mut config, "header", &format!("{prefix}{key}"));
+    }
+    Ok(config)
+}
+
+pub(in crate::agent) fn send(request: &Request, shared: &Mutex<State>) -> Result<String> {
+    let instructions = if request.options.role == super::TurnRole::Advisory {
+        super::instructions::ADVISOR
+    } else {
+        super::instructions::AGENT
+    };
+    ensure!(
+        request
+            .messages
+            .iter()
+            .map(Message::context_bytes)
+            .sum::<usize>()
+            <= MAX_CONTEXT_BYTES,
+        "Conversation exceeds context byte limit"
+    );
+    let mut body =
+        request
+            .wire
+            .body_with_instructions(&request.model, &request.messages, instructions);
+    let data = inference(request, &mut body, shared, true)?;
+    ensure!(
+        request.wire.batch(&data, 0)?.is_none(),
+        "A text-only request returned an unexpected tool call"
+    );
+    let text = request.wire.decode(&data)?;
+    Ok(request
+        .secret
+        .as_ref()
+        .map_or_else(|| text.clone(), |key| text.replace(key, "[redacted]")))
+}
+
+fn inference(
+    request: &Request,
+    body: &mut serde_json::Value,
+    shared: &Mutex<State>,
+    allow_stream: bool,
+) -> Result<serde_json::Value> {
+    super::instructions::conversation_cache(request, body);
+    let sink = allow_stream
+        .then(|| {
+            shared
+                .lock()
+                .expect("turn state mutex")
+                .public_delta
+                .clone()
+        })
+        .flatten();
+    let streaming = sink.is_some();
+    let attempt = |payload: &serde_json::Value, streaming| -> Result<serde_json::Value> {
+        http::exchange(
+            &body_config(request, payload, streaming)?,
+            shared,
+            |input, event_stream| {
+                if event_stream {
+                    super::stream::decode(
+                        input,
+                        request.wire,
+                        request.secret.as_deref(),
+                        &mut |text| {
+                            if let Some(sink) = &sink {
+                                ensure!(
+                                    !shared.lock().expect("turn state mutex").cancelled,
+                                    "Turn cancelled"
+                                );
+                                sink(text)?;
+                            }
+                            Ok(())
+                        },
+                    )
+                } else {
+                    http::json(input)
+                }
+            },
+        )
+    };
+    let mut response = attempt(body, streaming);
+    for _ in 0..2 {
+        if let Err(err) = &response
+            && err
+                .downcast_ref::<HttpStatus>()
+                .is_some_and(|s| s.cache_param_unsupported)
+            && strip_cache_extension(body)
+        {
+            response = attempt(body, streaming);
+        } else {
+            break;
+        }
+    }
+    let response = match response {
+        Err(err)
+            if streaming
+                && err.downcast_ref::<HttpStatus>().is_some_and(|s| {
+                    s.stream_unsupported
+                        || (matches!(request.wire, Wire::GeminiGenerateContent)
+                            && matches!(s.status, 404 | 405))
+                }) =>
+        {
+            attempt(body, false)
+        }
+        Err(err)
+            if err
+                .downcast_ref::<HttpStatus>()
+                .is_some_and(|s| matches!(s.status, 429 | 503)) =>
+        {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            attempt(body, streaming)
+        }
+        other => other,
+    }?;
+    shared
+        .lock()
+        .expect("turn state mutex")
+        .cache
+        .observe(request.wire, &response);
+    Ok(response)
+}
+
+pub(in crate::agent) fn exchange(config: &str, shared: &Mutex<State>) -> Result<serde_json::Value> {
+    http::exchange(config, shared, |input, _| http::json(input))
+}
+
+fn strip_cache_extension(body: &mut serde_json::Value) -> bool {
+    let Some(map) = body.as_object_mut() else {
+        return false;
+    };
+    if map.remove("prompt_cache_retention").is_some() {
+        return true;
+    }
+    if map.remove("prompt_cache_key").is_some() {
+        return true;
+    }
+    // Pass 1: downgrade 1h `ttl` extensions to baseline `{"type":"ephemeral"}` across all four
+    // Anthropic breakpoint tiers (top-level, `system`, `tools`, and `messages[*].content[*]`).
+    if downgrade_anthropic_ttl(map) {
+        return true;
+    }
+    // Pass 2: remove `cache_control` completely from every tier for non-caching gateways.
+    strip_all_cache_control(map)
+}
+
+fn visit_anthropic_cache_targets(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    mut f: impl FnMut(&mut serde_json::Map<String, serde_json::Value>) -> bool,
+) -> bool {
+    let mut changed = f(map);
+    for key in ["system", "tools"] {
+        if let Some(items) = map.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    changed |= f(obj);
+                }
+            }
+        }
+    }
+    if let Some(msgs) = map
+        .get_mut("messages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for msg in msgs {
+            if let Some(parts) = msg
+                .get_mut("content")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for part in parts {
+                    if let Some(obj) = part.as_object_mut() {
+                        changed |= f(obj);
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn downgrade_anthropic_ttl(map: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    visit_anthropic_cache_targets(map, |obj| {
+        obj.get_mut("cache_control")
+            .and_then(serde_json::Value::as_object_mut)
+            .is_some_and(|cc| cc.remove("ttl").is_some())
+    })
+}
+
+fn strip_all_cache_control(map: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    visit_anthropic_cache_targets(map, |obj| obj.remove("cache_control").is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn strip_cache_extension_downgrades_1h_ttl_then_clears_all_four_anthropic_tiers() {
+        let mut body = json!({
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            "tools": [{"name": "search", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "note", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+                {"role": "user", "content": "prompt"}
+            ]
+        });
+        assert!(strip_cache_extension(&mut body));
+        for ptr in [
+            "/cache_control",
+            "/system/0/cache_control",
+            "/tools/0/cache_control",
+            "/messages/0/content/0/cache_control",
+        ] {
+            assert_eq!(body.pointer(ptr), Some(&json!({"type": "ephemeral"})));
+        }
+        assert!(strip_cache_extension(&mut body));
+        assert!(!body.to_string().contains("cache_control"));
+        assert!(!strip_cache_extension(&mut body));
+    }
+}

@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use tiny_config::WorkspaceSpec;
-use tiny_notify::{Notification, Source};
+use tiny_core::config::WorkspaceSpec;
+use tiny_core::notify::{Notification, Source};
 
 use crate::shell::notify_view::NeverChoices;
 
@@ -183,13 +183,13 @@ impl App {
         let demo = Notification::new(
             "smoke.demo",
             "Installing rust-analyzer",
-            tiny_notify::Level::Info,
+            tiny_core::notify::Level::Info,
             Source::App,
         )
         .body("Downloading the release for this platform into ~/.tinyeditor/servers/")
         .button("smoke.output", "Show Output", true)
         .button("smoke.cancel", "Cancel", true)
-        .progress(tiny_notify::Progress::Fraction {
+        .progress(tiny_core::notify::Progress::Fraction {
             done: 42,
             total: 100,
             line: "rust-analyzer-aarch64-apple-darwin.gz: 4.2 of 10 MB".to_owned(),

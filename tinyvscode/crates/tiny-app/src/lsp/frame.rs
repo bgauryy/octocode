@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{Context, Ui};
-use tiny_lsp::Position;
+use tiny_core::lsp::Position;
 
 use super::completion::List;
 use super::definition::paint_link;
@@ -114,7 +114,7 @@ impl State {
         let text_changed = self.text_hash.is_some_and(|hash| hash != drawn.text_hash);
         self.text_hash = Some(drawn.text_hash);
         if drawn.changed {
-            self.edited(drawn.text, drawn.caret, drawn.typed, now);
+            self.edited_with_buffer(drawn.text, drawn.buf, drawn.caret, drawn.typed, now);
         } else if text_changed {
             // Changed by the app (undo, an accepted suggestion, a reload): places moved.
             self.close_all();
@@ -137,12 +137,7 @@ impl State {
                 self.problems(drawn.text, drawn.text_hash);
                 self.paint_waves(ui, drawn);
                 if prefs.error_lens {
-                    super::error_lens::paint_error_lens(
-                        ui,
-                        drawn,
-                        &self.diagnostics,
-                        prefs.error_lens_max_problems,
-                    );
+                    self.paint_error_lens_cached(ui, drawn, prefs.error_lens_max_problems);
                 }
             }
             self.rects.clear();
@@ -159,12 +154,7 @@ impl State {
         self.send_due(&ctx, drawn, now);
         self.paint_waves(ui, drawn);
         if prefs.error_lens && !self.diagnostics.is_empty() {
-            super::error_lens::paint_error_lens(
-                ui,
-                drawn,
-                &self.diagnostics,
-                prefs.error_lens_max_problems,
-            );
+            self.paint_error_lens_cached(ui, drawn, prefs.error_lens_max_problems);
         }
         let pressed = ui.input(|input| {
             input
@@ -200,14 +190,14 @@ impl State {
             return;
         }
         self.probe = probe.nonce;
-        let line_start = tiny_lsp::char_index_of(
+        let line_start = tiny_core::lsp::char_index_of(
             drawn.text,
             Position {
                 line: probe.line.saturating_sub(1),
                 character: 0,
             },
         );
-        let line_end = tiny_lsp::char_index_of(
+        let line_end = tiny_core::lsp::char_index_of(
             drawn.text,
             Position {
                 line: probe.line.saturating_sub(1),
@@ -218,16 +208,20 @@ impl State {
         match probe.kind {
             crate::shell::smoke::Probe::Hover | crate::shell::smoke::Probe::Preview => {
                 let preview = probe.kind == crate::shell::smoke::Probe::Preview;
-                if let Some(word) = word_at(drawn.galley, at) {
-                    self.open_hover(drawn.text, at, word, preview, true);
+                if let Some(local_at) = at.checked_sub(drawn.char_offset)
+                    && let Some(word) = word_at(drawn.galley, local_at)
+                {
+                    let global_word = drawn.char_offset + word.start..drawn.char_offset + word.end;
+                    self.open_hover(drawn.snapshot_arc(), at, global_word, preview, true);
                 }
             }
             crate::shell::smoke::Probe::Complete => {
-                crate::editor::view::select(ctx, drawn.widget, at, at);
+                let local_at = at.saturating_sub(drawn.char_offset);
+                crate::editor::view::select(ctx, drawn.widget, local_at, local_at);
                 self.caret = Some(at);
                 if self.completion_options().is_some() {
                     let (start, prefix) = word_before(drawn.text, at);
-                    let seq = self.ask(Ask::Completion { at, trigger: None }, drawn.text);
+                    let seq = self.ask(Ask::Completion { at, trigger: None }, drawn.snapshot_arc());
                     self.waiting.completion = Some(Asked {
                         seq,
                         at,
@@ -281,7 +275,7 @@ impl State {
             if now >= due {
                 self.doc_symbols_hash = Some(drawn.text_hash);
                 self.doc_symbols_due = None;
-                let _ = self.ask(Ask::DocumentSymbols, drawn.text);
+                let _ = self.ask_resolved(Ask::DocumentSymbols, drawn.snapshot_arc(), drawn.buf);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
             }
@@ -292,7 +286,11 @@ impl State {
             } else if let Some(caret) = drawn.caret {
                 let trigger = self.suggest.take().and_then(|suggest| suggest.trigger);
                 let (start, prefix) = word_before(drawn.text, caret);
-                let seq = self.ask(Ask::Completion { at: caret, trigger }, drawn.text);
+                let seq = self.ask_resolved(
+                    Ask::Completion { at: caret, trigger },
+                    drawn.snapshot_arc(),
+                    drawn.buf,
+                );
                 self.waiting.completion = Some(Asked {
                     seq,
                     at: caret,
@@ -335,10 +333,9 @@ impl State {
             .map(|server| Arc::clone(&server.languages));
         let language_of = |tag: &str| {
             let p = fence_path(tag);
-            languages.as_ref().map_or_else(
-                || crate::editor::highlight::builtin_shared(&p),
-                |r| r.shared(&p),
-            )
+            languages
+                .as_ref()
+                .map_or_else(|| tiny_core::grammar::builtin_shared(&p), |r| r.shared(&p))
         };
         let mut shown = self.draw_hover(ctx, drawn, &language_of);
         self.draw_signature(ctx, drawn, &language_of);

@@ -212,7 +212,7 @@ impl App {
         }
     }
 
-    pub(crate) fn on_lsp_references(&mut self, locs: Vec<tiny_lsp::Location>) {
+    pub(crate) fn on_lsp_references(&mut self, locs: Vec<tiny_core::lsp::Location>) {
         match locs.as_slice() {
             [] => self.notify("No references found", false),
             [only] => self.open_file_at(&only.path, Some(only.line), true),
@@ -222,7 +222,7 @@ impl App {
         }
     }
 
-    pub(crate) fn on_lsp_code_actions(&mut self, items: Vec<tiny_lsp::CodeActionItem>) {
+    pub(crate) fn on_lsp_code_actions(&mut self, items: Vec<tiny_core::lsp::CodeActionItem>) {
         if items.is_empty() {
             self.notify("No quick fixes or code actions available here", false);
         } else {
@@ -234,7 +234,7 @@ impl App {
 
     pub(crate) fn on_lsp_rename(
         &mut self,
-        result: anyhow::Result<Option<tiny_lsp::WorkspaceEdit>>,
+        result: anyhow::Result<Option<tiny_core::lsp::WorkspaceEdit>>,
     ) {
         match result {
             Ok(Some(edit)) => self.apply_workspace_edit(edit),
@@ -243,7 +243,7 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_workspace_edit(&mut self, edit: tiny_lsp::WorkspaceEdit) {
+    pub(crate) fn apply_workspace_edit(&mut self, edit: tiny_core::lsp::WorkspaceEdit) {
         if self.restricted {
             self.notify("Trust this folder before applying workspace edits", true);
             return;
@@ -286,7 +286,7 @@ impl App {
         for (safe_path, edits) in validated {
             let tab = super::super::tabs::editor_mut(&mut self.tabs, &safe_path);
             if let Some(ed) = tab {
-                ed.text = tiny_lsp::apply_text_edits(&ed.text, &edits);
+                ed.text = tiny_core::lsp::apply_text_edits(&ed.text, &edits);
                 ed.changed(now);
                 open += 1;
             } else {
@@ -298,7 +298,7 @@ impl App {
                 .iter()
                 .filter(|(path, edits)| {
                     std::fs::read_to_string(path).is_ok_and(|src| {
-                        let updated = tiny_lsp::apply_text_edits(&src, edits);
+                        let updated = tiny_core::lsp::apply_text_edits(&src, edits);
                         crate::editor::files::write_file(path, updated.as_bytes()).is_ok()
                     })
                 })

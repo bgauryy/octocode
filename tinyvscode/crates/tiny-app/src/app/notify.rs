@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tiny_notify::{Notification, Source};
+use tiny_core::notify::{Notification, Source};
 
 use crate::shell::notify_view::{AsyncNeverChoices, NeverChoices};
 
@@ -43,7 +43,7 @@ impl App {
         let offer = Notification::new(
             format!("{HIGHLIGHT_OFFER}{key}"),
             format!("Add {} highlighting?", grammar.title),
-            tiny_notify::Level::Info,
+            tiny_core::notify::Level::Info,
             Source::App,
         )
         .body(format!(
@@ -87,7 +87,9 @@ impl App {
                         self.apply_lsp(effect);
                     }
                 }
-                (Source::Plugin(name), Some(button)) if button != tiny_notify::NEVER_BUTTON => {
+                (Source::Plugin(name), Some(button))
+                    if button != tiny_core::notify::NEVER_BUTTON =>
+                {
                     self.plugin_clicked(&name, &answer.key, &button);
                 }
                 (Source::App, Some(button)) if button == ADD_HIGHLIGHTING => {
@@ -100,7 +102,8 @@ impl App {
     }
 
     pub(crate) fn question_open(&self) -> bool {
-        self.confirm_delete.is_some()
+        self.choosing_context_destination()
+            || self.confirm_delete.is_some()
             || self.confirm_patch.is_some()
             || self.confirm_discard.is_some()
             || self.unsaved.is_some()

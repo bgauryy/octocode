@@ -10,13 +10,13 @@ use super::place::{anchor, popup};
 use super::text::{char_under, word_at};
 use super::waves::{severity_color, severity_name};
 use super::{Ask, Drawn, HoverBox, LanguageOf, Rest, State};
-use crate::look::design;
+use tiny_ui::design;
 
 impl State {
     /// Opens the hover box (or the preview, with Cmd) for the word at `at`.
     pub(crate) fn open_hover(
         &mut self,
-        text: &str,
+        text: impl super::IntoSharedStr,
         at: usize,
         word: Range<usize>,
         preview: bool,
@@ -78,8 +78,13 @@ impl State {
                     .is_none_or(|layer| layer == ui.layer_id())
         });
         let target = on_text.and_then(|at| {
-            let index = char_under(drawn.galley, at - drawn.origin)?;
-            Some((index, word_at(drawn.galley, index)?))
+            let local_index = char_under(drawn.galley, at - drawn.origin)?;
+            let local_word = word_at(drawn.galley, local_index)?;
+            let base = drawn.char_offset;
+            Some((
+                base + local_index,
+                base + local_word.start..base + local_word.end,
+            ))
         });
         let over_popup = pointer.is_some_and(|at| self.rects.iter().any(|rect| rect.contains(at)));
         match &target {
@@ -137,7 +142,7 @@ impl State {
         if rest.command && !definition {
             return;
         }
-        self.open_hover(drawn.text, at, word, preview, false);
+        self.open_hover(drawn.snapshot_arc(), at, word, preview, false);
     }
 
     /// Draws the hover box when it has something to show; returns whether the server's

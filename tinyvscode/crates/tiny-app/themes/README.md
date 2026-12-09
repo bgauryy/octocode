@@ -1,6 +1,6 @@
 # Bundled themes
 
-Each file is one theme in the TOML format that `Theme::from_toml` reads (`../src/look/theme/toml_file.rs`). The header comment
+Each file is one theme in the TOML format that `from_toml` reads ([`../src/app/themes/toml_file.rs`](../src/app/themes/toml_file.rs)). The header comment
 of each file names where its values come from.
 
 | File | Name | Kind | Source of the values | License of the source |
@@ -21,8 +21,8 @@ of each file names where its values come from.
 
 ## How the keys map to the window
 
-`background` is behind the editor, the diff and text boxes; `panel` is behind the side bar, the terminal tabs and
-the status bar, and is also the terminal's background. `text` is the normal text and `weak_text` the dimmed
+`background` is behind the editor, the diff and text boxes; `panel` is behind the sidebar, the terminal tabs and
+the status footer, and is also the terminal's background. `text` is the normal text and `weak_text` the dimmed
 text, so both must be readable on `background` and on `panel`. `accent` fills the primary button under white
 text, tints the selected row or tab and colors links. `border` is the line between surfaces. `added` and
 `removed` color the diff's added and removed lines, drawn translucent. `[terminal]` holds `foreground`,

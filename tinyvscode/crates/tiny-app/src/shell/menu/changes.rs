@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tiny_git::{Change, DiffKind, PatchAction};
+use tiny_core::git::{Change, DiffKind, PatchAction};
 
 use super::tree::{copy_paths, reveal};
 use super::{Env, Item, Section};

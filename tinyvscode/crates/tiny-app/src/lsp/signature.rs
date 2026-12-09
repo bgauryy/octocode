@@ -10,7 +10,11 @@ use super::place::{anchor, popup};
 use super::{Drawn, LanguageOf, State};
 
 /// A signature's label in code, its active parameter in the strong color and underlined.
-fn signature_job(ui: &Ui, signature: &tiny_lsp::Signature, active: Option<usize>) -> LayoutJob {
+fn signature_job(
+    ui: &Ui,
+    signature: &tiny_core::lsp::Signature,
+    active: Option<usize>,
+) -> LayoutJob {
     let font = TextStyle::Monospace.resolve(ui.style());
     let (plain, strong) = (ui.visuals().text_color(), ui.visuals().strong_text_color());
     let bold = active

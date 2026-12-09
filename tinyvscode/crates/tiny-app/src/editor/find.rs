@@ -1,6 +1,6 @@
 //! In-buffer Find & Replace bar (`Cmd/Ctrl+F` Find, `Cmd/Ctrl+Alt+F` Replace).
 //!
-//! Uses [`tiny_search::find_spans`] so smart-case, whole-word, and regex behavior match
+//! Uses [`tiny_core::search::find_spans`] so smart-case, whole-word, and regex behavior match
 //! workspace search identically. `Replace` and `Replace All` commit through `Editor::changed`
 //! so `Cmd/Ctrl+Z` undoes `Replace All` in a single step.
 
@@ -9,11 +9,11 @@ use std::time::Instant;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Id, Key, Margin, Modifiers, RichText, Ui};
-use tiny_search::{Query, find_spans};
+use tiny_core::search::{Query, find_spans};
 
 use crate::editor::files::Editor;
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 #[derive(Debug, Default)]
 pub struct BufferFindState {
@@ -262,6 +262,14 @@ impl BufferFindState {
         let Some(&(b_start, b_end, c_start, _)) = self.matches.get(self.active) else {
             return;
         };
+        if crate::editor::files::would_exceed_editor_cap(
+            text.len(),
+            b_end - b_start,
+            self.replace_with.len(),
+        ) {
+            self.error = Some("Edit exceeds 16 MiB editor limit".to_owned());
+            return;
+        }
         text.replace_range(b_start..b_end, &self.replace_with);
         dirty.mark_changed(ctx, c_start + self.replace_with.chars().count());
         self.cached_key = None;
@@ -275,9 +283,13 @@ impl BufferFindState {
         dirty: &mut EditorEdit<'_>,
     ) {
         if let Ok((replaced, count)) =
-            tiny_search::replace_all_text(text, &self.query, &self.replace_with)
+            tiny_core::search::replace_all_text(text, &self.query, &self.replace_with)
             && count > 0
         {
+            if crate::editor::files::would_exceed_editor_cap(replaced.len(), 0, 0) {
+                self.error = Some("Replace All exceeds 16 MiB editor limit".to_owned());
+                return;
+            }
             *text = replaced;
             dirty.mark_changed(ctx, (*dirty.cursor).unwrap_or(0).min(text.chars().count()));
             self.cached_key = None;

@@ -3,14 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, DragAndDrop, FontId, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    self, Align2, Color32, DragAndDrop, FontId, Rect, Response, Sense, Stroke, Ui, Vec2,
 };
 
 use crate::app::{Action, App};
-use crate::look::design;
-use crate::look::icons;
 use crate::shell::dnd::{self, DragSource, UiDrag};
+use tiny_ui::design;
+use tiny_ui::icons;
 
 impl App {
     /// Top drop banner shown inside `FILES` whenever external OS folders or `.code-workspace`
@@ -19,7 +18,7 @@ impl App {
         let has_ext_dir = matches!(
             dnd::active_drag(ui.ctx()),
             Some(DragSource::External(ref paths))
-                if paths.iter().any(|p| p.is_dir() || tiny_config::is_workspace_file(p))
+                if paths.iter().any(|p| p.is_dir() || tiny_core::config::is_workspace_file(p))
         ) || !dnd::pending_os_drops(ui.ctx()).is_empty();
         if !has_ext_dir {
             return;
@@ -29,19 +28,7 @@ impl App {
         let inner = rect.shrink2(Vec2::new(f32::from(design::PAD), 1.0));
         let hovered = ui.rect_contains_pointer(rect);
         let accent = self.theme.accent;
-        let fill = Color32::from_rgba_unmultiplied(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            if hovered { 42 } else { 18 },
-        );
-        ui.painter().rect(
-            inner,
-            CornerRadius::same(design::RADIUS),
-            fill,
-            Stroke::new(if hovered { 1.5 } else { 1.0 }, accent),
-            StrokeKind::Inside,
-        );
+        design::drop_target(ui, inner, accent, true, hovered);
         let label = if self.workspace_spec.is_empty() {
             format!("{}  Drop folder here to open", icons::FOLDER_OPEN)
         } else {
@@ -95,7 +82,7 @@ impl App {
                 dnd::edge_auto_scroll(ui);
                 let primary_name = self.workspace_spec.roots().first().map_or_else(
                     || "Folder 1".to_owned(),
-                    tiny_config::WorkspaceFolderSpec::display_name,
+                    tiny_core::config::WorkspaceFolderSpec::display_name,
                 );
                 let primary_path = self.root.clone();
                 let p_resp = super::heading_row(ui, &primary_name);
@@ -180,7 +167,7 @@ impl App {
                     resp.rect.bottom() - 1.0
                 };
                 ui.painter()
-                    .hline(resp.rect.x_range(), y, Stroke::new(2.0, accent));
+                    .hline(resp.rect.x_range(), y, Stroke::new(design::MARK, accent));
                 let dir_glyph = if before { icons::PREVIOUS } else { icons::NEXT };
                 dnd::set_badge(ctx, format!("{dir_glyph} Reorder Folder"), true);
                 if ctx.input(|i| i.pointer.any_released()) {
@@ -274,8 +261,11 @@ impl App {
             } else {
                 resp.rect.right() - 1.0
             };
-            ui.painter()
-                .vline(x, resp.rect.y_range(), Stroke::new(2.0, self.theme.accent));
+            ui.painter().vline(
+                x,
+                resp.rect.y_range(),
+                Stroke::new(design::MARK, self.theme.accent),
+            );
             let dir_glyph = if before { icons::BACK } else { icons::FORWARD };
             dnd::set_badge(ctx, format!("{dir_glyph} Reorder Tab"), true);
             if ctx.input(|i| i.pointer.any_released()) {
@@ -325,11 +315,5 @@ impl App {
 }
 
 pub(super) fn paint_zone_border(ui: &Ui, rect: Rect, accent: Color32) {
-    ui.painter().rect(
-        rect.shrink(1.0),
-        CornerRadius::same(design::RADIUS),
-        Color32::TRANSPARENT,
-        Stroke::new(1.5, accent),
-        StrokeKind::Inside,
-    );
+    design::drop_target(ui, rect.shrink(1.0), accent, false, false);
 }

@@ -3,185 +3,52 @@
 
 mod acp;
 mod acp_auth;
-pub(crate) mod agent_mcp;
-mod bridge;
-pub(crate) mod changeset;
+mod activity_label;
+pub(crate) mod chat_plan;
 mod composer;
-pub(crate) mod connect_cli;
-mod connect_cli_stdio;
 pub(crate) mod connections;
 mod context_files;
+mod editor_context;
 mod empty_chat;
-mod fs_access;
 mod inline_review;
-mod listen;
-pub(crate) mod locks;
-pub(crate) mod login;
-pub(crate) mod lsp_tools;
-pub(crate) mod manage_cli;
-mod mcp_relay;
 pub(crate) mod panel;
 mod panel_chat;
-mod remote_mcp;
+pub(crate) mod provider_icons;
 pub(crate) mod revert;
-pub(crate) mod roots;
 mod session_model;
 mod sessions_view;
 mod transcript;
 mod ui;
-pub(crate) mod workspace_mcp_cli;
-pub(crate) mod workspace_providers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
 
 use anyhow::Result;
 use eframe::egui;
-use serde_json::Value;
-use tiny_agent::event::{ActivityLog, AgentEvent};
-use tiny_agent::window::{DiagnosticsQuery, Edit, LspQuery, Notice};
+pub(crate) use tiny_core::agent::changeset;
+use tiny_core::agent::changeset::ChangesetTracker;
+use tiny_core::agent::event::ActivityLog;
+#[cfg(test)]
+pub(crate) use tiny_core::bridge::locks;
+use tiny_core::bridge::roots::WorkspaceRoots;
+pub(crate) use tiny_core::bridge::{
+    Bridge, Call, DiagPulse, FileLocks, ListenerHandle, Request, Ticket, bridge_impl as bridge,
+    lsp_tools, roots,
+};
 
 use crate::app::Msg;
 
 pub(crate) use acp::{AcpPhase, AcpSession, AgentTab, ChatEntry};
-use bridge::Bridge;
-use changeset::ChangesetTracker;
-use listen::ListenerHandle;
-use locks::FileLocks;
-use lsp_tools::LspPlan;
-use roots::WorkspaceRoots;
 pub(crate) use ui::{handle, handle_call};
 
-/// How long a connection waits for the UI thread to take a request.
-const REPLY_WAIT: Duration = Duration::from_secs(3);
-const ACCEPT_RETRY: Duration = Duration::from_millis(100);
-const MAX_CONNECTIONS: usize = 32;
-const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// The source named on an agent's notifications when no `initialize` named its client.
-const UNNAMED_CLIENT: &str = "agent";
-
-/// Condition-variable pulse signalled whenever a language server publishes fresh diagnostics.
-#[derive(Default)]
-pub(crate) struct DiagPulse {
-    seq: std::sync::Mutex<u64>,
-    cvar: std::sync::Condvar,
+fn gui_dispatch(tx: Sender<Msg>) -> tiny_core::bridge::DispatchFn {
+    Arc::new(move |req| tx.send(Msg::Agent(req)).is_ok())
 }
 
-impl DiagPulse {
-    pub(crate) fn current(&self) -> u64 {
-        *self.seq.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn bump(&self) {
-        let mut guard = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = guard.wrapping_add(1);
-        drop(guard);
-        self.cvar.notify_all();
-    }
-
-    pub(crate) fn wait_since(&self, since: u64, timeout: Duration) {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut guard = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
-        while *guard == since {
-            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                break;
-            };
-            let (next, res) = self
-                .cvar
-                .wait_timeout(guard, rem)
-                .unwrap_or_else(PoisonError::into_inner);
-            guard = next;
-            if res.timed_out() {
-                break;
-            }
-        }
-    }
-}
-
-const PENDING: u8 = 0;
-const TAKEN: u8 = 1;
-const ABANDONED: u8 = 2;
-
-/// Who owns a request: the UI thread once it takes it, or the connection once it stops waiting.
-#[derive(Clone, Default)]
-pub(crate) struct Ticket(Arc<AtomicU8>);
-
-impl Ticket {
-    pub(crate) fn take(&self) -> bool {
-        self.0
-            .compare_exchange(PENDING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub(crate) fn abandon(&self) -> bool {
-        self.0
-            .compare_exchange(PENDING, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-}
-
-/// A request for the UI thread.
-pub(crate) struct Request {
-    pub(crate) ticket: Ticket,
-    pub(crate) call: Call,
-}
-
-/// Confined calls routed from [`Bridge`] to the UI thread (`Active` or `Warm` workspace).
-pub(crate) enum Call {
-    Text {
-        full: PathBuf,
-        reply: Sender<Option<(String, bool)>>,
-    },
-    Unsaved {
-        reply: Sender<Vec<(PathBuf, String)>>,
-    },
-    Edit {
-        full: PathBuf,
-        shown: String,
-        edit: Edit,
-        reply: Sender<Option<Result<String>>>,
-    },
-    Write {
-        full: PathBuf,
-        shown: String,
-        content: String,
-        expected_revision: Option<String>,
-        reply: Sender<Option<Result<String>>>,
-    },
-    Wrote {
-        created: bool,
-    },
-    Context {
-        reply: Sender<Value>,
-    },
-    Diagnostics {
-        query: DiagnosticsQuery,
-        reply: Sender<Value>,
-    },
-    Lsp {
-        query: LspQuery,
-        reply: Sender<LspPlan>,
-    },
-    Open {
-        full: PathBuf,
-        shown: String,
-        line: Option<usize>,
-        diff: bool,
-        reply: Sender<Result<String>>,
-    },
-    Notify {
-        notice: Notice,
-        client: String,
-        posted: Sender<String>,
-        answer: Sender<Option<String>>,
-    },
-    WithdrawNotice(String),
-    PluginTool(crate::host::worker::ToolCall),
-    Record(AgentEvent),
+fn gui_wake(ctx: egui::Context) -> tiny_core::bridge::WakeFn {
+    Arc::new(move || ctx.request_repaint())
 }
 
 /// The window's MCP server, activity log, and ACP state.
@@ -192,7 +59,7 @@ pub(crate) struct Agent {
     locks: FileLocks,
     pub(crate) changesets: ChangesetTracker,
     pub(crate) diag_pulse: Arc<DiagPulse>,
-    pub(crate) build_semaphore: Option<Arc<tiny_agent::exec::BuildSemaphore>>,
+    pub(crate) build_semaphore: Option<Arc<tiny_core::agent::exec::BuildSemaphore>>,
     bridge_meta: Option<(PathBuf, Sender<Msg>, egui::Context, bool)>,
     pub(crate) waiting: HashMap<String, Sender<Option<String>>>,
     pub(crate) next: u64,
@@ -201,10 +68,12 @@ pub(crate) struct Agent {
     pub(crate) terminal_id: Option<u64>,
     pub(crate) acp: AcpSession,
     pub(crate) connections: connections::Connections,
+    pending_context: Option<editor_context::Attachment>,
 }
 
 impl Agent {
     /// Starts the `MCP` listener(s) for `roots` (`SingleFolder` or `MultiRoot`).
+    #[cfg(test)]
     pub(crate) fn start_with_roots(
         home: &Path,
         roots: WorkspaceRoots,
@@ -241,13 +110,14 @@ impl Agent {
     pub(crate) fn make_bridge(&self, home: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Bridge {
         Bridge {
             home,
+            worktree: false,
             has_plugin_host: true,
             roots: Arc::clone(&self.roots),
             locks: self.locks.clone(),
             changesets: self.changesets.clone(),
             diag_pulse: Arc::clone(&self.diag_pulse),
-            tx,
-            ctx,
+            dispatch: gui_dispatch(tx),
+            wake: gui_wake(ctx),
         }
     }
 
@@ -263,23 +133,24 @@ impl Agent {
         let sb_roots = WorkspaceRoots::single(worktree_root, exclude_globs);
         Bridge {
             home,
+            worktree: true,
             has_plugin_host: true,
             roots: Arc::new(RwLock::new(sb_roots)),
             locks: FileLocks::default(),
             changesets: self.changesets.clone(),
             diag_pulse: Arc::clone(&self.diag_pulse),
-            tx,
-            ctx,
+            dispatch: gui_dispatch(tx),
+            wake: gui_wake(ctx),
         }
     }
 
     pub(crate) fn shared_build_semaphore(
         &mut self,
         max_slots: usize,
-    ) -> Arc<tiny_agent::exec::BuildSemaphore> {
+    ) -> Arc<tiny_core::agent::exec::BuildSemaphore> {
         Arc::clone(
             self.build_semaphore
-                .get_or_insert_with(|| tiny_agent::exec::BuildSemaphore::new(max_slots)),
+                .get_or_insert_with(|| tiny_core::agent::exec::BuildSemaphore::new(max_slots)),
         )
     }
 
@@ -297,16 +168,8 @@ impl Agent {
         if self.listener.primary_socket().is_some()
             && let Some((home, tx, ctx, has_plugin_host)) = &self.bridge_meta
         {
-            let bridge = Bridge {
-                home: home.clone(),
-                has_plugin_host: *has_plugin_host,
-                roots: Arc::clone(&self.roots),
-                locks: self.locks.clone(),
-                changesets: self.changesets.clone(),
-                diag_pulse: Arc::clone(&self.diag_pulse),
-                tx: tx.clone(),
-                ctx: ctx.clone(),
-            };
+            let mut bridge = self.make_bridge(home.clone(), tx.clone(), ctx.clone());
+            bridge.has_plugin_host = *has_plugin_host;
             let _ = self.listener.ensure_bound(home, &socket_roots, &bridge);
         }
     }

@@ -4,8 +4,8 @@ use eframe::egui::{self, Popup, ScrollArea, Ui};
 
 use super::menu_command;
 use crate::app::{Action, App};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 impl App {
     /// The `…` menu of the terminal actions.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::look::design;
+use tiny_ui::design;
 
 thread_local! {
     /// The test's clock: each frame is 20 ms after the one before.
@@ -57,7 +57,7 @@ fn a_click_selects_and_opens_and_a_double_click_renames() {
     std::fs::write(root.join("src/lib.rs"), "").unwrap();
     std::fs::write(root.join("a.rs"), "").unwrap();
     let mut tree = Node::root(root);
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     tree_frame(&ctx, &mut tree, Vec::new());
     // Rows, one `design::ROW` each from the top: src, a.rs.
     let row = |index: u16| (f32::from(index) + 0.5) * design::ROW;
@@ -153,7 +153,7 @@ fn hidden_explorer_skips_root_listing_until_explorer_is_shown() {
     assert!(!app.tree.is_loaded());
 
     // Running frame 1 with Explorer hidden (`SourceControl`) must not enumerate the root tree.
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     app.first_frame(&ctx);
     app.receive();
     assert!(
@@ -188,7 +188,7 @@ fn inactive_smoke_mode_skips_button_publication_during_tree_draw() {
     std::fs::write(ws.path().join("alpha.rs"), "pub fn a() {}\n").unwrap();
 
     let mut tree = Node::root(ws.path());
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         tree.show(ui);
     });
@@ -197,4 +197,148 @@ fn inactive_smoke_mode_skips_button_publication_during_tree_draw() {
         crate::shell::smoke::button_rect(&ctx, "tree:alpha.rs").is_none(),
         "ordinary sessions must not publish smoke button entries"
     );
+}
+
+#[test]
+fn show_inline_virtualizes_offscreen_rows_in_multi_root_explorer() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-app-tests");
+    std::fs::create_dir_all(&base).unwrap();
+    let ws = tempfile::TempDir::new_in(&base).unwrap();
+    for i in 0..1_500 {
+        std::fs::write(ws.path().join(format!("file_{i:04}.rs")), "").unwrap();
+    }
+    let mut tree = Node::root(ws.path());
+    let ctx = tiny_ui::typeface::test_context();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(320.0, 220.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(200.0)
+            .show(ui, |ui| {
+                let _ = tree.show_inline(ui);
+            });
+    });
+    output.textures_delta.clear();
+    assert!(
+        output.shapes.len() < 300,
+        "expected virtualized O(viewport) shapes in show_inline for 1,500 files, got {} shapes",
+        output.shapes.len()
+    );
+}
+
+fn child_names(node: &Node) -> Vec<&str> {
+    node.children
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|child| child.name.as_str())
+        .collect()
+}
+
+#[test]
+fn subfolder_expansion_loads_children_off_ui_thread_and_adopts_sorted_results() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::TempDir::new().unwrap();
+    let ws = tempfile::TempDir::new().unwrap();
+    let extra = tempfile::TempDir::new().unwrap();
+    let home_path = home.path().canonicalize().unwrap();
+    let ws_path = ws.path().canonicalize().unwrap();
+    let extra_path = extra.path().canonicalize().unwrap();
+
+    std::fs::create_dir_all(ws_path.join("src/.git")).unwrap();
+    std::fs::create_dir_all(ws_path.join("src/z_dir")).unwrap();
+    std::fs::write(ws_path.join("src/b.rs"), "").unwrap();
+    std::fs::write(ws_path.join("src/A.rs"), "").unwrap();
+    std::fs::write(ws_path.join("root.rs"), "").unwrap();
+    std::fs::create_dir_all(extra_path.join("pkg")).unwrap();
+    std::fs::write(extra_path.join("pkg/mod.rs"), "").unwrap();
+
+    let mut app = crate::app::App::for_test(home_path, ws_path, true);
+    app.add_folder_to_workspace(&extra_path);
+    app.tree.ensure_loaded();
+
+    let ctx = tiny_ui::typeface::test_context();
+    let repainted = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&repainted);
+    ctx.set_request_repaint_callback(move |_| flag.store(true, Ordering::Relaxed));
+
+    tree_frame(&ctx, &mut app.tree, Vec::new());
+    assert!(!app.tree.children.as_ref().unwrap()[0].is_loaded());
+    assert!(!app.tree.children.as_ref().unwrap()[0].loading);
+
+    // Click row 0 (`src/`): must mark expanded + loading without synchronous `read_dir`.
+    pause();
+    assert_eq!(click(&ctx, &mut app.tree, 0.5 * design::ROW), [None, None]);
+    let sub = &app.tree.children.as_ref().unwrap()[0];
+    assert!(sub.expanded && sub.loading && !sub.is_loaded());
+    assert!(repainted.load(Ordering::Relaxed));
+
+    // Re-toggling while a load is already in flight must not queue a duplicate read.
+    let src_path = app.root.join("src");
+    app.tree.toggle_async(&ctx, &src_path);
+    app.tree.toggle_async(&ctx, &src_path);
+    assert_eq!(app.tree.requested_loads.len(), 1);
+
+    // Expanding an unloaded subfolder under an extra workspace root queues there too.
+    let extra_pkg = app.extra_roots[0].path.join("pkg");
+    app.extra_roots[0].tree.expand_dir_async(&ctx, &extra_pkg);
+    assert!(!app.extra_roots[0].tree.children.as_ref().unwrap()[0].is_loaded());
+    assert!(app.extra_roots[0].tree.children.as_ref().unwrap()[0].loading);
+
+    // `receive_scheduled` dispatches queued reads off-thread and adopts `Msg::FolderChildrenLoaded`.
+    app.receive_scheduled(&ctx);
+    assert!(app.tree.requested_loads.is_empty());
+    assert!(app.extra_roots[0].tree.requested_loads.is_empty());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.tree.children.as_ref().unwrap()[0].is_loaded()
+        || !app.extra_roots[0].tree.children.as_ref().unwrap()[0].is_loaded()
+    {
+        app.receive_scheduled(&ctx);
+        assert!(Instant::now() < deadline, "FolderChildrenLoaded timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let sub = &app.tree.children.as_ref().unwrap()[0];
+    assert!(!sub.loading);
+    assert_eq!(child_names(sub), ["z_dir", "A.rs", "b.rs"]);
+
+    let pkg = &app.extra_roots[0].tree.children.as_ref().unwrap()[0];
+    assert!(!pkg.loading);
+    assert_eq!(child_names(pkg), ["mod.rs"]);
+}
+
+#[test]
+fn refresh_preserves_nested_expanded_folders_and_inflight_loading() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+    std::fs::write(dir.path().join("a/b/first.rs"), "").unwrap();
+    std::fs::create_dir_all(dir.path().join("c")).unwrap();
+    std::fs::write(dir.path().join("c/inside.rs"), "").unwrap();
+
+    let ctx = tiny_ui::typeface::test_context();
+    let mut root = Node::root(dir.path());
+    root.expand_dir(&dir.path().join("a/b"));
+    root.expand_dir_async(&ctx, &dir.path().join("c"));
+
+    std::fs::write(dir.path().join("a/b/second.rs"), "").unwrap();
+    root.refresh();
+
+    let children = root.children.as_ref().unwrap();
+    let a = &children[0];
+    assert!(a.expanded);
+    let b = &a.children.as_ref().unwrap()[0];
+    assert!(b.expanded);
+    assert_eq!(child_names(b), ["first.rs", "second.rs"]);
+
+    let c = &children[1];
+    assert!(c.expanded && c.loading && !c.is_loaded());
 }

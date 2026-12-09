@@ -134,6 +134,19 @@ pub unsafe extern "C" fn tiny_view(id: i32, id_len: i32) -> i64 {
     })
 }
 
+/// The manifest listens to `status-changed`: the app reads the view and the status item
+/// again after it, so there is nothing to compute here and nothing to say.
+///
+/// # Safety
+/// See [`tiny_view`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tiny_on(event: i32, event_len: i32, ctx: i32, ctx_len: i32) -> i64 {
+    // Both buffers are the plugin's to free.
+    drop(unsafe { take(event as usize, event_len as usize) });
+    drop(unsafe { take(ctx as usize, ctx_len as usize) });
+    give(String::new())
+}
+
 /// # Safety
 /// See [`tiny_view`].
 #[unsafe(no_mangle)]

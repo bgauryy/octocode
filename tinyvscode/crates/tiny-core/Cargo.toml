@@ -1,0 +1,36 @@
+[package]
+name = "tiny-core"
+description = "UI-free workspace, buffer, symbol, timeline, codec, plugin-CLI, bridge, and headless core of tinyeditor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+flate2.workspace = true
+hex.workspace = true
+percent-encoding = "2.3.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+url.workspace = true
+zip.workspace = true
+
+tiny-config = { path = "../tiny-config" }
+tiny-git = { path = "../tiny-git" }
+tiny-search = { path = "../tiny-search" }
+tiny-lsp = { path = "../tiny-lsp" }
+tiny-plugin = { path = "../tiny-plugin" }
+tiny-terminal = { path = "../tiny-terminal" }
+tiny-agent = { path = "../tiny-agent" }
+
+[features]
+test-support = []
+
+[lints]
+workspace = true

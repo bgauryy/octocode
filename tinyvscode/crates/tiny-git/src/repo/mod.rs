@@ -145,11 +145,14 @@ impl Repo {
         Ok(parse_status(&out.stdout))
     }
 
-    /// Every tracked or untracked-but-not-ignored file, for quick open.
+    /// Every tracked or untracked-but-not-ignored file, for quick open (capped at `200,000`
+    /// paths to match `tiny_search::MAX_WALKED_FILES` on million-file monorepos).
     pub fn files(&self) -> Result<Vec<PathBuf>> {
+        const MAX_REPO_FILES: usize = 200_000;
         let out = self.run([
             "ls-files",
             "-z",
+            "--deduplicate",
             "--cached",
             "--others",
             "--exclude-standard",
@@ -157,7 +160,13 @@ impl Repo {
         Ok(out
             .split(|b| *b == 0)
             .filter(|p| !p.is_empty())
-            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .take(MAX_REPO_FILES)
+            .map(|p| {
+                std::str::from_utf8(p).map_or_else(
+                    |_| PathBuf::from(String::from_utf8_lossy(p).into_owned()),
+                    PathBuf::from,
+                )
+            })
             .collect())
     }
 

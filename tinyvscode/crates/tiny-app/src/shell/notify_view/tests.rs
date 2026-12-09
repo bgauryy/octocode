@@ -1,5 +1,5 @@
 use super::{MAX_PRIMARY, fit_count, on_toast};
-use tiny_notify::Button;
+use tiny_core::notify::Button;
 
 fn button(id: &str, primary: bool) -> Button {
     Button {

@@ -162,18 +162,19 @@ fn aside_path(home: &Path) -> PathBuf {
     if !base.exists() {
         return base;
     }
-    for n in 1u64.. {
+    for n in 1u64..=64 {
         let candidate = home.join(format!("state.redb.bad.{n}"));
         if !candidate.exists() {
             return candidate;
         }
     }
-    base
+    home.join(format!("state.redb.bad.{}", now()))
 }
 
 impl Store {
     pub fn open(home: &Path) -> Result<(Self, Option<String>)> {
         std::fs::create_dir_all(home).map_err(failed)?;
+        crate::set_private_dir_mode(home);
         let path = home.join("state.redb");
         match Self::create(&path) {
             Ok(store) => Ok((store, None)),
@@ -219,9 +220,20 @@ impl Store {
     pub fn is_trusted(&self, folder: &Path) -> Result<bool> {
         let read = self.db.begin_read().map_err(failed)?;
         let table = read.open_table(TRUST).map_err(failed)?;
-        for ancestor in folder.ancestors() {
-            if table.get(key(ancestor).as_str()).map_err(failed)?.is_some() {
+        let canon = canonical_or_clean(folder);
+        for ancestor in canon.ancestors() {
+            let k = ancestor.to_string_lossy();
+            if table.get(k.as_ref()).map_err(failed)?.is_some() {
                 return Ok(true);
+            }
+        }
+        let lexical = clean_lexical(folder);
+        if lexical != canon {
+            for ancestor in lexical.ancestors() {
+                let k = ancestor.to_string_lossy();
+                if table.get(k.as_ref()).map_err(failed)?.is_some() {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

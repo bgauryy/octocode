@@ -2,20 +2,17 @@
 //! is hidden, compact terminal tabs) and its Problems view.
 
 use eframe::egui::{
-    self, Align, CornerRadius, Key, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
-    Vec2,
+    self, Align, CornerRadius, Key, Layout, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2,
 };
 
-use super::glyphs::{
-    paint_chevron_glyph, paint_split_glyph, procedural_icon_button, terminal_row_tooltip,
-};
+use super::glyphs::{procedural_icon_button, terminal_row_tooltip};
 use super::terminal::RenameEnd;
 use super::with_shortcut;
 use crate::app::{Action, App, BottomView};
-use crate::look::design::{self, IconButton, TabKind};
-use crate::look::icons;
-use crate::look::theme::mix;
 use crate::shell::menu;
+use tiny_ui::design::{self, IconButton, TabKind};
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 impl App {
     /// The header bar of the bottom panel: VS Code / Cursor pill tabs (`Terminal`, `Problems`)
@@ -30,11 +27,8 @@ impl App {
         let size = Vec2::new(ui.available_width(), design::TAB);
         let (rect, bar_resp) = ui.allocate_exact_size(size, Sense::click());
         // The line above is the panel's own separator; only the one under the header is ours.
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, design::line_color(ui)),
-        );
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 0.5, design::line(ui));
 
         let on_terminal = self.bottom_view == BottomView::Terminal;
         let pills_right = self.view_pills(ui, rect);
@@ -129,23 +123,20 @@ impl App {
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
             design::focus_ring(ui, &resp);
             design::paint_left(ui, pill_rect, pill_rect.left() + 2.0 * design::UNIT, galley);
-            if let Some(bg) = badge_galley {
-                let bw = (bg.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
-                let brect = Rect::from_center_size(
-                    Pos2::new(
-                        pill_rect.right() - 2.0 * design::UNIT - bw * 0.5,
-                        pill_rect.center().y,
-                    ),
-                    Vec2::new(bw, design::BADGE_HEIGHT),
-                );
-                let bfill = if errors > 0 {
+            if let Some(text) = badge_txt.as_deref() {
+                let fill = if errors > 0 {
                     mix(self.theme.panel, ui.visuals().error_fg_color, 0.28)
                 } else {
                     mix(self.theme.panel, self.theme.text, 0.16)
                 };
-                ui.painter()
-                    .rect_filled(brect, CornerRadius::same(design::PILL), bfill);
-                design::paint_centered(ui, brect.center(), bg, self.theme.text);
+                design::count_badge(
+                    ui,
+                    pill_rect.right() - 2.0 * design::UNIT,
+                    pill_rect.center().y,
+                    (text, design::BADGE),
+                    (fill, self.theme.text),
+                    None,
+                );
             }
             if resp.clicked() {
                 self.bottom_view = view;
@@ -203,7 +194,7 @@ impl App {
                 };
                 let is_max = self.terminal_maximized;
                 if procedural_icon_button(ui, max_tip, is_max, |painter, r, col| {
-                    paint_chevron_glyph(painter, r, col, !is_max);
+                    design::glyphs::chevron(painter, r, col, !is_max);
                 })
                 .clicked()
                 {
@@ -216,7 +207,9 @@ impl App {
                 if terminal_tools && show_shortcuts {
                     let split_tip =
                         with_shortcut(ui.ctx(), "Split terminal", "Terminal: Split Terminal");
-                    if procedural_icon_button(ui, &split_tip, false, paint_split_glyph).clicked() {
+                    if procedural_icon_button(ui, &split_tip, false, design::glyphs::split_pane)
+                        .clicked()
+                    {
                         self.actions.push(Action::SplitTerminal);
                     }
                     let new = with_shortcut(ui.ctx(), "New terminal", "Terminal: New Terminal");

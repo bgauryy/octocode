@@ -4,10 +4,10 @@ use std::ops::Range;
 
 use eframe::egui::text::CCursor;
 use eframe::egui::{Color32, Galley, Pos2, Shape, Stroke, Ui};
-use tiny_lsp::{Diagnostic, Position, Severity};
+use tiny_core::lsp::{Diagnostic, Position, Severity};
 
 use super::{Drawn, State};
-use crate::look::design;
+use tiny_ui::design;
 
 /// A problem as characters of the text.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +39,7 @@ pub(crate) fn problem_ranges(text: &str, diagnostics: &[Diagnostic]) -> Vec<Prob
             line: 0,
             character: column.saturating_sub(1),
         };
-        Some(line_chars + tiny_lsp::char_index_of(line_text, column))
+        Some(line_chars + tiny_core::lsp::char_index_of(line_text, column))
     };
     diagnostics
         .iter()
@@ -73,12 +73,24 @@ pub(crate) struct Wave {
     pub(crate) severity: Severity,
 }
 
-/// The underlines of the problems, row by row, sorted from the top.
-pub(crate) fn waves_of(galley: &Galley, problems: &[Problem]) -> Vec<Wave> {
+/// The underlines of the problems overlapping `[char_offset .. char_offset + window_chars)`,
+/// row by row, sorted from the top.
+pub(crate) fn waves_of(
+    galley: &Galley,
+    problems: &[Problem],
+    char_offset: usize,
+    window_chars: usize,
+) -> Vec<Wave> {
+    let win_end = char_offset.saturating_add(window_chars);
     let mut waves = Vec::new();
     for problem in problems {
-        let first = galley.layout_from_cursor(CCursor::new(problem.chars.start));
-        let last = galley.layout_from_cursor(CCursor::new(problem.chars.end));
+        if problem.chars.end <= char_offset || problem.chars.start >= win_end {
+            continue;
+        }
+        let local_start = problem.chars.start.saturating_sub(char_offset);
+        let local_end = problem.chars.end.min(win_end).saturating_sub(char_offset);
+        let first = galley.layout_from_cursor(CCursor::new(local_start));
+        let last = galley.layout_from_cursor(CCursor::new(local_end));
         for index in first.row..=last.row {
             let Some(row) = galley.rows.get(index) else {
                 break;
@@ -189,15 +201,23 @@ impl State {
 
     /// Underlines the problems on the rows in view.
     pub(crate) fn paint_waves(&mut self, ui: &Ui, drawn: &Drawn<'_>) {
-        let fresh = matches!(&self.waves, Some((layout, generation, _))
-            if *layout == drawn.layout && *generation == self.generation);
+        let fresh = matches!(
+            &self.waves,
+            Some((layout, generation, offset, _))
+                if *layout == drawn.layout && *generation == self.generation && *offset == drawn.char_offset
+        );
         if !fresh {
             let problems = self
                 .problems
                 .as_ref()
                 .map_or(&[][..], |(.., problems)| problems);
-            let waves = waves_of(drawn.galley, problems);
-            self.waves = Some((drawn.layout, self.generation, waves));
+            let waves = waves_of(
+                drawn.galley,
+                problems,
+                drawn.char_offset,
+                drawn.window_chars,
+            );
+            self.waves = Some((drawn.layout, self.generation, drawn.char_offset, waves));
         }
         let Some((.., waves)) = &self.waves else {
             return;

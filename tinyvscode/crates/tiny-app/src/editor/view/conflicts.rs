@@ -19,9 +19,7 @@ pub(super) fn tint_conflicts(job: &mut LayoutJob, text: &str, colors: &CodeColor
     if blocks.is_empty() {
         return;
     }
-    let tint = |color: egui::Color32| {
-        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45)
-    };
+    let tint = |color: egui::Color32| tiny_ui::theme::tint(color, tiny_ui::design::LINE_WASH);
     let (current, incoming) = (tint(colors.ansi[GREEN]), tint(colors.ansi[BLUE]));
     // Sections with one format are joined as they are appended, so one can run across a
     // conflict's edges: cut them there first.

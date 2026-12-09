@@ -1,9 +1,9 @@
 //! Moving a chat changes its presentation. The workspace owns its draft, turns and connection.
 use crate::agent::{AgentTab, ChatEntry};
 use crate::app::{Action, App, Tab, ui_state::RightPanelFocus};
-use crate::look::{design, icons};
 use egui::{Align, Layout, Ui};
-use tiny_agent::acp::SessionSummary;
+use tiny_core::agent::acp::SessionSummary;
+use tiny_ui::{design, icons};
 
 const DOCK_CHAT: &str = "Move to Right Panel";
 const NEW_CHAT: &str = "New Chat";
@@ -102,15 +102,12 @@ impl App {
     }
 
     fn split_chat_menu(&mut self, ui: &mut Ui) {
-        let current = self.current_profile_name();
         let profiles: Vec<_> = self
             .config
             .agent
             .profiles
             .iter()
-            .filter(|(id, profile)| {
-                Some(id.as_str()) != current && profile.kind != tiny_config::AgentKind::Terminal
-            })
+            .filter(|(_, profile)| profile.kind != tiny_core::config::AgentKind::Terminal)
             .map(|(id, _)| id.clone())
             .collect();
         if profiles.is_empty() {
@@ -211,7 +208,7 @@ mod tests {
         app.config
             .agent
             .profiles
-            .insert(name.into(), tiny_config::AgentProfile::default());
+            .insert(name.into(), tiny_core::config::AgentProfile::default());
         app.config.agent.default_profile = Some(name.into());
         let ctx = app.ctx.clone();
         for width in [
@@ -282,21 +279,25 @@ mod tests {
                 id: "one".into(),
                 title: "Another conversation".into(),
                 updated_at: None,
+                updated_at_unix: None,
             },
             SessionSummary {
                 id: "two".into(),
                 title: "Finished design review".into(),
                 updated_at: None,
+                updated_at_unix: None,
             },
             SessionSummary {
                 id: "opaque-id".into(),
                 title: "opaque-id".into(),
                 updated_at: None,
+                updated_at_unix: None,
             },
             SessionSummary {
                 id: "new".into(),
                 title: "New chat".into(),
                 updated_at: None,
+                updated_at_unix: None,
             },
         ];
         let entries = [

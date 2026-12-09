@@ -2,15 +2,17 @@
 //! divider sets its preferred size.
 
 use eframe::egui::{self, Color32, Frame, Panel, Rect, Sense, Ui};
-use tiny_plugin::Placement;
+use tiny_core::plugin::Placement;
 
-use crate::app::App;
-use crate::look::design;
+use crate::agent::AgentTab;
+use crate::app::{App, Tab, ui_state::RightPanelFocus};
+use tiny_ui::design;
 
 const EDITOR_HEIGHT: f32 = 208.0;
 const EDITOR_WIDTH: f32 = 248.0;
 const SIDEBAR_MIN: f32 = 148.0;
 const TERMINAL_MIN: f32 = 80.0;
+const TERMINAL_DEFAULT: f32 = 260.0;
 const SIDEBAR_MAX: f32 = 640.0;
 const TERMINAL_MAX: f32 = 900.0;
 
@@ -123,7 +125,10 @@ fn bottom_sizes(available: f32, plugin_bottom: bool, saved: Option<f32>) -> (f32
         0.0
     };
     let max = (available - EDITOR_HEIGHT - plugin_min).clamp(TERMINAL_MIN, TERMINAL_MAX);
-    (saved.unwrap_or(260.0).clamp(TERMINAL_MIN, max), max)
+    (
+        saved.unwrap_or(TERMINAL_DEFAULT).clamp(TERMINAL_MIN, max),
+        max,
+    )
 }
 
 impl App {
@@ -134,14 +139,20 @@ impl App {
         } else {
             EDITOR_WIDTH
         };
-        self.layout_sidebar(ui, fill, right, editor_w);
+        let chat_dock = right && self.show_agent_panel && self.chat_dock_active();
+        let chat_editor = matches!(self.tabs.get(self.active_tab), Some(Tab::Chat))
+            || self
+                .ui_state
+                .split_tab
+                .is_some_and(|index| matches!(self.tabs.get(index), Some(Tab::Chat)));
+        self.layout_sidebar(ui, fill, right, editor_w, chat_dock);
 
         let plugin_bottom = self.show_plugin_bottom
             && self
                 .plugins
                 .iter()
                 .any(|plugin| plugin.has_views(Placement::Bottom));
-        self.layout_bottom(ui, fill, plugin_bottom);
+        self.layout_bottom(ui, fill, plugin_bottom, chat_dock || chat_editor);
         if plugin_bottom {
             self.layout_plugin_bottom(ui, fill);
         }
@@ -174,6 +185,11 @@ impl App {
         }
     }
 
+    fn chat_dock_active(&self) -> bool {
+        self.agent.tab == AgentTab::Chat
+            && self.ui_state.right_panel_focus == RightPanelFocus::Agent
+    }
+
     fn layout_right(&mut self, ui: &mut Ui, fill: Color32, editor_w: f32) -> f32 {
         let min = *design::PLUGIN_PANEL_WIDTH_RANGE.start();
         let max =
@@ -181,7 +197,13 @@ impl App {
         let width = self
             .ui_state
             .preferred_right_panel_width
-            .unwrap_or(design::PLUGIN_PANEL_WIDTH)
+            .unwrap_or_else(|| {
+                if self.chat_dock_active() {
+                    (ui.available_width() * 0.4).max(design::PLUGIN_PANEL_WIDTH)
+                } else {
+                    design::PLUGIN_PANEL_WIDTH
+                }
+            })
             .clamp(min, max);
         let panel = Panel::right("right-panel")
             .resizable(false)
@@ -197,8 +219,24 @@ impl App {
         panel.response.rect.width()
     }
 
-    fn layout_sidebar(&mut self, ui: &mut Ui, fill: Color32, right: bool, editor_w: f32) {
-        let (target, max) = side_sizes(ui.available_width(), right, editor_w, self.side_width);
+    fn layout_sidebar(
+        &mut self,
+        ui: &mut Ui,
+        fill: Color32,
+        right: bool,
+        editor_w: f32,
+        chat_dock: bool,
+    ) {
+        let available = ui.available_width();
+        let (mut target, max) = side_sizes(available, right, editor_w, self.side_width);
+        if chat_dock && self.side_width.is_none() {
+            // Reserve room for the chat before sizing the default file sidebar.
+            let chat_width = self
+                .ui_state
+                .preferred_right_panel_width
+                .unwrap_or(design::PLUGIN_PANEL_WIDTH);
+            target = target.min((available - editor_w - chat_width).max(SIDEBAR_MIN));
+        }
         let target = if self.show_sidebar { target } else { 0.0 };
         let width = self.ui_state.sidebar_spring.step(ui.ctx(), target).min(max);
         if width < 1.0 {
@@ -221,10 +259,12 @@ impl App {
         }
     }
 
-    fn layout_bottom(&mut self, ui: &mut Ui, fill: Color32, plugin_bottom: bool) {
+    fn layout_bottom(&mut self, ui: &mut Ui, fill: Color32, plugin_bottom: bool, chat: bool) {
         let available = ui.available_rect_before_wrap();
-        let (target, normal_max) =
-            bottom_sizes(available.height(), plugin_bottom, self.terminal_height);
+        let preferred = self
+            .terminal_height
+            .or_else(|| chat.then(|| (available.height() / 3.0).min(TERMINAL_DEFAULT)));
+        let (target, normal_max) = bottom_sizes(available.height(), plugin_bottom, preferred);
         let max = if self.terminal_maximized {
             (available.height() - 56.0).max(TERMINAL_MIN)
         } else {
@@ -269,69 +309,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn both_visible_docks_leave_room_and_keep_dimensions_after_window_resize() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut app = App::for_test(
-            temp.path().join("home"),
-            temp.path().join("workspace"),
-            false,
-        );
-        app.show_sidebar = true;
-        app.show_terminal = true;
-        app.show_agent_panel = true;
-        app.side_width = Some(320.0);
-        app.terminal_height = Some(260.0);
-        app.ui_state.preferred_right_panel_width = Some(296.0);
-        let ctx = crate::look::typeface::test_context();
-
-        let mut layout = |width: f32, height: f32, expected: (f32, f32)| {
-            let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.add_space(crate::shell::top_bar::TOP_BAR_HEIGHT + design::ROW);
-                    Panel::left("test-rail")
-                        .exact_size(design::RAIL)
-                        .show(ui, |_| ());
-                    app.layout_docks(ui, app.theme.panel);
-                    let editor = ui.available_rect_before_wrap();
-                    assert!(editor.width() >= expected.0 - 1.0, "{editor:?}");
-                    assert!(editor.height() >= expected.1 - 1.0, "{editor:?}");
-                },
-            );
-            out.textures_delta.clear();
-        };
-        layout(640.0, 400.0, (EDITOR_WIDTH, EDITOR_HEIGHT));
-        layout(1280.0, 840.0, (600.0, 500.0));
-        assert_eq!(app.side_width, Some(320.0));
-        assert_eq!(app.terminal_height, Some(260.0));
-        assert!((app.ui_state.right_panel_width - 296.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn compact_terminal_reserves_editor_space_and_larger_window_restores_preference() {
-        let body = 400.0 - crate::shell::top_bar::TOP_BAR_HEIGHT - design::ROW;
-        let preferred = Some(260.0);
-        let (compact, _) = bottom_sizes(body, false, preferred);
-        assert!(body - compact >= EDITOR_HEIGHT);
-        assert!(compact >= TERMINAL_MIN);
-        assert!((bottom_sizes(800.0, false, preferred).0 - 260.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn compact_left_and_right_docks_share_width_without_erasing_preferences() {
-        let available = 640.0 - design::RAIL;
-        let right_min = *design::PLUGIN_PANEL_WIDTH_RANGE.start();
-        let (compact, _) = side_sizes(available, true, EDITOR_WIDTH, Some(375.0));
-        assert!(compact >= SIDEBAR_MIN);
-        assert!(available - compact - right_min >= EDITOR_WIDTH);
-        assert!((side_sizes(1200.0, true, EDITOR_WIDTH, Some(375.0)).0 - 375.0).abs() < 1.0);
-    }
-}
+mod tests;

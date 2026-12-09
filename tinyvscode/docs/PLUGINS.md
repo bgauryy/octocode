@@ -12,18 +12,21 @@ flowchart TB
   cfg["tiny-config: PLUGIN_GRANTS, global & workspace PLUGIN_KV (state.redb), [plugins.<id>], [keys]"]
   plg["tiny-plugin: Manifest v1 + legacy api 2..4, Ed25519 sig, staged installer, ViewNode, wasmi sandbox"]
   agt["tiny-agent: reads .agent-tools.json, serves plugin__<id>__<tool> over stdio MCP"]
-  app["tiny-app: PluginWorker queue, AppHost (confined files + curl), Rail/Right/Bottom/Footer/Menu/WebTab UI"]
+  core["tiny-core::plugin_host: PluginWorker queue, AppHost (confined fs/git/storage/net.fetch), PluginUiPort, --headless host"]
+  app["tiny-app: GuiPluginPort + Rail/Right/Bottom/Footer/Menu/WebTab UI"]
 
   tool -. "builds & checks" .-> plg
-  app --> plg & cfg & agt
+  core --> plg & cfg & agt
+  app --> core
 ```
 
 | Crate | Responsibility |
 |---|---|
-| `tiny-plugin` | Parses `plugin.toml` (`manifest_version = 1` and legacy `api = 2..4`), checks `PACKAGE_SIG_V1` Ed25519 signatures over streamed `SHA-256` file digests, validates WebAssembly exports, enforces `host_permissions` and SSRF rules, stages atomic installs, and runs `wasmi` (`200,000,000` fuel, `64 MiB` memory). |
+| `tiny-plugin` | Parses `plugin.toml` (`manifest_version = 1` and legacy `api = 2..4`), checks `PACKAGE_SIG_V1` Ed25519 signatures over streamed `SHA-256` file digests, validates WebAssembly exports, enforces `host_permissions` and hop-by-hop DNS-pinned SSRF rules, stages atomic installs, and runs `wasmi` (`200M` fuel, `64 MiB` memory) with a shared `LazyTranslation` `Engine`/`Linker` and `16`-entry `Module` LRU cache. |
 | `tiny-config` | Stores user approval (`PLUGIN_GRANTS`) and scoped plugin key-value state (`PLUGIN_KV` in `state.redb`), plus read-only `[plugins]`, `[plugins.<id>]`, and `[keys]` settings from `config.toml`. |
 | `tiny-agent` | Reads `~/.tinyeditor/plugins/.agent-tools.json` and exposes `plugin__<id>__<tool>` tools over `tinyeditor --mcp`. |
-| `tiny-app` | Runs one serialized `PluginWorker` per active plugin, reconciles CLI lifecycle changes into open windows, enforces workspace path confinement, renders UI slots, and runs `net.fetch` through OS `curl`. |
+| `tiny-core` | Runs `PluginWorker` (`64`-slot queue + coalesced snapshots), `AppHost` (`fs.*`, `git.*`, `storage.*`, `config.get`, `net.fetch`), `--plugin` CLI, and `HeadlessPluginHost` so consented `v1` plugins execute identically in `--headless` and GUI windows. |
+| `tiny-app` | Implements `GuiPluginPort` for live editor/webview/toast calls, rebinds `AppHost` on workspace switches, and renders `ViewNode` UI slots. |
 
 ## Package layout and validation
 
@@ -33,7 +36,7 @@ flowchart TB
 ├── plugin.sig       # Ed25519 signature over PACKAGE_SIG_V1 tree digest
 ├── plugin.wasm      # Optional: wasm32-unknown-unknown module (<= 64 MiB; omit for data packs)
 ├── icon.png         # Optional: <= 128x128 PNG (<= 512 KiB), or set a glyph/emoji in plugin.toml
-├── pages/*.html     # Optional: CSP-locked local HTML forms (<= 1 MiB per page)
+├── pages/*.html     # Optional: CSP-locked local HTML forms (<= 4 MiB per page)
 ├── skills/*.md      # Optional: agent guides surfaced through MCP context
 └── .install.toml    # Host-written install receipt
 ```
@@ -95,7 +98,7 @@ sequenceDiagram
 ```
 
 - **Envelopes:** Payload ops (`config.get`, `fs.read`, `fs.list`, `editor.active`, `editor.selection`, `editor.read`, `editor.apply_edit`, `git.status`, `git.diff`, `storage.get`, `storage.delete`, `storage.list`, `net.fetch`) return `{"ok":true,"data":{...}}`. Action ops (`log`, `editor.open`, `editor.set_diagnostics`, `editor.clear_diagnostics`, `storage.set`, `ui.notify`, `ui.open_form`, `ui.open_panel`, `ui.refresh_view`, `terminal.propose`) return `{"ok":true}`. Errors return `{"ok":false,"error":{"code":"...","message":"..."}}`.
-- **Bounds and pagination:** `fs.read` and `editor.read` reject files or buffers above `4 MiB` (`too_large`) before reading. `fs.list` returns sorted `{ files, truncated, next_after, total_matched }` (`<= 5,000` per page) and resumes from `"after": next_after`. `editor.set_diagnostics` requires an explicit `"diagnostics"` array.
+- **Bounds and pagination:** `fs.read`, `editor.read`, `git.diff`, and `pages/*.html` reject inputs or outputs above `4 MiB` (`too_large`); `editor.apply_edit` rejects edits that grow an open buffer past `16 MiB` (`MAX_EDITOR_BYTES`); `ViewNode[]` trees cap at `1,000` nodes; and `plugin_context` caps `open_files` at `1,000` paths and `selection` at `256 KiB`. `fs.list` returns sorted `{ files, truncated, next_after, total_matched }` (`<= 5,000` per page) and resumes from `"after": next_after`. `editor.set_diagnostics` requires an explicit `"diagnostics"` array.
 - **Scoped storage (`PLUGIN_KV`):** `"scope": "global"` and `"scope": "workspace"` each enforce a `1 MiB` UTF-8 quota per plugin. Read-only user settings live under `[plugins.<id>]` in `config.toml` (`config.get`).
 - **Confinement:** Every relative path passes through `fileops::confined`, blocking `..`, outside symlinks, and `.git/` internals.
 
@@ -110,7 +113,7 @@ sequenceDiagram
 | Local HTML forms | `form = "pages/..."` | Opens in `WebTab` under `default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action tinyplugin:`; submitting `tinyplugin://submit` sends `ui:form-submitted`. |
 
 Worker, buffer, and event rules:
-- **Lazy post-Frame-1 activation:** Modules compile off the UI thread when a `[[trigger]]` (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) matches. Each instance carries a generation; disable, reload, update, uninstall, or fault retires stale replies.
+- **Lazy post-Frame-1 activation:** Modules compile off the UI thread when a `[[trigger]]` (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) matches. Each instance carries a generation; disable, reload, update, uninstall, workspace switch, or fault retires stale replies, and switching workspaces re-activates startup plugins against the new workspace's `AppHost`.
 - **Buffer contract:** Host allocates call inputs with `tiny_alloc(len)`; the guest frees inputs and returns `(ptr << 32) | len` (`-1` marks failure) pointing to a reusable guest reply buffer (`<= 4 MiB`).
 - **Queue (`64` slots) and coalescing:** Snapshot events (`editor:active-changed`, `editor:selection-changed`, `git:status-changed`) and view renders coalesce in place without consuming slots. Discrete events (`file:opened|saved|closed|created|renamed|deleted`, `git:committed|branch-switched`, `action:invoked`, `ui:notification|view-action|form-submitted`, `agent:tool-called`) run FIFO; `git:committed` and `git:branch-switched` fire only after the Git operation succeeds.
 - **Extension Bisect (`Help: Start Extension Bisect`):** Toggles candidate plugins in memory during trials and persists `Disabled` only when a single culprit is confirmed.

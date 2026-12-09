@@ -7,7 +7,7 @@ use super::{
     pi_import,
 };
 use egui::Ui;
-use tiny_config::{AgentKind, AuthKind, Config, McpServerSpec};
+use tiny_core::config::{AgentKind, AuthKind, Config, McpServerSpec};
 
 impl SettingsEditor {
     pub(super) fn overview(
@@ -26,14 +26,13 @@ impl SettingsEditor {
         }
         if self.section == Section::Api
             && !restricted
-            && crate::look::design::button(ui, "Review workspace providers…").clicked()
+            && tiny_ui::design::button(ui, "Review workspace providers…").clicked()
         {
             self.pi_import = Some(pi_import::ImportView::workspace(root));
             self.work(ui.ctx(), Change::PreviewWorkspace(root.to_owned()));
             return;
         }
-        if self.section == Section::Api
-            && crate::look::design::button(ui, "Pi model source…").clicked()
+        if self.section == Section::Api && tiny_ui::design::button(ui, "Pi model source…").clicked()
         {
             self.status.clear();
             self.pi_import = Some(pi_import::ImportView::new(&settings.config.agent.pi_models));
@@ -46,7 +45,7 @@ impl SettingsEditor {
         }
         if self.section == Section::Mcp
             && !restricted
-            && crate::look::design::button(ui, "Inspect workspace servers").clicked()
+            && tiny_ui::design::button(ui, "Inspect workspace servers").clicked()
         {
             self.work(ui.ctx(), Change::WorkspaceMcp(root.to_owned()));
             return;
@@ -66,7 +65,7 @@ fn add(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> {
         Section::Mcp => "Add MCP Server",
         Section::Credentials | Section::Keys => return None,
     };
-    if !crate::look::design::button(ui, label).clicked() {
+    if !tiny_ui::design::button(ui, label).clicked() {
         return None;
     }
     Some(match section {
@@ -87,17 +86,21 @@ fn add(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> {
     })
 }
 
-fn list(ui: &mut Ui, section: Section, settings: &tiny_config::PersonalSettings) -> Option<Form> {
+fn list(
+    ui: &mut Ui,
+    section: Section,
+    settings: &tiny_core::config::PersonalSettings,
+) -> Option<Form> {
     if matches!(section, Section::Cli | Section::Api | Section::Mcp) {
-        ui.add_space(2.0 * crate::look::design::UNIT);
+        ui.add_space(2.0 * tiny_ui::design::UNIT);
     }
-    crate::look::design::tight(ui, |ui| entries(ui, section, settings))
+    tiny_ui::design::tight(ui, |ui| entries(ui, section, settings))
 }
 
 fn entries(
     ui: &mut Ui,
     section: Section,
-    settings: &tiny_config::PersonalSettings,
+    settings: &tiny_core::config::PersonalSettings,
 ) -> Option<Form> {
     let cfg = &settings.config;
     if let Some(form) = servers(ui, section, cfg) {
@@ -136,7 +139,7 @@ fn entries(
             let default = cfg.agent.default_profile.as_ref() == Some(id);
             if entry_row(
                 ui,
-                &crate::look::providers::profile_label(id, Some(profile)),
+                &crate::agent::provider_icons::profile_label(id, Some(profile)),
                 match (settings.is_pi_profile(id), default) {
                     (true, true) => "Pi · default",
                     (true, false) => "Pi",
@@ -181,7 +184,7 @@ fn servers(ui: &mut Ui, section: Section, cfg: &Config) -> Option<Form> {
     if matches!(section, Section::Mcp | Section::Credentials) {
         for (id, server) in &cfg.mcp.servers {
             if section == Section::Credentials {
-                if server.transport == tiny_config::McpTransport::Stdio {
+                if server.transport == tiny_core::config::McpTransport::Stdio {
                     for var in server.env.keys() {
                         if entry_row(ui, &format!("Migrate {var}…"), id) {
                             return Some(Form::ServerEnv {

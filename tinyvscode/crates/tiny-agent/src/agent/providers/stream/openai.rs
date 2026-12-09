@@ -1,0 +1,81 @@
+use super::{Result, Value, ensure, index};
+use anyhow::Context;
+use serde_json::json;
+
+#[derive(Default)]
+pub(super) struct Chunks {
+    text: String,
+    calls: Vec<Call>,
+    stop: Option<String>,
+    usage: Value,
+}
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl Chunks {
+    pub(super) fn push(&mut self, v: &Value) -> Result<String> {
+        let has_usage = !v["usage"].is_null();
+        if has_usage {
+            self.usage = v["usage"].clone();
+        }
+        let choices = match v.get("choices") {
+            Some(Value::Array(arr)) => arr.as_slice(),
+            None | Some(Value::Null) if has_usage => return Ok(String::new()),
+            _ => anyhow::bail!("Missing streamed choices"),
+        };
+        let Some(c) = choices
+            .iter()
+            .find(|c| c["index"].as_u64().unwrap_or(0) == 0)
+        else {
+            return Ok(String::new());
+        };
+        let delta = &c["delta"];
+        let text = crate::direct::openai_text(delta.get("content"));
+        let calls = delta["tool_calls"].as_array();
+        let has_payload = !text.is_empty() || calls.is_some_and(|arr| !arr.is_empty());
+        ensure!(
+            self.stop.is_none() || !has_payload,
+            "Unexpected content after finish"
+        );
+        self.text.push_str(&text);
+        if let Some(calls) = calls {
+            for fragment in calls {
+                let i = index(fragment)?;
+                ensure!(i <= self.calls.len(), "Invalid tool call index");
+                if i == self.calls.len() {
+                    self.calls.push(Call::default());
+                }
+                let call = &mut self.calls[i];
+                if let Some(id) = fragment["id"].as_str() {
+                    call.id.push_str(id);
+                }
+                if let Some(name) = fragment["function"]["name"].as_str() {
+                    call.name.push_str(name);
+                }
+                if let Some(args) = fragment["function"]["arguments"].as_str() {
+                    call.arguments.push_str(args);
+                }
+            }
+        }
+        if let Some(reason) = c["finish_reason"].as_str() {
+            self.stop = Some(reason.to_owned());
+        }
+        Ok(text)
+    }
+
+    pub(super) fn finish(self) -> Result<Value> {
+        let mut message = json!({"role":"assistant","content":self.text});
+        if !self.calls.is_empty() {
+            message["tool_calls"]=Value::Array(self.calls.into_iter().map(|call|json!({
+                "id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}
+            })).collect());
+        }
+        Ok(
+            json!({"choices":[{"message":message,"finish_reason":self.stop.context("Incomplete provider stream")?}],"usage":self.usage}),
+        )
+    }
+}

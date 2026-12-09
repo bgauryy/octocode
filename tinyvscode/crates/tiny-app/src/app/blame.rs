@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tiny_git::LineBlame;
+use tiny_core::git::LineBlame;
 
 use super::App;
 use super::msg::Msg;

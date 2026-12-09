@@ -50,6 +50,11 @@ impl App {
         };
         let full = p.dir.join(&rel);
         let title = format!("{} Settings", p.name);
+        if std::fs::metadata(&full)
+            .is_ok_and(|m| m.len() > tiny_core::plugin::MAX_OUTPUT_BYTES as u64)
+        {
+            return self.notify(format!("Could not open {rel}: form exceeds 4 MiB"), true);
+        }
         match std::fs::read_to_string(&full) {
             Ok(raw) => self.on_plugin_open_form(plugin_id, &title, wrap_plugin_form_html(&raw)),
             Err(err) => self.notify(format!("Could not open {rel}: {err}"), true),

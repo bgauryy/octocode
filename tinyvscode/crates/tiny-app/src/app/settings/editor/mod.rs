@@ -19,13 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use egui::{Context, ScrollArea, Ui};
-use tiny_config::{AgentKind, PersonalSettings};
+use tiny_core::config::{AgentKind, PersonalSettings};
 
 use crate::app::{Action, App, Tab};
-use crate::look::design;
 use forms::Form;
 use operations::{Change, Reply};
 use section::Section;
+use tiny_ui::design;
 
 pub struct SettingsEditor {
     home: PathBuf,
@@ -229,7 +229,7 @@ impl SettingsEditor {
         layout::rule(ui);
         ui.add_space(3.0 * unit);
         if self.pending.is_some() {
-            ui.spinner();
+            design::loader::wait_arc(ui, design::ICON, ui.visuals().weak_text_color());
             return;
         }
         if self.settings.is_none() {

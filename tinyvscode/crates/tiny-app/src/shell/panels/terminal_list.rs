@@ -6,13 +6,13 @@ use eframe::egui::{
     self, CornerRadius, Key, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
-use super::glyphs::{InlineIconBtn, paint_split_glyph, paint_terminal_badge, terminal_row_tooltip};
+use super::glyphs::{InlineIconBtn, terminal_row_tooltip};
 use super::terminal::RenameEnd;
 use crate::app::App;
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::mix;
 use crate::shell::menu;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 /// A terminal row: a list row with a point above and below for its outline.
 const ROW_H: f32 = design::ROW + 2.0;
@@ -87,7 +87,7 @@ fn quick_actions(ui: &mut Ui, index: usize, look: Look) -> (bool, bool) {
         InlineIconBtn {
             id_salt: ("row-split", index),
             tooltip: "Split terminal",
-            paint: paint_split_glyph,
+            paint: design::glyphs::split_pane,
         },
     );
     let kill_btn = ui.put(
@@ -111,45 +111,53 @@ impl App {
         let count = self.terminals.len();
         let row_h = ROW_H;
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            let area = ScrollArea::vertical()
-                .id_salt("terminal-tabs")
-                .auto_shrink(false);
             if self.renaming.is_none() {
-                area.show_rows(ui, row_h, count, |ui, row_range| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    for index in row_range {
-                        self.render_terminal_list_row(
-                            ui,
-                            index,
-                            count,
-                            active_group,
-                            &mut select,
-                            &mut close,
-                            &mut split,
-                        );
-                    }
-                });
-            } else {
-                area.show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    for index in 0..count {
-                        if let Some((renamed, text)) = &mut self.renaming
-                            && *renamed == index
-                        {
-                            rename_row(ui, text, &mut rename);
-                            continue;
+                tiny_ui::list::virtual_list(
+                    ui,
+                    egui::Id::unique("terminal-tabs"),
+                    row_h,
+                    count,
+                    None,
+                    None,
+                    |ui, row_range| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for index in row_range {
+                            self.render_terminal_list_row(
+                                ui,
+                                index,
+                                count,
+                                active_group,
+                                &mut select,
+                                &mut close,
+                                &mut split,
+                            );
                         }
-                        self.render_terminal_list_row(
-                            ui,
-                            index,
-                            count,
-                            active_group,
-                            &mut select,
-                            &mut close,
-                            &mut split,
-                        );
-                    }
-                });
+                    },
+                );
+            } else {
+                ScrollArea::vertical()
+                    .id_salt("terminal-tabs")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for index in 0..count {
+                            if let Some((renamed, text)) = &mut self.renaming
+                                && *renamed == index
+                            {
+                                rename_row(ui, text, &mut rename);
+                                continue;
+                            }
+                            self.render_terminal_list_row(
+                                ui,
+                                index,
+                                count,
+                                active_group,
+                                &mut select,
+                                &mut close,
+                                &mut split,
+                            );
+                        }
+                    });
             }
         });
 
@@ -329,7 +337,7 @@ impl App {
         } else {
             self.theme.weak_text
         };
-        paint_terminal_badge(ui.painter(), icon_rect, icon_col);
+        design::glyphs::terminal_badge(ui.painter(), icon_rect, icon_col);
         x = icon_rect.right() + 6.0;
 
         // Reserve right space for hover quick-actions or unread activity dot.

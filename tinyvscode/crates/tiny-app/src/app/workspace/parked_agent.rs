@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use tiny_agent::window::{check_revision, file_revision};
-use tiny_git::DiffKind;
-use tiny_notify::{Level, Notification, Source};
+use tiny_core::agent::window::{check_revision, file_revision};
+use tiny_core::git::DiffKind;
+use tiny_core::notify::{Level, Notification, Source};
 
 use super::ParkedWorkspace;
 use crate::agent::roots::WorkspaceRoots;
@@ -25,7 +25,7 @@ use crate::shell::watch::Poke;
 pub(super) struct ParkedAgentEnv<'a> {
     pub home: &'a Path,
     pub config_lsp: &'a BTreeMap<String, String>,
-    pub catalog: &'a tiny_lsp::catalog::Catalog,
+    pub catalog: &'a tiny_core::lsp::catalog::Catalog,
     pub notifications: &'a mut Notifications,
     pub active_waiting: &'a mut HashMap<String, Sender<Option<String>>>,
     pub next_notify_seq: &'a mut u64,
@@ -133,7 +133,7 @@ pub(super) fn handle_parked(
 fn post_parked_notice(
     env: &mut ParkedAgentEnv<'_>,
     parked: &ParkedWorkspace,
-    notice: tiny_agent::window::Notice,
+    notice: tiny_core::agent::window::Notice,
     client: String,
     posted: &Sender<String>,
     answer: Sender<Option<String>>,
@@ -159,7 +159,7 @@ fn parked_edit_tab(
     parked: &mut ParkedWorkspace,
     full: &Path,
     shown: &str,
-    edit: &tiny_agent::window::Edit,
+    edit: &tiny_core::agent::window::Edit,
 ) -> Option<Result<String>> {
     parked_editor_at(parked, full).map(|idx| {
         let Tab::Editor(ed) = &parked.tabs[idx] else {
@@ -206,6 +206,12 @@ fn replace_and_save_parked(
     shown: &str,
     next_text: String,
 ) -> Result<String> {
+    if next_text.len() as u64 > crate::editor::files::MAX_EDITOR_BYTES {
+        bail!(
+            "`{shown}` would grow to {} bytes, exceeding the 16 MiB open-editor tab limit",
+            next_text.len()
+        );
+    }
     let Some(Tab::Editor(editor)) = parked.tabs.get_mut(idx) else {
         bail!("the tab of {shown} closed");
     };
@@ -214,19 +220,35 @@ fn replace_and_save_parked(
     }
     let had_unsaved = editor.dirty;
     let file_path = editor.path.clone();
-    crate::editor::timeline::record_local_save(env.home, &file_path, &editor.text);
+    if editor.text.len() <= crate::editor::timeline::MAX_SNAPSHOT_BYTES {
+        crate::editor::timeline::record_local_save_async(
+            env.home.to_path_buf(),
+            file_path.clone(),
+            editor.text.clone(),
+        );
+    }
     let next_rev = file_revision(next_text.as_bytes());
-    editor.text.clone_from(&next_text);
+    editor.text = next_text;
     editor.changed(Instant::now());
     editor.save(false)?;
-    crate::editor::timeline::record_local_save(env.home, &file_path, &next_text);
+    if editor.text.len() <= crate::editor::timeline::MAX_SNAPSHOT_BYTES {
+        crate::editor::timeline::record_local_save_async(
+            env.home.to_path_buf(),
+            file_path.clone(),
+            editor.text.clone(),
+        );
+    }
 
     if let Some(srv_id) = parked.lsp.documents.get(&file_path)
         && let Some(running) = parked.lsp.running.get(srv_id)
     {
+        let sync_text = match &parked.tabs[idx] {
+            Tab::Editor(ed) => ed.text.clone(),
+            _ => String::new(),
+        };
         running.jobs.push(LspJob::Sync {
             path: file_path,
-            text: next_text,
+            text: sync_text,
             saved: true,
         });
     }

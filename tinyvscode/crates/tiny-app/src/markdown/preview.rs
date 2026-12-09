@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use eframe::egui::Color32;
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 
-use crate::look::theme::{Theme, mix};
+use tiny_ui::theme::{Theme, mix};
 
 /// Source anchor of one rendered top-level Markdown block.
 #[cfg(test)]

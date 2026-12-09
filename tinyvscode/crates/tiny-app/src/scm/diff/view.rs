@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, CursorIcon, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
-use tiny_git::{DiffKind, PatchAction};
+use eframe::egui::{self, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use tiny_core::git::{DiffKind, PatchAction};
 
 use super::colors::Colors;
 use super::paint::Geometry;
@@ -11,9 +11,9 @@ use super::points;
 use super::rows::{Row, SplitRow};
 use super::{DiffAction, DiffState};
 use crate::editor::highlight;
-use crate::look::design::{self, IconButton};
-use crate::look::theme::Theme;
 use crate::shell::menu;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::theme::Theme;
 
 /// Shows the toolbar and the diff. Returns the actions the user triggered.
 pub(crate) fn show(
@@ -117,10 +117,7 @@ fn toolbar(
                 }
             }
             if ui
-                .add(
-                    IconButton::new(crate::look::icons::CLOSE, "Clear selection")
-                        .size(design::TEXT),
-                )
+                .add(IconButton::new(tiny_ui::icons::CLOSE, "Clear selection").size(design::TEXT))
                 .clicked()
             {
                 state.selected.clear();
@@ -146,17 +143,16 @@ impl View<'_> {
         let total = state.split_rows.len();
         let viewport = ui.available_rect_before_wrap();
         let content = (points(state.longest_line) + super::NUMBER_CHARS + 3.0) * self.layout.char_w;
-        let area = ScrollArea::both().id_salt("diff-split").auto_shrink(false);
         let row = self.scroll_to.and_then(|hunk| {
             state
                 .split_rows
                 .iter()
                 .position(|row| *row == SplitRow::Hunk(hunk))
         });
-        area.show_rows(ui, self.row_h, total, |ui, range| {
-            if let Some(row) = row {
-                design::motion::reveal_row(ui, range.start, row, self.row_h, false);
-            }
+        let config = tiny_ui::list::ListConfig::new(Id::unique("diff-split"), self.row_h, total)
+            .reveal(row)
+            .horizontal(true);
+        tiny_ui::list::virtual_list_with(ui, config, |ui, range| {
             let width = (viewport.width() + (content - viewport.width() / 2.0).max(0.0))
                 .max(viewport.right() - ui.cursor().left());
             for index in range {
@@ -260,16 +256,13 @@ impl View<'_> {
         let layout = self.layout;
         let total = state.rows.len();
         let content_width = layout.gutter() + (points(state.longest_line) + 2.0) * layout.char_w;
-        let area = ScrollArea::both()
-            .id_salt("diff-unified")
-            .auto_shrink(false);
         let row = self
             .scroll_to
             .and_then(|hunk| state.rows.iter().position(|row| *row == Row::Hunk(hunk)));
-        area.show_rows(ui, self.row_h, total, |ui, range| {
-            if let Some(row) = row {
-                design::motion::reveal_row(ui, range.start, row, self.row_h, false);
-            }
+        let config = tiny_ui::list::ListConfig::new(Id::unique("diff-unified"), self.row_h, total)
+            .reveal(row)
+            .horizontal(true);
+        tiny_ui::list::virtual_list_with(ui, config, |ui, range| {
             let width = content_width.max(ui.available_width());
             for index in range {
                 let row = state.rows[index];

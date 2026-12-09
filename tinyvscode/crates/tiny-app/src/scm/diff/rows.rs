@@ -1,7 +1,7 @@
 //! The rows of the two layouts, made once per diff: the unified view lists every line, the
 //! side-by-side view pairs removed lines with the added lines that replaced them.
 
-use tiny_git::{FileDiff, LineKind};
+use tiny_core::git::{FileDiff, LineKind};
 
 /// One row of the unified view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub(super) fn split_rows(diff: &FileDiff) -> Vec<SplitRow> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use tiny_git::parse_diff;
+    use tiny_core::git::parse_diff;
 
     use super::*;
     use crate::scm::diff::DiffState;

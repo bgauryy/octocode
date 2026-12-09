@@ -9,14 +9,14 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, Key, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Id, Key, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use multi_buffer_alg::diff_hunks;
 pub(crate) use multi_buffer_alg::reject_hunk_in_text;
-use tiny_git::LineKind;
+use tiny_core::git::LineKind;
 
 use super::colors::Colors;
-use crate::look::{design, icons, theme::Theme};
+use tiny_ui::{design, icons, theme::Theme};
 
 const CONTEXT_LINES: usize = 3;
 const MAX_DP_CELLS: usize = 2_000_000;
@@ -202,11 +202,10 @@ impl MultiBufferReview {
         let viewport = ui.available_rect_before_wrap();
         let char_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
         let content = super::points(self.longest_row) * char_w + 2.0 * design::UNIT;
-        let area = ScrollArea::both().id_salt("mbr").auto_shrink(false);
-        area.show_rows(ui, row_h, self.rows.len(), |ui, range| {
-            if let Some(target) = scroll_to {
-                design::motion::reveal_row(ui, range.start, target, row_h, false);
-            }
+        let config = tiny_ui::list::ListConfig::new(Id::unique("mbr"), row_h, self.rows.len())
+            .reveal(scroll_to)
+            .horizontal(true);
+        tiny_ui::list::virtual_list_with(ui, config, |ui, range| {
             let w = (viewport.right() - ui.cursor().left()).max(content);
             for idx in range {
                 let Some(&row) = self.rows.get(idx) else {

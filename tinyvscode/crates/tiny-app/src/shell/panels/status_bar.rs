@@ -7,17 +7,17 @@ use std::sync::Arc;
 use eframe::egui::{
     Align, Color32, Id, Layout, Popup, RectAlign, Role, Sense, Ui, Vec2, WidgetInfo,
 };
-use tiny_git::SyncVerb;
-use tiny_plugin::manifest::{StatusAlign, StatusClick};
-use tiny_plugin::{MenuPlace, ViewItem, ViewNode};
+use tiny_core::git::SyncVerb;
+use tiny_core::plugin::manifest::{StatusAlign, StatusClick};
+use tiny_core::plugin::{MenuPlace, ViewItem, ViewNode};
 
 use super::{facts, status_item, with_shortcut};
 use crate::app::{Action, App, Tab};
-use crate::look::design;
-use crate::look::icons;
-use crate::look::theme::mix;
 use crate::shell::menu;
 use crate::shell::overlay::OverlayKind;
+use tiny_ui::design;
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 impl App {
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {

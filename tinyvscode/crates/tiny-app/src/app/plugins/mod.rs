@@ -24,15 +24,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
-use tiny_plugin::manifest::PluginManifest;
-use tiny_plugin::sig::TrustTier;
-use tiny_plugin::{Placement, PluginCommand, PluginMenu, PluginView, ViewItem, ViewNode};
+use tiny_core::plugin::manifest::PluginManifest;
+use tiny_core::plugin::sig::TrustTier;
+use tiny_core::plugin::{Placement, PluginCommand, PluginMenu, PluginView, ViewItem, ViewNode};
 
 use super::App;
 use super::msg::Msg;
-use crate::host::AppHost;
 use crate::host::triggers::{DiscoveredPlugin, PluginRuntimeState};
 use crate::host::worker::PluginWorker;
+use crate::host::{AppHost, GuiPluginPort};
 pub(crate) use pending::PendingWork;
 pub(crate) use updates::{Updated, Updates};
 
@@ -213,7 +213,7 @@ impl LoadedPlugin {
     /// Decodes the plugin's `icon.png` (or system color-emoji glyph when `icon = "📡"` etc.)
     /// once and caches an `egui` texture for cards and activity-rail badges.
     pub(crate) fn icon_texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
-        static PLUGIN_EMOJI: std::sync::OnceLock<Option<crate::look::fonts::ColorEmojiFont>> =
+        static PLUGIN_EMOJI: std::sync::OnceLock<Option<tiny_ui::fonts::ColorEmojiFont>> =
             std::sync::OnceLock::new();
         if !self.icon_checked {
             self.icon_checked = true;
@@ -236,11 +236,12 @@ impl LoadedPlugin {
                 .as_deref()
                 .or_else(|| self.manifest.views.iter().find_map(|v| v.icon.as_deref()))
                 .and_then(|s| s.chars().next())
-                .filter(|&ch| crate::look::fonts::is_likely_emoji(ch))
+                .filter(|&ch| tiny_ui::fonts::is_likely_emoji(ch))
                 && let Some(decoded) = PLUGIN_EMOJI
-                    .get_or_init(crate::look::fonts::ColorEmojiFont::open_system)
+                    .get_or_init(tiny_ui::fonts::ColorEmojiFont::open_system)
                     .as_ref()
-                    .and_then(|font| font.rasterize_char(ch))
+                    .and_then(|font| font.glyph_png(ch))
+                    .and_then(|png| crate::terminal::image::decode_png_or_pnm(&png))
             {
                 let size = [decoded.width as usize, decoded.height as usize];
                 let image = ColorImage::from_rgba_unmultiplied(size, &decoded.rgba);
@@ -302,7 +303,7 @@ pub(super) fn data_summary(manifest: &PluginManifest) -> String {
 impl App {
     /// Where plugins are loaded from: `plugins` in the editor's home, or `TINYEDITOR_PLUGINS`.
     pub(crate) fn plugins_dir(&self) -> PathBuf {
-        crate::env("PLUGINS").map_or_else(|| self.home.join("plugins"), PathBuf::from)
+        tiny_core::app_env("PLUGINS").map_or_else(|| self.home.join("plugins"), PathBuf::from)
     }
 
     /// The host of one runtime instance: everything it sends reaches the UI thread tagged with
@@ -327,9 +328,25 @@ impl App {
             repo: self.repo.clone(),
             store: self.store.clone(),
             config: Arc::clone(&self.shared_config),
-            tx: tag_host_messages(plugin_id.to_owned(), generation, &self.tx, &self.ctx),
-            ctx: self.ctx.clone(),
+            ui: Arc::new(GuiPluginPort::new(
+                tag_host_messages(plugin_id.to_owned(), generation, &self.tx, &self.ctx),
+                self.ctx.clone(),
+            )),
             unkeyed: 0,
+        }
+    }
+
+    /// Retires active WASM plugin workers across a workspace switch so no worker retains an
+    /// `AppHost` bound to the previous workspace's `root`, `restricted` flag, `repo`, or `tx`,
+    /// then re-activates startup plugins against the newly installed workspace.
+    pub(crate) fn rebind_plugins_for_workspace(&mut self) {
+        for plugin in &mut self.plugins {
+            let _ = plugin.retire();
+            plugin.content.clear();
+            plugin.view_nodes.clear();
+        }
+        if self.post_first_frame_done && !self.workspace_spec.is_empty() {
+            self.activate_startup_plugins();
         }
     }
 

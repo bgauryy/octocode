@@ -16,7 +16,7 @@ fn receive_scheduled_bounds_floods_requests_repaint_and_serves_both_queues_fairl
 
     let mut app = App::for_test(home.path().to_path_buf(), ws1.path().to_path_buf(), true);
     let parked_tx = app.tx.clone();
-    app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(
+    app.switch_workspace(tiny_core::config::WorkspaceSpec::SingleFolder(
         ws2.path().to_path_buf(),
     ));
 
@@ -45,7 +45,7 @@ fn receive_scheduled_bounds_floods_requests_repaint_and_serves_both_queues_fairl
         }))
         .unwrap();
 
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let repainted = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&repainted);
     ctx.set_request_repaint_callback(move |_| {

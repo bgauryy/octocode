@@ -1,0 +1,17 @@
+[package]
+name = "tiny-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+egui.workspace = true
+
+[features]
+gallery = []
+test-support = []
+
+[lints]
+workspace = true

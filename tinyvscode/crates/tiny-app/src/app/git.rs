@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
-use tiny_git::{Change, Commit, DiffKind, FileDiff, Status};
+use tiny_core::git::{Change, Commit, DiffKind, FileDiff, Status};
 
 use crate::scm::diff::{DiffAction, DiffState};
 use crate::scm::panel::ScmRow;

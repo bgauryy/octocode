@@ -3,16 +3,82 @@
 //! Executes untrusted `WebAssembly` modules with zero host imports, bounded memory (`64 MiB`),
 //! bounded tables/instances, and a fixed `wasmi` fuel budget (`200M` instructions).
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
+
 use anyhow::{Context, Result, anyhow, bail};
-use wasmi::{Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
+use sha2::{Digest as _, Sha256};
+use wasmi::{
+    CompilationMode, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
+};
 
 use crate::running::wasm_error;
 use crate::{FUEL_PER_CALL, MAX_MEMORY_BYTES, MAX_OUTPUT_BYTES};
 
 /// Maximum `WebAssembly` module size accepted by [`eval_pure`] (`2 MiB`).
 pub const MAX_EVAL_WASM_BYTES: usize = 2 << 20;
+const PURE_MODULE_CACHE_CAP: usize = 16;
 
 const WASM_MAGIC: &[u8; 4] = b"\0asm";
+
+type CachedPureModule = ([u8; 32], usize, Module);
+
+struct PureRuntime {
+    engine: Engine,
+    linker: Linker<StoreLimits>,
+    cache: Mutex<VecDeque<CachedPureModule>>,
+}
+
+fn pure_runtime() -> &'static PureRuntime {
+    static RT: OnceLock<PureRuntime> = OnceLock::new();
+    RT.get_or_init(|| {
+        let mut config = wasmi::Config::default();
+        config.consume_fuel(true);
+        config.compilation_mode(CompilationMode::LazyTranslation);
+        let engine = Engine::new(&config);
+        let linker = Linker::<StoreLimits>::new(&engine);
+        PureRuntime {
+            engine,
+            linker,
+            cache: Mutex::new(VecDeque::with_capacity(PURE_MODULE_CACHE_CAP)),
+        }
+    })
+}
+
+fn load_pure_module(rt: &PureRuntime, wasm_bytes: &[u8]) -> Result<Module> {
+    let digest: [u8; 32] = Sha256::digest(wasm_bytes).into();
+    let len = wasm_bytes.len();
+    {
+        let mut guard = rt
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = guard.iter().position(|(d, l, _)| *l == len && *d == digest)
+            && let Some(entry) = guard.remove(pos)
+        {
+            let module = entry.2.clone();
+            guard.push_back(entry);
+            return Ok(module);
+        }
+    }
+    let module = Module::new(&rt.engine, wasm_bytes).map_err(wasm_error)?;
+    if let Some(imp) = module.imports().next() {
+        bail!(
+            "wasm_eval rejects modules with imports (`{}.{}`); only pure zero-import modules are permitted",
+            imp.module(),
+            imp.name()
+        );
+    }
+    let mut guard = rt
+        .cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= PURE_MODULE_CACHE_CAP {
+        guard.pop_front();
+    }
+    guard.push_back((digest, len, module.clone()));
+    Ok(module)
+}
 
 fn validate_inputs(wasm_bytes: &[u8], input_json: &str) -> Result<()> {
     if wasm_bytes.is_empty() {
@@ -70,19 +136,8 @@ fn unpack_output(memory: Memory, store: &Store<StoreLimits>, packed: i64) -> Res
 /// - `eval: (i32, i32) -> i64` returning `((out_ptr as u64) << 32) | (out_len as u64)` as `i64`
 pub fn eval_pure(wasm_bytes: &[u8], input_json: &str) -> Result<String> {
     validate_inputs(wasm_bytes, input_json)?;
-
-    let mut config = wasmi::Config::default();
-    config.consume_fuel(true);
-    let engine = Engine::new(&config);
-    let module = Module::new(&engine, wasm_bytes).map_err(wasm_error)?;
-
-    if let Some(imp) = module.imports().next() {
-        bail!(
-            "wasm_eval rejects modules with imports (`{}.{}`); only pure zero-import modules are permitted",
-            imp.module(),
-            imp.name()
-        );
-    }
+    let rt = pure_runtime();
+    let module = load_pure_module(rt, wasm_bytes)?;
 
     let limits = StoreLimitsBuilder::new()
         .memory_size(MAX_MEMORY_BYTES)
@@ -90,12 +145,12 @@ pub fn eval_pure(wasm_bytes: &[u8], input_json: &str) -> Result<String> {
         .tables(2)
         .instances(1)
         .build();
-    let mut store = Store::new(&engine, limits);
+    let mut store = Store::new(&rt.engine, limits);
     store.limiter(|state| state);
     store.set_fuel(FUEL_PER_CALL).map_err(wasm_error)?;
 
-    let linker = Linker::<StoreLimits>::new(&engine);
-    let instance = linker
+    let instance = rt
+        .linker
         .instantiate_and_start(&mut store, &module)
         .map_err(wasm_error)?;
 

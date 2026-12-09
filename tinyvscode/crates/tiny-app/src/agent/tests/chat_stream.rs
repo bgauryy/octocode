@@ -1,5 +1,5 @@
-use tiny_agent::acp::{AcpCapabilities, AcpEvent, PermissionOption, ToolUpdate};
-use tiny_agent::event::Outcome;
+use tiny_core::agent::acp::{AcpCapabilities, AcpEvent, PermissionOption, ToolUpdate};
+use tiny_core::agent::event::Outcome;
 
 pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
     let s = "sess-42".to_owned();
@@ -18,6 +18,7 @@ pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
             outcome,
             locations,
             has_diff,
+            request: None,
             output: None,
         },
     };
@@ -51,13 +52,14 @@ pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
         AcpEvent::PermissionRequest {
             request_id: 9,
             session_id: s.clone(),
+            kind: tiny_core::agent::acp::PromptKind::Permission,
             title: "Allow write?".into(),
             options: vec![opt],
         },
         AcpEvent::TurnFinished {
             session_id: s,
             stop_reason: "end_turn".into(),
-            cache_read: None,
+            usage: None,
         },
     ]);
     evs
@@ -78,6 +80,7 @@ fn cancelled_tools_keep_an_unknown_outcome_and_the_next_turn_can_reuse_an_id() {
             outcome,
             locations: vec![],
             has_diff: false,
+            request: Some("scope".into()),
             output: Some("displayable result".into()),
         },
     };
@@ -88,7 +91,7 @@ fn cancelled_tools_keep_an_unknown_outcome_and_the_next_turn_can_reuse_an_id() {
     app.on_acp_event(AcpEvent::TurnFinished {
         session_id: id.into(),
         stop_reason: "cancelled".into(),
-        cache_read: None,
+        usage: None,
     });
     assert!(
         app.agent
@@ -152,4 +155,116 @@ fn a_failed_background_history_refresh_leaves_the_current_turn_running() {
     app.on_acp_event(AcpEvent::SessionListError("unavailable".into()));
     assert_eq!(app.agent.acp.phase, AcpPhase::Busy);
     assert!(app.agent.acp.entries.is_empty());
+}
+
+#[test]
+fn reopening_history_settles_unfinished_tools_in_every_replayed_turn() {
+    use crate::agent::{AcpPhase, ChatEntry};
+    use crate::app::App;
+
+    let (home, ws) = (super::tmp_dir(), super::tmp_dir());
+    let mut app = App::for_test(home.path().into(), ws.path().into(), true);
+    let session_id = "loaded-history";
+    app.agent.acp.session_id = Some(session_id.into());
+    app.agent.acp.phase = AcpPhase::LoadingSaved;
+    let prompt = |text: &str| AcpEvent::UserChunk {
+        session_id: session_id.into(),
+        text: text.into(),
+    };
+    let tool = |id: &str, outcome| AcpEvent::ToolCall {
+        session_id: session_id.into(),
+        update: ToolUpdate {
+            id: id.into(),
+            title: id.into(),
+            outcome,
+            locations: Vec::new(),
+            has_diff: false,
+            request: None,
+            output: None,
+        },
+    };
+    for event in [
+        prompt("First"),
+        tool("Earlier unfinished tool", Outcome::Running),
+        tool("Completed tool", Outcome::Running),
+        tool("Completed tool", Outcome::Ok("done".into())),
+        prompt("Second"),
+        tool("Latest unfinished tool", Outcome::Running),
+        AcpEvent::SessionReady {
+            session_id: session_id.into(),
+        },
+    ] {
+        app.on_acp_event(event);
+    }
+    assert_eq!(app.agent.acp.phase, AcpPhase::Idle);
+    let outcomes: Vec<_> = app
+        .agent
+        .acp
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ChatEntry::Tool(update) => Some(&update.outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            &Outcome::Unconfirmed,
+            &Outcome::Ok("done".into()),
+            &Outcome::Unconfirmed
+        ]
+    );
+    assert!(
+        app.agent
+            .activity
+            .iter()
+            .all(|row| row.outcome != Outcome::Running)
+    );
+}
+
+#[test]
+fn late_tool_detail_preserves_the_chat_card_and_activity_status() {
+    use crate::agent::ChatEntry;
+    use crate::app::App;
+
+    let (home, ws) = (super::tmp_dir(), super::tmp_dir());
+    let mut app = App::for_test(home.path().into(), ws.path().into(), true);
+    let sid = "late-details";
+    app.on_acp_event(AcpEvent::SessionReady {
+        session_id: sid.into(),
+    });
+    for (id, terminal) in [
+        ("read", Outcome::Ok("done".into())),
+        ("check", Outcome::Error("failed safely".into())),
+    ] {
+        let update = |title: &str, outcome, output: Option<&str>| AcpEvent::ToolCall {
+            session_id: sid.into(),
+            update: ToolUpdate {
+                id: id.into(),
+                title: title.into(),
+                outcome,
+                locations: Vec::new(),
+                has_diff: false,
+                request: None,
+                output: output.map(Into::into),
+            },
+        };
+        app.on_acp_event(update(id, terminal.clone(), None));
+        app.on_acp_event(update("", Outcome::Running, Some("Late output")));
+        assert!(matches!(
+            app.agent.acp.entries.last(),
+            Some(ChatEntry::Tool(card))
+                if card.title == id && card.outcome == terminal
+                    && card.output.as_deref() == Some("Late output")
+        ));
+        assert!(
+            app.agent
+                .activity
+                .iter()
+                .any(|row| row.tool == id && row.outcome == terminal)
+        );
+    }
+    assert_eq!(app.agent.acp.entries.len(), 2);
+    assert_eq!(app.agent.activity.len(), 2);
 }

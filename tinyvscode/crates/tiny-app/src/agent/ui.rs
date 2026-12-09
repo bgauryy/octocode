@@ -7,9 +7,9 @@ use std::time::Instant;
 use anyhow::{Result, bail};
 use eframe::egui;
 use serde_json::{Value, json};
-use tiny_agent::window::{check_revision, file_revision};
-use tiny_git::DiffKind;
-use tiny_notify::{Level, Notification, Source};
+use tiny_core::agent::window::{check_revision, file_revision};
+use tiny_core::git::DiffKind;
+use tiny_core::notify::{Level, Notification, Source};
 
 use super::bridge::shown;
 use super::{Call, Request};
@@ -130,7 +130,7 @@ pub(crate) fn handle_call(app: &mut App, call: Call) {
 
 fn post_agent_notice(
     app: &mut App,
-    notice: tiny_agent::window::Notice,
+    notice: tiny_core::agent::window::Notice,
     client: String,
     posted: &std::sync::mpsc::Sender<String>,
     answer: std::sync::mpsc::Sender<Option<String>>,
@@ -155,8 +155,14 @@ fn editor_at(app: &App, full: &Path) -> Option<usize> {
 }
 
 /// Puts `text` in the editor of tab `index` as one undo step, snapshots the pre-edit buffer
-/// to Timeline, and saves it.
+/// to Timeline off-thread, enforces [`crate::editor::files::MAX_EDITOR_BYTES`], and saves it.
 fn replace_and_save(app: &mut App, index: usize, label: &str, text: String) -> Result<String> {
+    if text.len() as u64 > crate::editor::files::MAX_EDITOR_BYTES {
+        bail!(
+            "`{label}` would grow to {} bytes, exceeding the 16 MiB open-editor tab limit",
+            text.len()
+        );
+    }
     let Some(Tab::Editor(editor)) = app.tabs.get_mut(index) else {
         bail!("the tab of {label} closed");
     };
@@ -167,9 +173,13 @@ fn replace_and_save(app: &mut App, index: usize, label: &str, text: String) -> R
         );
     }
     let had_unsaved = editor.dirty;
-    let file_path = editor.path.clone();
-    let pre_text = editor.text.clone();
-    crate::editor::timeline::record_local_save(&app.home, &file_path, &pre_text);
+    if editor.text.len() <= crate::editor::timeline::MAX_SNAPSHOT_BYTES {
+        crate::editor::timeline::record_local_save_async(
+            app.home.clone(),
+            editor.path.clone(),
+            editor.text.clone(),
+        );
+    }
     let next_rev = file_revision(text.as_bytes());
     editor.text = text;
     editor.changed(Instant::now());
@@ -263,6 +273,10 @@ fn context(app: &App) -> Value {
             })
         })
         .collect();
+    let tasks: Vec<Value> = crate::app::tasks_runner::discover_tasks(&app.root, &app.config.tasks)
+        .into_iter()
+        .map(|t| json!({"name": t.name, "command": t.command, "source": t.source, "isTest": t.is_test}))
+        .collect();
     json!({
         "root": shown(&app.root),
         "roots": root_entries,
@@ -274,8 +288,25 @@ fn context(app: &App) -> Value {
         })),
         "restricted": app.restricted,
         "plugins": plugins,
+        "tasks": tasks,
+        "leases": active_leases_json(app, &roots),
         "terminals": terminals,
     })
+}
+
+fn active_leases_json(app: &App, roots: &tiny_core::bridge::roots::WorkspaceRoots) -> Vec<Value> {
+    app.agent
+        .changesets
+        .active_leases()
+        .into_iter()
+        .map(|(full, owner, secs)| {
+            let rel = roots
+                .relative_shown(&full)
+                .or_else(|| crate::editor::fileops::relative_to(&app.root, &full).map(shown))
+                .unwrap_or_else(|| shown(&full));
+            json!({"path": rel, "owner": owner, "expiresInSecs": secs})
+        })
+        .collect()
 }
 
 fn typing(app: &App) -> bool {
@@ -321,4 +352,48 @@ fn open(app: &mut App, full: &Path, name: &str, line: Option<usize>, diff: bool)
     }
     app.open_text(full, line, true);
     Ok(String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_tab_agent_write_rejects_over_16_mib_without_mutating_buffer() {
+        let home = tempfile::TempDir::new().unwrap();
+        let ws = tempfile::TempDir::new().unwrap();
+        let file = ws.path().join("lib.rs");
+        std::fs::write(&file, "pub fn ok() {}\n").unwrap();
+
+        let mut app = App::for_test(home.path().to_path_buf(), ws.path().to_path_buf(), true);
+        app.open_text(&file, None, true);
+        super::super::revert::tests::pump_until(&mut app, |a| !a.tabs.is_empty());
+        assert_eq!(app.tabs.len(), 1);
+
+        let oversized =
+            "x".repeat(usize::try_from(crate::editor::files::MAX_EDITOR_BYTES).unwrap() + 1);
+        let (reply, rx) = std::sync::mpsc::channel();
+        handle_call(
+            &mut app,
+            Call::Write {
+                full: file.clone(),
+                shown: "lib.rs".into(),
+                content: oversized,
+                expected_revision: None,
+                reply,
+            },
+        );
+        let err = rx
+            .recv()
+            .unwrap()
+            .expect("matched open tab")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("16 MiB"), "unexpected error: {err}");
+        let Tab::Editor(ed) = &app.tabs[0] else {
+            panic!("expected editor tab");
+        };
+        assert_eq!(ed.text, "pub fn ok() {}\n");
+        assert!(!ed.dirty);
+    }
 }

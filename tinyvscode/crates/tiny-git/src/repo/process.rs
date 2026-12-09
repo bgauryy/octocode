@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use super::Repo;
 
@@ -15,6 +15,10 @@ use super::Repo;
 pub const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Wall-clock deadline for network git commands (`fetch`, `pull`, `push`).
 pub const REMOTE_GIT_TIMEOUT: Duration = Duration::from_mins(2);
+/// Hard ceiling on buffered `stdout` or `stderr` from a single git subprocess (`64 MiB`).
+const MAX_GIT_STREAM_BYTES: usize = 64 << 20;
+/// Maximum grace wait after git exits for any detached descendant still holding its pipe open.
+const POST_EXIT_PIPE_DRAIN: Duration = Duration::from_millis(200);
 
 impl Repo {
     /// Runs git and returns stdout; a nonzero exit is an error carrying stderr.
@@ -100,6 +104,47 @@ pub(crate) fn kill_group(pid: u32) {
     }
 }
 
+fn spawn_pipe_reader(
+    mut pipe: impl Read + Send + 'static,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    let acc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let acc_bg = std::sync::Arc::clone(&acc);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut guard = acc_bg
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let room = (MAX_GIT_STREAM_BYTES + 1).saturating_sub(guard.len());
+                    guard.extend_from_slice(&chunk[..n.min(room)]);
+                    if guard.len() > MAX_GIT_STREAM_BYTES {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = done_tx.send(());
+    });
+    (acc, done_rx)
+}
+
+fn take_pipe_bytes(buf: &std::sync::Mutex<Vec<u8>>) -> Vec<u8> {
+    std::mem::take(
+        &mut *buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
 /// Spawns `cmd` in its own process group, feeds optional `input` concurrently with stdout/stderr
 /// readers so OS pipe buffers cannot deadlock, and enforces `timeout` (killing the group on expiry).
 pub(crate) fn run_command_bounded(
@@ -117,8 +162,8 @@ pub(crate) fn run_command_bounded(
 
     let mut child = cmd.spawn().context("could not run git")?;
     let pid = child.id();
-    let mut stdout_pipe = child.stdout.take().context("missing git stdout")?;
-    let mut stderr_pipe = child.stderr.take().context("missing git stderr")?;
+    let stdout_pipe = child.stdout.take().context("missing git stdout")?;
+    let stderr_pipe = child.stderr.take().context("missing git stderr")?;
 
     let writer = if let Some(bytes) = input {
         let mut stdin = child.stdin.take().context("git stdin was not piped")?;
@@ -128,16 +173,8 @@ pub(crate) fn run_command_bounded(
         None
     };
 
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let (out_buf, out_done) = spawn_pipe_reader(stdout_pipe);
+    let (err_buf, err_done) = spawn_pipe_reader(stderr_pipe);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -150,20 +187,25 @@ pub(crate) fn run_command_bounded(
                 if let Some(w) = writer {
                     let _ = w.join();
                 }
-                let _ = out_reader.join();
-                let _ = err_reader.join();
+                let _ = out_done.recv_timeout(POST_EXIT_PIPE_DRAIN);
+                let _ = err_done.recv_timeout(POST_EXIT_PIPE_DRAIN);
                 bail!("git command timed out after {}s", timeout.as_secs().max(1));
             }
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
 
-    let stdout = out_reader
-        .join()
-        .map_err(|_| anyhow!("git stdout reader panicked"))?;
-    let stderr = err_reader
-        .join()
-        .map_err(|_| anyhow!("git stderr reader panicked"))?;
+    let _ = out_done.recv_timeout(POST_EXIT_PIPE_DRAIN);
+    let _ = err_done.recv_timeout(POST_EXIT_PIPE_DRAIN);
+    let stdout = take_pipe_bytes(&out_buf);
+    let stderr = take_pipe_bytes(&err_buf);
+    if stdout.len() > MAX_GIT_STREAM_BYTES || stderr.len() > MAX_GIT_STREAM_BYTES {
+        kill_group(pid);
+        bail!(
+            "git command output exceeded {} MiB limit",
+            MAX_GIT_STREAM_BYTES >> 20
+        );
+    }
 
     if let Some(w) = writer {
         match w.join() {
@@ -262,5 +304,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("grandchild PID {grandchild_pid} leaked after git timeout");
+    }
+
+    #[test]
+    fn detached_descendant_holding_stdout_does_not_hang_after_child_exits() {
+        let scratch = test_scratch_dir();
+        let pid_file = scratch.path().join("bg.pid");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            &format!(
+                "python3 -c 'import os, subprocess, sys; p = subprocess.Popen([\"sleep\", \"8\"], start_new_session=True); open(sys.argv[1], \"w\").write(str(p.pid)); print(\"done-fast\")' \"{}\"",
+                pid_file.display()
+            ),
+        ]);
+        let t0 = Instant::now();
+        let out = run_command_bounded(cmd, None, Duration::from_secs(10)).expect("bounded");
+        let elapsed = t0.elapsed();
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(bg_pid) = raw.trim().parse::<u32>()
+        {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &bg_pid.to_string()])
+                .status();
+        }
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done-fast");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "post-exit pipe drain hung for {elapsed:?} waiting on detached child"
+        );
     }
 }

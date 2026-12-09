@@ -61,7 +61,7 @@ impl App {
                 crate::editor::view::select(&self.ctx, widget, caret, caret);
             }
         }
-        let _ = tiny_search::take_peak_workers();
+        let _ = tiny_core::search::take_peak_workers();
         self.search_for("compute_step".to_owned());
 
         let shared = Arc::new(Mutex::new(TypingLoad {
@@ -72,7 +72,7 @@ impl App {
             prev_len,
             latencies: Vec::with_capacity(count),
             search_runs: 1,
-            peak_workers: tiny_search::take_peak_workers(),
+            peak_workers: tiny_core::search::take_peak_workers(),
             lsp_suggests: 0,
             term_seq_start,
             stop_pacer: false,
@@ -126,6 +126,7 @@ impl App {
         }
         self.tick_typing_load(ctx);
         self.tick_resource_cycles(ctx);
+        self.tick_scroll_bench(ctx);
     }
 
     fn tick_typing_load(&mut self, ctx: &Context) {
@@ -139,7 +140,7 @@ impl App {
             let mut st = shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.peak_workers = st.peak_workers.max(tiny_search::take_peak_workers());
+            st.peak_workers = st.peak_workers.max(tiny_core::search::take_peak_workers());
             let cur_len = match self.tabs.get(self.active_tab) {
                 Some(Tab::Editor(ed)) => ed.text.len(),
                 _ => st.prev_len,

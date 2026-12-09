@@ -1,7 +1,7 @@
 use super::{App, Section, Tab};
-use crate::look::design;
 use egui::{RawInput, Rect, pos2, vec2};
 use std::collections::HashMap;
+use tiny_ui::design;
 
 #[test]
 fn settings_action_targets_have_gaps_and_selectable_lists_are_contiguous() {
@@ -14,7 +14,7 @@ fn settings_action_targets_have_gaps_and_selectable_lists_are_contiguous() {
             Section::Credentials,
             Section::Keys,
         ] {
-            let ctx = crate::look::typeface::test_context();
+            let ctx = tiny_ui::typeface::test_context();
             ctx.enable_accesskit();
             editor.section = section;
             let mut out = ctx.run_ui(
@@ -133,7 +133,7 @@ command="/usr/bin/true"
 #[test]
 fn form_inputs_and_actions_stay_inside_the_details_pane() {
     use super::forms::Form;
-    use tiny_config::AuthKind;
+    use tiny_core::config::AuthKind;
     let (home, mut editor) = opened_settings();
     for width in [300.0, 980.0] {
         let cfg = &editor.settings.as_ref().unwrap().config;
@@ -177,7 +177,7 @@ fn form_inputs_and_actions_stay_inside_the_details_pane() {
             (Section::Api, None),
         ];
         for (section, draft) in drafts {
-            let ctx = crate::look::typeface::test_context();
+            let ctx = tiny_ui::typeface::test_context();
             ctx.enable_accesskit();
             editor.section = section;
             editor.pi_import = draft.is_none().then(|| {

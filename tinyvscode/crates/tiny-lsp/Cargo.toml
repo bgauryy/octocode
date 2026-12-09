@@ -7,15 +7,15 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde.workspace = true
+serde_json.workspace = true
 # SHA-256 of release downloads (already in Cargo.lock).
-sha2 = { version = "0.11.3", default-features = false }
-toml = "1.2.3"
+sha2.workspace = true
+toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# kill(2) on an install's process group, so Cancel stops the children too.
-libc = "0.2.191"
+# Safe process-group signaling (already in Cargo.lock), so Cancel stops children with zero `unsafe`.
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tempfile.workspace = true

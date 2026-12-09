@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, ensure};
-use tiny_config::{AgentProfile, McpServerSpec, PersonalSettings, PiImportPlan};
+use tiny_core::config::{AgentProfile, McpServerSpec, PersonalSettings, PiImportPlan};
 
 use super::pi_import::Outcome;
 
@@ -11,7 +11,7 @@ pub(super) enum Change {
     WorkspaceMcp(PathBuf),
     PreviewWorkspace(PathBuf),
     ImportWorkspace(PathBuf, String),
-    PiSource(tiny_config::PiModelsSource),
+    PiSource(tiny_core::config::PiModelsSource),
     DefaultProfile(String),
     PickPi(PathBuf),
     PreviewPi(PathBuf),
@@ -64,7 +64,9 @@ impl Change {
             Self::PreviewWorkspace(root) => settings
                 .as_ref()
                 .ok_or_else(|| anyhow!("Reload personal settings first"))
-                .and_then(|snapshot| crate::agent::workspace_providers::preview(snapshot, &root))
+                .and_then(|snapshot| {
+                    tiny_core::agent::workspace_providers::preview(snapshot, &root)
+                })
                 .map(|plan| {
                     pi_import = Some(Outcome::Preview(plan));
                     String::new()
@@ -73,7 +75,7 @@ impl Change {
                 .as_mut()
                 .ok_or_else(|| anyhow!("Reload personal settings first"))
                 .and_then(|snapshot| {
-                    crate::agent::workspace_providers::import(snapshot, &root, &reviewed)
+                    tiny_core::agent::workspace_providers::import(snapshot, &root, &reviewed)
                 })
                 .map(|report| {
                     let count = report.profiles.len();
@@ -132,7 +134,7 @@ impl Change {
                 settings = Some(snapshot);
                 String::new()
             }),
-            Self::Version(program) => tiny_lsp::detect::installed_version(&program, home)
+            Self::Version(program) => tiny_core::lsp::detect::installed_version(&program, home)
                 .map(|(path, version)| format!("{} · {version}", path.display()))
                 .ok_or_else(|| {
                     anyhow!("Could not read --version from {program} within five seconds")
@@ -154,7 +156,7 @@ impl Change {
     fn apply(self, settings: &mut PersonalSettings) -> Result<String> {
         match self {
             Self::WorkspaceMcp(root) => {
-                let catalog = tiny_agent::workspace_mcp::inspect(&root)?;
+                let catalog = tiny_core::agent::workspace_mcp::inspect(&root)?;
                 let mut rows: Vec<_> = catalog
                     .servers
                     .into_iter()
@@ -235,18 +237,19 @@ impl Change {
 }
 
 fn model_request(home: &Path, id: &str, spec: &AgentProfile, prompt: bool) -> Result<Vec<String>> {
-    use tiny_agent::direct::{self, Message, Request};
+    use tiny_core::agent::direct::{self, Message, Request};
     let settings = PersonalSettings::load(home)?;
     let secret = settings.resolve_profile_secret(id, spec)?;
     let base = spec
         .base_url
         .as_deref()
         .ok_or_else(|| anyhow!("Configure a base URL first"))?;
-    let wire = crate::agent::connect_cli::api_wire(spec)?;
+    let wire = tiny_core::agent::connect_cli::api_wire(spec)?;
     if !prompt {
         return direct::discover_models(wire, base, secret.as_deref());
     }
     let request = Request {
+        options: direct::TurnOptions::default(),
         wire,
         base_url: base.to_owned(),
         model: spec

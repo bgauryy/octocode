@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tiny_plugin::Permission;
+use tiny_core::plugin::Permission;
 
 use super::super::App;
 use super::super::tabs::Tab;

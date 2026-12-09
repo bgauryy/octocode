@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{Key, Modifiers};
-use tiny_plugin::manifest::{KeyWhen, KeybindingDecl};
+use tiny_core::plugin::manifest::{KeyWhen, KeybindingDecl};
 
 use crate::shell::commands::{Keys, with_keys};
 

@@ -1,24 +1,17 @@
 //! Binding a named agent to its personal configuration, workspace and running session.
 use super::acp::{AcpSession, DEFAULT_AGENT_COMMAND};
 use crate::app::App;
-use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
+use anyhow::{Context, Result};
 use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::path::Path;
-use tiny_agent::acp::{AcpEvent, ExternalMcpServer};
-use tiny_config::{AgentKind, AgentProfile, AgentProtocol, Config, McpServerSpec};
+use tiny_core::agent::acp::{AcpEvent, ExternalMcpServer};
+pub(crate) use tiny_core::agent::launch::{
+    Launch, granted, named_launch, relay_environment, revision, server_connector,
+};
+#[cfg(test)]
+use tiny_core::config::AgentProfile;
+use tiny_core::config::{AgentKind, AgentProtocol, Config};
 
 mod split;
-
-pub(super) enum Launch {
-    Terminal(String, Vec<String>),
-    Structured {
-        program: String,
-        args: Option<Vec<String>>,
-        pass_env: Vec<String>,
-    },
-}
 
 #[derive(Default)]
 pub(crate) struct Connections {
@@ -26,6 +19,7 @@ pub(crate) struct Connections {
     selection: Option<String>,
     configured_default: Option<String>,
     inactive: HashMap<String, (AcpSession, Option<u64>)>,
+    docked: HashMap<String, AcpSession>,
     generation: u64,
     dock: Option<split::DockBinding>,
     drawing_dock: bool,
@@ -33,7 +27,12 @@ pub(crate) struct Connections {
 
 impl Connections {
     pub(super) fn remove_reviews(&mut self, client: &str) {
-        for (acp, _) in self.inactive.values_mut() {
+        for acp in self
+            .inactive
+            .values_mut()
+            .map(|(session, _)| session)
+            .chain(self.docked.values_mut())
+        {
             acp.reviews.remove_client(client);
             for slot in &mut acp.worktree_slots {
                 slot.reviews.remove_client(client);
@@ -57,19 +56,9 @@ impl Connections {
         self.inactive
             .values_mut()
             .map(|(session, _)| session)
+            .chain(self.docked.values_mut())
             .find(|session| session.connection_id == generation)
     }
-}
-
-// Tokens in legacy MCP env maps are never embedded in argv, session database keys, or logs.
-pub(crate) fn revision(spec: &impl serde::Serialize) -> String {
-    let data = serde_json::to_vec(spec).expect("configuration records have string keys");
-    Sha256::digest(data)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, b| {
-            write!(&mut hex, "{b:02x}").expect("string write");
-            hex
-        })
 }
 
 fn profile_key(config: &Config, name: Option<&str>) -> Option<String> {
@@ -95,6 +84,9 @@ fn profile_key(config: &Config, name: Option<&str>) -> Option<String> {
 impl super::Agent {
     /// Switch profiles without starting a process or sending the text in the composer.
     pub(crate) fn sync_profile(&mut self, config: &Config) {
+        if self.connections.drawing_dock {
+            return;
+        }
         if self.connections.configured_default != config.agent.default_profile {
             self.connections
                 .configured_default
@@ -127,11 +119,12 @@ impl super::Agent {
                 .filter_map(|id| profile_key(config, Some(id))),
         );
         self.connections.inactive.retain(|k, _| valid.contains(k));
+        self.connections.docked.retain(|k, _| valid.contains(k));
         if self
             .connections
             .dock
             .as_ref()
-            .is_some_and(|dock| !valid.contains(&dock.key) || Some(&dock.key) == wanted.as_ref())
+            .is_some_and(|dock| !valid.contains(&dock.key))
         {
             self.connections.dock = None;
         }
@@ -158,6 +151,22 @@ impl App {
         self.agent.sync_profile(&self.config);
     }
 
+    /// Apply worktree events even when there is no chat view to draw.
+    pub(crate) fn poll_chat_events(&mut self) {
+        self.drain_worktree_acp_events();
+        let connections = &self.agent.connections;
+        if connections
+            .dock
+            .as_ref()
+            .and_then(|dock| connections.docked.get(&dock.key))
+            .is_some_and(|session| {
+                !session.worktree_slots.is_empty() || !session.pending_events.is_empty()
+            })
+        {
+            self.with_dock_chat(Self::drain_worktree_acp_events);
+        }
+    }
+
     pub(crate) fn route_acp_event(&mut self, generation: u64, event: AcpEvent) {
         if self.agent.acp.connection_id == generation {
             self.on_acp_event(event);
@@ -166,8 +175,8 @@ impl App {
             .connections
             .dock
             .as_ref()
-            .and_then(|dock| self.agent.connections.inactive.get(&dock.key))
-            .is_some_and(|(session, _)| session.connection_id == generation)
+            .and_then(|dock| self.agent.connections.docked.get(&dock.key))
+            .is_some_and(|session| session.connection_id == generation)
         {
             self.with_dock_chat(|app| app.on_acp_event(event));
         } else if let Some(session) = self
@@ -175,11 +184,19 @@ impl App {
             .connections
             .session_for(&mut self.agent.acp, generation)
         {
-            session.pending_events.push_back(event);
+            session.push_pending_event(event);
         }
     }
 
     pub(super) fn agent_session_key(&self) -> String {
+        let mut key = self.agent_history_key();
+        if self.in_split_dock() {
+            key.push_str(":dock");
+        }
+        key
+    }
+
+    pub(super) fn agent_history_key(&self) -> String {
         format!(
             "agent.session.v2:{}:{}",
             self.agent
@@ -202,6 +219,7 @@ impl App {
     pub(crate) fn select_agent_profile(&mut self, id: String) {
         self.agent.connections.selection = Some(id);
         self.sync_agent_profile();
+        self.drain_worktree_acp_events();
     }
 
     pub(crate) fn structured_profile_selected(&self) -> bool {
@@ -237,7 +255,7 @@ impl App {
                 pass_env: Vec::new(),
             });
         }
-        let mut words = tiny_lsp::split_command(command)?.into_iter();
+        let mut words = tiny_core::lsp::split_command(command)?.into_iter();
         Ok(Launch::Terminal(
             words.next().context("Empty agent command")?,
             words.collect(),
@@ -250,19 +268,22 @@ impl App {
         let profile = selected
             .as_ref()
             .and_then(|id| self.config.agent.profiles.get(id));
+        let mut active_relays = std::collections::HashSet::new();
         let mut servers = Vec::new();
         for (id, spec) in &self.config.mcp.servers {
             if !granted(profile, id, spec) {
                 continue;
             }
             let mut connector = server_connector(&exe, &self.home, id, spec);
-            if spec.transport == tiny_config::McpTransport::StreamableHttp
-                && spec.auth == tiny_config::AuthKind::Env
+            if spec.transport == tiny_core::config::McpTransport::StreamableHttp
+                && spec.auth == tiny_core::config::AuthKind::Env
             {
                 use std::collections::hash_map::Entry;
-                let relay = match self.agent.acp.relays.entry(id.clone()) {
+                let key = format!("{id}:{}", revision(spec));
+                active_relays.insert(key.clone());
+                let relay = match self.agent.acp.relays.entry(key) {
                     Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(super::mcp_relay::Relay::start(
+                    Entry::Vacant(e) => e.insert(tiny_core::agent::mcp_relay::Relay::start(
                         &self.home,
                         id.clone(),
                         spec.clone(),
@@ -275,96 +296,11 @@ impl App {
             }
             servers.push(connector);
         }
+        self.agent
+            .acp
+            .relays
+            .retain(|k, _| active_relays.contains(k));
         Ok(servers)
-    }
-}
-
-pub(super) fn profile_environment(profile: &AgentProfile) -> Vec<String> {
-    let mut names: Vec<_> = profile.api_key_env.iter().cloned().collect();
-    if profile.kind == AgentKind::Api {
-        names.push("PI_CODING_AGENT_DIR".to_owned());
-    }
-    names
-}
-
-fn named_launch(home: &Path, id: &str, profile: &AgentProfile) -> Result<Launch> {
-    if matches!(profile.kind, AgentKind::Api | AgentKind::Codex) {
-        return Ok(Launch::Structured {
-            program: std::env::current_exe()?.to_string_lossy().into_owned(),
-            args: Some(vec![
-                "--agent-api".into(),
-                id.into(),
-                revision(profile),
-                home.to_string_lossy().into_owned(),
-            ]),
-            pass_env: profile_environment(profile),
-        });
-    }
-    let Some(program) = profile.program.clone() else {
-        bail!("CLI profile requires an executable")
-    };
-    Ok(if profile.kind == AgentKind::Terminal {
-        Launch::Terminal(
-            std::env::current_exe()?.to_string_lossy().into_owned(),
-            vec![
-                "--agent-terminal".into(),
-                id.into(),
-                revision(profile),
-                home.to_string_lossy().into_owned(),
-            ],
-        )
-    } else {
-        Launch::Structured {
-            program,
-            args: Some(profile.args.clone()),
-            pass_env: Vec::new(),
-        }
-    })
-}
-
-pub(super) fn relay_environment(servers: &[ExternalMcpServer]) -> Vec<(String, String)> {
-    let relays: std::collections::BTreeMap<_, _> = servers
-        .iter()
-        .filter_map(|server| {
-            server
-                .env
-                .iter()
-                .find(|(name, _)| name == "TINYEDITOR_MCP_RELAY")
-                .map(|(_, v)| (&server.name, v))
-        })
-        .collect();
-    if relays.is_empty() {
-        return Vec::new();
-    }
-    vec![(
-        "TINYEDITOR_MCP_RELAYS".into(),
-        serde_json::to_string(&relays).expect("string map"),
-    )]
-}
-
-pub(super) fn granted(profile: Option<&AgentProfile>, id: &str, spec: &McpServerSpec) -> bool {
-    id != "tinyeditor"
-        && spec.enabled.unwrap_or(true)
-        && profile
-            .is_none_or(|p| spec.enabled == Some(true) && p.mcp_servers.iter().any(|s| s == id))
-}
-
-pub(super) fn server_connector(
-    exe: &Path,
-    home: &Path,
-    id: &str,
-    spec: &McpServerSpec,
-) -> ExternalMcpServer {
-    ExternalMcpServer {
-        name: id.to_owned(),
-        command: exe.to_string_lossy().into_owned(),
-        args: vec![
-            "--mcp-server".into(),
-            id.to_owned(),
-            revision(spec),
-            home.to_string_lossy().into_owned(),
-        ],
-        env: Vec::new(),
     }
 }
 

@@ -5,6 +5,23 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+pub(crate) fn updated_at(seconds: u64) -> Option<String> {
+    OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).ok()?)
+        .ok()?
+        .format(&Rfc3339)
+        .ok()
+}
+
+fn unix_time(timestamp: &str) -> Option<u64> {
+    OffsetDateTime::parse(timestamp, &Rfc3339)
+        .ok()?
+        .unix_timestamp()
+        .try_into()
+        .ok()
+}
+
 #[derive(Default)]
 pub(super) struct Listing {
     cwd: String,
@@ -12,6 +29,7 @@ pub(super) struct Listing {
     ids: HashSet<String>,
     cursors: HashSet<String>,
     unreadable: u64,
+    refresh_requested: bool,
 }
 
 impl super::AcpClient {
@@ -31,7 +49,8 @@ impl super::AcpClient {
 
 impl Shared {
     pub(super) fn start_listing(&mut self, root: &Path) -> bool {
-        if self.listing.is_some() {
+        if let Some(list) = &mut self.listing {
+            list.refresh_requested = true;
             return true;
         }
         let cwd = root.to_string_lossy().into_owned();
@@ -51,6 +70,15 @@ impl Shared {
 
     pub(super) fn list_page(&mut self, body: &Value) -> Option<AcpEvent> {
         let mut list = self.listing.take()?;
+        if list.refresh_requested {
+            // The server may already have snapshotted the page before a new chat was created.
+            // Drop that snapshot and run one fresh scan for all intervening refresh requests.
+            return (!self.start_listing(Path::new(&list.cwd))).then(|| {
+                AcpEvent::SessionListError(
+                    "The agent disconnected before refreshing chat history".into(),
+                )
+            });
+        }
         if let Some(error) = body.get("error") {
             return Some(AcpEvent::SessionListError(
                 error["message"]
@@ -125,11 +153,16 @@ impl Listing {
                         .unwrap_or(id)
                         .into(),
                     updated_at: item["updatedAt"].as_str().map(str::to_owned),
+                    updated_at_unix: item["updatedAt"].as_str().and_then(unix_time),
                 });
             }
         }
         match &result["nextCursor"] {
-            Value::Null => Ok(None),
+            Value::Null => {
+                self.rows
+                    .sort_by_key(|row| std::cmp::Reverse(row.updated_at_unix));
+                Ok(None)
+            }
             Value::String(cursor) if !cursor.is_empty() => {
                 ensure!(
                     self.cursors.insert(cursor.clone()),
@@ -145,6 +178,33 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pages_sort_dated_sessions_and_keep_undated_vendor_order() {
+        let mut listing = Listing {
+            cwd: "/project".into(),
+            ..Default::default()
+        };
+        let row =
+            |id: &str, at: Option<&str>| json!({"cwd":"/project","sessionId":id,"updatedAt":at});
+        listing.accept(&json!({"sessions":[row("untimed",None),row("old",Some("2025-12-01T00:00:00Z"))],"nextCursor":"a"})).unwrap();
+        listing.accept(&json!({"sessions":[row("invalid",Some("12:00")),row("new",Some("2026-12-01T03:00:00+03:00"))]})).unwrap();
+        assert_eq!(
+            listing
+                .rows
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["new", "old", "untimed", "invalid"]
+        );
+    }
+
+    #[test]
+    fn rfc3339_age_handles_offsets_and_unknown_vendor_dates() {
+        assert_eq!(updated_at(0).as_deref(), Some("1970-01-01T00:00:00Z"));
+        assert_eq!(unix_time("1970-01-01T01:00:09.123+01:00"), Some(9));
+        assert_eq!(unix_time("12:00"), None);
+        assert_eq!(updated_at(u64::MAX), None);
+    }
     #[test]
     fn a_cursor_cycle_and_an_invalid_page_never_replace_the_previous_snapshot() {
         let mut list = Listing::default();

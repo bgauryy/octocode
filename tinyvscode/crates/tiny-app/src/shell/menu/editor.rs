@@ -122,6 +122,13 @@ pub(super) fn tab(
                 Action::OpenFile(full),
             ));
         }
+        TabShows::Text if env.previews && crate::app::App::has_live_preview(&full) => {
+            list.push(Item::new(
+                Section::Open,
+                "Open Preview",
+                Action::PreviewFile(full),
+            ));
+        }
         TabShows::Text | TabShows::Other => {}
     }
     list

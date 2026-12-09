@@ -4,11 +4,11 @@
 
 use eframe::egui::text::CCursor;
 use eframe::egui::{Align2, FontId, Pos2, TextStyle, Ui};
-use tiny_lsp::{Diagnostic, Severity};
+use tiny_core::lsp::{Diagnostic, Severity};
 
 use super::Drawn;
 use super::waves::severity_color;
-use crate::look::design;
+use tiny_ui::design;
 
 const MAX_INLINE_CHARS: usize = 96;
 
@@ -69,54 +69,87 @@ pub fn select_inline_diagnostics(
     entries
 }
 
-pub(crate) fn paint_error_lens(
-    ui: &Ui,
-    drawn: &Drawn<'_>,
+fn build_error_lens_entries(
+    text: &str,
     diagnostics: &[Diagnostic],
     max_problems: usize,
-) {
+) -> Vec<(usize, Severity, String)> {
     let selected = select_inline_diagnostics(diagnostics, max_problems);
     if selected.is_empty() {
-        return;
+        return Vec::new();
     }
-    // Build 1-based line -> ending char index so we place inline lens right after each line's text.
     let mut line_end_chars: Vec<usize> = Vec::new();
     let mut chars = 0usize;
-    for ch in drawn.text.chars() {
+    for ch in text.chars() {
         if ch == '\n' {
             line_end_chars.push(chars);
         }
         chars += 1;
     }
     line_end_chars.push(chars);
+    selected
+        .into_iter()
+        .filter_map(|(line, sev, summary)| {
+            let end_char = *line_end_chars.get(line.saturating_sub(1) as usize)?;
+            Some((end_char, sev, format!("● {summary}")))
+        })
+        .collect()
+}
 
-    let clip = ui.clip_rect();
-    let font = FontId::monospace((TextStyle::Monospace.resolve(ui.style()).size - 1.0).max(9.0));
-    let painter = ui.painter();
-    for (line, sev, summary) in selected {
-        let Some(&end_char) = line_end_chars.get(line.saturating_sub(1) as usize) else {
-            continue;
-        };
-        let cur = drawn.galley.layout_from_cursor(CCursor::new(end_char));
-        let Some(row) = drawn.galley.rows.get(cur.row) else {
-            continue;
-        };
-        let y = drawn.origin.y + row.rect().center().y;
-        if y < clip.min.y || y > clip.max.y {
-            continue;
+impl super::State {
+    pub(crate) fn paint_error_lens_cached(
+        &mut self,
+        ui: &Ui,
+        drawn: &Drawn<'_>,
+        max_problems: usize,
+    ) {
+        if self.diagnostics.is_empty() || max_problems == 0 {
+            return;
         }
-        let x = drawn.origin.x + row.pos.x + row.size.x + 2.5 * f32::from(design::PAD);
-        if x >= clip.max.x {
-            continue;
-        }
-        let color = severity_color(ui, sev).gamma_multiply(0.82);
-        painter.text(
-            Pos2::new(x, y),
-            Align2::LEFT_CENTER,
-            format!("● {summary}"),
-            font.clone(),
-            color,
+        let fresh = matches!(
+            &self.error_lens,
+            Some((h, g, cap, _))
+                if *h == drawn.text_hash && *g == self.generation && *cap == max_problems
         );
+        if !fresh {
+            let entries = build_error_lens_entries(drawn.text, &self.diagnostics, max_problems);
+            self.error_lens = Some((drawn.text_hash, self.generation, max_problems, entries));
+        }
+        let Some((.., entries)) = &self.error_lens else {
+            return;
+        };
+        let win_end = drawn.char_offset.saturating_add(drawn.window_chars);
+        let clip = ui.clip_rect();
+        let font =
+            FontId::monospace((TextStyle::Monospace.resolve(ui.style()).size - 1.0).max(9.0));
+        let painter = ui.painter();
+        for (end_char, sev, label) in entries {
+            if *end_char < drawn.char_offset || *end_char > win_end {
+                continue;
+            }
+            let cur = drawn
+                .galley
+                .layout_from_cursor(CCursor::new(end_char - drawn.char_offset));
+            let Some(row) = drawn.galley.rows.get(cur.row) else {
+                continue;
+            };
+            let y = drawn.origin.y + row.rect().center().y;
+            if y < clip.min.y || y > clip.max.y {
+                continue;
+            }
+            let x = drawn.origin.x + row.pos.x + row.size.x + 2.5 * f32::from(design::PAD);
+            if x >= clip.max.x {
+                continue;
+            }
+            let color = severity_color(ui, *sev).gamma_multiply(0.82);
+            painter.text(
+                Pos2::new(x, y),
+                Align2::LEFT_CENTER,
+                label,
+                font.clone(),
+                color,
+            );
+        }
     }
 }
 

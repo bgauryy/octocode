@@ -13,7 +13,7 @@ mod views;
 use std::collections::{BTreeMap, VecDeque};
 
 use handlers::{handle_agent_tool, handle_command, handle_view_action};
-use json::{extract_bool, extract_str, extract_str_array, json_escape};
+use json::{extract_str, extract_str_array, extract_u64, json_escape};
 
 #[link(wasm_import_module = "tiny")]
 unsafe extern "C" {
@@ -109,36 +109,19 @@ fn ensure_hydrated() {
     });
 }
 
+/// How many files are under `prefix`, and the first few of them.
+///
+/// One small page answers both: the host counts every match (`total_matched`) whatever the
+/// page size, so the plugin never downloads the whole listing. Reading each path of a large
+/// workspace here would spend the call's instruction budget on text the views do not show.
 pub(crate) fn list_files_paginated(prefix: &str) -> (usize, Vec<String>) {
-    let mut total = 0usize;
-    let mut sample = Vec::new();
-    let mut after: Option<String> = None;
-    for _ in 0..32 {
-        let req = match &after {
-            Some(cur) => format!(
-                r#"{{"prefix":"{}","after":"{}","limit":5000}}"#,
-                json_escape(prefix),
-                json_escape(cur)
-            ),
-            None => format!(r#"{{"prefix":"{}","limit":5000}}"#, json_escape(prefix)),
-        };
-        let resp = host_call("fs.list", &req);
-        let page = extract_str_array(&resp, "files");
-        total += page.len();
-        for f in page {
-            if sample.len() < 6 {
-                sample.push(f);
-            }
-        }
-        if extract_bool(&resp, "truncated") == Some(true) {
-            after = extract_str(&resp, "next_after");
-            if after.is_none() {
-                break;
-            }
-        } else {
-            break;
-        }
-    }
+    const SAMPLE: usize = 6;
+    let req = format!(r#"{{"prefix":"{}","limit":{SAMPLE}}}"#, json_escape(prefix));
+    let resp = host_call("fs.list", &req);
+    let sample = extract_str_array(&resp, "files");
+    let total = extract_u64(&resp, "total_matched")
+        .and_then(|total| usize::try_from(total).ok())
+        .unwrap_or(sample.len());
     (total, sample)
 }
 

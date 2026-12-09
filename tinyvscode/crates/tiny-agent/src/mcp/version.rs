@@ -1,5 +1,8 @@
 //! Protocol revision checks shared by the MCP server and outbound client.
-use super::{ClientInfo, MODERN_VERSION, Map, RpcError, SUPPORTED_VERSIONS, Value, json, rpc};
+use super::{MODERN_VERSION, SUPPORTED_VERSIONS};
+use crate::rpc::{self, RpcError};
+use crate::window::ClientInfo;
+use serde_json::{Map, Value, json};
 
 /// Tinyeditor's local HTTP-to-stdio bridge reports transport failures outside reserved RPC codes.
 pub const HTTP_TRANSPORT_ERROR: i64 = 1001;

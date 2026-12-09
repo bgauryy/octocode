@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use tiny_agent::window::file_revision;
+use tiny_core::agent::window::file_revision;
 
 use super::changeset::OriginalFile;
 use crate::app::{App, Msg, Tab};

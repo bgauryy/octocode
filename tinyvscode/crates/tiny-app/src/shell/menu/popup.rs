@@ -9,7 +9,7 @@ use eframe::egui::{
 
 use super::{Item, Target};
 use crate::app::Action;
-use crate::look::design;
+use tiny_ui::design;
 
 /// What the views read on every frame: which menu is open, and which one a scripted run
 /// wants opened.
@@ -89,6 +89,7 @@ pub fn attach_row(ui: &Ui, response: &Response, key: Id, target: impl FnOnce() -
     }
 }
 
+#[cfg(any(test, feature = "scripted"))]
 /// Asks the view that attaches `key` to open its menu on its next frame, as a right-click
 /// would. For scripted runs.
 pub fn open_scripted(ctx: &Context, key: Id) {

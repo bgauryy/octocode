@@ -10,53 +10,49 @@ name = "tinyeditor"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22.1"
-tempfile.workspace = true
 anyhow.workspace = true
-sha2 = { version = "0.11.3", default-features = false }
-tiny-git = { path = "../tiny-git" }
-tiny-plugin = { path = "../tiny-plugin" }
-tiny-search = { path = "../tiny-search" }
-tiny-lsp = { path = "../tiny-lsp" }
-tiny-notify = { path = "../tiny-notify" }
-tiny-agent = { path = "../tiny-agent" }
+tiny-core = { path = "../tiny-core" }
+tiny-ui = { path = "../tiny-ui" }
 # `accesskit`: screen readers (VoiceOver, NVDA, Orca) read and edit egui's text widgets; it adds
 # about 120 KB to the release binary (measured 2026-12-08) and stays idle unless a reader asks.
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 # The egui that eframe re-exports, named directly by a few modules. Neither `default_fonts`
 # (655 KiB) nor `monochrome_emoji_fonts` (726 KiB) is on: `src/look/typeface.rs` bundles 86 KiB of
 # subsets instead (`assets/fonts/README.md`).
-egui = { version = "0.38.0", default-features = false }
-alacritty_terminal = "0.26.0"
-# Already in the tree through eframe; used only to save the scripted-run screenshot.
-png = "0.18.1"
-# Already in the tree through zip and png: zlib decompression for inline terminal PNGs and Kitty
-# `o=z`. One deflate engine for the whole binary: miniz_oxide (`rust_backend`), which png links
-# anyway. zlib-rs is faster but adds 200 KiB, and no path here inflates much.
-flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-toml = "1.2.3"
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
-tiny-config = { version = "0.1.0", path = "../tiny-config" }
+egui.workspace = true
+# Already in the tree through eframe; compiled only for `--features scripted` screenshots and tests.
+png = { workspace = true, optional = true }
+# Window icon and chat PNG/JPEG thumbnail decoding.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+serde.workspace = true
+serde_json.workspace = true
 # Diagrams share the editor's egui; keep our existing Markdown parser.
 egui-mermaid = { version = "0.1.7", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
-# Already in the tree through alacritty_terminal (`rustix-openpty`): safe termios & fcntl.
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "termios"] }
-
 # The system's own web view (WKWebView, WebView2) for web, image, SVG and PDF tabs. Linux is
 # left out: there it needs GTK and WebKitGTK inside the app.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-wry = "0.58.2"
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 
 # Already in the tree through wry: Cmd+Q asks the window to close (quit.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+# Match eframe's event loop and keep its existing platform features.
+winit = { version = "0.30.13", default-features = false }
 
+[dev-dependencies]
+png.workspace = true
+tempfile.workspace = true
+tiny-core = { path = "../tiny-core", features = ["test-support"] }
+tiny-ui = { path = "../tiny-ui", features = ["test-support", "gallery"] }
 
+[features]
+# Development and test tooling: scripted runs that screenshot the real window
+# (`TINYEDITOR_SMOKE`), the scripted benchmarks and the design gallery. Off by default, so the
+# shipped binary carries none of it; tests always have it. Build with `--features scripted`
+# for benchmarks and screenshots.
+scripted = ["dep:png", "tiny-ui/gallery"]
 
 [lints]
 workspace = true

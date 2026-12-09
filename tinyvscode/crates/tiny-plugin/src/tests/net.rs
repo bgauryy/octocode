@@ -178,3 +178,91 @@ fn fetch_checked_in_cancel_flag_terminates_stalled_curl() {
     assert!(err.to_string().contains("cancelled"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(3));
 }
+
+#[test]
+fn fetch_checked_in_negotiates_gzip_and_blocks_decompressed_bomb_over_cap() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    let tmp = scratch_root();
+    let scratch = tmp.path().join("run/net-gz");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+
+    let srv = std::thread::spawn(move || {
+        // 1. Valid gzip-compressed JSON response
+        let (mut s1, _) = listener.accept().expect("accept 1");
+        let mut req_buf = [0u8; 4096];
+        let n = s1.read(&mut req_buf).expect("read 1");
+        let req_head = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+        assert!(
+            req_head.contains("accept-encoding:") && req_head.contains("gzip"),
+            "expected curl --compressed Accept-Encoding header, got: {req_head}"
+        );
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(br#"{"status":"compressed-ok"}"#).unwrap();
+        let body = gz.finish().unwrap();
+        write!(
+            s1,
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        s1.write_all(&body).unwrap();
+        drop(s1);
+
+        // 2. Small gzip bomb (~6 KiB wire) that inflates past 4 MiB MAX_RESPONSE_BODY_BYTES
+        let (mut s2, _) = listener.accept().expect("accept 2");
+        let _ = s2.read(&mut req_buf);
+        let mut bomb_gz = GzEncoder::new(Vec::new(), Compression::fast());
+        bomb_gz
+            .write_all(&vec![b'A'; crate::net::MAX_RESPONSE_BODY_BYTES + 128_000])
+            .unwrap();
+        let bomb = bomb_gz.finish().unwrap();
+        assert!(bomb.len() < 32_768);
+        let _ = write!(
+            s2,
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            bomb.len()
+        );
+        let _ = s2.write_all(&bomb);
+    });
+
+    let perms = vec![format!("http://127.0.0.1:{port}/*")];
+    let ok = fetch_checked_in(
+        &NetRequest {
+            url: format!("http://127.0.0.1:{port}/gz"),
+            method: "GET".to_owned(),
+            headers: BTreeMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        &perms,
+        false,
+        Some(&scratch),
+        None,
+    )
+    .expect("gzipped response should decode");
+    assert_eq!(ok.body, r#"{"status":"compressed-ok"}"#);
+
+    let bomb_res = fetch_checked_in(
+        &NetRequest {
+            url: format!("http://127.0.0.1:{port}/bomb"),
+            method: "GET".to_owned(),
+            headers: BTreeMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        &perms,
+        false,
+        Some(&scratch),
+        None,
+    );
+    assert!(
+        bomb_res.is_err(),
+        "expected > 4 MiB decompressed gzip bomb to be rejected"
+    );
+    srv.join().expect("server thread");
+}

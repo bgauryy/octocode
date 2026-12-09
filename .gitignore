@@ -58,8 +58,6 @@ coverage
 /packages/octocode-mcp/skills/
 # sqlite DB
 mcp.sqlite
-
-context
 .claude
 .pi
 AUDIT.md

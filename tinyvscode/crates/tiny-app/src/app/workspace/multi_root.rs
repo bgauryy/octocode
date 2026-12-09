@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tiny_config::WorkspaceSpec;
-use tiny_git::Repo;
+use tiny_core::config::WorkspaceSpec;
+use tiny_core::git::Repo;
 
 use crate::editor::files::Node;
 
@@ -51,7 +51,7 @@ impl App {
         }
         let primary_name = self.workspace_spec.roots().first().map_or_else(
             || self.workspace_spec.display_name(),
-            tiny_config::WorkspaceFolderSpec::display_name,
+            tiny_core::config::WorkspaceFolderSpec::display_name,
         );
         let mut out = vec![(self.root.clone(), primary_name, self.restricted)];
         for extra in &self.extra_roots {
@@ -95,7 +95,7 @@ impl App {
                 .workspace_spec
                 .roots()
                 .first()
-                .map(tiny_config::WorkspaceFolderSpec::display_name);
+                .map(tiny_core::config::WorkspaceFolderSpec::display_name);
             if primary_name.as_deref() == Some(prefix.as_ref()) {
                 return self.root.join(rest);
             }
@@ -117,7 +117,7 @@ impl App {
             } else {
                 let root = self.root.clone();
                 let excludes = self.config.exclude_globs.clone();
-                self.spawn(move || Msg::Files(tiny_search::files_filtered(&root, &excludes)));
+                self.spawn(move || Msg::Files(tiny_core::search::files_filtered(&root, &excludes)));
             }
             return;
         }
@@ -125,7 +125,7 @@ impl App {
         let roots: Vec<(String, PathBuf, Option<Repo>)> = std::iter::once((
             self.workspace_spec.roots().first().map_or_else(
                 || "root".to_owned(),
-                tiny_config::WorkspaceFolderSpec::display_name,
+                tiny_core::config::WorkspaceFolderSpec::display_name,
             ),
             self.root.clone(),
             self.repo.clone(),
@@ -142,8 +142,8 @@ impl App {
                 let list = match repo {
                     Some(r) => r
                         .files()
-                        .or_else(|_| tiny_search::files_filtered(&root_path, &excludes)),
-                    None => tiny_search::files_filtered(&root_path, &excludes),
+                        .or_else(|_| tiny_core::search::files_filtered(&root_path, &excludes)),
+                    None => tiny_core::search::files_filtered(&root_path, &excludes),
                 };
                 if let Ok(paths) = list {
                     for rel in paths {
@@ -191,7 +191,7 @@ impl App {
                 let ctx_batch = ctx.clone();
                 let pref = PathBuf::from(&prefix);
                 let wanted_root = std::sync::Arc::clone(&wanted);
-                let res = tiny_search::search(
+                let res = tiny_core::search::search(
                     &root_path,
                     &query,
                     &|| wanted_root.load(std::sync::atomic::Ordering::Relaxed) != generation,
@@ -222,7 +222,7 @@ impl App {
             }
             let _ = tx.send(Msg::SearchDone {
                 generation,
-                result: Ok(tiny_search::Summary {
+                result: Ok(tiny_core::search::Summary {
                     matches: total_matches,
                     more,
                     cancelled,
@@ -289,7 +289,7 @@ impl App {
     }
 
     pub(crate) fn save_workspace_as(&mut self, dest: &Path) {
-        let target = if tiny_config::is_workspace_file(dest) {
+        let target = if tiny_core::config::is_workspace_file(dest) {
             dest.to_path_buf()
         } else {
             dest.with_extension("code-workspace")

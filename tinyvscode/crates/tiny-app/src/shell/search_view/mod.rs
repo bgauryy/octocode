@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use tiny_search::{Match, Query, Summary};
+use tiny_core::search::{Match, Query, Summary};
 
 use crate::app::Msg;
 
@@ -113,6 +113,7 @@ impl Drop for SearchState {
 }
 
 impl SearchState {
+    #[cfg(any(test, feature = "scripted"))]
     pub fn match_count(&self) -> usize {
         self.results.len()
     }
@@ -160,6 +161,7 @@ impl SearchState {
         self.typed_at = None;
     }
 
+    #[cfg(any(test, feature = "scripted"))]
     pub fn clear_and_shrink(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.typed_at = None;
@@ -215,7 +217,7 @@ impl SearchState {
         let (tx, ctx) = (tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let started = Instant::now();
-            let result = tiny_search::search(
+            let result = tiny_core::search::search(
                 &root,
                 &query,
                 &|| wanted.load(Ordering::Relaxed) != generation,

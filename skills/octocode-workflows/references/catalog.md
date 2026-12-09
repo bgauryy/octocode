@@ -28,9 +28,9 @@ Choose the domain owner separately from the execution pattern. Use installed ski
 | Task | Owner skill |
 |---|---|
 | Source, history or package evidence | `octocode-research` |
-| Implementation, architecture or refactor | `octocode-engineer` |
+| Implementation, architecture, refactor or cleanup | `octocode-engineer` |
 | New app or project scaffold | `octocode-generate` |
-| Diff review / cleanup / blunt critique | `octocode-pr-review` / `octocode-clean-agentic-code` / `octocode-roast`, respectively |
+| Diff review / blunt critique | `octocode-pr-review` / `octocode-roast`, respectively |
 | Ideas or comparisons / design proposal | `octocode-brainstorming` / `octocode-rfc-generator`, respectively |
 | Public-page extraction / live browser work | `octocode-scraping` / `octocode-browser-tools`, respectively |
 | Documentation / skill maintenance | `octocode-documentation` / `octocode-skills`, respectively |

@@ -4,16 +4,31 @@
 //! `session/new` (wiring `tinyeditor --mcp` as an `MCP` server), streams `session/update`
 //! chunks and tool calls, and serves `fs/*`, `terminal/*` (via [`ExecGovernor`]), and
 //! `session/request_permission`.
+
+pub mod codex;
 mod compact;
+pub(crate) use compact::CHECKPOINT_UPDATE;
+pub use compact::checkpoint_label;
+mod fs;
+mod image;
 mod listing;
+pub(crate) mod mcp_catalog;
+pub(crate) use listing::updated_at;
+pub(crate) use mcp_catalog::build_mcp_servers;
+pub use mcp_catalog::{editor_servers, reserved_editor_server};
 mod models;
-pub use models::ModelOptions;
+mod outbox;
+pub use models::{ModeOptions, ModelOptions};
+mod permissions;
+mod plan;
+pub use plan::{PlanEntry, PlanOutcome, PlanPriority, PlanStatus};
 mod terminals;
 mod types;
+mod usage;
 mod worker;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,10 +37,14 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
 use crate::exec::{BuildSemaphore, ExecGovernor};
+/// Explicitly displayable text describing a tool request. Opaque vendor inputs stay private.
+pub const PUBLIC_TOOL_REQUEST: &str = "tinyeditor/publicToolRequest";
+
+use fs::split_command;
 pub use types::{
-    AcpCapabilities, AcpEvent, FsAccess, PermissionOption, SessionSummary, ToolUpdate,
+    AcpCapabilities, AcpEvent, FsAccess, PermissionOption, PromptKind, SessionSummary, ToolUpdate,
 };
-use worker::{PendingKind, Shared, read_stderr, read_stdout, split_command};
+use worker::{PendingKind, Shared, read_stderr, read_stdout};
 
 /// User-configured external `MCP` server entry (`[mcp.servers.<name>]`) forwarded to `ACP` sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +162,7 @@ impl AcpClient {
         });
 
         let shared = Arc::new(Mutex::new(Shared {
-            stdin: Some(stdin),
+            stdin: Some(outbox::Outbox::start(stdin)),
             next_id: 1,
             pending: HashMap::new(),
             permissions: HashMap::new(),
@@ -286,6 +305,7 @@ impl AcpClient {
                 &params,
                 PendingKind::Prompt {
                     session_id: session_id.to_owned(),
+                    context: None,
                 },
             )
         });
@@ -312,23 +332,13 @@ impl AcpClient {
         }
         Ok(())
     }
+}
 
-    /// Answers a pending `session/request_permission` (`Some(option_id)` or `None` when cancelled).
-    pub fn answer_permission(&self, request_id: u64, option_id: Option<&str>) -> Result<()> {
-        let Ok(mut guard) = self.shared.lock() else {
-            bail!("ACP state poisoned");
-        };
-        let Some(rpc_id) = guard.permissions.remove(&request_id) else {
-            return Ok(());
-        };
-        let outcome = match option_id {
-            Some(chosen) => json!({ "outcome": "selected", "optionId": chosen }),
-            None => json!({ "outcome": "cancelled" }),
-        };
-        let reply = crate::rpc::response(rpc_id, json!({ "outcome": outcome }));
-        if !guard.send_raw(&reply) {
-            bail!("ACP agent connection is closed");
-        }
+impl AcpClient {
+    /// Terminate this local agent and its subprocesses. The reader reports the actual exit.
+    pub fn disconnect(&mut self) -> Result<()> {
+        crate::proc_group::kill_group(self.child.id());
+        self.child.kill()?;
         Ok(())
     }
 }
@@ -341,49 +351,7 @@ impl Drop for AcpClient {
         if let Some(gov) = &self.governor {
             gov.kill_all();
         }
-        crate::proc_group::kill_group(self.child.id());
-        let _ = self.child.kill();
+        let _ = self.disconnect();
         let _ = self.child.wait();
     }
-}
-
-pub(crate) fn build_mcp_servers(
-    proxy_exe: Option<&Path>,
-    socket: Option<&Path>,
-    external: &[ExternalMcpServer],
-) -> Value {
-    let mut servers = Vec::new();
-    if let Some(exe) = proxy_exe {
-        let mut env = Vec::new();
-        if let Some(sock) = socket {
-            env.push(json!({
-                "name": "TINYEDITOR_SOCKET",
-                "value": sock.to_string_lossy(),
-            }));
-        }
-        servers.push(json!({
-            "name": "tinyeditor",
-            "command": exe.to_string_lossy(),
-            "args": ["--mcp"],
-            "env": env,
-        }));
-    }
-    for server in external {
-        let name = server.name.trim();
-        if name.is_empty() || name == "tinyeditor" || server.command.trim().is_empty() {
-            continue;
-        }
-        let env_array: Vec<Value> = server
-            .env
-            .iter()
-            .map(|(k, v)| json!({ "name": k, "value": v }))
-            .collect();
-        servers.push(json!({
-            "name": name,
-            "command": server.command,
-            "args": server.args,
-            "env": env_array,
-        }));
-    }
-    Value::Array(servers)
 }

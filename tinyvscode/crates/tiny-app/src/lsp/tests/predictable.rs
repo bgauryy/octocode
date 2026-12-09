@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use eframe::egui::{self, Context};
-use tiny_lsp::Completion;
+use tiny_core::lsp::Completion;
 
 use crate::editor::files::Editor;
 use crate::editor::view::{select, show};
@@ -48,7 +48,7 @@ fn open_all_three_popups(editor: &mut Editor, src: &str, caret: usize) {
     let hover_seq = editor.view.lsp.waiting.hover.unwrap();
     editor.view.lsp.answer(
         hover_seq,
-        crate::lsp::Answer::Hover(Some(tiny_lsp::Hover {
+        crate::lsp::Answer::Hover(Some(tiny_core::lsp::Hover {
             markdown: "Detailed hover paragraph.\n\n".repeat(25),
             range: None,
         })),
@@ -56,8 +56,8 @@ fn open_all_three_popups(editor: &mut Editor, src: &str, caret: usize) {
     let param_span = 11..21;
     editor.view.lsp.signature = Some(crate::lsp::SignatureBox {
         seq: 77,
-        help: tiny_lsp::Signatures {
-            signatures: vec![tiny_lsp::Signature {
+        help: tiny_core::lsp::Signatures {
+            signatures: vec![tiny_core::lsp::Signature {
                 label: "fn compute(arg: usize) -> usize".to_owned(),
                 documentation: Some("Signature documentation.\n\n".repeat(15)),
                 parameters: [param_span].to_vec(),
@@ -71,7 +71,7 @@ fn open_all_three_popups(editor: &mut Editor, src: &str, caret: usize) {
         .collect();
     items[0].documentation = Some("Completion item docs.\n\n".repeat(20));
     editor.view.lsp.list = Some(List::new(
-        tiny_lsp::Completions {
+        tiny_core::lsp::Completions {
             incomplete: false,
             items,
         },
@@ -91,13 +91,13 @@ fn popups_keep_active_line_visible_dismiss_topmost_on_escape_and_restore_editor_
     }
     std::fs::write(&path, &src).unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let capabilities = tiny_lsp::Capabilities {
+    let capabilities = tiny_core::lsp::Capabilities {
         hover: true,
-        completion: Some(tiny_lsp::CompletionOptions {
+        completion: Some(tiny_core::lsp::CompletionOptions {
             trigger_characters: vec![".".into()],
             resolve: false,
         }),
-        signature_help: Some(tiny_lsp::SignatureOptions {
+        signature_help: Some(tiny_core::lsp::SignatureOptions {
             trigger_characters: vec!["(".into()],
             retrigger_characters: vec![",".into()],
         }),
@@ -108,7 +108,7 @@ fn popups_keep_active_line_visible_dismiss_topmost_on_escape_and_restore_editor_
         .lsp
         .attach(Arc::new(capabilities), Arc::default(), Arc::new(|_| {}));
 
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     tight_frame(&ctx, &mut editor, Vec::new());
     let widget_id = editor.view.widget.unwrap();
 

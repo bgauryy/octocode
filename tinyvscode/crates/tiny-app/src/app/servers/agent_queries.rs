@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use serde_json::{Value, json};
-use tiny_agent::window::{DiagnosticsQuery, LspAction, LspQuery};
-use tiny_lsp::{Diagnostic, Severity};
+use tiny_core::agent::window::{DiagnosticsQuery, LspAction, LspQuery};
+use tiny_core::lsp::Diagnostic;
 
 use super::{ServerId, Servers, server_key};
 use crate::agent::lsp_tools::LspPlan;
@@ -26,7 +26,7 @@ pub(in crate::app) struct WorkspaceDiagView<'a> {
     pub tabs: &'a [Tab],
     pub diagnostics: &'a BTreeMap<PathBuf, Arc<Vec<Diagnostic>>>,
     pub lsp: &'a Servers,
-    pub catalog: &'a tiny_lsp::catalog::Catalog,
+    pub catalog: &'a tiny_core::lsp::catalog::Catalog,
     pub config_lsp: &'a BTreeMap<String, String>,
     pub restricted: bool,
 }
@@ -57,53 +57,19 @@ impl WorkspaceDiagView<'_> {
             });
         }
 
-        let mut items = Vec::new();
-        for (path, list) in self.diagnostics {
-            if let Some(only) = &target_full
-                && path != only
-            {
-                continue;
-            }
-            let Some(rel) = self.roots.relative_shown(path) else {
-                continue;
-            };
+        let entries = self.diagnostics.iter().map(|(path, list)| {
             let version = self.lsp.applied.get(path).and_then(|a| a.version);
-            for diag in list.iter() {
-                let sev = severity_str(diag.severity);
-                if let Some(filter) = query.severity.as_deref()
-                    && sev != filter
-                {
-                    continue;
-                }
-                items.push(json!({
-                    "path": rel,
-                    "line": diag.line,
-                    "column": diag.column,
-                    "endLine": diag.end_line,
-                    "endColumn": diag.end_column,
-                    "severity": sev,
-                    "message": diag.message,
-                    "version": version,
-                }));
-            }
-        }
-
-        let total = items.len();
-        let start = query.offset.min(total);
-        let end = start.saturating_add(query.limit).min(total);
-        let page: Vec<Value> = items.into_iter().skip(start).take(end - start).collect();
-        let running_names: Vec<String> = self.lsp.running.keys().map(ToString::to_string).collect();
-
-        let mut out = json!({
-            "diagnostics": page,
-            "total": total,
-            "serverStatus": self.server_status(),
-            "runningServers": running_names,
+            (path.as_path(), version, list.as_slice())
         });
-        if end < total {
-            out["nextOffset"] = json!(end);
-        }
-        out
+        let running_names: Vec<String> = self.lsp.running.keys().map(ToString::to_string).collect();
+        tiny_core::bridge::format_diagnostics_page(
+            self.roots,
+            entries,
+            target_full.as_deref(),
+            query,
+            self.server_status(),
+            &running_names,
+        )
     }
 
     pub(in crate::app) fn prepare_lsp(&self, query: &LspQuery) -> LspPlan {
@@ -130,7 +96,7 @@ impl WorkspaceDiagView<'_> {
                     server_name: sid.to_string(),
                     roots: self.roots.clone(),
                     rx,
-                    timeout: tiny_lsp::REQUEST_TIMEOUT,
+                    timeout: tiny_core::lsp::REQUEST_TIMEOUT,
                 };
             }
             let roots = self
@@ -200,7 +166,7 @@ impl WorkspaceDiagView<'_> {
             server_name: server_id.to_string(),
             roots: self.roots.clone(),
             rx,
-            timeout: tiny_lsp::REQUEST_TIMEOUT,
+            timeout: tiny_core::lsp::REQUEST_TIMEOUT,
         }
     }
 }
@@ -286,7 +252,8 @@ impl App {
                             server_name: server_id.to_string(),
                             roots,
                             rx,
-                            timeout: tiny_lsp::START_TIMEOUT + tiny_lsp::REQUEST_TIMEOUT,
+                            timeout: tiny_core::lsp::START_TIMEOUT
+                                + tiny_core::lsp::REQUEST_TIMEOUT,
                         };
                     }
                 }
@@ -309,7 +276,7 @@ impl ParkedWorkspace {
     pub(in crate::app) fn answer_agent_diagnostics(
         &self,
         roots: &WorkspaceRoots,
-        catalog: &tiny_lsp::catalog::Catalog,
+        catalog: &tiny_core::lsp::catalog::Catalog,
         config_lsp: &BTreeMap<String, String>,
         query: &DiagnosticsQuery,
     ) -> Value {
@@ -328,7 +295,7 @@ impl ParkedWorkspace {
     pub(in crate::app) fn prepare_agent_lsp(
         &self,
         roots: &WorkspaceRoots,
-        catalog: &tiny_lsp::catalog::Catalog,
+        catalog: &tiny_core::lsp::catalog::Catalog,
         config_lsp: &BTreeMap<String, String>,
         query: &LspQuery,
     ) -> LspPlan {
@@ -342,14 +309,5 @@ impl ParkedWorkspace {
             restricted: self.restricted,
         }
         .prepare_lsp(query)
-    }
-}
-
-fn severity_str(sev: Severity) -> &'static str {
-    match sev {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::Information => "info",
-        Severity::Hint => "hint",
     }
 }

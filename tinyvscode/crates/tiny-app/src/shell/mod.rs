@@ -11,6 +11,10 @@ pub(crate) mod overlay;
 pub(crate) mod panels;
 pub(crate) mod quit;
 pub(crate) mod search_view;
+#[cfg(any(test, feature = "scripted"))]
+pub(crate) mod smoke;
+#[cfg(not(any(test, feature = "scripted")))]
+#[path = "smoke_off.rs"]
 pub(crate) mod smoke;
 pub(crate) mod top_bar;
 pub(crate) mod top_menu;

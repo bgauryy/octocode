@@ -29,8 +29,10 @@ pub(crate) fn own_group(command: &mut Command) -> &mut Command {
 /// `taskkill`, never for the processes.
 pub(crate) fn kill_group(pid: u32) {
     #[cfg(unix)]
-    if let Ok(pid) = i32::try_from(pid) {
-        signal(-pid, libc::SIGKILL);
+    if let Ok(raw) = i32::try_from(pid)
+        && let Some(pgid) = rustix::process::Pid::from_raw(raw)
+    {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     {
@@ -70,23 +72,11 @@ pub(crate) fn tree_kill(pid: u32) -> Command {
     command
 }
 
-/// `kill(2)`: sends `signal` to `pid` (a negative pid names a process group); `true` when the
-/// target exists and the signal was sent.
-#[cfg(unix)]
-#[expect(
-    unsafe_code,
-    reason = "std has no safe call to signal a process group; kill(2) takes plain integers"
-)]
-fn signal(pid: i32, signal: i32) -> bool {
-    // SAFETY: `kill` takes plain integers and has no memory effects; callers pass a pid or
-    // the negated id of a process group this crate created.
-    unsafe { libc::kill(pid, signal) == 0 }
-}
-
 /// Whether a process still exists (signal 0 only checks).
 #[cfg(all(test, unix))]
 pub(crate) fn alive(pid: i32) -> bool {
-    signal(pid, 0)
+    rustix::process::Pid::from_raw(pid)
+        .is_some_and(|target| rustix::process::test_kill_process(target).is_ok())
 }
 
 /// Kills the child's group (tree, on Windows) and the child, and reaps it.
@@ -194,29 +184,61 @@ pub fn installed_version(program: &str, cwd: &Path) -> Option<(PathBuf, String)>
 
 fn bounded_stdout(command: &mut Command, within: Duration) -> Option<String> {
     let mut child = own_group(command).spawn().ok()?;
+    let pid = child.id();
     let mut stdout = child.stdout.take()?;
-    // Read on a thread so a chatty program cannot block on a full pipe while we wait.
-    let (sent, text) = std::sync::mpsc::channel();
+    // Stream chunks into a shared buffer so a chatty program never blocks on a full pipe AND a
+    // detached grandchild holding stdout open after exit cannot lose already-written output.
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let buf_bg = std::sync::Arc::clone(&buf);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = (&mut stdout).take(1 << 20).read_to_string(&mut out);
-        let _ = sent.send(out);
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut guard = buf_bg
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let room = (1usize << 20).saturating_sub(guard.len());
+                    guard.extend_from_slice(&chunk[..n.min(room)]);
+                    if guard.len() >= (1 << 20) {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = done_tx.send(());
     });
     let deadline = Instant::now() + within;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
-            Ok(Some(_)) => return None,
+            Ok(Some(_)) => {
+                kill_group(pid);
+                return None;
+            }
             _ => {
                 stop(&mut child);
                 return None;
             }
         }
     }
-    // A process the program left behind may hold the pipe open: the same bound applies.
-    text.recv_timeout(deadline.saturating_duration_since(Instant::now()) + POLL)
-        .ok()
+    let drain_wait = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(100));
+    if done_rx.recv_timeout(drain_wait).is_err() {
+        kill_group(pid);
+    }
+    let bytes = std::mem::take(
+        &mut *buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]

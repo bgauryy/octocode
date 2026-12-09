@@ -1,20 +1,13 @@
 //! Extension Manager (`SideView::Plugins`): multi-source installer bar, permission/escalation
 //! consent cards & pre-install modal, `icon.png` plugin cards, settings/enable/reload/uninstall controls.
 
-use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Frame, Key, Layout, Margin, Popup, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2,
-};
-use tiny_plugin::{BadgeTone, Placement};
+use eframe::egui::{self, Align, Context, Key, Layout, RichText, ScrollArea, Sense, Ui, Vec2};
+use tiny_core::plugin::Placement;
 
 use super::dialogs::ask;
 use super::note;
-use super::plugin_widgets::draw_badge_pill;
 use crate::app::{Action, App};
-use crate::host::triggers::PluginRuntimeState;
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::mix;
+use tiny_ui::design;
 
 impl App {
     /// Draws the Extension Manager inside `SideView::Plugins` plus any `Placement::Side` views.
@@ -44,10 +37,22 @@ impl App {
 
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             design::padded(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.5 * design::UNIT;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for index in 0..self.plugins.len() {
+                    if index > 0 {
+                        // A soft line between two plugins, with the same room on both sides.
+                        ui.add_space(2.5 * design::UNIT);
+                        let (line, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 1.0),
+                            Sense::hover(),
+                        );
+                        ui.painter()
+                            .hline(line.x_range(), line.center().y, design::soft_line(ui));
+                    }
+                    ui.add_space(2.5 * design::UNIT);
                     self.draw_plugin_card(ui, index, &mut actions);
                 }
+                ui.add_space(2.5 * design::UNIT);
             });
             if self.plugins.iter().any(|p| p.has_views(Placement::Side)) {
                 ui.add_space(design::UNIT);
@@ -60,195 +65,47 @@ impl App {
     }
 
     fn draw_install_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.spacing_mut().item_spacing.y = design::UNIT;
-        let resp = ui.add_enabled(
-            !self.plugin_installing,
-            egui::TextEdit::singleline(&mut self.plugin_install_input)
-                .hint_text("Install: id, github:owner/repo, or path…")
-                .desired_width(f32::INFINITY),
-        );
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.plugin_install_dev, "Dev link");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can_install =
-                    !self.plugin_installing && !self.plugin_install_input.trim().is_empty();
-                let label = if self.plugin_installing {
-                    "Staging…"
-                } else {
-                    "Install"
-                };
-                if (ui
-                    .add_enabled(can_install, egui::Button::new(label))
-                    .clicked()
-                    || enter)
-                    && can_install
-                {
-                    actions.push(Action::PluginInstall {
-                        source: self.plugin_install_input.trim().to_owned(),
-                        dev_link: self.plugin_install_dev,
-                    });
-                }
-            });
-        });
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "renders one cohesive Extension Manager card: icon, badges, consent banner, and action bar"
-    )]
-    fn draw_plugin_card(&self, ui: &mut Ui, index: usize, actions: &mut Vec<Action>) {
-        let plugin = &self.plugins[index];
-        let border = if matches!(plugin.state, PluginRuntimeState::NeedsApproval { .. }) {
-            mix(self.theme.panel, ui.visuals().warn_fg_color, 0.55)
+        ui.spacing_mut().item_spacing.y = 1.5 * design::UNIT;
+        let can_install = !self.plugin_installing && !self.plugin_install_input.trim().is_empty();
+        let label = if self.plugin_installing {
+            "Staging…"
         } else {
-            design::line_color(ui)
+            "Install"
         };
-        Frame::NONE
-            .fill(mix(self.theme.panel, self.theme.background, 0.35))
-            .stroke(Stroke::new(1.0, border))
-            .corner_radius(CornerRadius::same(design::RADIUS))
-            .inner_margin(Margin::same(design::PAD))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = design::UNIT;
-                ui.horizontal(|ui| {
-                    draw_card_icon(ui, plugin, &self.theme);
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(plugin.name()).color(self.theme.text).strong());
-                            ui.label(
-                                RichText::new(format!("v{}", plugin.manifest.version))
-                                    .size(design::SMALL)
-                                    .color(self.theme.weak_text),
-                            );
-                            let trust_tone = match plugin.trust {
-                                tiny_plugin::sig::TrustTier::VerifiedOfficial { .. } => {
-                                    BadgeTone::Ok
-                                }
-                                tiny_plugin::sig::TrustTier::VerifiedAuthor { .. } => {
-                                    BadgeTone::Info
-                                }
-                                tiny_plugin::sig::TrustTier::UnsignedLocalDev => BadgeTone::Neutral,
-                            };
-                            draw_badge_pill(
-                                ui,
-                                &plugin.trust.badge_label(),
-                                trust_tone,
-                                &self.theme,
-                            );
-                        });
-                        let (state_label, state_tone) = match &plugin.state {
-                            PluginRuntimeState::Active => ("Active", BadgeTone::Ok),
-                            PluginRuntimeState::PendingTrigger => {
-                                ("Lazy (idle)", BadgeTone::Neutral)
-                            }
-                            PluginRuntimeState::Disabled => ("Disabled", BadgeTone::Neutral),
-                            PluginRuntimeState::NeedsApproval { .. } => {
-                                ("Needs approval", BadgeTone::Warn)
-                            }
-                            PluginRuntimeState::Faulted(_) => ("Faulted", BadgeTone::Error),
-                        };
-                        draw_badge_pill(ui, state_label, state_tone, &self.theme);
-                    });
-                });
-
-                if !plugin.manifest.description.is_empty() {
-                    note(ui, &plugin.manifest.description);
-                }
-                if !plugin.data.is_empty() {
-                    note(ui, &plugin.data);
-                }
-                if let PluginRuntimeState::Faulted(err) = &plugin.state {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
-                }
-
-                if let PluginRuntimeState::NeedsApproval { reasons } = &plugin.state {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("Capabilities require approval: {}", reasons.join(", ")),
-                    );
-                    ui.horizontal(|ui| {
-                        if design::primary_button(
-                            ui,
-                            "Approve & Enable",
-                            self.theme.on_accent(),
-                            0.0,
+        // The field and its button share a row: the button at the right, the field the rest.
+        let (clicked, enter) = ui
+            .allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), design::BUTTON),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let clicked = ui
+                        .add_enabled(
+                            can_install,
+                            egui::Button::new(label).min_size(Vec2::new(0.0, design::BUTTON)),
                         )
-                        .clicked()
-                        {
-                            actions.push(Action::PluginSetEnabled {
-                                plugin_id: plugin.id.clone(),
-                                enabled: true,
-                            });
-                        }
-                        if design::button(ui, "Uninstall").clicked() {
-                            actions.push(Action::PluginUninstall {
-                                plugin_id: plugin.id.clone(),
-                                purge_data: true,
-                            });
-                        }
-                    });
-                    return;
-                }
-
-                ui.horizontal(|ui| {
-                    let toggle_label = if plugin.is_enabled() {
-                        "Disable"
-                    } else {
-                        "Enable"
-                    };
-                    if ui.small_button(toggle_label).clicked() {
-                        actions.push(Action::PluginSetEnabled {
-                            plugin_id: plugin.id.clone(),
-                            enabled: !plugin.is_enabled(),
-                        });
-                    }
-                    if plugin.form_path().is_some()
-                        && ui
-                            .small_button("Settings")
-                            .on_hover_text("Open plugin settings page")
-                            .clicked()
-                    {
-                        actions.push(Action::PluginOpenForm {
-                            plugin_id: plugin.id.clone(),
-                            form: None,
-                        });
-                    }
-                    if ui.small_button("Reload").clicked() {
-                        actions.push(Action::PluginReload(plugin.id.clone()));
-                    }
-                    let more = ui.add(IconButton::new(icons::MORE, "Plugin actions"));
-                    Popup::menu(&more).show(|ui| {
-                        ui.set_min_width(design::MENU_WIDTH);
-                        for cmd in plugin.commands() {
-                            if design::menu_item(ui, &cmd.title, String::new(), true).clicked() {
-                                actions.push(Action::RunPlugin {
-                                    plugin: index,
-                                    command: cmd.id.clone(),
-                                    title: format!("{}: {}", plugin.name(), cmd.title),
-                                });
-                            }
-                        }
-                        if !plugin.commands().is_empty() {
-                            design::menu_separator(ui);
-                        }
-                        if design::menu_item(ui, "Uninstall", String::new(), true).clicked() {
-                            actions.push(Action::PluginUninstall {
-                                plugin_id: plugin.id.clone(),
-                                purge_data: false,
-                            });
-                        }
-                        if design::menu_item(ui, "Uninstall & Purge Data", String::new(), true)
-                            .clicked()
-                        {
-                            actions.push(Action::PluginUninstall {
-                                plugin_id: plugin.id.clone(),
-                                purge_data: true,
-                            });
-                        }
-                    });
-                });
+                        .clicked();
+                    let field = ui.add_enabled(
+                        !self.plugin_installing,
+                        egui::TextEdit::singleline(&mut self.plugin_install_input)
+                            .hint_text("Catalog id, github:owner/repo, or a folder")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    (clicked, enter)
+                },
+            )
+            .inner;
+        ui.checkbox(
+            &mut self.plugin_install_dev,
+            RichText::new("Link the folder (development)").size(design::SMALL),
+        )
+        .on_hover_text("Use the plugin from its folder, without copying it");
+        if (clicked || enter) && can_install {
+            actions.push(Action::PluginInstall {
+                source: self.plugin_install_input.trim().to_owned(),
+                dev_link: self.plugin_install_dev,
             });
+        }
     }
 
     /// Pre-install permission & signature consent modal (`self.pending_plugin_install`).
@@ -312,56 +169,6 @@ impl App {
             self.commit_staged_plugin(staged, button == 0);
         }
     }
-}
-
-fn draw_card_icon(
-    ui: &mut Ui,
-    plugin: &crate::app::LoadedPlugin,
-    theme: &crate::look::theme::Theme,
-) {
-    let size = Vec2::splat(24.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    if let Some(tex) = plugin.cached_icon() {
-        ui.painter().image(
-            tex.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        return;
-    }
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(design::RADIUS),
-        mix(theme.panel, theme.accent, 0.22),
-    );
-    let monogram: String = plugin
-        .manifest
-        .icon
-        .as_deref()
-        .filter(|g| {
-            !g.is_empty()
-                && !std::path::Path::new(g)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-        })
-        .map_or_else(
-            || {
-                plugin
-                    .name()
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .map_or_else(|| "P".to_owned(), |c| c.to_uppercase().to_string())
-            },
-            ToOwned::to_owned,
-        );
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        monogram,
-        egui::FontId::proportional(design::TEXT),
-        theme.accent,
-    );
 }
 
 fn describe_permission(name: &str) -> &'static str {

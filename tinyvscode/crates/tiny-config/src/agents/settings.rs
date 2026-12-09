@@ -153,6 +153,7 @@ impl PersonalSettings {
 
     pub(super) fn lock_for_edit(&self) -> Result<File> {
         fs::create_dir_all(&self.home)?;
+        crate::set_private_dir_mode(&self.home);
         let path = self.home.join("config.toml.lock");
         refuse_symlink(&path)?;
         let lock = OpenOptions::new()
@@ -221,9 +222,11 @@ pub(super) fn persist(home: &Path, name: &str, data: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(home)?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
-    temp.persist(home.join(name))
+    let target = home.join(name);
+    temp.persist(&target)
         .map_err(|err| err.error)
         .context("could not atomically replace personal settings")?;
+    crate::set_private_file_mode(&target);
     Ok(())
 }
 
@@ -269,6 +272,7 @@ pub(super) fn set_entry(
             "models",
             "default_model",
             "adaptive_thinking",
+            "anthropic_cache_one_hour",
             "mcp_servers",
             "approved_executable",
         ][..],

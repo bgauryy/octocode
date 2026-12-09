@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use tiny_git::{FileDiff, Repo, Status};
+use tiny_core::git::{FileDiff, Repo, Status};
 
 use crate::app::{Msg, Selected};
 

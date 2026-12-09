@@ -1,6 +1,6 @@
 //! Editable drafts. Selecting a row only copies metadata into memory.
 use egui::Ui;
-use tiny_config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec};
+use tiny_core::config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec};
 
 use super::fields::{api, cli, server_form};
 use super::operations::Change;
@@ -62,7 +62,7 @@ pub(super) fn new_profile(api: bool) -> AgentProfile {
 
 impl Form {
     pub(super) fn saved_profile(
-        settings: &tiny_config::PersonalSettings,
+        settings: &tiny_core::config::PersonalSettings,
         id: &str,
         profile: &AgentProfile,
     ) -> Self {
@@ -146,7 +146,7 @@ impl Form {
     pub(super) fn connect_button(
         &self,
         ui: &mut Ui,
-        config: &tiny_config::Config,
+        config: &tiny_core::config::Config,
         restricted: bool,
     ) -> Option<crate::app::Action> {
         let Self::Profile {
@@ -175,7 +175,7 @@ impl Form {
         let connect = ui
             .add_enabled(current && !restricted, egui::Button::new(boot))
             .clicked();
-        let login = crate::agent::login::arguments(saved).is_some_and(|argv| {
+        let login = tiny_core::agent::login::arguments(saved).is_some_and(|argv| {
             let program = saved.program.as_deref().unwrap_or_default();
             ui.add_enabled(current && !restricted, egui::Button::new("Sign in…"))
                 .on_hover_text(format!("{program} {}", argv.join(" ")))
@@ -192,7 +192,7 @@ impl Form {
         &mut self,
         ui: &mut Ui,
         restricted: bool,
-        config: &tiny_config::Config,
+        config: &tiny_core::config::Config,
     ) -> Option<Change> {
         match self {
             Self::Linked(id) => linked_profile(ui, id, config),
@@ -282,9 +282,9 @@ impl Form {
 
 /// The form's one primary action, set a little apart from its fields.
 fn save(ui: &mut Ui) -> bool {
-    ui.add_space(2.0 * crate::look::design::UNIT);
-    let on_accent = crate::look::theme::readable_on(ui.visuals().hyperlink_color);
-    crate::look::design::primary_button(ui, "Save", on_accent, 0.0).clicked()
+    ui.add_space(2.0 * tiny_ui::design::UNIT);
+    let on_accent = tiny_ui::theme::readable_on(ui.visuals().hyperlink_color);
+    tiny_ui::design::primary_button(ui, "Save", on_accent, 0.0).clicked()
 }
 
 pub(super) fn removal(ui: &mut Ui, existing: bool, confirm: &mut bool) -> bool {
@@ -292,7 +292,7 @@ pub(super) fn removal(ui: &mut Ui, existing: bool, confirm: &mut bool) -> bool {
         return false;
     }
     if *confirm {
-        return crate::look::design::danger_button(ui, "Confirm Removal", 0.0).clicked();
+        return tiny_ui::design::danger_button(ui, "Confirm Removal", 0.0).clicked();
     }
     if ui.button("Remove…").clicked() {
         *confirm = true;
@@ -318,7 +318,7 @@ fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::to_owned).collect()
 }
 
-fn linked_profile(ui: &mut Ui, id: &str, config: &tiny_config::Config) -> Option<Change> {
+fn linked_profile(ui: &mut Ui, id: &str, config: &tiny_core::config::Config) -> Option<Change> {
     let spec = config.agent.profiles.get(id)?;
     ui.label(format!("Pi profile · {id}"));
     ui.push_id(id, |ui| {

@@ -8,6 +8,8 @@
   <string>Tinyeditor</string>
   <key>CFBundleIdentifier</key>
   <string>dev.tinyeditor.Tinyeditor</string>
+  <key>CFBundleIconFile</key>
+  <string>tinyeditor</string>
   <key>CFBundleExecutable</key>
   <string>tinyeditor</string>
   <key>CFBundlePackageType</key>

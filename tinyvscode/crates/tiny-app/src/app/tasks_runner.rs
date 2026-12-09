@@ -47,12 +47,12 @@ pub fn discover_tasks(root: &Path, configured: &BTreeMap<String, String>) -> Vec
     out
 }
 
-/// Parses `.vscode/tasks.json` (`version: "2.0.0"`) using `tiny_config::strip_jsonc`.
+/// Parses `.vscode/tasks.json` (`version: "2.0.0"`) using `tiny_core::config::strip_jsonc`.
 pub fn parse_vscode_tasks_json(path: &Path) -> Vec<TaskEntry> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let clean = tiny_config::strip_jsonc(&raw);
+    let clean = tiny_core::config::strip_jsonc(&raw);
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&clean) else {
         return Vec::new();
     };

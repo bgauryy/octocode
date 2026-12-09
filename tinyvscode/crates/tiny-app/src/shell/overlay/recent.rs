@@ -3,7 +3,7 @@
 #[path = "recent_rows.rs"]
 mod recent_rows;
 
-use eframe::egui::{self, Align2, Context, Frame, Key, Margin, ScrollArea};
+use eframe::egui::{self, Align2, Context, Key, Margin, ScrollArea};
 use recent_rows::{
     RecentRow, RowAction, apply_row_action, build_recent_rows, draw_recent_row,
     row_to_default_action,
@@ -12,7 +12,7 @@ use recent_rows::{
 use super::{Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::App;
 use crate::editor::files::best_matches;
-use crate::look::design;
+use tiny_ui::design;
 
 impl Overlay {
     pub(super) fn show_recent(&mut self, ctx: &Context, app: &mut App) -> bool {
@@ -52,7 +52,7 @@ impl Overlay {
         let colors = (app.theme.text, app.theme.weak_text, app.theme.accent);
         let mut clicked_action: Option<RowAction> = None;
 
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         let win = egui::Window::new("overlay-recent")
             .title_bar(false)
             .resizable(false)

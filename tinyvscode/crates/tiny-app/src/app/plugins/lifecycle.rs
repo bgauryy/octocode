@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use tiny_plugin::{Placement, Plugin};
+use tiny_core::plugin::{Placement, Plugin};
 
 use super::super::App;
 use super::super::msg::Msg;
@@ -201,12 +201,24 @@ impl App {
         self.plugins[index].activating = false;
         match result {
             Ok(plugin) => {
+                let ui_tx = self.tx.clone();
+                let ctx = self.ctx.clone();
                 let worker = PluginWorker::spawn(
                     id.to_owned(),
                     generation,
                     plugin,
-                    self.tx.clone(),
-                    self.ctx.clone(),
+                    Arc::new(move |plugin, generation, reply| {
+                        if ui_tx
+                            .send(Msg::PluginWork {
+                                plugin,
+                                generation,
+                                reply,
+                            })
+                            .is_ok()
+                        {
+                            ctx.request_repaint();
+                        }
+                    }),
                 );
                 let refused = self.plugins[index].pending.flush(&worker);
                 self.plugins[index].worker = Some(worker);

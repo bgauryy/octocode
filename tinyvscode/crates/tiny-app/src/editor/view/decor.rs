@@ -10,8 +10,8 @@ use eframe::egui::text::CCursor;
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Stroke, Ui};
 
 use crate::editor::indent::{indent_unit, leading_columns};
-use crate::look::design;
-use crate::look::theme::mix;
+use tiny_ui::design;
+use tiny_ui::theme::mix;
 
 /// The indent of each line (in columns, tabs expanded), measured once per text revision.
 #[derive(Default)]

@@ -1,7 +1,7 @@
 //! Finding (UI half): a failed upgrade could remove the working install; the commit ran on the
 //! UI thread and unsaved approvals were ignored.
 
-use tiny_plugin::package::{PackageSource, stage_install};
+use tiny_core::plugin::package::{PackageSource, stage_install};
 
 use super::super::super::msg::Msg;
 use super::{example, rig};

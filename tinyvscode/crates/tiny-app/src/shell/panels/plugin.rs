@@ -3,16 +3,15 @@
 //! and legacy `Placement::Side` sections.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Popup, RichText, ScrollArea, Sense, Ui,
-    UiBuilder, Vec2,
+    self, Align, Align2, Color32, FontId, Layout, Popup, ScrollArea, Sense, Ui, UiBuilder, Vec2,
 };
-use tiny_plugin::Placement;
+use tiny_core::plugin::Placement;
 
 use super::plugin_widgets::{ViewCtx, render_legacy_items, render_view_nodes};
 use super::{heading, note};
 use crate::app::{Action, App};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 /// A section title above a plugin's commands or a view.
 fn section(ui: &mut Ui, title: &str) {
@@ -205,13 +204,9 @@ impl App {
             |ui| {
                 for (t_idx, (t_p_idx, plugin_key, view_key, label)) in tabs.iter().enumerate() {
                     let selected = t_idx == active_idx;
-                    let fg = if selected {
-                        self.theme.text
-                    } else {
-                        self.theme.weak_text
-                    };
-                    let text = RichText::new(label.as_str()).size(design::SMALL).color(fg);
-                    let tab_resp = ui.selectable_label(selected, text);
+                    let tab_resp =
+                        design::tab(ui, design::TabKind::View, label, selected, false, label)
+                            .response;
                     let menu_key = crate::shell::menu::key::plugin_panel(*t_p_idx, view_key);
                     let menu_p = *t_p_idx;
                     crate::shell::menu::attach_row(ui, &tab_resp, menu_key, move || {
@@ -369,7 +364,7 @@ impl App {
         let panel_menus: Vec<(String, String)> = self.plugins[chosen_idx]
             .active_menus()
             .iter()
-            .filter(|m| m.place == tiny_plugin::MenuPlace::Panel)
+            .filter(|m| m.place == tiny_core::plugin::MenuPlace::Panel)
             .filter_map(|m| {
                 let cmd = self.plugins[chosen_idx]
                     .commands()

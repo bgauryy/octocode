@@ -1,8 +1,7 @@
 //! The mouse over a terminal: hyperlinks, reports to a program that tracks the mouse, or
 //! selection and scrolling.
 
-use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::TermMode;
+use crate::terminal::{SelectionType, TermMode};
 use eframe::egui::{self, CursorIcon, Event, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 
 use super::keys::{MOUSE_MOVED, MOUSE_WHEEL_DOWN, MOUSE_WHEEL_UP, key_bytes, mouse_report};
@@ -19,31 +18,30 @@ impl TermView {
         cell: Vec2,
         snapshot: &Snapshot,
     ) {
-        let lines = terminal.size().lines;
-        let cell_at = |pos: Pos2| {
-            let column = sat_u16(((pos.x - rect.left()) / cell.x).max(0.0));
-            let line = sat_u16(((pos.y - rect.top()) / cell.y).max(0.0));
-            (line.min(lines.saturating_sub(1)), column)
+        let mode = terminal.mode();
+        let sub_line_px = if mode.intersects(TermMode::MOUSE_MODE) {
+            0.0
+        } else {
+            self.sub_line_offset_px(snapshot, cell.y)
         };
+        let lines = terminal.size().lines;
+        let cell_at = |pos: Pos2| cell_at_point(rect, cell, lines, sub_line_px, pos);
 
         // `Cmd+Click` (macOS) / `Ctrl+Click` (Linux/Windows) opens OSC 8 hyperlinks.
         let link_mod = ui.input(|i| i.modifiers.command);
         if link_mod
             && let Some(pos) = response.hover_pos()
             && rect.contains(pos)
+            && let Some(uri) = hyperlink_at_pos(snapshot, rect, cell, lines, sub_line_px, pos)
         {
-            let (line, column) = cell_at(pos);
-            if let Some(uri) = hyperlink_at(snapshot, line, column) {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                response.clone().on_hover_text(uri);
-                if response.clicked() {
-                    self.clicked_link = Some(uri.to_owned());
-                    return;
-                }
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            response.clone().on_hover_text(uri);
+            if response.clicked() {
+                self.clicked_link = Some(uri.to_owned());
+                return;
             }
         }
 
-        let mode = terminal.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !ui.input(|input| input.modifiers.shift) {
             self.report_mouse(ui, terminal, response, rect, &cell_at, cell.y);
             return;
@@ -63,7 +61,7 @@ impl TermView {
             }
         }
         if response.hovered() {
-            self.scroll_wheel(ui, terminal, cell.y);
+            self.scroll_wheel(ui, terminal, snapshot, cell.y);
         }
     }
 
@@ -116,9 +114,9 @@ impl TermView {
         }
         if let Some(pos) = response.hover_pos() {
             let delta = ui.input(|input| input.smooth_scroll_delta.y);
-            self.scroll_rest += delta / cell_height;
-            let lines = self.scroll_rest.trunc();
-            self.scroll_rest -= lines;
+            self.mouse_wheel_rest += delta / cell_height;
+            let lines = self.mouse_wheel_rest.trunc();
+            self.mouse_wheel_rest -= lines;
             let code = if lines > 0.0 {
                 MOUSE_WHEEL_UP
             } else {
@@ -131,34 +129,108 @@ impl TermView {
     }
 
     /// The wheel over a terminal no program tracks the mouse in: arrow keys for a full-screen
-    /// program that asked for them, else scrolling through the scrollback.
-    fn scroll_wheel(&mut self, ui: &Ui, terminal: &Terminal, cell_height: f32) {
+    /// program that asked for them, else smooth sub-line scrolling through the scrollback.
+    fn scroll_wheel(
+        &mut self,
+        ui: &Ui,
+        terminal: &Terminal,
+        snapshot: &Snapshot,
+        cell_height: f32,
+    ) {
         let delta = ui.input(|input| input.smooth_scroll_delta.y);
         if delta == 0.0 {
             return;
         }
-        self.scroll_rest += delta / cell_height;
-        let lines = self.scroll_rest.trunc();
-        self.scroll_rest -= lines;
-        let lines = sat_i32(lines);
         let mode = terminal.mode();
-        if lines != 0
-            && mode.contains(TermMode::ALT_SCREEN)
-            && mode.contains(TermMode::ALTERNATE_SCROLL)
-        {
-            let key = if lines > 0 {
-                Key::ArrowUp
-            } else {
-                Key::ArrowDown
-            };
-            let app_cursor = mode.contains(TermMode::APP_CURSOR);
-            if let Some(bytes) = key_bytes(key, Modifiers::NONE, app_cursor) {
-                terminal.write(bytes.repeat(lines.unsigned_abs() as usize));
+        if mode.contains(TermMode::ALT_SCREEN) {
+            self.scroll_rest = 0.0;
+            self.mouse_wheel_rest += delta / cell_height;
+            let lines = self.mouse_wheel_rest.trunc();
+            self.mouse_wheel_rest -= lines;
+            let lines = sat_i32(lines);
+            if lines != 0 && mode.contains(TermMode::ALTERNATE_SCROLL) {
+                let key = if lines > 0 {
+                    Key::ArrowUp
+                } else {
+                    Key::ArrowDown
+                };
+                let app_cursor = mode.contains(TermMode::APP_CURSOR);
+                if let Some(bytes) = key_bytes(key, Modifiers::NONE, app_cursor) {
+                    terminal.write(bytes.repeat(lines.unsigned_abs() as usize));
+                }
             }
-        } else if lines != 0 {
-            terminal.scroll(lines);
+            return;
         }
+        self.apply_scrollback_delta(
+            terminal,
+            snapshot.display_offset,
+            snapshot.history_size,
+            delta,
+            cell_height,
+        );
     }
+
+    /// Advances scrollback by `delta_px` (positive = older history), keeping `scroll_rest` in
+    /// `[0.0, 1.0)` lines and clamping cleanly at both the live bottom and top of history.
+    fn apply_scrollback_delta(
+        &mut self,
+        terminal: &Terminal,
+        display_offset: usize,
+        history_size: usize,
+        delta_px: f32,
+        cell_height: f32,
+    ) {
+        if history_size == 0 || cell_height <= 0.0 {
+            self.scroll_rest = 0.0;
+            return;
+        }
+        let current_rest = if display_offset >= history_size {
+            0.0
+        } else {
+            self.scroll_rest.clamp(0.0, 1.0)
+        };
+        let next = current_rest + delta_px / cell_height;
+        let whole = next.floor();
+        let mut frac = next - whole;
+        let mut whole_lines = sat_i32(whole);
+        if frac >= 1.0 {
+            whole_lines = whole_lines.saturating_add(1);
+            frac = 0.0;
+        } else if frac < 0.0 {
+            frac = 0.0;
+        }
+
+        let cur = i64::try_from(display_offset).unwrap_or(i64::MAX);
+        let hist = i64::try_from(history_size).unwrap_or(i64::MAX);
+        let raw_target = cur + i64::from(whole_lines);
+        let (target, new_rest) = if raw_target < 0 {
+            (0, 0.0)
+        } else if raw_target >= hist {
+            (hist, 0.0)
+        } else {
+            (raw_target, frac)
+        };
+        let delta_lines =
+            i32::try_from(target - cur).unwrap_or(if target > cur { i32::MAX } else { i32::MIN });
+        if delta_lines != 0 {
+            terminal.scroll(delta_lines);
+        }
+        self.scroll_rest = new_rest;
+    }
+}
+
+/// Maps a pointer position to `(line, column)` on the terminal grid, compensating for any
+/// active downward sub-line scroll paint shift `sub_line_px`.
+pub(super) fn cell_at_point(
+    rect: Rect,
+    cell: Vec2,
+    lines: u16,
+    sub_line_px: f32,
+    pos: Pos2,
+) -> (u16, u16) {
+    let column = sat_u16(((pos.x - rect.left()) / cell.x).max(0.0));
+    let line = sat_u16(((pos.y - rect.top() - sub_line_px) / cell.y).max(0.0));
+    (line.min(lines.saturating_sub(1)), column)
 }
 
 /// The report code of a pointer move: the held button plus [`MOUSE_MOVED`] when the program
@@ -184,8 +256,22 @@ fn motion_code(ui: &Ui, mode: TermMode) -> Option<u8> {
     }
 }
 
-fn hyperlink_at(snapshot: &Snapshot, line: u16, column: u16) -> Option<&str> {
-    let runs = snapshot.rows.get(usize::from(line))?;
+fn hyperlink_at_pos(
+    snapshot: &Snapshot,
+    rect: Rect,
+    cell: Vec2,
+    lines: u16,
+    sub_line_px: f32,
+    pos: Pos2,
+) -> Option<&str> {
+    let column = sat_u16(((pos.x - rect.left()) / cell.x).max(0.0));
+    let rel_y = pos.y - rect.top() - sub_line_px;
+    let runs = if rel_y < 0.0 {
+        snapshot.top_overhang_row.as_deref()?
+    } else {
+        let line = sat_u16(rel_y / cell.y).min(lines.saturating_sub(1));
+        snapshot.rows.get(usize::from(line))?.as_slice()
+    };
     runs.iter()
         .find(|r| column >= r.column && column < r.column + r.width)
         .and_then(|r| r.hyperlink.as_deref())

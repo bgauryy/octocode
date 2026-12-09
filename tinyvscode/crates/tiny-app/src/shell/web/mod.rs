@@ -1,5 +1,5 @@
-//! Web tabs: a page from the web, or a file the system's web view can show (images, SVG,
-//! PDF, HTML).
+//! Web tabs: a page from the web, a file the system's web view can show (images, PDF), or
+//! the live preview of a file open as text (Markdown, HTML, SVG).
 //!
 //! The app carries no browser engine and no image or PDF decoder. On macOS and Windows a tab
 //! embeds the web view the system already has (`WKWebView`, `WebView2`) as a child of the
@@ -23,10 +23,10 @@ mod native;
 #[cfg(test)]
 mod tests;
 
-/// File extensions that open as a preview rather than as text.
-const PREVIEWED: [&str; 11] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "pdf", "html", "htm",
-];
+/// File extensions that open as a preview rather than as text: pictures and documents with no
+/// text to show. A page or a picture written as text (HTML, SVG) opens as text, like
+/// Markdown, with a Preview button above it (`App::has_live_preview`).
+const PREVIEWED: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pdf"];
 
 /// Whether this build can embed a web view.
 pub const EMBEDDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
@@ -44,7 +44,7 @@ pub fn is_previewed(path: &Path) -> bool {
 
 /// A `file://` URL for a path, with everything outside the unreserved set percent-encoded.
 pub fn file_url(path: &Path) -> String {
-    tiny_lsp::uri(path)
+    tiny_core::lsp::uri(path)
 }
 
 /// Turns what was typed into the address box into a URL to load: an address without a

@@ -6,13 +6,13 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Id, Sense, Ui, Vec2};
 
 use crate::editor::highlight::{Language, State};
-use crate::look::design;
 #[cfg(test)]
 pub use index::CHECKPOINT_STRIDE;
 use index::{SparseLineIndex, WindowCache, trim_line_end};
+use tiny_ui::design;
 
 /// The most characters of one line the viewer draws; the rest of a longer line is cut.
 const MAX_LINE_CHARS: usize = 2000;
@@ -28,10 +28,19 @@ fn points(count: usize) -> f32 {
     count as f32
 }
 
-/// A file open read-only: one too large to edit, or one that is not valid UTF-8 text.
+/// Why a viewer's file is read-only, when it is text.
+const NOT_EDITABLE: &str = "Read-only: too large to edit here, or not UTF-8 text";
+/// Why the outline of a `WebAssembly` module is.
+const MODULE_OUTLINE: &str =
+    "Read-only: the imports, exports and custom sections of this WebAssembly module";
+
+/// A file open read-only: one too large to edit, one that is not valid UTF-8 text, or a
+/// `WebAssembly` module shown as its interface.
 #[derive(Debug)]
 pub struct Viewer {
     pub path: PathBuf,
+    /// Shown above the text: why it cannot be edited.
+    pub note: &'static str,
     /// Shared with a background job that colors it again when the plugins change (`0`-copy `String` move).
     text: Arc<String>,
     /// Sparse 256-line byte-offset and syntax-state checkpoints.
@@ -53,6 +62,7 @@ impl Viewer {
         let longest = index.longest;
         Self {
             path: path.to_owned(),
+            note: NOT_EDITABLE,
             text: Arc::new(text),
             index,
             window: Box::default(),
@@ -60,6 +70,15 @@ impl Viewer {
             language,
             selection: None,
             scroll_to_line: None,
+        }
+    }
+
+    /// The interface of the `WebAssembly` module at `path`, as `tiny_core::plugin::outline`
+    /// wrote it.
+    pub(super) fn module_outline(path: &Path, outline: String) -> Self {
+        Self {
+            note: MODULE_OUTLINE,
+            ..Self::new(path, outline, None)
         }
     }
 
@@ -229,19 +248,20 @@ impl Viewer {
         let width = gutter + (shown + 2.0) * char_w;
         let previous_spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
-        let area = ScrollArea::both()
-            .id_salt(("viewer", &self.path))
-            .auto_shrink(false);
-        let reveal = self.scroll_to_line.take();
+        let reveal = self
+            .scroll_to_line
+            .take()
+            .map(|line| line.saturating_sub(1) as usize);
         let language = self.language.clone();
         let colors = crate::editor::highlight::CodeColors::current(ui);
         let sel_bg = ui.visuals().selection.bg_fill;
         let shift = ui.input(|i| i.modifiers.shift);
-        area.show_rows(ui, row_h, self.lines(), |ui, range| {
-            if let Some(line) = reveal {
-                let row = line.saturating_sub(1) as usize;
-                design::motion::reveal_row(ui, range.start, row, row_h, true);
-            }
+        let config =
+            tiny_ui::list::ListConfig::new(Id::unique(("viewer", &self.path)), row_h, self.lines())
+                .reveal(reveal)
+                .instant_reveal(true)
+                .horizontal(true);
+        tiny_ui::list::virtual_list_with(ui, config, |ui, range| {
             self.window
                 .ensure(&self.index, &self.text, language.as_deref(), &range);
             let width = width.max(ui.available_width());

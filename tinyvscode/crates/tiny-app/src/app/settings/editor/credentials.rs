@@ -4,7 +4,7 @@ use super::{
     operations::Change,
 };
 use egui::Ui;
-use tiny_config::AuthKind;
+use tiny_core::config::AuthKind;
 
 impl Form {
     pub(super) fn show_credential(&mut self, ui: &mut Ui) -> Option<Change> {

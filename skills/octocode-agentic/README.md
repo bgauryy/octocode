@@ -19,7 +19,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Our agent's context is too large and it loses facts. Measure it and cut it."
 - "Did this prompt change actually help? Set up an eval."
 
-To delete unused instructions or config, use `octocode-clean-agentic-code`. To weigh code trade-offs, use `octocode-engineer`. To gather repository evidence, use `octocode-research`.
+To weigh code trade-offs or delete proven dead code and unused instructions, use `octocode-engineer`. To gather repository evidence, use `octocode-research`.
 
 ## Install
 

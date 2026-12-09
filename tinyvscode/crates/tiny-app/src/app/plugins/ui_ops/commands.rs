@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 use serde_json::json;
-use tiny_notify::{Level, Notification, Source};
-use tiny_plugin::ResultMode;
+use tiny_core::notify::{Level, Notification, Source};
+use tiny_core::plugin::ResultMode;
 
 use super::super::super::App;
 use super::super::super::tabs::Tab;
@@ -78,15 +78,33 @@ impl App {
     }
 
     pub(crate) fn plugin_context(&self) -> String {
+        const MAX_CONTEXT_PATHS: usize = 1_000;
+        const MAX_CONTEXT_BYTES: usize = 256 << 10;
+
         let mut context = format!("root={}\n", self.root.display());
         if let Some(branch) = &self.status.branch {
             let _ = writeln!(context, "branch={branch}");
         }
-        for change in self.status.staged() {
-            let _ = writeln!(context, "staged={}", change.path.display());
+        let mut count = 0usize;
+        let mut truncated = false;
+        for (tag, iter) in [
+            (
+                "staged",
+                Box::new(self.status.staged()) as Box<dyn Iterator<Item = _>>,
+            ),
+            ("changed", Box::new(self.status.unstaged())),
+        ] {
+            for change in iter {
+                if count >= MAX_CONTEXT_PATHS || context.len() >= MAX_CONTEXT_BYTES {
+                    truncated = true;
+                    break;
+                }
+                let _ = writeln!(context, "{tag}={}", change.path.display());
+                count += 1;
+            }
         }
-        for change in self.status.unstaged() {
-            let _ = writeln!(context, "changed={}", change.path.display());
+        if truncated {
+            context.push_str("truncated=true\n");
         }
         context
     }

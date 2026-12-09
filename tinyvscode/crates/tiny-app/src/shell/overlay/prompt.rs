@@ -3,11 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::text::{CCursor, CCursorRange};
-use eframe::egui::{self, Align2, Context, Frame, Key, Margin};
+use eframe::egui::{self, Align2, Context, Key, Margin};
 
 use super::{Overlay, dim_behind, pressed_outside};
 use crate::app::{Action, App};
-use crate::look::design;
+use tiny_ui::design;
 
 /// What a name typed into the prompt is for. Paths are full paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +94,7 @@ impl NameFor {
                     .find_map(crate::editor::fileops::name_problem)
             }
             Self::NewFolder(_) | Self::Rename(_) => crate::editor::fileops::name_problem(typed),
-            Self::NewProfile => tiny_config::sanitize_profile_name(typed)
+            Self::NewProfile => tiny_core::config::sanitize_profile_name(typed)
                 .err()
                 .map(|_| "Profile name must be 1..=32 ASCII letters, digits, '-' or '_'"),
             Self::RenameSymbol { .. } => (typed.is_empty()
@@ -120,7 +120,7 @@ impl Overlay {
         });
         let weak = app.theme.weak_text;
         let title = what.title(&app.root);
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         dim_behind(ctx, app);
         let window = egui::Window::new("overlay")
             .title_bar(false)

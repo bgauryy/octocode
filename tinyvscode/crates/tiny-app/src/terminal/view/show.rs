@@ -3,22 +3,23 @@
 
 use std::sync::Arc;
 
-use alacritty_terminal::term::TermMode;
+use crate::terminal::TermMode;
 use eframe::egui::{self, EventFilter, FontId, Pos2, Rect, Response, Sense, Ui, Vec2};
 
 use super::{
-    LEFT_GUTTER, RIGHT_GUTTER, SnapshotKey, TermView, color, find_bar_rect, jump_bottom_rect,
-    sat_u16,
+    LEFT_GUTTER, RIGHT_GUTTER, SnapshotKey, TermView, find_bar_rect, jump_bottom_rect, sat_u16,
 };
-use crate::look::design;
-use crate::terminal::session::{GridSize, Palette, Snapshot, Terminal};
+use crate::terminal::session::{GridSize, Snapshot, Terminal};
+use tiny_ui::design;
+use tiny_ui::theme::Palette;
 
 /// Where a frame draws: the grid `rect` inside the pane `outer`, the size of one `cell`, the
-/// font and the palette.
+/// active sub-line scroll shift `sub_line_px`, the font and the palette.
 pub(super) struct Frame<'a> {
     pub(super) rect: Rect,
     pub(super) outer: Rect,
     pub(super) cell: Vec2,
+    pub(super) sub_line_px: f32,
     pub(super) font: FontId,
     pub(super) palette: &'a Palette,
 }
@@ -37,6 +38,7 @@ impl TermView {
         palette: &Palette,
     ) -> bool {
         let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
+        self.sync_atlas_generation(ui.ctx());
         let (cell_w, cell_h) =
             ui.fonts_mut(|fonts| (fonts.glyph_width(&font, 'M'), fonts.row_height(&font)));
         let cell = Vec2::new(cell_w.max(1.0), cell_h.max(1.0));
@@ -46,7 +48,7 @@ impl TermView {
         let outer = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(outer, Sense::click_and_drag());
         let outer_painter = ui.painter_at(outer);
-        outer_painter.rect_filled(outer, 0.0, color(palette.background));
+        outer_painter.rect_filled(outer, 0.0, palette.background);
         let rect = grid_rect(outer);
         fit_grid(ui, terminal, rect, cell);
 
@@ -58,7 +60,7 @@ impl TermView {
         let focused = self.take_focus(ui, terminal, &response, grab_focus, ptr_in_find);
 
         let mut snapshot = self.cached_or_snapshot(terminal, palette);
-        if snapshot.display_offset == 0 {
+        if snapshot.display_offset == 0 && self.scroll_rest == 0.0 {
             terminal.mark_output_seen();
         }
 
@@ -70,24 +72,34 @@ impl TermView {
                 .is_some_and(|(r, p)| r.contains(p));
         if !ptr_in_overlay {
             self.mouse(ui, terminal, &response, rect, cell, &snapshot);
+            snapshot = self.cached_or_snapshot(terminal, palette);
         }
         attach_menu(ui, terminal, &response);
 
         if self.refresh_find(ui.ctx(), terminal) {
             snapshot = self.cached_or_snapshot(terminal, palette);
         }
+        if snapshot.top_overhang_row.is_none() {
+            self.scroll_rest = 0.0;
+        }
         let search_hits = Arc::clone(&self.find_hits);
 
+        let sub_line_px = if terminal.mode().intersects(TermMode::MOUSE_MODE) {
+            0.0
+        } else {
+            self.sub_line_offset_px(&snapshot, cell.y)
+        };
         let frame = Frame {
             rect,
             outer,
             cell,
+            sub_line_px,
             font,
             palette,
         };
         self.paint(ui, terminal, &snapshot, &frame, &search_hits, focused);
         if let Some(pill_rect) = bottom_pill {
-            Self::paint_bottom_pill(ui, &outer_painter, pill_rect, terminal, &response);
+            self.paint_bottom_pill(ui, &outer_painter, pill_rect, terminal, &response);
         }
 
         // 7. Focused pane accent hairline when multiple split terminals are shown side by side.
@@ -186,6 +198,7 @@ impl TermView {
             self.find_last_query = self.find_query.clone();
             if let Some(last_idx) = self.find_hits.len().checked_sub(1) {
                 self.find_active = last_idx;
+                self.scroll_rest = 0.0;
                 terminal.scroll_to_abs_line(self.find_hits[last_idx].abs_line);
                 return true;
             }
@@ -210,7 +223,8 @@ impl TermView {
         {
             return Arc::clone(snap);
         }
-        let snap = Arc::new(terminal.snapshot(palette));
+        let ansi = crate::terminal::ansi_palette(palette);
+        let snap = Arc::new(terminal.snapshot(&ansi));
         self.cached_snapshot = Some((key, Arc::clone(&snap)));
         snap
     }

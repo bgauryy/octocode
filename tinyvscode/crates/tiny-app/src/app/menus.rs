@@ -80,6 +80,7 @@ impl App {
         )
     }
 
+    #[cfg(any(test, feature = "scripted"))]
     /// Opens a right-click menu for a scripted run, as a right-click on it would.
     pub(super) fn open_scripted_menu(&mut self, spec: &str) {
         match menu::scripted_key(spec, &self.root) {

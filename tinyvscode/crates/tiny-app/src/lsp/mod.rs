@@ -20,16 +20,14 @@ mod editor;
 pub(crate) mod error_lens;
 mod frame;
 mod hover;
-mod message;
 pub(crate) mod path_complete;
 mod place;
 mod signature;
 pub(crate) mod text;
 mod typing;
 mod waves;
-mod worker;
 
-pub(crate) mod offer;
+pub(crate) use tiny_core::lsp_offer as offer;
 #[cfg(test)]
 mod tests;
 
@@ -38,18 +36,19 @@ use std::sync::Arc;
 
 use eframe::egui::Galley;
 use eframe::egui::{Id, Pos2, Rect, Vec2};
-use tiny_lsp::{Capabilities, Diagnostic, Severity, Signatures};
+use tiny_core::grammar::{Language, Registry};
+use tiny_core::lsp::{Capabilities, Diagnostic, Severity, Signatures};
 
-use crate::editor::highlight::{Language, Registry};
 use crate::markdown::view::MdView;
 pub(crate) use completion::{Accept, List, accept};
-pub(crate) use editor::{accept_suggestion, command_click, typed_text};
-pub use message::{Answer, Ask, Event, Request, Sink};
+pub(crate) use editor::{accept_suggestion, command_click, typed_text, windowed_after};
+pub use tiny_core::lsp_offer::message::{Answer, Ask, Event, IntoSharedStr, Request, Sink};
+pub use tiny_core::lsp_offer::serve::{fenced, serve};
 use waves::{Problem, Wave};
-pub use worker::serve;
 
 /// Looks up the language of a code fence's tag.
 type LanguageOf<'a> = &'a dyn Fn(&str) -> Option<Arc<Language>>;
+type ErrorLensCache = (u64, u64, usize, Vec<(usize, Severity, String)>);
 
 /// What the app told the editor about its file's language server.
 struct Attached {
@@ -128,8 +127,10 @@ pub struct State {
     generation: u64,
     /// The problems as characters, for the text hash and generation they were made for.
     problems: Option<(u64, u64, Vec<Problem>)>,
-    /// The underlines, for the layout (its number) and generation they were made for.
-    waves: Option<(u64, u64, Vec<Wave>)>,
+    /// The underlines, for the `(layout, generation, char_offset)` they were made for.
+    waves: Option<(u64, u64, usize, Vec<Wave>)>,
+    /// Cached inline Error Lens `(end_char, severity, summary)` entries for `(text_hash, generation, max_problems)`.
+    error_lens: Option<ErrorLensCache>,
     outbox: Vec<Request>,
     /// The format request waiting for its answer, and the text revision it was asked at.
     pending_format: Option<(u64, u64)>,
@@ -172,6 +173,13 @@ pub struct Drawn<'a> {
     /// The text widget.
     pub widget: Id,
     pub text: &'a str,
+    /// The editor's buffer: `O(groups)` UTF-16 position resolution, and the shared snapshot of
+    /// `text` a request carries, made only when one is sent.
+    pub buf: Option<&'a crate::editor::buffer::PieceBuffer>,
+    /// Global character index where `galley` starts (`0` for whole-file widgets, `slice.start_char` for windowed).
+    pub char_offset: usize,
+    /// Number of characters covered by `galley` (`usize::MAX` for whole-file widgets).
+    pub window_chars: usize,
     pub text_hash: u64,
     /// Counts the layouts made, so a new one is underlined again.
     pub layout: u64,
@@ -188,6 +196,15 @@ pub struct Drawn<'a> {
     pub fence: &'a str,
     /// The file's path on disk, for built-in relative Path Intellisense.
     pub path: &'a std::path::Path,
+}
+
+impl Drawn<'_> {
+    pub(crate) fn snapshot_arc(&self) -> Arc<str> {
+        self.buf.map_or_else(
+            || Arc::from(self.text),
+            crate::editor::buffer::PieceBuffer::snapshot,
+        )
+    }
 }
 
 impl State {
@@ -245,7 +262,7 @@ impl State {
             .is_some_and(|server| server.capabilities.definition)
     }
 
-    pub(crate) fn completion_options(&self) -> Option<&tiny_lsp::CompletionOptions> {
+    pub(crate) fn completion_options(&self) -> Option<&tiny_core::lsp::CompletionOptions> {
         self.server.as_ref()?.capabilities.completion.as_ref()
     }
 
@@ -271,15 +288,26 @@ impl State {
     }
 
     /// Queues a request about `text` and returns its number.
-    pub(crate) fn ask(&mut self, ask: Ask, text: &str) -> u64 {
+    pub(crate) fn ask(&mut self, ask: Ask, text: impl IntoSharedStr) -> u64 {
+        self.ask_resolved(ask, text, None)
+    }
+
+    pub(crate) fn ask_resolved(
+        &mut self,
+        ask: Ask,
+        text: impl IntoSharedStr,
+        buf: Option<&crate::editor::buffer::PieceBuffer>,
+    ) -> u64 {
         self.seq += 1;
-        let text = match ask {
-            Ask::Resolve(_) => String::new(),
-            _ => text.to_owned(),
+        let resolved = buf.and_then(|b| ask.resolve_positions(|at| b.char_to_position(at)));
+        let text: Arc<str> = match ask {
+            Ask::Resolve(_) => Arc::from(""),
+            _ => text.into_shared_str(),
         };
         self.outbox.push(Request {
             seq: self.seq,
             text,
+            resolved,
             ask,
         });
         self.seq

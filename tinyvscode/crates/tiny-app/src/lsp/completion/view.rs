@@ -2,34 +2,36 @@
 //! beside it.
 
 use eframe::egui::{self, Context, Id, Order, ScrollArea, Ui};
-use tiny_lsp::Completion;
+use tiny_core::lsp::Completion;
 
 use super::{Accept, List};
-use crate::look::design;
+use crate::lsp::fenced;
 use crate::lsp::place::{anchor, slot_for};
-use crate::lsp::worker::fenced;
 use crate::lsp::{Drawn, LanguageOf, State};
+use tiny_ui::design;
 
 /// The rows of the suggestion list; returns the item clicked (an index into its items).
 fn suggestion_rows(ui: &mut Ui, list: &mut List, height: f32, editor: u64) -> Option<usize> {
-    let mut area = ScrollArea::vertical()
-        .id_salt(("lsp-list-rows", editor))
-        .max_height(height)
-        .auto_shrink([false, true]);
-    if std::mem::take(&mut list.reveal) {
+    let offset = std::mem::take(&mut list.reveal).then(|| {
         let top = rows_height(list.selected);
-        let offset = if top < list.offset {
+        if top < list.offset {
             top
         } else if top + design::ROW > list.offset + height {
             top + design::ROW - height
         } else {
             list.offset
-        };
-        area = area.vertical_scroll_offset(offset);
-    }
+        }
+    });
+    let config = tiny_ui::list::ListConfig::new(
+        Id::unique(("lsp-list-rows", editor)),
+        design::ROW,
+        list.shown.len(),
+    )
+    .max_height(Some(height))
+    .vertical_scroll_offset(offset);
     let mut clicked = None;
     let output = design::tight(ui, |ui| {
-        area.show_rows(ui, design::ROW, list.shown.len(), |ui, rows| {
+        tiny_ui::list::virtual_list_with(ui, config, |ui, rows| {
             for place in rows {
                 let index = list.shown[place];
                 let item = &list.items[index];

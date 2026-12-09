@@ -4,13 +4,13 @@
 mod widgets;
 
 use eframe::egui::{self, RichText, ScrollArea, Ui};
-use tiny_config::RecentEntry;
+use tiny_core::config::RecentEntry;
 use widgets::{welcome_card, welcome_link_row};
 
 use crate::app::{Action, App, SideView};
-use crate::look::design;
-use crate::look::icons;
 use crate::shell::overlay::OverlayKind;
+use tiny_ui::design;
+use tiny_ui::icons;
 
 /// Store `CHOICES` key overriding `config.startup_welcome` from the Welcome checkbox.
 pub(crate) const STARTUP_WELCOME_CHOICE: &str = "startup.welcome";

@@ -1,6 +1,9 @@
 //! A scripted run for checking the real window without a person: it puts the app in a
 //! given state, saves a screenshot of the window as a PNG and exits.
 //!
+//! Compiled only for tests and with the `scripted` feature (`cargo build -p tiny-app --features
+//! scripted`); the shipped binary has [`smoke_off.rs`](../smoke_off.rs) in its place.
+//!
 //! Driven by environment variables, read once at startup. Give the
 //! run its own `TINYEDITOR_HOME` and pass `--trust`, so it neither reads nor changes your
 //! settings and can run the folder's shell:
@@ -21,7 +24,7 @@
 //! | `TINYEDITOR_SMOKE_HOVER` | `<line>:<column>` (1-based, in characters) of the file opened with `TINYEDITOR_SMOKE_FILE`: the hover box of the word there is asked for (again every [`PROBE_EVERY`] until the language server answers), and the picture waits for it, at most [`PROBE_WAIT`] |
 //! | `TINYEDITOR_SMOKE_PREVIEW` | `<line>:<column>` as above: the definition preview of the word there, as holding Cmd over it shows |
 //! | `TINYEDITOR_SMOKE_COMPLETE` | `<line>:<column>` as above: the caret goes there and suggestions are asked for, as Trigger Suggest does; the picture waits for the list |
-//! | `TINYEDITOR_SMOKE_ACTION` | Done after the state is applied: `stage-lines`, `discard-lines`, `unstage-lines`, `stage-hunk:<n>`, `stage-file`, `unstage-file`, `new-terminal`, `browser:<address>`, `show-commit`, `preview-markdown`, `problems`, `definition:<line>`, `stash`, `pop-stash`, `next-change`, `task:<name>`, `commit:<message>`, `plugin:<command id>`, `menu:<menu>` (open a menu, as `TINYEDITOR_SMOKE_MENU`), `choose:<title>` (choose that entry of the open menu), `name:<text>` (type a name into the prompt and press Enter), `select-text:<start>:<end>` (select characters of the editor) or `type:<text>` (into the terminal), `edit:<text>` (appended to the editor's text, saved after the pause), `save`, `undo`, `redo`, `undo-file` (“File: Undo File Operation”) or `tree-double:<path>` (a double-click on that row of the Files view). Several, separated by `;;`, run one after another. Input as a person gives it, through [`Smoke::inject`]: `close-window` (the window's close button), `click:<label>` (moves the pointer to the button of the open question with that label and clicks it), `click-at:<x>,<y>` (clicks that point of the window, in points) and `key:<keys>` (presses and releases a key, `Escape`, `Enter`, `cmd+W`, `shift+F7`, …) and `text:<chars>` (typed into the widget with the keyboard, one character per frame; `select-text` gives the editor the keyboard). |
+//! | `TINYEDITOR_SMOKE_ACTION` | Done after the state is applied: `stage-lines`, `discard-lines`, `unstage-lines`, `stage-hunk:<n>`, `stage-file`, `unstage-file`, `new-terminal`, `browser:<address>`, `show-commit`, `preview-markdown`, `problems`, `definition:<line>`, `stash`, `pop-stash`, `next-change`, `task:<name>`, `commit:<message>`, `plugin:<command id>`, `menu:<menu>` (open a menu, as `TINYEDITOR_SMOKE_MENU`), `choose:<title>` (choose that entry of the open menu), `name:<text>` (type a name into the prompt and press Enter), `select-text:<start>:<end>` (select characters of the editor) or `type:<text>` (into the terminal), `edit:<text>` (appended to the editor's text, saved after the pause), `save`, `undo`, `redo`, `undo-file` (“File: Undo File Operation”) or `tree-double:<path>` (a double-click on that row of the Files view). Several, separated by `;;`, run one after another. Input as a person gives it, through [`Smoke::inject`]: `close-window` (the window's close button), `click:<label>` (moves the pointer to the button of the open question with that label and clicks it), `click-at:<x>,<y>` (clicks that point of the window, in points) and `scroll:<x>,<y>,<notches>` (turns the mouse wheel over that point, down for a positive count; with `TINYEDITOR_TIMING` the frame times of the scroll print as `scroll: …`), `key:<keys>` (presses and releases a key, `Escape`, `Enter`, `cmd+W`, `shift+F7`, …) and `text:<chars>` (typed into the widget with the keyboard, one character per frame; `select-text` gives the editor the keyboard). |
 //!
 //! Each action, and the picture, prints one line to stderr naming the question, overlay and
 //! menu on show and the tabs with unsaved edits (`tinyeditor: smoke: after …`). A window
@@ -44,7 +47,7 @@ mod probe;
 use input::Input;
 #[cfg(test)]
 pub use input::{button_rect, set_active_for_test};
-pub use input::{is_active, publish_button};
+pub use input::{gallery_requested, is_active, publish_button};
 use picture::write_png;
 use probe::place;
 pub use probe::{Probe, lsp_probe, lsp_shown};
@@ -118,7 +121,8 @@ pub enum SmokeStep {
 
 impl Smoke {
     pub fn from_env() -> Option<Self> {
-        let var = |name: &str| crate::env(name).map(|value| value.to_string_lossy().into_owned());
+        let var =
+            |name: &str| tiny_core::app_env(name).map(|value| value.to_string_lossy().into_owned());
         let out = PathBuf::from(var("SMOKE")?);
         let lines = var("SMOKE_LINES")
             .map(|text| {

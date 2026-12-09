@@ -1,31 +1,33 @@
-Load for reviews, collection audits and validation. For “all,” inventory and assess every skill separately, including author-owned resources beyond the entry's links; check generated copies against their owner.
+Load when auditing, rating, or validating a skill or skill collection, or after editing any skill file or script.
 
-# Check skills from discovery to files
+# Audit, rate and validate skills
 
-## 1. Define the test before editing
+## 1. Define test prompts and rate agent flow quality
 
-Record requests and expected skill/action/output/check: ordinary and implicit intent, missing input, neighbor, no-skill and failure/recovery. Preserve original text and baseline results for revisions. Keep held-out requests separate when making activation claims.
+Record at least an **ordinary task**, a **branch/missing-input task**, a **neighbor-owned request**, and a **no-skill request**. Rate structure and agent ergonomics across five concrete axes (never by raw byte count alone):
 
-## 2. Walk the route
+| Axis | High-leverage pass criteria | Failure symptom |
+|---|---|---|
+| **Trigger clarity** | Deliverable-first `"Load this skill first when..."`; zero `"Not for..."` or neighbor names | Missed activation or false triggers on neighbor prompts |
+| **Lobby-as-map** | `SKILL.md` (`<= 50` lines) maps each request mode to an action sequence + **1-hop** guide | Agent guesses, explores folders blindly, or bounces across 2–3 sub-indexes |
+| **Actionable density** | `condition -> action -> check` (`<= 50` lines/file); zero textbook filler or repeated sentences | Important safety/edge rules buried in glossary prose |
+| **Minimal script surface** | Only fast, high-frequency scripts not covered by host tools; all answer `--help` | Forced temp-file ceremony or redundant wrapper scripts |
+| **Standalone portability** | Zero `link-escapes-skill` hits; works when copied outside the monorepo | Broken relative `../../` links or unbundled imports |
 
-| Surface | Check |
-|---|---|
-| Served discovery listing | Recognizable intent whose wording alone separates it from neighbors (no other skill names, no “Not for …”), no stale overrides. Rules: [skill name and description](skill-description.md). |
-| Entry (`SKILL.md`) | First action, missing-input handling, deciding conditions, safeguards, usable result and completion without obligatory directory exploration. |
-| References | Named load condition, predictive filename, direct route to critical detail; no prerequisite detours or orphan cycles. |
-| Scripts/assets | Real commands, dependencies, inputs, effects, output and failure/recovery. Inspect imports needed by the shipped operation. Every script has a documented command and answers `--help`. |
-| Prose doing code's job | A step describes an exact operation for the agent to do by hand (the script column of [code over prose](code-over-prose.md)): replace it with a script and its command. |
-| Result | Evidence and unchecked scope are clear; readiness or ratings have stated criteria. |
-| Standalone bundle | Required resources and imports ship without sibling skills or repository-only dependencies. |
+## 2. Run structural, command, tell and size checks
 
-Classify each resource as required, conditional or unrouted. Read authored instructions and script contracts. Compare repeated decisions and examples by purpose. Walk the two requests from the [work loop](../SKILL.md#work-loop), including what the reader must open before acting, from an isolated skill folder. A link can pass in a monorepo while failing for someone who installed just that skill; the checker warns on it (`link-escapes-skill`).
+`<this-skill>` is the installed `octocode-skills` directory (`errors` exit `1`; `warnings` exit `0` and must be fixed or justified):
 
-Repair by the [placement rules](../SKILL.md#decide-placement) and the editing rules in [lobby and files](write-skills.md#lobby-and-files), then rewalk both requests. Moving text does not establish a size or efficiency improvement.
+```bash
+node <this-skill>/scripts/skill-review.mjs <target> --commands --tells --sizes --json
+node <this-skill>/scripts/skill-review.mjs --collections <root> --commands --tells --sizes --json
+node <this-skill>/scripts/skill-review.mjs --self-test
+```
 
-Check the text for slop with `node <this-skill>/scripts/skill-review.mjs <target> --tells --json`. Each `tell-repeated-sentence` names a sentence found in two or more files, with every `file:line`: keep one owner and link to it; fix a repeat between generated shared copies at their owner. Each `tell-must-never` counts one file's uppercase `MUST`/`NEVER` with their lines: keep those guarding safety, authority or a hard contract and rewrite the rest as plain imperatives. Reworded repeats, stacked hedges, contrast framing and fixed-count lists still need reading ([writing tells](writing-tells.md)).
+Key findings: `description-negative-clause`, `skill-length` / `doc-length` (`> 50` lines), `link-escapes-skill`, `scratch-outside-skill-folder`, `script-usage-missing`, `script-help-missing`, `command-flag-unknown` (`--commands`), `tell-repeated-sentence` / `tell-must-never` (`--tells`), and stage byte budgets (`discovery`, `entry`, `routedTotal` with `--sizes`). In the Octocode repository also run `node skills/common/build.mjs --check`, `node skills-dev/octocode-dev/scripts/dev.mjs skills:check`, and `docs:verify` (fix shared files in `skills/common/` and run `node skills/common/build.mjs`).
 
-Steps 3 and 4: [run structural checks](run-checks.md#3-run-structural-checks), then [exercise behavior and portability](run-checks.md#4-exercise-behavior-and-portability).
+## 3. Exercise commands, standalone copy and host activation
 
-## 5. Decide
-
-Apply the completion condition that closes [SKILL.md](../SKILL.md) to the checked scope: every part met is **Ready**; any unmet part is **Needs work**. Report the verdict, findings and missing checks per [response](../output.md#response). Stop on verified acceptance or a blocker requiring authority/input.
+1. Run every changed script on normal and invalid inputs in `<workspace>/.octocode/tmp/octocode-skills/`.
+2. Copy the skill alone to a scratch folder and verify required imports and links resolve without repository siblings.
+3. Claim activation gains only from fresh before/after target-host runs holding model and permissions constant; otherwise list live activation under `Unchecked` ([output](../output.md#response)).

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use eframe::egui::Id;
-use tiny_git::DiffKind;
+use tiny_core::git::DiffKind;
 
 /// A file or folder row of the tree.
 pub fn tree(path: &Path) -> Id {
@@ -58,6 +58,7 @@ pub fn workspace_root(path: &Path) -> Id {
     Id::unique(("menu-workspace-root", path))
 }
 
+#[cfg(any(test, feature = "scripted"))]
 /// The key a scripted run names with `TINYEDITOR_SMOKE_MENU`: `tree`, `editor`, `terminal`,
 /// `file:<path>` or `folder:<path>` (a tree row), `tab:<n>`, `change:<path>`,
 /// `staged:<path>`, `group:<n>`, `commit:<n>`, `search:<n>`, `diff:<hunk>:<line>` or

@@ -196,6 +196,43 @@ fn viewport_line_window(
     (win_start, win_end)
 }
 
+fn prepare_window_slice(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    id: Id,
+    win_start: usize,
+    win_end: usize,
+) -> (crate::editor::buffer::WindowSlice, String) {
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let typed = if focused {
+        crate::lsp::typed_text(ui)
+    } else {
+        String::new()
+    };
+    let mut slice = editor.buf.slice_lines(win_start..win_end);
+    sync_window_cursor(
+        ui.ctx(),
+        id,
+        editor.cursor,
+        slice.start_char,
+        slice.text.chars().count(),
+    );
+    editor.view.sel_offset = slice.start_char;
+    let accepted_lsp = if let Some(chosen) = editor.view.lsp.take_keys(ui, id) {
+        crate::lsp::accept_suggestion(ui.ctx(), editor, &chosen, id);
+        true
+    } else {
+        false
+    };
+    if accepted_lsp || crate::editor::edit_ops::keys::take_keys(ui, editor, id, slice.start_char) {
+        slice = editor
+            .buf
+            .slice_lines(win_start..win_end.min(editor.buf.len_lines()));
+        editor.view.sel_offset = slice.start_char;
+    }
+    (slice, typed)
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::cast_precision_loss,
@@ -241,22 +278,7 @@ pub(super) fn show_windowed_editor(
             ui.allocate_space(egui::vec2(1.0, top_spacer_h));
         }
 
-        let mut slice = editor.buf.slice_lines(win_start..win_end);
-        sync_window_cursor(
-            ui.ctx(),
-            id,
-            editor.cursor,
-            slice.start_char,
-            slice.text.chars().count(),
-        );
-        editor.view.sel_offset = slice.start_char;
-        if crate::editor::edit_ops::keys::take_keys(ui, editor, id, slice.start_char) {
-            // The edit is in the text and the line index; show the window as it is now.
-            slice = editor
-                .buf
-                .slice_lines(win_start..win_end.min(editor.buf.len_lines()));
-            editor.view.sel_offset = slice.start_char;
-        }
+        let (slice, typed) = prepare_window_slice(ui, editor, id, win_start, win_end);
         let orig_slice = slice.text.clone();
         let mut win_text = slice.text;
         let win_chars = win_text.chars().count();
@@ -274,6 +296,7 @@ pub(super) fn show_windowed_editor(
         } else {
             f32::INFINITY
         };
+        let viewport = ui.clip_rect();
 
         ui.horizontal_top(|ui| {
             paint_window_gutter(
@@ -309,9 +332,18 @@ pub(super) fn show_windowed_editor(
             if let Some(r) = output.cursor_range {
                 editor.cursor = Some(slice.start_char + usize::from(r.primary.index));
             }
-            if output.response.changed() && win_text != orig_slice {
+            let changed = output.response.changed() && win_text != orig_slice;
+            if changed {
                 apply_window_diff(editor, slice.start_byte, &orig_slice, &win_text);
             }
+            crate::lsp::windowed_after(
+                ui,
+                editor,
+                &output,
+                viewport,
+                &typed,
+                (slice.start_char, win_chars, changed),
+            );
         });
 
         if bot_spacer_h > 0.0 {

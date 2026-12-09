@@ -5,14 +5,16 @@
 //! quotes, rules and code) once, and the blocks are laid out into galleys once per width.
 //! A frame only paints them. Fenced code is colored by the language its fence names, which
 //! the caller looks up, so plugin languages work too. Links are drawn as text; hovering one
-//! shows where it goes. Tables are drawn as plain rows.
+//! shows where it goes. Chat tables use aligned columns.
 
 mod diagram;
 #[cfg(test)]
 mod diagram_tests;
+mod fence;
 mod layout;
 mod paint;
 mod parse;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -26,13 +28,17 @@ use eframe::egui::Id;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontId, Galley, Response, TextStyle, Ui, Vec2};
 
-use crate::editor::highlight::{CodeColors, Language};
-use crate::look::design::UNIT;
+use tiny_core::grammar::Language;
+
+use crate::editor::highlight::CodeColors;
+use crate::markdown::chat::{ChatContent, Picture};
+use tiny_ui::design::UNIT;
 
 /// The space between two blocks.
 const GAP: f32 = 2.0 * UNIT;
 /// The space between two blocks of one list.
 const ITEM_GAP: f32 = UNIT;
+const CHAT_PROSE_LEADING: f32 = 1.45;
 /// How far each level of a list is indented; its marker sits in that column.
 const MARKER: f32 = 5.0 * UNIT;
 /// How far each level of a quote is indented; its bar sits in that column.
@@ -99,9 +105,46 @@ impl MdView {
         markdown: &str,
         language_of: &dyn Fn(&str) -> Option<Arc<Language>>,
     ) -> Response {
-        let look = Look::of(ui);
+        self.show_content(ui, key, markdown, language_of, None)
+    }
+
+    pub(crate) fn show_chat(
+        &mut self,
+        ui: &mut Ui,
+        key: u64,
+        markdown: &str,
+        language_of: &dyn Fn(&str) -> Option<Arc<Language>>,
+        chat: &mut ChatContent,
+    ) -> Response {
+        self.show_content(ui, key, markdown, language_of, Some(chat))
+    }
+
+    fn show_content(
+        &mut self,
+        ui: &mut Ui,
+        key: u64,
+        markdown: &str,
+        language_of: &dyn Fn(&str) -> Option<Arc<Language>>,
+        chat: Option<&mut ChatContent>,
+    ) -> Response {
+        let mut look = Look::of(ui);
+        look.chat = chat.is_some();
+        if look.chat {
+            // Syntax colors are contrast-checked on the theme's editor surface.
+            look.code_fill = ui.visuals().extreme_bg_color;
+            look.inline_fill = tiny_ui::theme::mix(ui.visuals().panel_fill, look.text, 0.09);
+        }
         if !matches!(&self.parsed, Some((known, was)) if *known == key && *was == look) {
-            self.blocks = parse::parse(markdown, &look, language_of);
+            let mut blocks = parse::parse(markdown, &look, language_of);
+            for (next, old) in blocks.iter_mut().zip(&self.blocks) {
+                if let (Some(next), Some(old)) = (&mut next.picture, &old.picture) {
+                    next.keep(old);
+                }
+                if let (Some(next), Some(old)) = (&mut next.diagram, &old.diagram) {
+                    next.keep_source_choice(old);
+                }
+            }
+            self.blocks = blocks;
             self.parsed = Some((key, look));
             self.laid_at = None;
             #[cfg(test)]
@@ -128,7 +171,7 @@ impl MdView {
         }
         self.atlas = atlas;
         self.pass = pass;
-        self.paint(ui)
+        self.paint(ui, chat)
     }
 }
 
@@ -155,6 +198,7 @@ pub fn fence_path(tag: &str) -> PathBuf {
 /// builds them again.
 #[derive(Clone, PartialEq)]
 struct Look {
+    chat: bool,
     body: FontId,
     code: FontId,
     text: Color32,
@@ -162,6 +206,7 @@ struct Look {
     weak: Color32,
     link: Color32,
     code_fill: Color32,
+    inline_fill: Color32,
     colors: CodeColors,
 }
 
@@ -170,6 +215,7 @@ impl Look {
         let style = ui.style();
         let visuals = &style.visuals;
         Self {
+            chat: false,
             body: TextStyle::Body.resolve(style),
             code: TextStyle::Monospace.resolve(style),
             text: visuals.text_color(),
@@ -177,8 +223,13 @@ impl Look {
             weak: visuals.weak_text_color(),
             link: visuals.hyperlink_color,
             code_fill: visuals.widgets.inactive.bg_fill,
+            inline_fill: visuals.widgets.inactive.bg_fill,
             colors: CodeColors::current(ui),
         }
+    }
+
+    fn code_padding(&self) -> f32 {
+        CODE_PAD + if self.chat { UNIT } else { 0.0 }
     }
 }
 
@@ -187,12 +238,16 @@ enum Kind {
     Text,
     Code,
     Rule,
+    Table,
 }
 
 /// A block of the text, ready to lay out at any width.
 struct Block {
     kind: Kind,
+    fence: Option<fence::Header>,
     diagram: Option<diagram::Diagram>,
+    picture: Option<Picture>,
+    table: Option<table::Table>,
     /// Its text, in pieces drawn one under the other: one for text, one per [`CODE_CHUNK`]
     /// lines for code, none for a rule.
     jobs: Vec<LayoutJob>,
@@ -217,4 +272,5 @@ struct Laid {
     top: f32,
     height: f32,
     diagram: bool,
+    table: Option<table::LaidTable>,
 }

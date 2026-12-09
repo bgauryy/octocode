@@ -5,8 +5,8 @@
 use eframe::egui::{self, Align, Context, Key, Layout, RichText, Ui};
 
 use crate::app::{Action, App, Tab, Unsaved};
-use crate::look::design;
 use crate::scm::diff::DiffAction;
+use tiny_ui::design;
 
 /// Answers that destroy work: drawn as danger buttons, and the dialog starts on Cancel.
 const DESTRUCTIVE: [&str; 4] = ["Discard", "Delete", "Revert", "Kill and close"];
@@ -18,7 +18,7 @@ const DESTRUCTIVE: [&str; 4] = ["Discard", "Delete", "Revert", "Kill and close"]
 /// a destructive question, so Enter never destroys by surprise. Returns the index pressed.
 pub(super) fn ask(
     ctx: &Context,
-    theme: &crate::look::theme::Theme,
+    theme: &tiny_ui::theme::Theme,
     title: &str,
     buttons: &[&str],
     body: impl FnOnce(&mut Ui),
@@ -97,6 +97,7 @@ impl App {
         self.plugin_consent_dialog(ctx);
         self.close_terminal_dialog(ctx);
         self.revert_dialog(ctx);
+        self.context_destination_dialog(ctx);
     }
 
     /// An agent's Revert restores many files at once, so it asks first.

@@ -12,18 +12,17 @@ pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 pub(super) const UNSUPPORTED_REQUEST: &str =
     "the editor applies no changes a language server asks for";
 
+pub(super) const VSCODE_WEB_SERVERS: [&str; 3] = [
+    "vscode-html-language-server",
+    "vscode-css-language-server",
+    "vscode-json-language-server",
+];
+
 fn needs_snippet_for_completion(program: &Path) -> bool {
     program
         .file_stem()
         .and_then(|s| s.to_str())
-        .is_some_and(|s| {
-            matches!(
-                s,
-                "vscode-html-language-server"
-                    | "vscode-css-language-server"
-                    | "vscode-json-language-server"
-            )
-        })
+        .is_some_and(|s| VSCODE_WEB_SERVERS.contains(&s))
 }
 
 pub(super) fn build_initialize_params(

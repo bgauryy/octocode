@@ -4,11 +4,11 @@
 mod items;
 
 use eframe::egui::{CornerRadius, Popup, Sense, Ui, Vec2};
-use tiny_config::MenuBarMode;
+use tiny_core::config::MenuBarMode;
 
 use crate::app::App;
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 pub(crate) const TOP_MENUS: [&str; 9] = [
     "File",

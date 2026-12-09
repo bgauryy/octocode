@@ -2,7 +2,7 @@
 
 use super::connections::Launch;
 use crate::agent::inline_review::ChatReviews;
-use tiny_agent::acp::{
+use tiny_core::agent::acp::{
     AcpCapabilities, AcpClient, AcpEvent, PermissionOption, SessionSummary, SpawnOptions,
     ToolUpdate,
 };
@@ -26,15 +26,26 @@ pub(crate) enum AgentTab {
 /// One item in the `ACP` conversation stream.
 pub(crate) enum ChatEntry {
     User(String),
+    Image(crate::markdown::chat::Picture),
     Thought {
         rev: u64,
         text: String,
         view: MdView,
     },
     Agent {
+        state: chat_text::ReplyState,
         rev: u64,
         text: String,
         view: MdView,
+    },
+    Continuation {
+        state: chat_text::ReplyState,
+        role: chat_text::Role,
+        text: String,
+    },
+    Plan {
+        entries: Vec<tiny_core::agent::acp::PlanEntry>,
+        outcome: super::chat_plan::PlanOutcome,
     },
     Tool(ToolUpdate),
 
@@ -43,8 +54,10 @@ pub(crate) enum ChatEntry {
 
 pub(super) struct Permission {
     pub request_id: u64,
+    pub kind: tiny_core::agent::acp::PromptKind,
     pub title: String,
     pub options: Vec<PermissionOption>,
+    pub custom_draft: String,
 }
 
 /// Lifecycle phase of the `ACP` child session.
@@ -57,6 +70,7 @@ pub(crate) enum AcpPhase {
     NeedsAuthentication,
     Authenticating,
     Configuring,
+    Compacting,
     Cancelling,
     Busy,
 }
@@ -66,20 +80,25 @@ pub(crate) enum AcpPhase {
 pub(crate) struct AcpSession {
     pub(crate) client: Option<AcpClient>,
     pub(crate) capabilities: AcpCapabilities,
-    pub(super) models: Option<tiny_agent::acp::ModelOptions>,
+    pub(super) models: Option<tiny_core::agent::acp::ModelOptions>,
+    pub(super) modes: Option<tiny_core::agent::acp::ModeOptions>,
+    pub(super) cache_policies: Option<tiny_core::agent::acp::ModeOptions>,
     pub(crate) session_id: Option<String>,
     pub(crate) sessions: Vec<SessionSummary>,
     pub(super) browser: super::sessions_view::SessionBrowser,
     pub(super) pending: Vec<Permission>,
     pub(crate) entries: Vec<ChatEntry>,
+    pub(super) omitted_entries: usize,
+    pub(super) context: super::editor_context::DraftContext,
     pub(crate) draft: String,
     pub(crate) submitted: Option<String>,
     pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) pending_events: std::collections::VecDeque<AcpEvent>,
     pub(crate) connection_id: u64,
-    pub(super) relays: std::collections::HashMap<String, super::mcp_relay::Relay>,
+    pub(super) relays: std::collections::HashMap<String, tiny_core::agent::mcp_relay::Relay>,
     pub(crate) phase: AcpPhase,
     pub(crate) focus_input: bool,
+    pub(super) open_model_menu_when_ready: bool,
     /// `0` = primary workspace root; `1..=4` = isolated `AgentSandbox` worktree slots.
     pub(crate) active_slot: usize,
     pub(crate) worktree_slots: Vec<acp_slots::WorktreeAgentSlot>,
@@ -92,12 +111,16 @@ pub(crate) struct AcpSession {
 pub(super) struct SlotMut<'a> {
     pub client: &'a mut Option<AcpClient>,
     pub capabilities: &'a mut AcpCapabilities,
-    pub models: &'a mut Option<tiny_agent::acp::ModelOptions>,
+    pub models: &'a mut Option<tiny_core::agent::acp::ModelOptions>,
+    pub modes: &'a mut Option<tiny_core::agent::acp::ModeOptions>,
+    pub cache_policies: &'a mut Option<tiny_core::agent::acp::ModeOptions>,
     pub session_id: &'a mut Option<String>,
     pub sessions: &'a mut Vec<SessionSummary>,
     pub pending: &'a mut Vec<Permission>,
     pub entries: &'a mut Vec<ChatEntry>,
+    pub omitted_entries: &'a mut usize,
     pub submitted: &'a mut Option<String>,
+    pub context: Option<&'a mut super::editor_context::DraftContext>,
     pub draft: &'a mut String,
     pub drafts: &'a mut std::collections::HashMap<String, String>,
     pub phase: &'a mut AcpPhase,
@@ -123,11 +146,15 @@ impl AcpSession {
                 client: &mut self.client,
                 capabilities: &mut self.capabilities,
                 models: &mut self.models,
+                modes: &mut self.modes,
+                cache_policies: &mut self.cache_policies,
                 session_id: &mut self.session_id,
                 sessions: &mut self.sessions,
                 pending: &mut self.pending,
                 entries: &mut self.entries,
+                omitted_entries: &mut self.omitted_entries,
                 submitted: &mut self.submitted,
+                context: Some(&mut self.context),
                 draft: &mut self.draft,
                 drafts: &mut self.drafts,
                 phase: &mut self.phase,
@@ -140,11 +167,15 @@ impl AcpSession {
             client: &mut wt.client,
             capabilities: &mut wt.capabilities,
             models: &mut wt.models,
+            modes: &mut wt.modes,
+            cache_policies: &mut wt.cache_policies,
             session_id: &mut wt.session_id,
             sessions: &mut wt.sessions,
             pending: &mut wt.pending,
             entries: &mut wt.entries,
+            omitted_entries: &mut wt.omitted_entries,
             submitted: &mut wt.submitted,
+            context: None,
             draft: &mut wt.draft,
             drafts: &mut wt.drafts,
             phase: &mut wt.phase,
@@ -154,10 +185,22 @@ impl AcpSession {
     }
 }
 
+#[path = "chat_text.rs"]
+pub(super) mod chat_text;
+
 #[path = "chat_entries.rs"]
 mod entries;
 
 impl App {
+    pub(super) fn slot_accepts_event(&mut self, slot: usize, event: &AcpEvent) -> bool {
+        event.bound_session().is_none_or(|id| {
+            self.agent
+                .acp
+                .slot_mut(slot)
+                .is_some_and(|s| s.session_id.as_deref() == Some(id))
+        })
+    }
+
     /// Opens or focuses the configured coding agent (`Cmd/Ctrl+L`, `"Agent: Open"`).
     pub(crate) fn open_agent(&mut self) {
         if self.restricted {
@@ -256,83 +299,31 @@ impl App {
         }
     }
 
-    /// Sends a user prompt over the active `ACP` slot (starting the root agent if needed).
-    pub(crate) fn send_acp_prompt(&mut self, text: &str) {
-        self.sync_agent_profile();
-        self.drain_worktree_acp_events();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let slot = self.agent.acp.clamp_active_slot();
-        self.send_slot_prompt(slot, trimmed);
-    }
-
-    pub(super) fn send_slot_prompt(&mut self, slot: usize, trimmed: &str) {
-        if self.restricted {
-            return;
-        }
-        if slot == 0 && self.agent.acp.client.is_none() {
-            match self.agent_launch() {
-                Ok(launch) => self.ensure_acp_started(launch),
-                Err(err) => return self.fail(err),
-            }
-        }
-        let res = {
-            let Some(mut s) = self.agent.acp.slot_mut(slot) else {
-                return;
-            };
-            let Some(sid) = s.session_id.clone() else {
-                if s.client.is_some() && *s.phase != AcpPhase::Idle {
-                    *s.submitted = Some(trimmed.to_owned());
-                }
-                return;
-            };
-            if *s.phase != AcpPhase::Idle {
-                return;
-            }
-            let Some(client) = s.client.as_ref() else {
-                if slot > 0 {
-                    self.notify("Worktree ACP agent has exited", true);
-                }
-                return;
-            };
-            if s.capabilities.can_compact_session
-                && trimmed.split_whitespace().next() == Some("/compact")
-            {
-                let summary = trimmed.trim_start_matches("/compact").trim();
-                if summary.is_empty() {
-                    s.push_entry(ChatEntry::Note("Add a summary after /compact with decisions, open work and constraints to retain.".to_owned()));
-                } else {
-                    match client.compact(&sid, summary) {
-                        Ok(()) => *s.phase = AcpPhase::Configuring,
-                        Err(err) => self.fail(err),
-                    }
-                }
-                return;
-            }
-            let out = client.prompt(&sid, trimmed);
-            if out.is_ok() {
-                s.push_entry(ChatEntry::User(trimmed.to_owned()));
-                *s.phase = AcpPhase::Busy;
-            }
-            out
-        };
-        if let Err(err) = res {
-            self.fail(err);
-        }
-    }
-
     /// Cancels an in-flight turn on the active `ACP` slot.
     pub(crate) fn cancel_active_acp(&mut self) {
         let slot = self.agent.acp.clamp_active_slot();
         if let Some(mut s) = self.agent.acp.slot_mut(slot)
             && *s.phase == AcpPhase::Busy
             && let (Some(client), Some(sid)) = (s.client.as_ref(), s.session_id.as_deref())
-            && client.cancel(sid).is_ok()
         {
+            let cancel = client.cancel(sid);
             s.close_permissions();
             *s.phase = AcpPhase::Cancelling;
+            if let Err(err) = cancel {
+                self.fail(err);
+            }
+        }
+    }
+
+    /// End the local connection when the agent hasn't acknowledged a requested stop.
+    pub(in crate::agent) fn disconnect_stopping_chat(&mut self) {
+        let slot = self.agent.acp.clamp_active_slot();
+        if let Some(s) = self.agent.acp.slot_mut(slot)
+            && *s.phase == AcpPhase::Cancelling
+            && let Some(client) = s.client.as_mut()
+            && let Err(err) = client.disconnect()
+        {
+            self.fail(err);
         }
     }
 
@@ -346,11 +337,31 @@ impl App {
             s.switch_draft(None);
             let client = s.client.as_ref()?;
             s.entries.clear();
+            *s.omitted_entries = 0;
             *s.models = None;
+            *s.modes = None;
+            *s.cache_policies = None;
             *s.session_id = None;
             *s.phase = AcpPhase::Starting;
             *s.submitted = None;
             Some(client.new_session())
+        });
+        if let Some(Err(err)) = res {
+            self.fail(err);
+        }
+    }
+
+    /// Forks the active idle `ACP` session into a new durable `sessionId` sharing its warm prefix.
+    pub(crate) fn fork_active_acp_session(&mut self) {
+        let slot = self.agent.acp.clamp_active_slot();
+        let res = self.agent.acp.slot_mut(slot).and_then(|s| {
+            if *s.phase != AcpPhase::Idle || !s.capabilities.can_compact_session {
+                return None;
+            }
+            let sid = s.session_id.clone()?;
+            let client = s.client.as_ref()?;
+            *s.phase = AcpPhase::Configuring;
+            Some(client.fork_session(&sid))
         });
         if let Some(Err(err)) = res {
             self.fail(err);
@@ -367,7 +378,10 @@ impl App {
             s.switch_draft(Some(session_id));
             let client = s.client.as_ref()?;
             s.entries.clear();
+            *s.omitted_entries = 0;
             *s.models = None;
+            *s.modes = None;
+            *s.cache_policies = None;
             *s.session_id = Some(session_id.to_owned());
             *s.phase = AcpPhase::LoadingSaved;
             *s.submitted = None;

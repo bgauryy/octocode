@@ -122,7 +122,7 @@ pub(super) fn language(ctx: &Context, path: &Path) -> Option<Arc<str>> {
         return None;
     }
     Some(memo(ctx, Id::unique(("language", path)), (), || {
-        let catalog = tiny_lsp::catalog::Catalog::embedded();
+        let catalog = tiny_core::lsp::catalog::Catalog::embedded();
         let id = catalog.language_id(path);
         // An extension no language claims comes back as itself.
         let unknown = catalog
@@ -169,8 +169,8 @@ impl App {
         text: egui::Color32,
     ) {
         use crate::app::servers::FileLspStatus;
-        use crate::look::{design, icons};
         use egui::{Popup, RectAlign, RichText};
+        use tiny_ui::{design, icons};
 
         let lsp = self.file_lsp_status(path);
         let (label, tip, summary) = match &lsp {

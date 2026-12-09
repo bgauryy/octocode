@@ -1,0 +1,340 @@
+//! One private journal per chat, scoped by the caller to the profile and workspace.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+use super::{MAX_CONTEXT_BYTES, Message};
+
+mod archive;
+mod recovery;
+
+const LIST_PREFIX: &[u8] = b"{\"listing\":";
+
+pub(in crate::agent) struct History(pub PathBuf);
+
+fn journal_limit() -> u64 {
+    (MAX_CONTEXT_BYTES as u64 + super::MAX_RESPONSE_BYTES as u64) * 8
+}
+
+impl History {
+    pub fn prepare(&self) -> Result<()> {
+        let mut dir = fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            dir.mode(0o700);
+        }
+        dir.create(&self.0)?;
+        ensure!(
+            fs::symlink_metadata(&self.0)?.is_dir(),
+            "Invalid history directory"
+        );
+        Ok(())
+    }
+
+    fn path(&self, id: &str) -> Result<PathBuf> {
+        ensure!(
+            id.starts_with("direct-")
+                && id.len() < 128
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "Invalid session ID"
+        );
+        Ok(self.0.join(format!("{id}.json")))
+    }
+
+    pub fn lock(&self, id: &str) -> Result<File> {
+        let lock = archive::open_lock(&self.path(id)?.with_extension("lock"))?;
+        lock.try_lock()
+            .context("This chat is busy in another client")?;
+        Ok(lock)
+    }
+
+    pub fn write(
+        &self,
+        id: &str,
+        cwd: &str,
+        rows: &[Message],
+        pending: bool,
+        model: &str,
+    ) -> Result<()> {
+        let mut temp = tempfile::Builder::new()
+            .rand_bytes(24)
+            .tempfile_in(&self.0)?;
+        let mut listing =
+            json!({"cwd":cwd, "model":model, "messages":rows.len(), "pending":pending});
+        if pending && matches!(rows.last(), Some(Message::User(_))) {
+            listing["generation"] = json!(
+                temp.path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("Invalid generation")?
+            );
+        }
+        // Put the bounded list projection first. Old readers ignore the extra field.
+        let title = rows
+            .iter()
+            .find_map(|message| match message {
+                Message::User(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or("New chat")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        writer.write_all(LIST_PREFIX)?;
+        listing["title"] = json!(title);
+        serde_json::to_writer(&mut writer, &listing)?;
+        write!(
+            writer,
+            ",\"version\":1,\"cwd\":{},\"pending\":{pending},\"messages\":",
+            json!(cwd)
+        )?;
+        write_rows(&mut writer, rows)?;
+        writer.write_all(b"}")?;
+        writer.flush()?;
+        drop(writer);
+        ensure!(
+            temp.as_file().metadata()?.len() <= journal_limit(),
+            "Chat journal exceeds its limit"
+        );
+        temp.as_file().sync_all()?;
+        let hot = self.path(id)?;
+        temp.persist(&hot)?;
+        // A committed plain journal wins following a crash between publication and cleanup.
+        archive::retire_cold(&hot);
+        recovery::retire(&hot);
+        Ok(())
+    }
+
+    fn record(&self, id: &str) -> Result<Value> {
+        let mut data = Vec::new();
+        let limit = journal_limit();
+        self.reader(id)?
+            .0
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .context("Could not decode chat journal")?;
+        ensure!(data.len() as u64 <= limit, "Chat journal exceeds its limit");
+        let value: Value = serde_json::from_slice(&data)?;
+        ensure!(value["version"] == 1, "Unsupported chat journal");
+        Ok(value)
+    }
+
+    pub fn load(&self, id: &str, cwd: &str) -> Result<(Vec<Message>, bool, Option<String>)> {
+        let mut value = self.record(id)?;
+        ensure!(
+            value["cwd"].as_str() == Some(cwd),
+            "Chat belongs to a different workspace"
+        );
+        self.merge_recovery(id, &mut value)?;
+        let rows = value["messages"]
+            .as_array()
+            .context("Invalid chat journal")?
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                if row[0] == "exchange"
+                    && let Some(checkpoint) = row.get(3)
+                {
+                    let covered = usize::try_from(
+                        checkpoint["covered"]
+                            .as_u64()
+                            .context("Invalid checkpoint boundary")?,
+                    )?;
+                    ensure!(
+                        covered > 0 && covered < index && value["messages"][covered][0] == "user",
+                        "Invalid checkpoint boundary"
+                    );
+                    let summary = super::compact::params(checkpoint, None)?.to_owned();
+                    let bytes = checkpoint
+                        .get("bytes")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value::<(usize, usize)>(v.clone()))
+                        .transpose()?;
+                    ensure!(
+                        bytes.is_none_or(|(before, after)| before > after),
+                        "Invalid checkpoint receipt"
+                    );
+                    return Ok(Message::Checkpoint {
+                        covered,
+                        summary,
+                        bytes,
+                    });
+                }
+                if row[0] == "exchange" {
+                    let mut rows = row[1].as_array().context("Invalid tool exchange")?.clone();
+                    super::skill_receipt::restore(&mut rows);
+                    return Ok(Message::ToolExchange {
+                        rows,
+                        display: row
+                            .get(2)
+                            .and_then(Value::as_array)
+                            .map(|events| events.clone().into())
+                            .unwrap_or_default(),
+                    });
+                }
+                let text = row
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .context("Invalid chat message")?
+                    .to_owned();
+                match row.get(0).and_then(Value::as_str) {
+                    Some("user") => Ok(Message::User(text)),
+                    Some("assistant") => Ok(Message::Assistant(text)),
+                    _ => anyhow::bail!("Invalid journal role"),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            rows,
+            value["pending"] == true,
+            value
+                .pointer("/listing/model")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ))
+    }
+
+    fn listing(&self, id: &str) -> Result<Value> {
+        self.listing_from(id, self.reader(id)?.0)
+    }
+    fn listing_from(&self, id: &str, mut file: BufReader<Box<dyn Read>>) -> Result<Value> {
+        if file.fill_buf()?.starts_with(LIST_PREFIX) {
+            file.consume(LIST_PREFIX.len());
+            // Limit untrusted data as in record(). For our journals this stops at the
+            // closing brace of the summary and never decodes the conversation.
+            return serde_json::Deserializer::from_reader(file.take(MAX_CONTEXT_BYTES as u64))
+                .into_iter::<Value>()
+                .next()
+                .context("Missing chat summary")?
+                .context("Invalid chat summary");
+        }
+        let record = self.record(id)?;
+        let title = record
+            .pointer("/messages/0/1")
+            .and_then(Value::as_str)
+            .unwrap_or("New chat")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        Ok(json!({"cwd":record["cwd"],"title":title}))
+    }
+
+    /// Check concurrent changes under the writer lock using the compact listing when available.
+    pub fn unchanged(
+        &self,
+        id: &str,
+        cwd: &str,
+        count: usize,
+        model: &str,
+        default_model: &str,
+    ) -> Result<bool> {
+        let listing = self.listing(id)?;
+        ensure!(
+            listing["cwd"] == cwd,
+            "Chat belongs to a different workspace"
+        );
+        let (stored_count, pending, stored_model) = if listing["messages"].is_u64() {
+            (
+                self.recovered_count(id, &listing)?,
+                listing["pending"] == true,
+                listing["model"]
+                    .as_str()
+                    .unwrap_or(default_model)
+                    .to_owned(),
+            )
+        } else {
+            let (rows, pending, model) = self.load(id, cwd)?;
+            (
+                rows.len(),
+                pending,
+                model.unwrap_or_else(|| default_model.to_owned()),
+            )
+        };
+        ensure!(
+            count == stored_count && model == stored_model,
+            "Chat changed in another client. Reload before sending."
+        );
+        Ok(pending)
+    }
+
+    pub fn list(&self, cwd: &str) -> Result<Value> {
+        let mut rows = Vec::new();
+        let mut unreadable = 0_u64;
+        for id in self.journal_ids()? {
+            let result = (|| -> Result<()> {
+                let (file, modified) = self.reader(&id)?;
+                let listing = self.listing_from(&id, file)?;
+                let root = listing["cwd"].as_str().context("Invalid chat workspace")?;
+                if root == cwd {
+                    let title = listing["title"].as_str().context("Invalid chat summary")?;
+                    let mut row = json!({"sessionId":id,"cwd":cwd,"title":title});
+                    if let Some(stamp) = modified
+                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|d| crate::acp::updated_at(d.as_secs()))
+                    {
+                        row["updatedAt"] = json!(stamp);
+                    }
+                    rows.push((modified, id.clone(), row));
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                unreadable += 1;
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let mut result =
+            json!({"sessions":rows.into_iter().map(|(_, _, row)|row).collect::<Vec<_>>()});
+        if unreadable > 0 {
+            result["_meta"]["tinyeditor/unreadableJournals"] = json!(unreadable);
+        }
+        Ok(result)
+    }
+}
+
+fn write_rows(mut writer: impl Write, rows: &[Message]) -> Result<()> {
+    writer.write_all(b"[")?;
+    for (index, row) in rows.iter().enumerate() {
+        if index != 0 {
+            writer.write_all(b",")?;
+        }
+        match row {
+            Message::Checkpoint {
+                covered,
+                summary,
+                bytes,
+            } => {
+                // Old readers see an empty tool exchange and retain the complete original transcript.
+                serde_json::to_writer(
+                    &mut writer,
+                    &json!(["exchange",[],[],{"covered":covered,"summary":summary,"bytes":bytes}]),
+                )?;
+            }
+            Message::ToolExchange { rows, display } => {
+                // Legacy readers decode only the first two tuple elements.
+                serde_json::to_writer(&mut writer, &("exchange", rows, display.as_ref()))?;
+            }
+            row => serde_json::to_writer(&mut writer, &row.parts())?,
+        }
+    }
+    writer.write_all(b"]")?;
+    Ok(())
+}
+
+pub(in crate::agent) fn workspace(value: &Value) -> Result<String> {
+    let cwd = Path::new(value["cwd"].as_str().context("Session cwd required")?).canonicalize()?;
+    ensure!(
+        cwd == std::env::current_dir()?.canonicalize()?,
+        "Workspace does not match this connection"
+    );
+    Ok(cwd.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests;

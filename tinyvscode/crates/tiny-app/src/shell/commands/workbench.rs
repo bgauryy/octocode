@@ -2,7 +2,7 @@
 //! preferences and the agent.
 
 use eframe::egui::{Key, Modifiers};
-use tiny_git::SyncVerb;
+use tiny_core::git::SyncVerb;
 
 use super::{
     ALT, COMMAND, COMMAND_ALT, COMMAND_SHIFT, CTRL, CTRL_COMMAND, CTRL_SHIFT, Command, NONE,
@@ -220,6 +220,11 @@ pub(super) const WORKBENCH: &[Command] = &[
         "Preferences: Reset Text Size",
         keys(COMMAND, Key::Num0),
         || Action::Zoom(0),
+    ),
+    command(
+        "Agent: Add Editor Context to Chat",
+        shell_first(COMMAND, Key::L),
+        || Action::AttachEditorContext,
     ),
     command("Agent: Open Chat as Editor", NONE, || {
         Action::OpenChatEditor

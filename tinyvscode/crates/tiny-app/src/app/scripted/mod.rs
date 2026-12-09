@@ -2,9 +2,10 @@
 
 mod bench;
 mod resource_bench;
+mod scroll_bench;
 mod steps;
 
-use tiny_git::{DiffKind, PatchAction};
+use tiny_core::git::{DiffKind, PatchAction};
 
 use crate::scm::diff::DiffAction;
 use crate::shell::overlay::Overlay;
@@ -172,6 +173,9 @@ impl App {
     pub(super) fn smoke_action(&mut self, action: &str) {
         eprintln!("tinyeditor: smoke: before {action}: {}", self.smoke_state());
         let ctx = self.ctx.clone();
+        if action.starts_with("scroll:") {
+            self.start_scroll_bench();
+        }
         if let Some(queued) = self
             .smoke
             .as_mut()

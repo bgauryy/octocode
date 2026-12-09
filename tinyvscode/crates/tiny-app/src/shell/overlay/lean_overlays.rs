@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Align2, Context, FontId, Frame, Key, Margin, ScrollArea, TextFormat};
+use eframe::egui::{self, Align2, Context, FontId, Key, Margin, ScrollArea, TextFormat};
 
 use super::{NameFor, Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols_with_meta};
@@ -16,7 +16,7 @@ use crate::app::tasks_runner::discover_tasks;
 use crate::app::{Action, App, Msg, Tab};
 use crate::editor::files::ranked_matches;
 use crate::editor::timeline::{TimelineSource, collect_timeline};
-use crate::look::design;
+use tiny_ui::design;
 
 pub(super) struct ModalRow {
     pub(super) key: String,
@@ -194,7 +194,7 @@ impl Overlay {
     }
 
     pub(super) fn show_profiles(&mut self, ctx: &Context, app: &mut App) -> bool {
-        let mut names = tiny_config::list_profiles(&app.base_home);
+        let mut names = tiny_core::config::list_profiles(&app.base_home);
         for preset in ["rust", "python", "web", "go"] {
             if !names.iter().any(|n| n == preset) {
                 names.push(preset.to_owned());
@@ -299,7 +299,7 @@ impl Overlay {
 
         let follow = std::mem::take(&mut self.follow);
         dim_behind(ctx, app);
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         let win = egui::Window::new(win_id)
             .title_bar(false)
             .resizable(false)

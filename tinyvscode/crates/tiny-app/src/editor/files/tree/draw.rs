@@ -2,19 +2,24 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, ScrollArea, Sense, Ui};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Ui};
 
 use super::dnd::{self, TreeDragFrame};
 use super::state::{double_click_id, focused_id, followed_id, scroll_to_id, selected_id};
 use super::{Node, TreeAsk, selected};
 use crate::editor::highlight::CodeColors;
-use crate::look::design::{self, points};
-use crate::look::icons;
+use tiny_ui::design::{self, points};
+use tiny_ui::icons;
+
+/// How far the icon of an ignored row moves toward the panel behind it.
+const IGNORED_FADE: f32 = 0.5;
 
 /// What every row of one frame is drawn with.
 struct Look {
     text: Color32,
     weak: Color32,
+    /// Behind the rows: what an ignored row's icon fades toward.
+    panel: Color32,
     guide: Color32,
     colors: CodeColors,
     /// The selected row.
@@ -42,6 +47,7 @@ impl Node {
         let look = Look {
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
+            panel: ui.visuals().panel_fill,
             guide: design::line_color(ui),
             colors: CodeColors::current(ui),
             revealed: selected(ui.ctx()),
@@ -51,7 +57,6 @@ impl Node {
                 .flatten(),
         };
         let scroll_id = ui.scope_id().with("files-tree-scroll");
-        let area = ScrollArea::vertical().id_salt(scroll_id).auto_shrink(false);
         let reveal = if ui.data_mut(|data| data.remove_temp::<bool>(scroll_to_id())) == Some(true) {
             rows.iter()
                 .position(|(_, node)| Some(&node.path) == look.revealed.as_ref())
@@ -63,21 +68,25 @@ impl Node {
         let mut drag_frame = TreeDragFrame::begin(ui.ctx());
         let mut drawn_rows: Vec<(PathBuf, Rect)> = Vec::new();
         design::tight(ui, |ui| {
-            let output = area.show_rows(ui, design::ROW, rows.len(), |ui, range| {
-                // The revealed file eases into view with a few rows around it.
-                if let Some(at) = reveal {
-                    design::motion::reveal_row(ui, range.start, at, design::ROW, false);
-                }
-                crate::shell::dnd::edge_auto_scroll(ui);
-                for (depth, node) in &rows[range] {
-                    let (rect, click) =
-                        draw_row(ui, &root_path, &look, *depth, node, &mut drag_frame);
-                    drawn_rows.push((node.path.clone(), rect));
-                    if let Some(c) = click {
-                        clicked = Some(c);
+            let output = tiny_ui::list::virtual_list(
+                ui,
+                scroll_id,
+                design::ROW,
+                rows.len(),
+                reveal,
+                None,
+                |ui, range| {
+                    crate::shell::dnd::edge_auto_scroll(ui);
+                    for (depth, node) in &rows[range] {
+                        let (rect, click) =
+                            draw_row(ui, &root_path, &look, *depth, node, &mut drag_frame);
+                        drawn_rows.push((node.path.clone(), rect));
+                        if let Some(c) = click {
+                            clicked = Some(c);
+                        }
                     }
-                }
-            });
+                },
+            );
             note_focus(ui, output.inner_rect);
             let blank = blank_rect(rows.len(), &output);
             blank_menu(ui, blank);
@@ -85,7 +94,7 @@ impl Node {
             dnd::paint_highlights(ui, &root_path, output.inner_rect, &drawn_rows, &drag_frame);
         });
         if let Some(dir) = drag_frame.expand_now {
-            self.expand_dir(&dir);
+            self.expand_dir_async(ui.ctx(), &dir);
         }
         drag_frame
             .dropped_ask
@@ -102,6 +111,7 @@ impl Node {
         let look = Look {
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
+            panel: ui.visuals().panel_fill,
             guide: design::line_color(ui),
             colors: CodeColors::current(ui),
             revealed: selected(ui.ctx()),
@@ -117,18 +127,40 @@ impl Node {
         let mut inline_rect = Rect::NOTHING;
         design::tight(ui, |ui| {
             let start = ui.cursor().min;
-            for (depth, node) in &rows {
+            let clip = ui.clip_rect();
+            let row_h = design::ROW.max(1.0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped non-negative scroll distances divided by positive row height fit in usize"
+            )]
+            let (first_vis, end_vis) = {
+                let rel_top = (clip.min.y - start.y).max(0.0);
+                let rel_bot = (clip.max.y - start.y).max(0.0);
+                let first = ((rel_top / row_h) as usize)
+                    .saturating_sub(4)
+                    .min(rows.len());
+                let end = (((rel_bot / row_h).ceil() as usize) + 4).clamp(first, rows.len());
+                (first, end)
+            };
+            if first_vis > 0 {
+                ui.allocate_space(egui::vec2(1.0, points(first_vis) * design::ROW));
+            }
+            for (depth, node) in &rows[first_vis..end_vis] {
                 let (rect, click) = draw_row(ui, &root_path, &look, *depth, node, &mut drag_frame);
                 drawn_rows.push((node.path.clone(), rect));
                 if let Some(c) = click {
                     clicked = Some(c);
                 }
             }
+            if end_vis < rows.len() {
+                ui.allocate_space(egui::vec2(1.0, points(rows.len() - end_vis) * design::ROW));
+            }
             inline_rect = Rect::from_min_max(start, ui.min_rect().max);
         });
         dnd::paint_highlights(ui, &root_path, inline_rect, &drawn_rows, &drag_frame);
         if let Some(dir) = drag_frame.expand_now {
-            self.expand_dir(&dir);
+            self.expand_dir_async(ui.ctx(), &dir);
         }
         drag_frame
             .dropped_ask
@@ -142,7 +174,7 @@ impl Node {
         match (is_dir, double) {
             (_, true) => Some(TreeAsk::Rename(path)),
             (true, false) => {
-                self.toggle(&path);
+                self.toggle_async(ui.ctx(), &path);
                 None
             }
             (false, false) => Some(TreeAsk::Open(path)),
@@ -219,11 +251,13 @@ fn draw_row(
         ui.painter().rect_filled(rect, 0.0, design::hover_fill(ui));
     }
     let left = chevron_x + label_offset;
+    // An ignored file or folder recedes: its name in the weak color, its icon faded.
+    let name_color = if node.ignored { look.weak } else { look.text };
     let galley = design::label_galley(
         ui,
         &node.name,
         design::TEXT,
-        look.text,
+        name_color,
         rect.right() - left - f32::from(design::PAD),
     );
     let elided = galley.elided;
@@ -271,12 +305,17 @@ fn paint_icon(ui: &Ui, look: &Look, node: &Node, at: egui::Pos2) {
         };
         (glyph, look.weak)
     } else {
-        let (glyph, tint) = crate::look::file_icons::file_icon(&node.path);
+        let (glyph, tint) = tiny_ui::file_icons::file_icon(&node.path);
         (
             glyph,
             tint.ansi()
                 .map_or(look.weak, |ansi| look.colors.ansi[ansi - 1]),
         )
+    };
+    let color = if node.ignored {
+        tiny_ui::theme::mix(color, look.panel, IGNORED_FADE)
+    } else {
+        color
     };
     ui.painter().text(
         at,

@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use eframe::egui::{self, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
-use tiny_git::DiffKind;
+use eframe::egui::{self, ScrollArea, Sense, Ui, UiBuilder, Vec2};
+use tiny_core::git::DiffKind;
 
 use crate::app::{App, Tab};
-use crate::look::design::{self, TabKind};
 use crate::shell::menu::{self, TabShows};
+use tiny_ui::design::{self, TabKind};
 
 const CHAT_TAB_TITLE_CHARS: usize = 48;
 const CHAT_TAB_TOOLTIP_CHARS: usize = 120;
@@ -101,11 +101,8 @@ impl App {
         let size = Vec2::new(ui.available_width(), design::TAB);
         let (strip, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(strip, 0.0, self.theme.panel);
-        ui.painter().hline(
-            strip.x_range(),
-            strip.bottom() - 0.5,
-            Stroke::new(1.0, design::line_color(ui)),
-        );
+        ui.painter()
+            .hline(strip.x_range(), strip.bottom() - 0.5, design::line(ui));
         let dup_counts = count_duplicate_names(&self.tabs);
         let labels: Vec<_> = self
             .tabs

@@ -294,18 +294,18 @@ mod tests {
         assert_eq!(ui.split_tab, Some(1));
         assert_eq!(ui.tab_mru, vec![2, 0, 1, 3]);
 
-        let spec = tiny_config::WorkspaceSpec::MultiRoot {
+        let spec = tiny_core::config::WorkspaceSpec::MultiRoot {
             file: None,
             folders: vec![
-                tiny_config::WorkspaceFolderSpec {
+                tiny_core::config::WorkspaceFolderSpec {
                     path: PathBuf::from("/a"),
                     name: Some("a".into()),
                 },
-                tiny_config::WorkspaceFolderSpec {
+                tiny_core::config::WorkspaceFolderSpec {
                     path: PathBuf::from("/b"),
                     name: Some("b".into()),
                 },
-                tiny_config::WorkspaceFolderSpec {
+                tiny_core::config::WorkspaceFolderSpec {
                     path: PathBuf::from("/c"),
                     name: Some("c".into()),
                 },

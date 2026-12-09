@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use tiny_config::WorkspaceSpec;
+use tiny_core::config::WorkspaceSpec;
 
 use crate::shell::overlay::{Overlay, OverlayKind};
 
@@ -213,7 +213,7 @@ impl App {
     }
 
     fn open_user_target(&mut self, path: &Path) {
-        if tiny_config::is_workspace_file(path) || path.is_dir() {
+        if tiny_core::config::is_workspace_file(path) || path.is_dir() {
             match WorkspaceSpec::from_open_target(path) {
                 Ok(spec) => self.switch_workspace(spec),
                 Err(err) => self.fail(err),

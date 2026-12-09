@@ -5,13 +5,61 @@ mod pump;
 use std::path::Path;
 use std::sync::Arc;
 
-use tiny_config::{FolderTerminals, SavedTerminal};
+use tiny_core::config::{FolderTerminals, SavedTerminal, Store, TERMINAL_SNAPSHOT_BYTES};
 
 use crate::terminal::session::{GridSize, Terminal};
 use crate::terminal::view::TermView;
 
 use super::App;
 use super::actions::BottomView;
+
+/// Maximum scrollback lines persisted per terminal tab in cold snapshots.
+const COLD_SCROLLBACK_LINES: usize = 400;
+
+pub(crate) fn build_folder_terminals(tabs: &[TermTab], active: usize) -> FolderTerminals {
+    FolderTerminals {
+        tabs: tabs
+            .iter()
+            .map(|tab| SavedTerminal {
+                id: tab.terminal.daemon_id().unwrap_or(tab.id),
+                group_id: tab.group_id,
+                custom_title: tab.custom_title.clone(),
+                title: tab.title.clone(),
+                cwd: Some(tab.terminal.cwd().to_path_buf()),
+            })
+            .collect(),
+        active: active.min(tabs.len().saturating_sub(1)),
+    }
+}
+
+pub(crate) fn persist_terminal_snapshots(tabs: &[TermTab], store: &Store) {
+    save_scrollback_texts(scrollback_texts(tabs), store);
+}
+
+/// Each terminal's cold scrollback as text, by the id its snapshot is stored under. This is
+/// the part that needs the terminals; compressing and committing it does not.
+pub(crate) fn scrollback_texts(tabs: &[TermTab]) -> Vec<(u64, String)> {
+    tabs.iter()
+        .map(|tab| {
+            let id = tab.terminal.daemon_id().unwrap_or(tab.id);
+            (
+                id,
+                tab.terminal.export_scrollback_text(COLD_SCROLLBACK_LINES),
+            )
+        })
+        .collect()
+}
+
+/// Compresses and commits what [`scrollback_texts`] took: one store write per terminal.
+pub(crate) fn save_scrollback_texts(texts: Vec<(u64, String)>, store: &Store) {
+    for (id, text) in texts {
+        if let Some(bytes) =
+            crate::terminal::daemon::encode_cold_snapshot(&text, TERMINAL_SNAPSHOT_BYTES)
+        {
+            let _ = store.save_terminal_snapshot(id, &bytes);
+        }
+    }
+}
 
 /// One shell of the terminal panel.
 pub(crate) struct TermTab {
@@ -44,20 +92,7 @@ pub enum TerminalDo {
 
 impl App {
     pub(super) fn current_folder_terminals(&self) -> FolderTerminals {
-        FolderTerminals {
-            tabs: self
-                .terminals
-                .iter()
-                .map(|tab| SavedTerminal {
-                    id: tab.terminal.daemon_id().unwrap_or(tab.id),
-                    group_id: tab.group_id,
-                    custom_title: tab.custom_title.clone(),
-                    title: tab.title.clone(),
-                    cwd: Some(tab.terminal.cwd().to_path_buf()),
-                })
-                .collect(),
-            active: self.active_terminal,
-        }
+        build_folder_terminals(&self.terminals, self.active_terminal)
     }
 
     /// Splits the terminal at `index` side by side in the same working directory and group.
@@ -141,7 +176,8 @@ impl App {
             .clone()
             .or_else(|| std::env::var("SHELL").ok());
         let socket = self.agent.socket();
-        let use_daemon = (crate::env("SMOKE").is_none() || crate::env("SMOKE_DAEMON").is_some())
+        let use_daemon = (tiny_core::app_env("SMOKE").is_none()
+            || tiny_core::app_env("SMOKE_DAEMON").is_some())
             && !self.root.as_os_str().is_empty();
         let spawned = if use_daemon {
             Terminal::spawn_persistent(
@@ -259,7 +295,8 @@ impl App {
             lines: 24,
         };
         let socket = self.agent.socket();
-        let spawned = if crate::env("SMOKE").is_none() && !self.root.as_os_str().is_empty() {
+        let spawned = if tiny_core::app_env("SMOKE").is_none() && !self.root.as_os_str().is_empty()
+        {
             Terminal::spawn_persistent(
                 &self.home,
                 &self.root,

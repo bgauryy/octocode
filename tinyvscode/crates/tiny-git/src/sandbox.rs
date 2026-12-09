@@ -48,7 +48,7 @@ impl AgentSandbox {
         check_free_disk_space(home, repo_root.join("target").is_dir())?;
 
         let bucket = meta::repo_bucket_dir(home, &repo_root);
-        meta::create_private_dir(&bucket)?;
+        let _bucket_lock = meta::lock_bucket(&bucket)?;
         let existing = meta::read_bucket(&bucket);
         if existing.len() >= MAX_SANDBOXES_PER_REPO {
             bail!(
@@ -122,7 +122,9 @@ impl AgentSandbox {
     pub fn remove(home: &Path, folder: &Path, id: &str) -> Result<()> {
         let clean_id = meta::sanitize_id(id)?;
         let repo = Repo::discover_as(folder, true)?;
-        let sb_dir = meta::repo_bucket_dir(home, repo.root()).join(&clean_id);
+        let bucket = meta::repo_bucket_dir(home, repo.root());
+        let _bucket_lock = meta::lock_bucket(&bucket)?;
+        let sb_dir = bucket.join(&clean_id);
         if !sb_dir.exists() {
             bail!(
                 "no sandbox `{clean_id}` found for {}",

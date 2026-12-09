@@ -159,7 +159,6 @@ fn sparse_checkpoints_100k_line_edit_and_state_at_line_stays_sub_millisecond() {
     samples.sort_unstable();
     let median_ms = samples[10].as_secs_f64() * 1000.0;
     let p95_ms = samples[18].as_secs_f64() * 1000.0;
-    println!("100k-line edit+state_at_line(90_000): median={median_ms:.3} ms, p95={p95_ms:.3} ms");
     assert!(median_ms < 1.0, "median {median_ms:.3} ms exceeded 1.0 ms");
     assert!(p95_ms < 1.0, "p95 {p95_ms:.3} ms exceeded 1.0 ms");
 }

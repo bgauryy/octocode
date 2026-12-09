@@ -228,6 +228,10 @@ fn stream_tar_member(
     files: &mut usize,
     total: &mut u64,
 ) -> Result<()> {
+    *files += 1;
+    if *files > MAX_ARCHIVE_FILES {
+        bail!("archive has too many entries (max {MAX_ARCHIVE_FILES})");
+    }
     match typeflag {
         b'5' => {
             let rel = sanitize_archive_rel(raw_name)?;
@@ -235,10 +239,6 @@ fn stream_tar_member(
             skip_exact(gz, size.saturating_add(pad))?;
         }
         0 | b'0' => {
-            *files += 1;
-            if *files > MAX_ARCHIVE_FILES {
-                bail!("archive has too many files (max {MAX_ARCHIVE_FILES})");
-            }
             let rel = sanitize_archive_rel(raw_name)?;
             let out_path = dest.join(rel);
             if let Some(parent) = out_path.parent() {

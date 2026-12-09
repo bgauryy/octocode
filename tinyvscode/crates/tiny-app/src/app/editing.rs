@@ -13,10 +13,34 @@ use super::App;
 use super::msg::{Clip, Msg};
 use super::tabs::{SideView, Tab};
 
+#[cfg(test)]
+mod preview_tests;
+
 impl App {
-    /// Shows the Markdown or HTML/SVG file in the tab on show as a live-reloading page beside it.
-    pub(super) fn preview_markdown(&mut self) {
-        let Some(Tab::Editor(editor)) = self.tabs.get(self.active_tab) else {
+    /// Whether a file open as text has a live preview: Markdown, and a page or a picture
+    /// written as text (HTML, SVG).
+    pub(crate) fn has_live_preview(path: &Path) -> bool {
+        crate::markdown::preview::is_markdown(path)
+            || super::dispatch::lean_actions::is_live_html(path)
+    }
+
+    /// Shows the preview of the file open as text at `path`, with its tab on show beside it.
+    pub(super) fn preview_file(&mut self, path: &Path) {
+        let open = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Editor(editor) if editor.path == path));
+        if let Some(index) = open {
+            self.active_tab = index;
+            self.ui_state.focused_pane = 0;
+            self.ui_state.record_active(index, self.tabs.len());
+            self.preview_tab(index);
+        }
+    }
+
+    /// Shows the Markdown or HTML/SVG file in tab `index` as a live-reloading page beside it.
+    pub(super) fn preview_tab(&mut self, index: usize) {
+        let Some(Tab::Editor(editor)) = self.tabs.get(index) else {
             return self.notify("Open a Markdown or HTML file to preview it", true);
         };
         let is_md = crate::markdown::preview::is_markdown(&editor.path);
@@ -26,6 +50,10 @@ impl App {
         }
         if !crate::shell::web::EMBEDDED {
             return self.notify("This build has no embedded web view for the preview", true);
+        }
+        // A page or an SVG can carry scripts; a folder that is not trusted does not run its own.
+        if is_html && self.restricted_at(&editor.path) {
+            return self.notify("Trust this folder to preview its HTML and SVG files", true);
         }
         let path = editor.path.clone();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -92,7 +120,7 @@ impl App {
         &mut self,
         path: &Path,
         text: &str,
-        deltas: Vec<tiny_lsp::EditDelta>,
+        deltas: Vec<tiny_core::lsp::EditDelta>,
         fallback_text: Option<std::sync::Arc<str>>,
     ) {
         crate::editor::timeline::record_local_save_async(
@@ -205,8 +233,12 @@ impl App {
         } else {
             editor.undo(now)
         };
+        let limited = editor.undo_limited();
         match cursor {
             Some(at) => crate::editor::view::put_cursor(&self.ctx, editor, at),
+            None if limited => {
+                self.notify("Undo and Redo are not kept for files over 1 MiB", false);
+            }
             None if redo => self.notify("Nothing to redo", false),
             None => self.notify("Nothing to undo", false),
         }

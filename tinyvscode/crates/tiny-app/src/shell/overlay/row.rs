@@ -8,7 +8,7 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Ui};
 
 use super::OverlayKind;
-use crate::look::design;
+use tiny_ui::design;
 
 /// How the rows are drawn on this frame.
 pub(super) struct RowLook<'a> {
@@ -21,8 +21,6 @@ pub(super) struct RowLook<'a> {
     pub(super) marked: Color32,
     pub(super) body: FontId,
     pub(super) small: FontId,
-    /// Scroll the cursor's row into view.
-    pub(super) follow: bool,
 }
 
 /// What a row shows besides its text, made when the list is ranked.
@@ -50,12 +48,13 @@ pub(super) fn draw_row(
     if selected {
         ui.painter()
             .rect_filled(rect, radius, design::selected_fill(ui));
-        if look.follow {
-            response.scroll_to_me(None);
-        }
     } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, radius, design::hover_fill(ui));
+    }
+    // A row scrolled out of the list keeps its place and its click; its text is not laid out.
+    if !ui.is_rect_visible(rect) {
+        return response.clicked();
     }
     // At the right: a command's shortcut, or which branch or theme is the current one.
     let detail = parts

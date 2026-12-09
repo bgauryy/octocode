@@ -2,13 +2,13 @@
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Ui, Vec2};
-use tiny_git::{DiffKind, LineKind, PatchAction};
+use tiny_core::git::{DiffKind, LineKind, PatchAction};
 
 use super::colors::Colors;
 use super::{DiffAction, DiffState, NUMBER_CHARS};
 use crate::editor::highlight::{self, CodeColors, Language};
-use crate::look::design::{self, IconButton};
-use crate::look::theme::mix;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::theme::mix;
 
 /// Paints `band` from clear at its left to `color` at its right.
 fn fade_right(painter: &egui::Painter, band: Rect, color: Color32) {

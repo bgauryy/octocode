@@ -4,11 +4,11 @@
 mod views_menu;
 
 use eframe::egui::{self, Ui};
-use tiny_config::RecentEntry;
+use tiny_core::config::RecentEntry;
 
 use crate::app::{Action, App, Clip, Tab};
-use crate::look::design;
-use crate::look::icons;
+use tiny_ui::design;
+use tiny_ui::icons;
 
 pub(super) fn cmd_item(
     ui: &mut Ui,

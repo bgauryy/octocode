@@ -4,8 +4,8 @@
 use eframe::egui::{self, Key, Ui};
 
 use super::{Asked, WebTab, open_externally, web_url};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 impl WebTab {
     /// Draws the bar above the page and returns the rectangle left for the page itself.
@@ -97,7 +97,7 @@ mod tests {
     fn long_preview_path_leaves_both_actions_visible() {
         let path = format!("/{}README.md", "nested-directory/".repeat(18));
         let mut tab = WebTab::preview(std::path::Path::new(&path));
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let size = egui::vec2(170.0, 240.0);
         let mut output = ctx.run_ui(
             egui::RawInput {

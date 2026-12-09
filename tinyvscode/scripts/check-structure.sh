@@ -1,7 +1,9 @@
 #!/bin/sh
 # Structure rules for tinyeditor (RFC 2026-12-07-tinyeditor-structure-and-lints):
 #   1. every Rust source file under crates/ and examples/ has at most MAX_LINES lines (tests included);
-#   2. every crate inherits the strict workspace lint profile (`[lints] workspace = true`).
+#   2. every crate inherits the strict workspace lint profile (`[lints] workspace = true`);
+#   3. only crates/tiny-ui and crates/tiny-app may depend on `egui`;
+#   4. crates/tiny-ui must not depend on any `tiny-*` crate or `eframe`.
 # Data files (catalog.toml, grammars.toml, themes), Markdown and generated bundles are not Rust source and
 # are not checked. Exit 1 lists every violation.
 set -eu
@@ -25,5 +27,32 @@ for manifest in crates/*/Cargo.toml; do
   fi
 done
 
-[ "$status" -eq 0 ] && echo "structure: every Rust file has at most $MAX_LINES lines; every crate uses the workspace lints"
+for manifest in crates/*/Cargo.toml; do
+  case "$manifest" in
+    crates/tiny-ui/Cargo.toml|crates/tiny-app/Cargo.toml) ;;
+    *)
+      if awk '
+        /^\[.*dependencies\]/ { section = 1; next }
+        /^\[/ { section = 0 }
+        section && /^[[:space:]]*egui(\.workspace)?[[:space:]]*=/ { found = 1 }
+        END { exit !found }
+      ' "$manifest"; then
+        echo "Only crates/tiny-ui and crates/tiny-app may depend on egui: $manifest"
+        status=1
+      fi
+      ;;
+  esac
+done
+
+if awk '
+  /^\[.*dependencies\]/ { section = 1; next }
+  /^\[/ { section = 0 }
+  section && (/^[[:space:]]*tiny-[a-z0-9_-]*[[:space:]]*=/ || /^[[:space:]]*eframe[[:space:]]*=/) { found = 1 }
+  END { exit !found }
+' crates/tiny-ui/Cargo.toml; then
+  echo "crates/tiny-ui/Cargo.toml must not depend on any tiny-* crate or eframe"
+  status=1
+fi
+
+[ "$status" -eq 0 ] && echo "structure: every Rust file has at most $MAX_LINES lines; every crate uses the workspace lints; egui/tiny-ui boundaries hold"
 exit "$status"

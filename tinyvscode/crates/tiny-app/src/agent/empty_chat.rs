@@ -1,8 +1,8 @@
 //! Starting points for an empty conversation. The caller stages a suggestion in its draft.
-use egui::{Button, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Button, RichText, Sense, Ui, vec2};
 
-use crate::look::{design, theme::mix};
 use crate::shell::smoke::publish_button;
+use tiny_ui::{design, theme::mix};
 
 /// Returns a prompt only after a click. The caller owns the active draft and Send action.
 pub(super) fn show(ui: &mut Ui, file: Option<&str>) -> Option<String> {
@@ -10,23 +10,14 @@ pub(super) fn show(ui: &mut Ui, file: Option<&str>) -> Option<String> {
     ui.add_space(design::TAB);
     ui.vertical_centered(|ui| {
         let accent = ui.visuals().hyperlink_color;
-        let (mark, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+        let (mark, _) = ui.allocate_exact_size(vec2(10.0, 10.0) * design::UNIT, Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(mark, 12, mix(ui.visuals().panel_fill, accent, 0.11));
-        let center = mark.center();
-        let bubble = egui::Rect::from_center_size(center - vec2(0.0, 1.0), vec2(21.0, 15.0));
-        let ink = Stroke::new(1.5, accent);
-        painter.rect_stroke(bubble, 5, ink, StrokeKind::Inside);
-        painter.line_segment(
-            [
-                bubble.left_bottom() + vec2(4.0, -1.0),
-                bubble.left_bottom() + vec2(4.0, 3.0),
-            ],
-            ink,
+        painter.rect_filled(
+            mark,
+            design::RADIUS_BUBBLE,
+            mix(ui.visuals().panel_fill, accent, 0.11),
         );
-        for x in [-4.0, 0.0, 4.0] {
-            painter.circle_filled(bubble.center() + vec2(x, 0.0), 1.0, accent);
-        }
+        design::chat_mark(ui, mark.center(), 21.0, accent);
         ui.add_space(design::UNIT * 2.0);
         ui.label(
             RichText::new("What would you like to work on?")
@@ -60,7 +51,7 @@ fn suggestion(ui: &mut Ui, label: &str, hint: &str) -> bool {
         .add(
             Button::new(label)
                 .truncate()
-                .corner_radius(design::RADIUS * 2)
+                .corner_radius(design::RADIUS_CARD)
                 .min_size(vec2(0.0, design::BUTTON)),
         )
         .on_hover_text(hint);

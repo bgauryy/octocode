@@ -1,11 +1,11 @@
 //! The floating Find bar: query box, match count, previous/next and close.
 
-use eframe::egui::{self, CornerRadius, Key, Rect, Response, Stroke, Ui, UiBuilder, Vec2, Visuals};
+use eframe::egui::{self, CornerRadius, Key, Rect, Response, Ui, UiBuilder, Vec2, Visuals};
 
 use super::{TermView, find_bar_rect, is_mac_cmd};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
 use crate::terminal::session::{SearchMatch, Terminal};
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 /// What the user did in the Find bar this frame.
 #[derive(Default)]
@@ -36,7 +36,7 @@ impl TermView {
         painter.rect_stroke(
             bar,
             CornerRadius::same(design::RADIUS_LARGE),
-            Stroke::new(1.0, design::line_color(ui)),
+            design::line(ui),
             egui::StrokeKind::Inside,
         );
 
@@ -62,6 +62,7 @@ impl TermView {
             } else {
                 (self.find_active + 1) % len
             };
+            self.scroll_rest = 0.0;
             terminal.scroll_to_abs_line(hits[self.find_active].abs_line);
         }
         if input.close_bar {
@@ -96,6 +97,7 @@ impl TermView {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             input.close_bar = true;
         } else if clear_combo && ui.input(|i| i.key_pressed(Key::K)) {
+            self.scroll_rest = 0.0;
             terminal.clear();
         } else if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::F3))
             || (is_mac_cmd(mods) && ui.input(|i| i.key_pressed(Key::G)))

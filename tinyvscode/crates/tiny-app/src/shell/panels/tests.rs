@@ -6,7 +6,7 @@ const BUTTONS: [&str; 3] = ["Save", "Don't save", "Cancel"];
 
 /// One frame with the question on show and these events; returns its answer.
 fn frame(ctx: &Context, events: Vec<Event>) -> Option<usize> {
-    let theme = crate::look::theme::Theme::light();
+    let theme = tiny_ui::theme::Theme::light();
     let mut answer = None;
     let input = RawInput {
         events,
@@ -24,7 +24,7 @@ fn frame(ctx: &Context, events: Vec<Event>) -> Option<usize> {
 #[test]
 fn a_click_on_each_button_answers_with_that_button() {
     for (index, label) in BUTTONS.into_iter().enumerate() {
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         // The first frame lays the dialog out; the pointer arrives, presses, releases.
         assert_eq!(frame(&ctx, Vec::new()), None);
         assert_eq!(frame(&ctx, Vec::new()), None);
@@ -45,7 +45,7 @@ fn a_click_on_each_button_answers_with_that_button() {
 
 #[test]
 fn escape_answers_with_the_last_button() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     frame(&ctx, Vec::new());
     let escape = Event::Key {
         key: Key::Escape,
@@ -59,11 +59,11 @@ fn escape_answers_with_the_last_button() {
 
 #[test]
 fn toast_steps_aside_for_open_right_panel() {
-    let ctx = crate::look::typeface::test_context();
-    let theme = crate::look::theme::Theme::dark();
+    let ctx = tiny_ui::typeface::test_context();
+    let theme = tiny_ui::theme::Theme::dark();
     let mut notifications = crate::shell::notify_view::Notifications::new();
     notifications.center.post(
-        tiny_notify::Notification::from_notice("Build succeeded", false),
+        tiny_core::notify::Notification::from_notice("Build succeeded", false),
         &crate::shell::notify_view::NeverChoices(None),
     );
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
@@ -99,7 +99,7 @@ fn unified_right_panel_and_quick_open_hash_redirect() {
     app.show_agent_panel = true;
     app.ui_state.right_panel_focus = crate::app::ui_state::RightPanelFocus::Agent;
 
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
     let mut out = ctx.run_ui(
         RawInput {
@@ -141,10 +141,10 @@ fn unified_right_panel_and_quick_open_hash_redirect() {
 
 #[test]
 fn palette_temporarily_suppresses_toasts_and_keeps_their_contents() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut notifications = crate::shell::notify_view::Notifications::new();
     notifications.center.post(
-        tiny_notify::Notification::from_notice("Notice", false),
+        tiny_core::notify::Notification::from_notice("Notice", false),
         &crate::shell::notify_view::NeverChoices(None),
     );
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 400.));
@@ -155,7 +155,7 @@ fn palette_temporarily_suppresses_toasts_and_keeps_their_contents() {
                 ..Default::default()
             },
             |ui| {
-                notifications.toasts(ui.ctx(), &crate::look::theme::Theme::dark(), 0., !shown);
+                notifications.toasts(ui.ctx(), &tiny_ui::theme::Theme::dark(), 0., !shown);
             },
         );
         output.textures_delta.clear();
@@ -166,7 +166,7 @@ fn palette_temporarily_suppresses_toasts_and_keeps_their_contents() {
 
 #[test]
 fn long_consent_body_leaves_every_action_inside_the_window() {
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 400.));
     for _ in 0..3 {
         let mut output = ctx.run_ui(
@@ -177,7 +177,7 @@ fn long_consent_body_leaves_every_action_inside_the_window() {
             |ui| {
                 ask(
                     ui.ctx(),
-                    &crate::look::theme::Theme::dark(),
+                    &tiny_ui::theme::Theme::dark(),
                     "Install plugin?",
                     &["Approve & Install", "Cancel"],
                     |ui| {
@@ -198,7 +198,7 @@ fn long_consent_body_leaves_every_action_inside_the_window() {
 #[test]
 fn problems_command_gives_keyboard_focus_with_pointer_outside_the_panel() {
     use crate::app::{Action, App};
-    use tiny_lsp::{Diagnostic, Severity};
+    use tiny_core::lsp::{Diagnostic, Severity};
 
     let temp = tempfile::TempDir::new().unwrap();
     let mut app = App::for_test(
@@ -220,7 +220,7 @@ fn problems_command_gives_keyboard_focus_with_pointer_outside_the_panel() {
     app.actions.push(Action::ShowProblems);
     app.run_actions();
 
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
     let frame = |app: &mut App, events| {
         let mut output = ctx.run_ui(
@@ -258,9 +258,9 @@ fn problems_command_gives_keyboard_focus_with_pointer_outside_the_panel() {
 
 #[test]
 fn compact_windows_defer_the_setup_offer_but_show_errors() {
-    use tiny_notify::{Level, Notification, Source};
-    let ctx = crate::look::typeface::test_context();
-    let theme = crate::look::theme::Theme::dark();
+    use tiny_core::notify::{Level, Notification, Source};
+    let ctx = tiny_ui::typeface::test_context();
+    let theme = tiny_ui::theme::Theme::dark();
     let choices = crate::shell::notify_view::NeverChoices(None);
     let mut notices = crate::shell::notify_view::Notifications::new();
     notices.center.post(

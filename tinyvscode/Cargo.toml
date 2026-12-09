@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-notify", "crates/tiny-agent", "crates/tiny-app"]
+members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-terminal", "crates/tiny-agent", "crates/tiny-core", "crates/tiny-ui", "crates/tiny-app"]
 exclude = ["examples/plugin-summary", "examples/plugin-todo", "examples/plugin-panel", "examples/plugin-radar"]
 
 [workspace.package]
@@ -11,13 +11,26 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+egui = { version = "0.38.0", default-features = false }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+hex = "0.4.3"
+png = "0.18.1"
+rustix = { version = "1.1.6", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
 tempfile = "3.27.0"
+toml = "1.2.3"
+url = "2.5.9"
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 # The strict profile (RFC 2026-12-07-tinyeditor-structure-and-lints). Every crate inherits it with
 # `[lints] workspace = true`; gates run clippy with `-D warnings`, so a warning fails them too. Tests may unwrap,
 # expect, panic and print (clippy.toml). A lint is allowed only locally: #[expect(lint, reason = "...")].
 [workspace.lints.rust]
-unsafe_code = "deny"              # one local #[expect] each: shell/quit.rs (macOS Cmd+Q), tiny-lsp process::signal
+unsafe_code = "deny"              # all 9 library crates forbid(unsafe_code); 1 local #[expect] in tiny-app shell/quit.rs (macOS Cmd+Q)
 unsafe_op_in_unsafe_fn = "deny"
 unused_qualifications = "warn"
 
@@ -53,4 +66,29 @@ opt-level = "z"
 strip = "symbols"
 
 [profile.release.package.tiny-agent]
+opt-level = "z"
+
+# Code that moved out of `tiny-app` keeps the size setting it was built with there.
+[profile.release.package.tiny-core]
+opt-level = "z"
+
+[profile.release.package.tiny-terminal]
+opt-level = "z"
+
+[profile.release.package.tiny-ui]
+opt-level = "z"
+
+[profile.release.package.tiny-config]
+opt-level = "z"
+
+[profile.release.package.tiny-git]
+opt-level = "z"
+
+[profile.release.package.tiny-plugin]
+opt-level = "z"
+
+[profile.release.package.tiny-search]
+opt-level = "z"
+
+[profile.release.package.tiny-lsp]
 opt-level = "z"

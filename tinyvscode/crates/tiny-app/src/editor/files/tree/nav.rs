@@ -70,7 +70,7 @@ impl Node {
                 }
                 let target = node.path.clone();
                 if !node.expanded {
-                    self.expand_dir(&target);
+                    self.expand_dir_async(ctx, &target);
                 } else if let Some((_, child)) = rows.get(idx? + 1)
                     && child.path.starts_with(&target)
                 {
@@ -82,7 +82,7 @@ impl Node {
                 let (_, node) = rows.get(idx?)?;
                 let target = node.path.clone();
                 if node.is_dir && node.expanded {
-                    self.toggle(&target);
+                    self.toggle_async(ctx, &target);
                 } else if let Some(parent) = target.parent()
                     && parent != self.path
                     && parent.starts_with(&self.path)
@@ -95,7 +95,7 @@ impl Node {
                 let (_, node) = rows.get(idx?)?;
                 let target = node.path.clone();
                 if node.is_dir {
-                    self.toggle(&target);
+                    self.toggle_async(ctx, &target);
                     None
                 } else {
                     Some(TreeAsk::Open(target))

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tiny_git::DiffKind;
+use tiny_core::git::DiffKind;
 
 use super::{changes, env, selection, targets, titles};
 use crate::app::Action;

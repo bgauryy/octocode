@@ -1,7 +1,7 @@
 //! Native Linked Editing & Auto-Close Tags (`linked_editing = true`) for HTML/JSX/TSX/XML/SVG/Vue/Svelte.
 //! Replaces Auto Rename Tag and Auto Close Tag extensions natively with single-step undo.
 
-use crate::editor::brackets::fnv1a64;
+use crate::editor::brackets::TextVersion;
 use crate::lsp::text::byte_at;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -54,8 +54,8 @@ struct ParsedTag {
 }
 
 struct CachedTagPairs {
+    version: TextVersion,
     len: usize,
-    hash: u64,
     total_chars: usize,
     pairs: Vec<(Range<usize>, Range<usize>)>,
 }
@@ -160,13 +160,14 @@ pub struct LinkedAnchor {
 }
 
 impl LinkedAnchor {
-    pub fn capture(text: &str, caret: Option<usize>) -> Option<Self> {
+    /// The tag pair under `caret` in `text`. `version` names the text (the editor and its
+    /// revision), so the tags are parsed once per edit, not looked for on every frame.
+    pub fn capture(text: &str, caret: Option<usize>, version: TextVersion) -> Option<Self> {
         let caret = caret?;
-        let hash = fnv1a64(text.as_bytes());
         TAG_PAIR_CACHE.with_borrow_mut(|slot| {
             let valid = slot
                 .as_ref()
-                .is_some_and(|c| c.len == text.len() && c.hash == hash);
+                .is_some_and(|c| c.version == version && c.len == text.len());
             if !valid {
                 let (total_chars, tags) = parse_tags(text);
                 let mut stack: Vec<usize> = Vec::new();
@@ -187,8 +188,8 @@ impl LinkedAnchor {
                     }
                 }
                 *slot = Some(CachedTagPairs {
+                    version,
                     len: text.len(),
-                    hash,
                     total_chars,
                     pairs,
                 });
@@ -344,7 +345,7 @@ mod tests {
     fn linked_tag_editing_renames_opening_and_closing_in_both_directions() {
         // Rename opening `<div` -> `<article`
         let before = "<div class=\"x\"><span>hi</span></div>";
-        let anchor = LinkedAnchor::capture(before, Some(4)).unwrap();
+        let anchor = LinkedAnchor::capture(before, Some(4), (1, 1)).unwrap();
         let mut edited = "<article class=\"x\"><span>hi</span></div>".to_owned();
         let new_caret = apply_after_edit(&mut edited, 8, "e", Some(&anchor)).unwrap();
         assert_eq!(edited, "<article class=\"x\"><span>hi</span></article>");
@@ -352,7 +353,7 @@ mod tests {
 
         // Rename closing `</article>` -> `</main>`
         let close_caret = edited.rfind("article").unwrap() + 7;
-        let anchor2 = LinkedAnchor::capture(&edited, Some(close_caret)).unwrap();
+        let anchor2 = LinkedAnchor::capture(&edited, Some(close_caret), (1, 2)).unwrap();
         let mut edited2 = "<article class=\"x\"><span>hi</span></main>".to_owned();
         let caret_in_close = edited2.rfind("main").unwrap() + 4;
         let shifted = apply_after_edit(&mut edited2, caret_in_close, "n", Some(&anchor2)).unwrap();
@@ -370,7 +371,7 @@ mod tests {
         let large_jsx = "<div><span>item</span></div>\n".repeat(256);
         TAG_PARSE_COUNT.with(|c| c.set(0));
         for caret in 0..32 {
-            let _ = LinkedAnchor::capture(&large_jsx, Some(caret));
+            let _ = LinkedAnchor::capture(&large_jsx, Some(caret), (1, 3));
         }
         assert_eq!(TAG_PARSE_COUNT.with(std::cell::Cell::get), 1);
     }

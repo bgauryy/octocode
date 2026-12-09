@@ -1,7 +1,6 @@
 //! Coalesce streamed text and tool updates in a single bounded conversation.
-use super::{ChatEntry, MAX_CHAT_ENTRIES, MAX_ENTRY_BYTES, SlotMut};
-use crate::markdown::view::MdView;
-use tiny_agent::acp::ToolUpdate;
+use super::{ChatEntry, MAX_CHAT_ENTRIES, SlotMut};
+use tiny_core::agent::acp::ToolUpdate;
 
 fn activity_id(generation: u64, slot: usize, session: Option<&str>, tool: &str) -> String {
     serde_json::json!(["acp", generation, slot, session, tool]).to_string()
@@ -25,20 +24,26 @@ impl SlotMut<'_> {
     pub(in crate::agent) fn finish_turn(
         &mut self,
         reason: &str,
-        cache_read: Option<(u64, u64, u64)>,
+        usage: Option<&tiny_core::agent::usage::TurnUsage>,
     ) {
+        use crate::agent::chat_plan::PlanOutcome;
+        self.settle_plan(match reason {
+            "end_turn" | "stop_sequence" => PlanOutcome::Finished,
+            "cancelled" => PlanOutcome::Stopped,
+            _ => PlanOutcome::Interrupted,
+        });
+        self.settle_replies(if matches!(reason, "end_turn" | "stop_sequence") {
+            super::chat_text::ReplyState::Complete
+        } else {
+            super::chat_text::ReplyState::Partial
+        });
         if reason == "cancelled" {
             self.push_entry(ChatEntry::Note("Stopped.".to_owned()));
         }
         self.close_permissions();
         *self.phase = super::AcpPhase::Idle;
-        if let Some((tokens, reports, responses)) = cache_read {
-            let mut note = format!("{tokens} input tokens read from cache");
-            if reports < responses {
-                use std::fmt::Write as _;
-                let _ = write!(note, " · {reports} of {responses} responses reported");
-            }
-            self.push_entry(ChatEntry::Note(note));
+        if let Some(usage) = usage {
+            self.push_entry(ChatEntry::Note(usage.label()));
         }
     }
 
@@ -46,14 +51,15 @@ impl SlotMut<'_> {
         &mut self,
         generation: u64,
         slot: usize,
-        activity: &mut tiny_agent::event::ActivityLog,
+        activity: &mut tiny_core::agent::event::ActivityLog,
     ) {
-        use tiny_agent::event::Outcome;
+        use tiny_core::agent::event::Outcome;
+        let replaying_history = *self.phase == super::AcpPhase::LoadingSaved;
         for entry in self
             .entries
             .iter_mut()
             .rev()
-            .take_while(|e| !matches!(e, ChatEntry::User(_)))
+            .take_while(|e| replaying_history || e.role() != Some(super::chat_text::Role::User))
         {
             if let ChatEntry::Tool(tool) = entry
                 && tool.outcome == Outcome::Running
@@ -74,10 +80,11 @@ impl SlotMut<'_> {
             if let Some(client) = self.client.as_ref() {
                 let _ = client.answer_permission(request.request_id, None);
             }
-            self.push_entry(ChatEntry::Note(format!(
-                "{} · Request closed",
-                request.title
-            )));
+            let note = match request.kind {
+                tiny_core::agent::acp::PromptKind::Question => "Question dismissed",
+                tiny_core::agent::acp::PromptKind::Permission => "Permission request closed",
+            };
+            self.push_entry(ChatEntry::Note(note.into()));
         }
     }
 
@@ -87,9 +94,10 @@ impl SlotMut<'_> {
     ) {
         *self.phase = super::AcpPhase::Idle;
         let note = match result {
-            Ok(value) if value["compacted"] == true => format!(
-                "Model context reduced from {} to {} bytes.",
-                value["beforeBytes"], value["afterBytes"]
+            Ok(value) if value["compacted"] == true => tiny_core::agent::acp::checkpoint_label(
+                value["beforeBytes"]
+                    .as_u64()
+                    .zip(value["afterBytes"].as_u64()),
             ),
             Ok(_) => "There is no earlier context to shorten with this summary.".to_owned(),
             Err(message) => message,
@@ -97,7 +105,7 @@ impl SlotMut<'_> {
         self.push_entry(ChatEntry::Note(note));
     }
 
-    pub(in crate::agent) fn failed_load(&mut self, error: &str) {
+    pub(in crate::agent) fn restore_submitted(&mut self) {
         if let Some(mut queued) = self.submitted.take() {
             if !self.draft.is_empty() {
                 queued.push_str("\n\n");
@@ -105,21 +113,34 @@ impl SlotMut<'_> {
             }
             *self.draft = queued;
         }
+    }
+
+    pub(in crate::agent) fn failed_load(&mut self, error: &str) {
+        self.restore_submitted();
+        if let Some(context) = &mut self.context {
+            context.switch(self.session_id.as_deref(), None);
+        }
         if let Some(id) = self.session_id.take()
             && !self.draft.is_empty()
         {
             self.drafts.insert(id, self.draft.clone());
         }
         *self.models = None;
+        *self.modes = None;
+        *self.cache_policies = None;
         *self.phase = super::AcpPhase::Idle;
         self.close_permissions();
         self.entries.clear();
+        *self.omitted_entries = 0;
         self.push_entry(ChatEntry::Note(format!(
             "Could not reopen this chat. Choose a session or start a new chat. {error}"
         )));
     }
 
     pub(in crate::agent) fn switch_draft(&mut self, next: Option<&str>) {
+        if let Some(context) = &mut self.context {
+            context.switch(self.session_id.as_deref(), next);
+        }
         let draft = std::mem::take(self.draft);
         if let Some(old) = self.session_id.as_ref() {
             if draft.is_empty() {
@@ -133,46 +154,42 @@ impl SlotMut<'_> {
         }
     }
 
+    pub(in crate::agent) fn append_image(&mut self, bytes: Option<std::sync::Arc<[u8]>>) {
+        let Some(bytes) = bytes else {
+            self.push_entry(ChatEntry::Note(
+                "Image preview unavailable for this format or size.".into(),
+            ));
+            return;
+        };
+        let mut used: usize = self
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                ChatEntry::Image(image) => Some(image.encoded_bytes()),
+                _ => None,
+            })
+            .sum();
+        for entry in &mut *self.entries {
+            if used.saturating_add(bytes.len()) <= crate::terminal::image::MAX_IMAGE_STORE_BYTES {
+                break;
+            }
+            if let ChatEntry::Image(image) = entry {
+                used -= image.encoded_bytes();
+                *entry = ChatEntry::Note("Earlier image is outside the preview budget.".into());
+            }
+        }
+        self.push_entry(ChatEntry::Image(crate::markdown::chat::Picture::inline(
+            bytes,
+        )));
+    }
+
     pub(in crate::agent) fn push_entry(&mut self, entry: ChatEntry) {
         if self.entries.len() >= MAX_CHAT_ENTRIES {
             let excess = self.entries.len() + 1 - MAX_CHAT_ENTRIES;
             self.entries.drain(0..excess);
+            *self.omitted_entries = self.omitted_entries.saturating_add(excess);
         }
         self.entries.push(entry);
-    }
-
-    pub(in crate::agent) fn append_user(&mut self, chunk: &str) {
-        if let Some(ChatEntry::User(prev)) = self.entries.last_mut()
-            && prev.len() + chunk.len() <= MAX_ENTRY_BYTES
-        {
-            prev.push_str(chunk);
-        } else {
-            self.push_entry(ChatEntry::User(chunk.to_owned()));
-        }
-    }
-
-    pub(in crate::agent) fn append_markdown(&mut self, chunk: &str, thought: bool) {
-        *self.next_rev = self.next_rev.wrapping_add(1).max(1);
-        let rev = *self.next_rev;
-        match (thought, self.entries.last_mut()) {
-            (true, Some(ChatEntry::Thought { rev: r, text, .. }))
-            | (false, Some(ChatEntry::Agent { rev: r, text, .. }))
-                if text.len() + chunk.len() <= MAX_ENTRY_BYTES =>
-            {
-                text.push_str(chunk);
-                *r = rev;
-            }
-            (true, _) => self.push_entry(ChatEntry::Thought {
-                rev,
-                text: chunk.to_owned(),
-                view: MdView::default(),
-            }),
-            (false, _) => self.push_entry(ChatEntry::Agent {
-                rev,
-                text: chunk.to_owned(),
-                view: MdView::default(),
-            }),
-        }
     }
 
     pub(in crate::agent) fn merge_tool(
@@ -180,24 +197,15 @@ impl SlotMut<'_> {
         mut update: ToolUpdate,
         generation: u64,
         slot: usize,
-    ) -> tiny_agent::event::AgentEvent {
+    ) -> tiny_core::agent::event::AgentEvent {
         if let Some(ChatEntry::Tool(existing)) = self
             .entries
             .iter_mut()
             .rev()
-            .take_while(|e| !matches!(e, ChatEntry::User(_)))
+            .take_while(|e| e.role() != Some(super::chat_text::Role::User))
             .find(|e| matches!(e, ChatEntry::Tool(t) if t.id == update.id))
         {
-            if update.title.is_empty() {
-                update.title.clone_from(&existing.title);
-            }
-            if update.locations.is_empty() {
-                update.locations.clone_from(&existing.locations);
-            }
-            if update.output.is_none() {
-                update.output.clone_from(&existing.output);
-            }
-            update.has_diff |= existing.has_diff;
+            update.inherit(existing);
             existing.clone_from(&update);
         } else {
             if update.title.is_empty() {
@@ -214,7 +222,7 @@ impl SlotMut<'_> {
             .as_ref()
             .map_or_else(|| name.to_owned(), |sb| format!("{name} [{sb}]"));
         let mut event =
-            tiny_agent::event::AgentEvent::now(id, source, update.title, update.outcome);
+            tiny_core::agent::event::AgentEvent::now(id, source, update.title, update.outcome);
         if let Some((path, line)) = update.locations.first() {
             event = event.with_target(
                 crate::agent::bridge::shown(std::path::Path::new(path)),

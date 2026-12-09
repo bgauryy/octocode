@@ -5,14 +5,14 @@ use std::time::Instant;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Color32, FontId, Key, Margin, Pos2, Rect, RichText, ScrollArea, Stroke, Ui, Vec2,
+    self, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Stroke, Ui, Vec2,
 };
-use tiny_search::Match;
+use tiny_core::search::Match;
 
 use super::{Asked, MIN_TYPED_CHARS, Progress, Row, SearchState, Shown, TYPING_PAUSE};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::{Theme, mix};
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::{Theme, mix};
 
 struct Look<'a> {
     theme: &'a Theme,
@@ -216,21 +216,14 @@ impl SearchState {
         let selected_row = self.cursor;
         let mut clicked_row = None;
         design::tight(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show_rows(
+            tiny_ui::list::virtual_list(
                 ui,
+                Id::unique("search-results"),
                 design::ROW,
                 row_len,
+                moved.then_some(selected_row),
+                None,
                 |ui, range| {
-                    if moved {
-                        // A key moved the cursor: keep its row in view.
-                        design::motion::reveal_row(
-                            ui,
-                            range.start,
-                            selected_row,
-                            design::ROW,
-                            false,
-                        );
-                    }
                     for row_idx in range {
                         let selected = row_idx == selected_row;
                         let open = match self.rows[row_idx] {

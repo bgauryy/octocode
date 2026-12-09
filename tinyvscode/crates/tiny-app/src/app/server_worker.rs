@@ -14,7 +14,7 @@ use std::sync::mpsc::Sender;
 use anyhow::Result;
 use eframe::egui::Context;
 use serde_json::{Value, json};
-use tiny_lsp::catalog::Catalog;
+use tiny_core::lsp::catalog::Catalog;
 
 use super::msg::Msg;
 pub(crate) use queue::Jobs;
@@ -44,7 +44,7 @@ pub(crate) enum LspJob {
     },
     SyncDelta {
         path: PathBuf,
-        deltas: Vec<tiny_lsp::EditDelta>,
+        deltas: Vec<tiny_core::lsp::EditDelta>,
         fallback_text: Option<Arc<str>>,
         saved: bool,
     },
@@ -59,7 +59,7 @@ pub(crate) enum LspJob {
     Headless {
         path: PathBuf,
         text: Option<String>,
-        action: tiny_agent::window::LspAction,
+        action: tiny_core::agent::window::LspAction,
         query: Option<String>,
         line: u32,
         column: u32,
@@ -103,7 +103,7 @@ impl LspJob {
 /// server, or it exited); then the server is shut down. `catalog` names each document's
 /// language.
 pub(super) fn spawn_lsp_worker(
-    server: tiny_lsp::Server,
+    server: tiny_core::lsp::Server,
     jobs: Jobs,
     catalog: Arc<Catalog>,
     tx: Sender<Msg>,
@@ -189,7 +189,7 @@ pub(super) fn spawn_lsp_worker(
 
 /// What the worker thread holds.
 struct Worker {
-    server: tiny_lsp::Server,
+    server: tiny_core::lsp::Server,
     catalog: Arc<Catalog>,
     tx: Sender<Msg>,
     ctx: Context,
@@ -221,7 +221,7 @@ impl Worker {
     fn sync_delta(
         &mut self,
         path: &Path,
-        deltas: &[tiny_lsp::EditDelta],
+        deltas: &[tiny_core::lsp::EditDelta],
         fallback_text: Option<&str>,
     ) -> Result<()> {
         if self.server.is_open(path) {
@@ -293,14 +293,14 @@ impl Worker {
         &mut self,
         path: &Path,
         text: Option<&str>,
-        action: tiny_agent::window::LspAction,
+        action: tiny_core::agent::window::LspAction,
         query: Option<&str>,
         line: u32,
         column: u32,
         limit: usize,
         reply: &HeadlessReply,
     ) {
-        use tiny_agent::window::LspAction;
+        use tiny_core::agent::window::LspAction;
         if action == LspAction::Symbols {
             self.serve_headless_symbols(query.unwrap_or(""), limit, reply);
             return;
@@ -319,7 +319,7 @@ impl Worker {
             let _ = reply.0.send(Err(err));
             return;
         }
-        let pos = tiny_lsp::Position {
+        let pos = tiny_core::lsp::Position {
             line: line.saturating_sub(1),
             character: column.saturating_sub(1),
         };

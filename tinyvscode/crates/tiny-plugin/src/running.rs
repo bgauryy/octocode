@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use anyhow::{Context, Result, anyhow, bail};
 use wasmi::{Memory, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
-use crate::linker::{linker, validate_wasm_imports};
+use crate::linker::{shared_engine_and_linker, validate_wasm_imports};
 use crate::{FUEL_PER_CALL, Host, MAX_MEMORY_BYTES, MAX_OUTPUT_BYTES, Permission};
 
 pub(crate) type TwoSliceFn = TypedFunc<(i32, i32, i32, i32), i64>;
@@ -31,6 +31,9 @@ pub(crate) struct HostState {
     /// Cached guest linear memory and `tiny_alloc` handle used by host imports (`give`/`take`).
     pub(crate) memory: Option<Memory>,
     pub(crate) alloc: Option<TypedFunc<i32, i32>>,
+    /// Reusable scratch strings for `tiny.call(op, req_json)` to avoid per-call heap churn.
+    pub(crate) scratch_op: String,
+    pub(crate) scratch_req: String,
 }
 
 pub(crate) struct Running {
@@ -54,7 +57,8 @@ impl Running {
         permissions: &[Permission],
         host: Box<dyn Host>,
     ) -> Result<Self> {
-        let (engine, module) = validate_wasm_imports(wasm, permissions)?;
+        let module = validate_wasm_imports(wasm, permissions)?;
+        let (engine, host_linker) = shared_engine_and_linker()?;
         let state = HostState {
             // Bound BOTH per-memory byte size AND total memories/instances so multi-memory Wasm
             // modules cannot multiply linear memory beyond `MAX_MEMORY_BYTES`.
@@ -70,11 +74,13 @@ impl Running {
             selection: None,
             memory: None,
             alloc: None,
+            scratch_op: String::with_capacity(32),
+            scratch_req: String::with_capacity(256),
         };
-        let mut store = Store::new(&engine, state);
+        let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.limits);
         store.set_fuel(FUEL_PER_CALL).map_err(wasm_error)?;
-        let instance = linker(&engine)?
+        let instance = host_linker
             .instantiate_and_start(&mut store, &module)
             .map_err(wasm_error)?;
         let memory = instance

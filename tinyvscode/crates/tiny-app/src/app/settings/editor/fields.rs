@@ -1,7 +1,7 @@
 //! Provider and connector detail fields.
 use super::forms::optional;
 use egui::Ui;
-use tiny_config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec, McpTransport};
+use tiny_core::config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec, McpTransport};
 
 pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
     super::layout::caption(ui, "CLI preset");
@@ -13,7 +13,8 @@ pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
                 ("Codex (terminal)", "codex", "", AgentKind::Terminal),
                 ("Codex app-server (API key)", "codex", "", AgentKind::Codex),
                 ("Antigravity", "agy", "acp", AgentKind::Acp),
-                ("Gemini CLI", "gemini", "", AgentKind::Terminal),
+                ("Gemini CLI (ACP)", "gemini", "--acp", AgentKind::Acp),
+                ("Gemini CLI (terminal)", "gemini", "", AgentKind::Terminal),
                 ("FreeHand", "freehand", "acp", AgentKind::Acp),
                 ("Cursor (ACP)", "agent", "acp", AgentKind::Acp),
                 ("Cursor (terminal)", "agent", "", AgentKind::Terminal),
@@ -23,7 +24,7 @@ pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
                 if ui
                     .selectable_label(
                         false,
-                        crate::look::providers::cli_label(label, Some(program)).as_ref(),
+                        tiny_ui::providers::cli_label(label, Some(program)).as_ref(),
                     )
                     .clicked()
                 {
@@ -58,12 +59,16 @@ pub(super) fn cli(ui: &mut Ui, spec: &mut AgentProfile, args: &mut String) {
             spec.credential_ref = None;
             spec.models.clear();
             spec.default_model = None;
+            spec.adaptive_thinking = false;
+            spec.anthropic_cache_one_hour = false;
         }
         if ui
             .selectable_value(&mut spec.kind, AgentKind::Codex, "Codex app-server")
             .changed()
         {
             spec.auth = AuthKind::Keychain;
+            spec.adaptive_thinking = false;
+            spec.anthropic_cache_one_hour = false;
         }
     });
     if spec.kind == AgentKind::Codex {
@@ -109,6 +114,20 @@ pub(super) fn api(
     ui.checkbox(reveal_host, "Show host");
     if url.trim().is_empty() {
         spec.base_url = None;
+    }
+    if spec.wire == Some(ApiWire::AnthropicMessages) {
+        ui.checkbox(&mut spec.adaptive_thinking, "Adaptive thinking");
+    } else {
+        spec.adaptive_thinking = false;
+    }
+    if spec.supports_anthropic_cache() {
+        ui.checkbox(
+            &mut spec.anthropic_cache_one_hour,
+            "Keep prompt cache for one hour",
+        )
+        .on_hover_text("Anthropic charges more for one-hour cache writes. Default: five minutes.");
+    } else {
+        spec.anthropic_cache_one_hour = false;
     }
     auth_source(
         ui,
@@ -208,7 +227,11 @@ pub(super) fn server_form(ui: &mut Ui, spec: &mut McpServerSpec, args: &mut Stri
     }
 }
 
-pub(super) fn server_grants(ui: &mut Ui, profile: &mut AgentProfile, config: &tiny_config::Config) {
+pub(super) fn server_grants(
+    ui: &mut Ui,
+    profile: &mut AgentProfile,
+    config: &tiny_core::config::Config,
+) {
     ui.collapsing("MCP servers for this profile", |ui| {
         let mut any = false;
         for (id, server) in &config.mcp.servers {

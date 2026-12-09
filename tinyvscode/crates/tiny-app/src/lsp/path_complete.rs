@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::lsp::text::byte_at;
-use tiny_lsp::{Completion, Completions, Insert};
+use tiny_core::lsp::{Completion, Completions, Insert};
 
 const MAX_PATH_ITEMS: usize = 64;
 const IGNORED_DIRS: &[&str] = &[

@@ -123,6 +123,7 @@ fn exec_curl_process(
         .args([
             "--proto",
             "=https,http",
+            "--compressed",
             "--silent",
             "--show-error",
             "--include",

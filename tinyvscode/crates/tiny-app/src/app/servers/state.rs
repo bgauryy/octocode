@@ -4,44 +4,11 @@
 //! opens with its own protocol language id (`.ts` and `.tsx` share a server, not an id).
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::server_worker::{Jobs, LspJob};
-
-/// A language server's identity in this window. The workspace root is the window's, and
-/// `[lsp]` gives a server nothing but its command line, so the line's words (program,
-/// arguments and the settings passed in them) decide: equal words, one process.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ServerId {
-    words: Vec<String>,
-}
-
-impl ServerId {
-    /// The identity of a command line. A line that does not split into words (an unclosed
-    /// quote) is its own identity: starting it reports the problem.
-    pub(crate) fn of(command: &str) -> Self {
-        let words = tiny_lsp::split_command(command).unwrap_or_else(|_| vec![command.to_owned()]);
-        Self { words }
-    }
-
-    /// The command line to start it with.
-    pub(crate) fn command(&self) -> String {
-        tiny_lsp::join_command(&self.words)
-    }
-}
-
-impl fmt::Display for ServerId {
-    /// The program's file name, for messages.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let program = self.words.first().map_or("", String::as_str);
-        let name = std::path::Path::new(program)
-            .file_name()
-            .map_or_else(|| program.into(), |name| name.to_string_lossy());
-        f.write_str(&name)
-    }
-}
+pub(crate) use tiny_core::lsp_offer::ServerId;
 
 /// A server that started: its generation, its job queue and what it can do. Dropping it
 /// closes the queue, which ends the worker and shuts the server down.
@@ -49,7 +16,7 @@ pub(crate) struct Running {
     pub(crate) generation: u64,
     pub(crate) pid: Option<u32>,
     pub(crate) jobs: Jobs,
-    pub(crate) capabilities: Arc<tiny_lsp::Capabilities>,
+    pub(crate) capabilities: Arc<tiny_core::lsp::Capabilities>,
 }
 
 impl Drop for Running {

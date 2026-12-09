@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tiny_config::ConfigFile;
+use tiny_core::config::ConfigFile;
 
 use crate::editor::imports::collect_workspace_import_updates;
 use crate::editor::timeline::{TimelineEntry, TimelineSource, local_snapshot_diff};
@@ -24,7 +24,7 @@ pub(crate) fn is_live_html(path: &Path) -> bool {
 pub(crate) fn render_live_html(path: &Path, raw: &str) -> String {
     let base_href = path
         .parent()
-        .map(|p| format!("{}/", tiny_lsp::uri(p).trim_end_matches('/')))
+        .map(|p| format!("{}/", tiny_core::lsp::uri(p).trim_end_matches('/')))
         .unwrap_or_default();
     let is_svg = path
         .extension()
@@ -222,12 +222,12 @@ impl App {
     }
 
     pub(crate) fn switch_stack_profile(&mut self, raw_name: &str) {
-        let profile_dir = match tiny_config::create_profile(&self.base_home, raw_name) {
+        let profile_dir = match tiny_core::config::create_profile(&self.base_home, raw_name) {
             Ok(dir) => dir,
             Err(err) => return self.fail(err),
         };
         let clean =
-            tiny_config::sanitize_profile_name(raw_name).unwrap_or_else(|_| "default".into());
+            tiny_core::config::sanitize_profile_name(raw_name).unwrap_or_else(|_| "default".into());
         if let Some(store) = self.store.clone()
             && !self.workspace_spec.is_empty()
         {

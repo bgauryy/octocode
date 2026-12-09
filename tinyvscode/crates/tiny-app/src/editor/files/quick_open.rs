@@ -60,18 +60,6 @@ fn word_score(word: &str, candidate: &str, allow_scattered: bool) -> Option<usiz
     Some(SCATTERED + gaps)
 }
 
-/// Splits what was typed into "go to file" into the file part and a line number: `app.rs:120`
-/// asks for line 120 of the file matching `app.rs`.
-pub fn split_line(typed: &str) -> (&str, Option<u32>) {
-    match typed.rsplit_once(':') {
-        Some((file, line)) if !file.is_empty() => match line.trim().parse() {
-            Ok(line) => (file, Some(line)),
-            Err(_) => (typed, None),
-        },
-        _ => (typed, None),
-    }
-}
-
 /// Parses a leading `:line` or `:line:column` Quick Open jump (`Ctrl+G` or `:42:8`).
 pub fn parse_goto_line(typed: &str) -> Option<(u32, Option<u32>)> {
     let rest = typed.trim().strip_prefix(':')?;
@@ -136,8 +124,17 @@ pub(crate) fn ranked_matches<'a>(
             scored.push((total, candidate, index));
         }
     }
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    scored.truncate(limit);
+    let cmp = |a: &(usize, &str, usize), b: &(usize, &str, usize)| {
+        a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1))
+    };
+    if limit == 0 {
+        return Vec::new();
+    }
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, cmp);
+        scored.truncate(limit);
+    }
+    scored.sort_by(cmp);
     scored
         .into_iter()
         .map(|(_, candidate, index)| (index, candidate))
@@ -146,6 +143,8 @@ pub(crate) fn ranked_matches<'a>(
 
 #[cfg(test)]
 mod tests {
+    use tiny_core::codec::split_line;
+
     use super::*;
 
     #[test]

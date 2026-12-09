@@ -5,6 +5,7 @@
 mod agents;
 mod config_file;
 pub use config_file::ConfigFile;
+pub mod ipc;
 mod profiles;
 mod store;
 #[cfg(test)]
@@ -145,11 +146,32 @@ pub fn home() -> PathBuf {
         .join(".tinyeditor")
 }
 
-/// Creates the home folder and its sub-folders.
+pub(crate) fn set_private_dir_mode(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+pub(crate) fn set_private_file_mode(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Creates the home folder and its sub-folders with private owner-only permissions (`0700`).
 pub fn ensure_home(home: &Path) -> Result<()> {
     for dir in [home.to_owned(), home.join("themes"), home.join("plugins")] {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("could not create {}", dir.display()))?;
+        set_private_dir_mode(&dir);
     }
     Ok(())
 }

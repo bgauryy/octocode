@@ -16,8 +16,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
-use tiny_config::{FolderTerminals, Session, WorkspaceSpec};
-use tiny_git::{Commit, Repo, Status};
+use tiny_core::config::{FolderTerminals, Session, WorkspaceSpec};
+use tiny_core::git::{Commit, Repo, Status};
 
 use crate::agent::Agent;
 use crate::editor::files::Node;
@@ -31,6 +31,14 @@ use super::actions::BottomView;
 use super::msg::Msg;
 use super::tabs::{SideView, Tab};
 use super::terminals::TermTab;
+
+pub(crate) fn window_title(spec: &WorkspaceSpec) -> String {
+    if spec.is_empty() {
+        "tinyeditor".to_owned()
+    } else {
+        format!("tinyeditor - {}", spec.display_name())
+    }
+}
 
 /// Maximum jump locations retained for `Go: Back` and `Go: Forward`.
 pub(crate) const MAX_JUMP_ENTRIES: usize = 64;
@@ -152,9 +160,10 @@ pub(in crate::app) struct ParkedWorkspace {
     pub(in crate::app) files: Vec<String>,
     pub(in crate::app) branches: Vec<String>,
     pub(in crate::app) lsp: super::servers::Servers,
-    pub(in crate::app) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_lsp::Diagnostic>>>,
-    pub(in crate::app) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
-    pub(in crate::app) plugin_diagnostics: BTreeMap<(String, PathBuf), Vec<tiny_lsp::Diagnostic>>,
+    pub(in crate::app) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_core::lsp::Diagnostic>>>,
+    pub(in crate::app) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_core::lsp::Diagnostic>>,
+    pub(in crate::app) plugin_diagnostics:
+        BTreeMap<(String, PathBuf), Vec<tiny_core::lsp::Diagnostic>>,
     pub(in crate::app) terminals: Vec<TermTab>,
     pub(in crate::app) active_terminal: usize,
     pub(in crate::app) next_terminal: u32,
@@ -200,6 +209,16 @@ impl ParkedWorkspace {
         self.diagnostics.clear();
     }
 
+    /// Purges `egui` widget state (`TextEditState` + `ScrollArea`) for all editor tabs in this
+    /// workspace when it is evicted or closed from the warm pool.
+    pub(crate) fn release_ui_state(&mut self, ctx: &egui::Context) {
+        for tab in &self.tabs {
+            if let Tab::Editor(ed) = tab {
+                crate::editor::view::release_tab_state(ctx, ed.id, ed.view.widget);
+            }
+        }
+    }
+
     pub(crate) fn kill_shells(&mut self) -> Vec<u64> {
         let mut ids = Vec::with_capacity(self.terminals.len());
         for mut tab in self.terminals.drain(..) {
@@ -212,42 +231,35 @@ impl ParkedWorkspace {
     }
 
     pub(crate) fn current_folder_terminals(&self) -> FolderTerminals {
-        FolderTerminals {
-            tabs: self
-                .terminals
-                .iter()
-                .map(|tab| tiny_config::SavedTerminal {
-                    id: tab.terminal.daemon_id().unwrap_or(tab.id),
-                    group_id: tab.group_id,
-                    custom_title: tab.custom_title.clone(),
-                    title: tab.title.clone(),
-                    cwd: Some(tab.terminal.cwd().to_path_buf()),
-                })
-                .collect(),
-            active: self
-                .active_terminal
-                .min(self.terminals.len().saturating_sub(1)),
-        }
+        super::terminals::build_folder_terminals(&self.terminals, self.active_terminal)
     }
 
     /// Saves `FolderTerminals` (with any `daemon_id`s assigned after parking and live `cwd`s)
     /// plus cold scrollback snapshots so warm->cold eviction and window exit never orphan shells.
-    pub(crate) fn persist_terminals(&self, store: &tiny_config::Store) {
+    pub(crate) fn persist_terminals(&self, store: &tiny_core::config::Store) {
         if self.restricted || self.root.as_os_str().is_empty() {
             return;
         }
         let ft = self.current_folder_terminals();
         let _ = store.save_folder_terminals(&self.root, &ft);
-        for tab in &self.terminals {
-            let text = tab.terminal.export_scrollback_text(400);
-            if let Some(bytes) = crate::terminal::daemon::encode_cold_snapshot(
-                &text,
-                tiny_config::TERMINAL_SNAPSHOT_BYTES,
-            ) {
-                let id = tab.terminal.daemon_id().unwrap_or(tab.id);
-                let _ = store.save_terminal_snapshot(id, &bytes);
-            }
+        super::terminals::persist_terminal_snapshots(&self.terminals, store);
+    }
+
+    /// As [`Self::persist_terminals`], for a workspace evicted while the window is in use.
+    /// The scrollback is taken here; compressing it and the store's commits (one per
+    /// terminal, each waiting for the disk) run on a thread of their own, so an eviction
+    /// does not hold up a frame.
+    pub(crate) fn persist_terminals_off_thread(&self, store: &Arc<tiny_core::config::Store>) {
+        if self.restricted || self.root.as_os_str().is_empty() {
+            return;
         }
+        let ft = self.current_folder_terminals();
+        let texts = super::terminals::scrollback_texts(&self.terminals);
+        let (store, root) = (Arc::clone(store), self.root.clone());
+        std::thread::spawn(move || {
+            let _ = store.save_folder_terminals(&root, &ft);
+            super::terminals::save_scrollback_texts(texts, &store);
+        });
     }
 
     pub(crate) fn summary(&self) -> ParkedSummary {
@@ -325,6 +337,9 @@ impl JumpHistory {
 }
 
 /// Whether `store` records `folder` as trusted; no store trusts nothing.
-pub(crate) fn trusted_in(store: Option<&tiny_config::Store>, folder: &std::path::Path) -> bool {
+pub(crate) fn trusted_in(
+    store: Option<&tiny_core::config::Store>,
+    folder: &std::path::Path,
+) -> bool {
     store.is_some_and(|store| store.is_trusted(folder).unwrap_or(false))
 }

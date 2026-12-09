@@ -6,20 +6,19 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Align, Color32, Layout, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2,
 };
-use tiny_agent::event::{AgentEvent, Outcome};
-use tiny_git::DiffKind;
+use tiny_core::agent::event::{AgentEvent, Outcome};
+use tiny_core::git::DiffKind;
 
 use super::acp::AgentTab;
 use crate::app::{Action, App, Msg, Selected};
-use crate::look::design;
-use crate::look::{file_icons, icons};
 use crate::scm::diff::multi_buffer::MultiReviewAction;
 use crate::shell::smoke::publish_button;
+use tiny_ui::design;
+use tiny_ui::{file_icons, icons};
 
 impl App {
     pub(crate) fn agent_panel_toolbar_buttons(&mut self, ui: &mut Ui, tab: AgentTab, width: f32) {
         use design::toolbar::{self, GAP, TARGET};
-        self.drain_worktree_acp_events();
         let available = ui.available_width();
         let compact = available < 10.0 * TARGET;
         if tab == AgentTab::Chat && available < 5.0 * TARGET + 4.0 * GAP {
@@ -41,7 +40,12 @@ impl App {
         }
         // Reserve each trailing action and its gap before measuring the profile.
         let reserve = if tab == AgentTab::Chat {
-            let connect = self.agent.acp.active_slot == 0 && self.agent.acp.client.is_none();
+            let slot = self.agent.acp.clamp_active_slot();
+            let connect = self
+                .agent
+                .acp
+                .slot_mut(slot)
+                .is_some_and(|s| s.client.is_none());
             let connect_width = if compact || !connect {
                 TARGET
             } else {
@@ -80,7 +84,6 @@ impl App {
     }
 
     pub(crate) fn agent_activity_body(&mut self, ui: &mut Ui) {
-        self.drain_worktree_acp_events();
         self.draw_changeset_bar(ui);
         if let Some(review) = self.active_inline_review() {
             let act = review.show(ui);
@@ -178,7 +181,7 @@ impl App {
                     let rel = PathBuf::from(&f.rel_path);
                     let shown = f.rel_path.clone();
                     self.spawn(move || {
-                        let res = tiny_git::Repo::discover_as(&root, true)
+                        let res = tiny_core::git::Repo::discover_as(&root, true)
                             .and_then(|repo| repo.stage(&[rel]))
                             .map(|()| format!("Staged {shown}"));
                         Msg::Done(res)

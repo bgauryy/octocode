@@ -110,7 +110,7 @@ mod tests {
         )
         .unwrap();
         let mut editor = Editor::open(&path).unwrap();
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let size = egui::vec2(160.0, 200.0);
         let mut output = ctx.run_ui(
             egui::RawInput {

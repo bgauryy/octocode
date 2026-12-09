@@ -159,7 +159,7 @@ fn stage_inner(
     let manifest_bytes = std::fs::read(package_root.join("plugin.toml"))?;
     let manifest_sha256 = hex_encode(&Sha256::digest(&manifest_bytes));
 
-    let plugin = Plugin::from_folder(&package_root, Box::new(crate::NoHost))?;
+    let plugin = Plugin::from_staged(&package_root, Box::new(crate::NoHost))?;
     plugin.validate_module_imports()?;
     let manifest = plugin.manifest().clone();
 

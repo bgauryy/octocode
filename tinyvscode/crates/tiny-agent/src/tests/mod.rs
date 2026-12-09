@@ -1,6 +1,7 @@
 //! Unit and socket tests for `tiny-agent` (`MCP` protocol, built-in tools, proxy, sockets, and plugin tools).
 
 mod acp;
+mod ask_and_rpc;
 #[cfg(unix)]
 mod cancel;
 #[cfg(unix)]
@@ -224,6 +225,7 @@ impl TempDir {
     pub fn new(tag: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        // macOS `sockaddr_un.sun_path` caps Unix socket paths at 103 bytes; RAII `Drop` cleans up.
         let dir = PathBuf::from("/tmp").join(format!("ta-{}-{tag}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         Self(dir)
@@ -241,3 +243,82 @@ impl Drop for TempDir {
 }
 
 pub(super) const UNUSED_DISMISSED: &str = DISMISSED;
+
+#[test]
+fn seven_domains_stay_strictly_acyclic() {
+    fn rank(domain: &str) -> Option<u8> {
+        Some(match domain {
+            "wire" | "local_ipc" | "LocalListener" | "LocalStream" | "rpc" | "socket" => 0,
+            "sandbox" | "child_env" | "exec" | "exec_runner" | "proc_group" | "skills" => 1,
+            "workspace" | "a2a" | "changeset" | "event" | "memory" | "paths" | "plugin_spec"
+            | "search" | "usage" | "window" => 2,
+            "mcp" | "workspace_mcp" | "remote_mcp" | "plugin_tools" | "proxy" | "mcp_relay"
+            | "skills_server" | "tools" => 3,
+            "acp" | "codex" => 4,
+            "agent" | "direct" => 5,
+            "cli"
+            | "agent_mcp"
+            | "connect_cli"
+            | "launch"
+            | "login"
+            | "manage_cli"
+            | "workspace_mcp_cli"
+            | "workspace_providers" => 6,
+            _ => return None,
+        })
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src_root, &mut files);
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = file.strip_prefix(&src_root).unwrap();
+        let Some(top) = rel.components().next().and_then(|c| c.as_os_str().to_str()) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy();
+        if rel_str.contains("/tests") || rel_str.ends_with("tests.rs") {
+            continue;
+        }
+        let Some(from_rank) = rank(top) else {
+            continue;
+        };
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let prod = raw.split("#[cfg(test)]").next().unwrap_or("");
+        for line in prod.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let mut rest = code;
+            while let Some(pos) = rest.find("crate::") {
+                let after = &rest[pos + 7..];
+                let ident_len = after
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                let sym = &after[..ident_len];
+                if let Some(to_rank) = rank(sym)
+                    && to_rank > from_rank
+                {
+                    violations.push(format!(
+                        "{rel_str}: `{top}` (L{from_rank}) -> `crate::{sym}` (L{to_rank})"
+                    ));
+                }
+                rest = &after[ident_len..];
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "upward domain imports in tiny-agent:\n{}",
+        violations.join("\n")
+    );
+}

@@ -1,15 +1,14 @@
 //! Drawing one toast, its buttons and a history row.
 
 use eframe::egui::{
-    Align, Color32, Frame, Label, Layout, Margin, Popup, ProgressBar, RectAlign, RichText, Spinner,
-    Ui, Vec2,
+    Align, Color32, Label, Layout, Popup, ProgressBar, RectAlign, RichText, Ui, Vec2,
 };
-use tiny_notify::{Button, Level, Notification};
+use tiny_core::notify::{Button, Level, Notification};
 
 use super::{Event, MAX_PRIMARY};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::Theme;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::Theme;
 
 fn level_color(ui: &Ui, theme: &Theme, level: Level) -> Color32 {
     match level {
@@ -90,7 +89,7 @@ fn level_glyph(level: Level) -> Option<&'static str> {
 
 pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut Vec<Event>) {
     let color = level_color(ui, theme, n.level);
-    let frame = Frame::window(ui.style()).inner_margin(Margin::same(design::PAD));
+    let frame = design::overlay_frame(ui.style());
     frame.show(ui, |ui| {
         let width = design::TOAST_WIDTH - 2.0 * f32::from(design::PAD);
         ui.set_width(width);
@@ -148,16 +147,7 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
                 }
                 None => {
                     ui.horizontal(|ui| {
-                        // A spinner repaints every frame; reduced motion shows a still glyph.
-                        if design::motion::reduce_motion_enabled() {
-                            ui.label(
-                                RichText::new(icons::SYNC)
-                                    .size(design::ICON)
-                                    .color(theme.accent),
-                            );
-                        } else {
-                            ui.add(Spinner::new().size(design::ICON).color(theme.accent));
-                        }
+                        design::loader::wait_arc(ui, design::ICON, theme.accent);
                         ui.add(Label::new(line).truncate());
                     });
                 }

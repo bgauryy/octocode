@@ -1,5 +1,9 @@
 //! Markdown to blocks: parser events become text, code and rule blocks, ready to lay out.
 
+mod code;
+mod tables;
+mod urls;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -7,9 +11,10 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{FontFamily, FontId, Stroke, TextFormat};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::{Block, CODE_CHUNK, GAP, ITEM_GAP, Kind, Look, MAX_TEXT};
-use crate::editor::highlight::{self, Language, State};
-use crate::look::design::TITLE;
+use tiny_core::grammar::Language;
+
+use super::{Block, CHAT_PROSE_LEADING, GAP, ITEM_GAP, Kind, Look, MAX_TEXT};
+use tiny_ui::design::TITLE;
 
 /// The blocks of `markdown`, of at most [`MAX_TEXT`] of it.
 pub(super) fn parse(
@@ -25,10 +30,13 @@ pub(super) fn parse(
         chars: 0,
         links: Vec::new(),
         link: None,
+        image: None,
         strong: 0,
         emphasis: 0,
         strike: 0,
         heading: None,
+        last_heading: None,
+        table: None,
         table_head: false,
         cell: 0,
         quote: 0,
@@ -50,13 +58,16 @@ pub(super) fn parse(
                 });
                 builder.end_code();
                 if let Some(block) = builder.blocks.last_mut() {
+                    if diagram.is_some() {
+                        block.fence = None;
+                    }
                     block.diagram = diagram;
                 }
             }
             Event::End(tag) => builder.end(tag),
             Event::Text(text) => match &mut builder.code {
                 Some((_, code)) => code.push_str(&text),
-                None => builder.text(&text),
+                None => builder.prose(&text),
             },
             // Raw HTML is shown as the text it is. A block comes a line per event, each
             // ending in a line break: keep the breaks between lines, not the last one.
@@ -116,10 +127,13 @@ struct Builder<'a> {
     links: Vec<(Range<usize>, String)>,
     /// The open link: the character it starts at and where it goes.
     link: Option<(usize, String)>,
+    image: Option<(usize, String)>,
     strong: u32,
     emphasis: u32,
     strike: u32,
     heading: Option<HeadingLevel>,
+    last_heading: Option<HeadingLevel>,
+    table: Option<tables::TableBuilder>,
     table_head: bool,
     cell: usize,
     quote: u16,
@@ -141,26 +155,38 @@ impl Builder<'_> {
     fn format(&self) -> TextFormat {
         let look = self.look;
         let font = match self.heading {
+            Some(heading) if look.chat => {
+                let scale = match heading {
+                    HeadingLevel::H1 => 1.30,
+                    HeadingLevel::H2 => 1.19,
+                    _ => 1.08,
+                };
+                FontId::new(look.body.size * scale, look.body.family.clone())
+            }
             Some(HeadingLevel::H1 | HeadingLevel::H2) => {
                 FontId::new(TITLE, look.body.family.clone())
             }
             _ => look.body.clone(),
         };
-        let color = if self.link.is_some() {
+        let color = if self.link.is_some() || self.image.is_some() {
             look.link
         } else if self.strong > 0 || self.heading.is_some() || self.table_head {
             look.strong
-        } else if self.quote > 0 {
+        } else if self.quote > 0 && !look.chat {
             look.weak
         } else {
             look.text
         };
         let mut format = TextFormat::simple(font, color);
+        if look.chat {
+            let leading = self.heading.map_or(CHAT_PROSE_LEADING, |_| 1.23);
+            format.line_height = Some(format.font_id.size * leading);
+        }
         format.italics = self.emphasis > 0;
         if self.strike > 0 {
             format.strikethrough = Stroke::new(1.0, color);
         }
-        if self.link.is_some() {
+        if self.link.is_some() || self.image.is_some() {
             format.underline = Stroke::new(1.0, color);
         }
         format
@@ -179,7 +205,10 @@ impl Builder<'_> {
     fn inline_code(&mut self, text: &str) {
         let mut format = self.format();
         format.font_id = FontId::new(format.font_id.size, FontFamily::Monospace);
-        format.background = self.look.code_fill;
+        if self.look.chat {
+            format.font_id.size *= self.look.code.size / self.look.body.size;
+        }
+        format.background = self.look.inline_fill;
         self.append(text, format);
     }
 
@@ -221,22 +250,19 @@ impl Builder<'_> {
                     _ => "•".to_owned(),
                 });
             }
-            Tag::Table(_) => self.flush(),
-            Tag::TableHead => {
-                self.table_head = true;
-                self.cell = 0;
-            }
-            Tag::TableRow => self.cell = 0,
-            Tag::TableCell => {
-                if self.cell > 0 {
-                    let format = TextFormat::simple(self.look.body.clone(), self.look.weak);
-                    self.append(" | ", format);
-                }
-                self.cell += 1;
-            }
+            Tag::Table(columns) => self.start_table(columns),
+            Tag::TableHead => self.start_table_row(true),
+            Tag::TableRow => self.start_table_row(false),
+            Tag::TableCell => self.start_table_cell(),
             Tag::Emphasis => self.emphasis += 1,
             Tag::Strong => self.strong += 1,
             Tag::Strikethrough => self.strike += 1,
+            Tag::Image { dest_url, .. } => {
+                if self.table.is_none() {
+                    self.flush();
+                }
+                self.image = Some((self.chars, dest_url.into_string()));
+            }
             Tag::Link { dest_url, .. } => self.link = Some((self.chars, dest_url.into_string())),
             _ => {}
         }
@@ -244,16 +270,13 @@ impl Builder<'_> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::TableRow | TagEnd::HtmlBlock | TagEnd::Table => {
-                self.flush();
+            TagEnd::Paragraph | TagEnd::HtmlBlock => self.flush(),
+            TagEnd::TableHead | TagEnd::TableRow | TagEnd::TableCell | TagEnd::Table => {
+                self.end_table(tag);
             }
             TagEnd::Heading(_) => {
                 self.flush();
                 self.heading = None;
-            }
-            TagEnd::TableHead => {
-                self.flush();
-                self.table_head = false;
             }
             TagEnd::Item => {
                 self.flush();
@@ -268,10 +291,23 @@ impl Builder<'_> {
                 self.lists.pop();
                 self.in_list &= !self.lists.is_empty();
             }
-
             TagEnd::Emphasis => self.emphasis = self.emphasis.saturating_sub(1),
             TagEnd::Strong => self.strong = self.strong.saturating_sub(1),
             TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
+            TagEnd::Image => {
+                if let Some((start, dest)) = self.image.take() {
+                    if self.chars == start {
+                        self.text("Image");
+                    }
+                    self.links.push((start..self.chars, dest.clone()));
+                    if self.table.is_none() {
+                        self.flush();
+                        if let Some(block) = self.blocks.last_mut() {
+                            block.picture = crate::markdown::chat::Picture::workspace(&dest);
+                        }
+                    }
+                }
+            }
             TagEnd::Link => {
                 if let Some((start, url)) = self.link.take() {
                     self.links.push((start..self.chars, url));
@@ -279,37 +315,6 @@ impl Builder<'_> {
             }
             _ => {}
         }
-    }
-
-    /// Closes the open code block, colored by its fence's language.
-    fn end_code(&mut self) {
-        let Some((tag, text)) = self.code.take() else {
-            return;
-        };
-        let look = self.look;
-        let language = (self.language_of)(&tag);
-        let mut jobs = Vec::new();
-        let mut job = LayoutJob::default();
-        let mut state = State::default();
-        let text = text.strip_suffix('\n').unwrap_or(&text);
-        for (index, line) in text.split('\n').enumerate() {
-            if index > 0 && index % CODE_CHUNK == 0 {
-                jobs.push(std::mem::take(&mut job));
-            } else if index > 0 {
-                let format = TextFormat::simple(look.code.clone(), look.colors.plain);
-                job.append("\n", 0.0, format);
-            }
-            state = highlight::append_line(
-                &mut job,
-                language.as_deref(),
-                line,
-                state,
-                &look.code,
-                &look.colors,
-            );
-        }
-        jobs.push(job);
-        self.add(Kind::Code, jobs, Vec::new());
     }
 
     /// Closes the open text as a block, if it has any.
@@ -325,14 +330,29 @@ impl Builder<'_> {
     }
 
     fn add(&mut self, kind: Kind, jobs: Vec<LayoutJob>, links: Vec<(Range<usize>, String)>) {
-        let gap = if self.in_list { ITEM_GAP } else { GAP };
+        let em = self.look.body.size;
+        let gap = match self.look.chat {
+            false if self.in_list => ITEM_GAP,
+            false => GAP,
+            true if self.heading.is_some() => em,
+            true if self.last_heading.is_some() || self.in_list && !self.lists.is_empty() => {
+                em * 0.38
+            }
+            true => em * 0.68,
+        };
+        self.last_heading = self.heading;
         self.in_list = !self.lists.is_empty();
         let marker = self.marker.take().map(|marker| {
-            LayoutJob::simple_singleline(marker, self.look.body.clone(), self.look.text)
+            let mut format = TextFormat::simple(self.look.body.clone(), self.look.text);
+            format.line_height = self.look.chat.then_some(em * CHAT_PROSE_LEADING);
+            LayoutJob::single_section(marker, format)
         });
         self.blocks.push(Block {
             kind,
+            fence: None,
             diagram: None,
+            picture: None,
+            table: None,
             jobs,
             marker,
             links,

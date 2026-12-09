@@ -9,7 +9,7 @@
 use eframe::egui::{self, Frame, RichText, Sense, Ui, Vec2};
 
 use crate::app::{Action, App};
-use crate::look::design;
+use tiny_ui::design;
 
 mod bottom;
 mod breadcrumbs;
@@ -20,10 +20,14 @@ mod dnd_zones;
 mod editor_area;
 mod facts;
 mod glyphs;
+mod output;
 mod plugin;
+mod plugin_entry;
 mod plugin_guardrails;
 mod plugin_manager;
+mod plugin_text;
 mod plugin_widgets;
+mod rail_settings;
 mod right_panel;
 mod side;
 mod sizing;
@@ -73,7 +77,7 @@ pub(super) fn heading_row(ui: &mut Ui, text: &str) -> egui::Response {
     }
     let gal = design::label_galley(
         ui,
-        &format!("{}  {}", crate::look::icons::EXPANDED, text.to_uppercase()),
+        &format!("{}  {}", tiny_ui::icons::EXPANDED, text.to_uppercase()),
         design::SMALL,
         ui.visuals().strong_text_color(),
         rect.width() - 2.0 * f32::from(design::PAD),
@@ -155,7 +159,14 @@ impl App {
         self.layout_docks(ui, panel_fill);
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(background))
-            .show(ui, |ui| self.central(ui));
+            .show(ui, |ui| {
+                // The design gallery is a development page: the shipped build leaves it out.
+                #[cfg(any(test, feature = "scripted"))]
+                if crate::shell::smoke::gallery_requested() {
+                    return design::gallery::show(ui, &self.theme);
+                }
+                self.central(ui);
+            });
         self.finish_dnd_frame(ui);
         let mut status = ui.new_child(egui::UiBuilder::new().max_rect(status_rect));
         self.status_bar(&mut status);

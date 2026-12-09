@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Result;
 
-use super::{Editor, gone, stamp, write_file};
+use super::{Editor, Stamp, gone, stamp, write_file};
 
 /// A background save: the text of one revision, for its file.
 pub struct SaveJob {
@@ -18,19 +18,28 @@ pub struct SaveJob {
 }
 
 impl SaveJob {
-    /// Writes the text unless a newer revision is already on disk.
-    pub fn run(self) -> Result<()> {
+    /// Writes the text unless a newer revision is already on disk. Returns the file's stamp
+    /// as this write left it, taken here, right after the write: read later, on the UI
+    /// thread, it could be the stamp of a write another program made in between, and that
+    /// write would then be taken for ours and overwritten by the next save.
+    pub fn run(self) -> Result<Option<Stamp>> {
         let mut written = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         if written.is_some_and(|newer| newer >= self.revision) {
-            return Ok(());
+            return Ok(None);
         }
         write_file(&self.path, self.text.as_bytes())?;
         *written = Some(self.revision);
-        Ok(())
+        Ok(stamp(&self.path))
     }
 }
 
 impl Editor {
+    /// Whether a save the user asked for has nothing to settle first, so it can be written
+    /// on a worker: the file is where it was, as it was read, and no save is writing.
+    pub fn saves_plainly(&self) -> bool {
+        !self.saving && !gone(&self.path) && !self.changed_on_disk()
+    }
+
     /// Starts a save after a pause: `None` when one is already writing. The same refusals as
     /// [`Editor::save`] (deleted, changed on disk) come back as errors at once.
     pub fn begin_background_save(&mut self) -> Result<Option<SaveJob>> {
@@ -64,13 +73,21 @@ impl Editor {
 
     /// Takes a background save's result for `revision`: `Ok(true)` when the text on disk is the
     /// text in the tab, `Ok(false)` when it was edited meanwhile (still unsaved).
-    pub fn finish_background_save(&mut self, revision: u64, result: Result<()>) -> Result<bool> {
+    pub fn finish_background_save(
+        &mut self,
+        revision: u64,
+        result: Result<Option<Stamp>>,
+    ) -> Result<bool> {
         self.saving = false;
-        if let Err(err) = result {
-            return Err(self.failed(err));
+        let written = match result {
+            Ok(written) => written,
+            Err(err) => return Err(self.failed(err)),
+        };
+        // The file as the worker's write left it is ours, whichever revision it holds. A
+        // job that wrote nothing (a newer save was already on disk) leaves the stamp alone.
+        if let Some(stamp) = written {
+            self.stamp = Some(stamp);
         }
-        // The file on disk is ours now, whichever revision it holds.
-        self.stamp = stamp(&self.path);
         if self.revision != revision {
             return Ok(false);
         }
@@ -104,8 +121,8 @@ mod tests {
             "one at a time"
         );
         let revision = job.revision;
-        job.run().unwrap();
-        assert!(editor.finish_background_save(revision, Ok(())).unwrap());
+        let written = job.run();
+        assert!(editor.finish_background_save(revision, written).unwrap());
         assert!(!editor.dirty);
 
         // An old job still queued when the user saves newer text writes nothing.
@@ -116,11 +133,46 @@ mod tests {
         editor.text = "four\n".to_owned();
         editor.changed(Instant::now());
         editor.save(true).unwrap();
-        old.run().unwrap();
+        let skipped = old.run();
+        assert!(matches!(skipped, Ok(None)), "the old job writes nothing");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "four\n");
         assert!(
-            !editor.finish_background_save(old_revision, Ok(())).unwrap(),
+            !editor
+                .finish_background_save(old_revision, skipped)
+                .unwrap(),
             "edited since"
+        );
+    }
+
+    /// Another program wrote the file after the worker's write and before the window took
+    /// the result. The window once read the stamp at that later moment, took the other
+    /// program's write for its own, and the next save overwrote it.
+    #[test]
+    fn a_write_by_another_program_right_after_ours_is_not_taken_for_ours() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let mut editor = Editor::open(&path).unwrap();
+        editor.text = "two\n".to_owned();
+        editor.changed(Instant::now());
+        let job = editor.begin_background_save().unwrap().unwrap();
+        let revision = job.revision;
+        let written = job.run();
+        std::fs::write(&path, "theirs, and longer\n").unwrap();
+        assert!(editor.finish_background_save(revision, written).unwrap());
+
+        editor.text = "three\n".to_owned();
+        editor.changed(Instant::now());
+        let Err(refused) = editor.begin_background_save() else {
+            unreachable!("their write must stop our next save")
+        };
+        assert!(
+            format!("{refused:#}").contains("changed on disk"),
+            "{refused:#}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "theirs, and longer\n"
         );
     }
 }

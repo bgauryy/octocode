@@ -12,6 +12,7 @@ mod eval_pure;
 mod linker;
 pub mod manifest;
 pub mod net;
+mod outline;
 pub mod package;
 mod running;
 mod runtime;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 pub use data::{LanguageDecl, ServerDecl};
 pub use eval_pure::{MAX_EVAL_WASM_BYTES, eval_pure};
 pub use manifest::PluginManifest;
+pub use outline::{is_wasm, outline};
 pub use runtime::Plugin;
 use serde::{Deserialize, Serialize};
 pub use view::{
@@ -44,13 +46,13 @@ pub(crate) const MAX_LOG_LINE_CHARS: usize = 1000;
 /// The largest `plugin.toml` read from disk.
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 /// Newest legacy folder interface (`api = 4`).
-pub const API: u32 = 4;
+pub(crate) const API: u32 = 4;
 /// Legacy interface that added `[[menu]]`.
-pub const MENU_API: u32 = 3;
+pub(crate) const MENU_API: u32 = 3;
 /// Legacy interface that added `[[language]]`, `[[server]]`, `placement`, `notify`, and data-only plugins.
 pub const LANGUAGE_API: u32 = 4;
 /// Oldest legacy folder interface that still loads.
-pub const OLDEST_API: u32 = 2;
+pub(crate) const OLDEST_API: u32 = 2;
 /// Legacy event: changed files in the workspace changed.
 pub const STATUS_CHANGED: &str = "status-changed";
 /// Legacy event: a notification button was clicked.

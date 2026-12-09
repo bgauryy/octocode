@@ -1,29 +1,19 @@
 # Output
 
-<!-- report-contract {"statuses":["Proposed","Accepted","Needs work"],"required":["Findings","Decision","Checks"],"anyOf":[]} -->
+<!-- report-contract {"statuses":["Proposed","Accepted","Done","Partial","Needs work"],"required":["Findings","Decision","Checks"],"anyOf":[]} -->
 
-Lead with the decision or finding in the [result form](SKILL.md#result), then material trade-offs and remaining uncertainty. Answer in chat unless a saved result serves the task.
+Lead with the decision, review verdict, or cleanup outcome in the [result form](SKILL.md#result), followed by material trade-offs, deferred candidates, and remaining uncertainty. Answer in chat unless a saved report is requested or required by project instructions.
 
-## Design answer
+## Design, review and cleanup answers
 
-Recommend the simplest option that fits the workload. Name each failure mode that could flip the choice and the test or measurement that settles it.
-
-## Review findings
-
-Order findings by the [ranking rule](references/analysis-proof.md#proof-and-ranking), each with its evidence. Name missing checks instead of assigning scores.
+- **Design:** Recommend the simplest option that satisfies the workload bound; state the failure mode that flips the choice and its settling check.
+- **Architecture / code review:** Order findings by `evidence strength × consequence × actionability` ([claim limits and ranking](references/analysis-and-checks.md#claim-limits-and-ranking)); cite exact `path:line` evidence and name missing checks rather than inventing scores.
+- **Cleanup & debt:** Tie every removal or unification to its zero-caller/equivalence proof and replayed check; list deferred items and SBAR blockers (error masking, test gaming, unverified dependencies, credentials) separately under `Findings`.
 
 ## Decision record
 
-For consequential work, preserve the problem, constraints, decision, rationale, alternatives, accepted risks and acceptance check. Include migration and rollback when they affect the choice. A small change needs only its effect and verification. Record coverage gaps that limit the conclusion; do not build a second workflow ledger.
-
-## Presentation choices
-
-Compare options in a table. Draw a changed boundary or dependency as a diagram at one C4 level, and mark each relationship that is not proven `inferred`. The [format guide](references/report-output.md#choose-the-format) supplies optional syntax.
+For consequential changes, record problem, constraints, decision, rationale, alternatives, accepted risks, and acceptance check (plus migration/rollback). Compare options in a table and draw changed boundaries at one C4 level, marking unproven edges `inferred` ([format guide](references/report-output.md#choose-the-format)).
 
 ## Saved report
 
-Save when requested, required by project instructions, or a durable decision record serves the task. Keep approved edits in source. The default report path is `<workspace>/.octocode/octocode-engineer/<YYYY-MM-DD>-<slug>.md`; use the repository root, else the current directory, without nesting `.octocode/`. A user- or parent-named destination wins.
-
-For the report viewer, use the [shared header](references/report-output.md#report-header), then a title and `## Findings`, `## Decision`, `## Checks`. Use prose or tables to fit the content; an empty section can say `None.`. These fields belong to the viewer format, not ordinary answers. Accepted `status` values: `Proposed`, `Accepted`, `Needs work`.
-
-For accepted HTML, follow [rendering and retrieval](references/report-output.md#render-and-retrieve); [presentation](references/presentation.md#html-delivery) covers delivery.
+Default report path: `<workspace>/.octocode/octocode-engineer/<YYYY-MM-DD>-<slug>.md` (repository root, else current directory, without nesting `.octocode/`; user-named paths win). Use the [shared header](references/report-output.md#report-header), a title, and `## Findings`, `## Decision`, `## Checks` (`None.` when empty). Accepted `status` values: `Proposed`, `Accepted`, `Done`, `Partial`, `Needs work`. For HTML, follow [rendering and retrieval](references/report-output.md#render-and-retrieve) and [presentation](references/presentation.md#html-delivery).

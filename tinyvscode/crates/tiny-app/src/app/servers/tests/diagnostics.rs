@@ -6,13 +6,13 @@ use tempfile::TempDir;
 use crate::app::App;
 use crate::app::servers::ServerId;
 
-fn problem(message: &str) -> tiny_lsp::Diagnostic {
-    tiny_lsp::Diagnostic {
+fn problem(message: &str) -> tiny_core::lsp::Diagnostic {
+    tiny_core::lsp::Diagnostic {
         line: 1,
         column: 1,
         end_line: 1,
         end_column: 2,
-        severity: tiny_lsp::Severity::Error,
+        severity: tiny_core::lsp::Severity::Error,
         message: message.to_owned(),
     }
 }

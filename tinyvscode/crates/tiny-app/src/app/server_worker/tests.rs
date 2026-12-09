@@ -18,6 +18,7 @@ fn ask(path: &Path, seq: u64, text: &str, ask: Ask) -> LspJob {
         request: Request {
             seq,
             text: text.into(),
+            resolved: None,
             ask,
         },
     }

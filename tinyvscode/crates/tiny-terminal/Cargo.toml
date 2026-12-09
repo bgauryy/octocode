@@ -1,0 +1,26 @@
+[package]
+name = "tiny-terminal"
+description = "UI-free terminal engine: alacritty_terminal session, persistent PTY daemon, and inline graphics/OSC pre-scanner."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+anyhow.workspace = true
+base64.workspace = true
+flate2.workspace = true
+serde_json.workspace = true
+tiny-config = { path = "../tiny-config" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
+
+[dev-dependencies]
+png.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

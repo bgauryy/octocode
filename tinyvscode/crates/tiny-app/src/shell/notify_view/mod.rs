@@ -1,4 +1,4 @@
-//! Notifications on screen: the toasts of a [`tiny_notify::Center`] at the bottom right above
+//! Notifications on screen: the toasts of a [`tiny_core::notify::Center`] at the bottom right above
 //! the status bar, the bell in the status bar with the unread count, and the history it opens.
 //!
 //! The center keeps the rules (replace by key, expiry, the queue, "Don't ask again"); this module
@@ -14,12 +14,12 @@ use std::time::Instant;
 use eframe::egui::{
     self, Align2, Context, Id, Order, Popup, RectAlign, Response, RichText, ScrollArea, Vec2,
 };
-use tiny_config::Store;
-use tiny_notify::{Center, Limits, NeverStore, Source};
+use tiny_core::config::Store;
+use tiny_core::notify::{Center, Limits, NeverStore, Source};
 
-use crate::look::design;
-use crate::look::icons;
-use crate::look::theme::Theme;
+use tiny_ui::design;
+use tiny_ui::icons;
+use tiny_ui::theme::Theme;
 
 mod draw;
 
@@ -28,7 +28,7 @@ use draw::{fit_count, on_toast};
 use draw::{history_row, toast};
 
 /// On short windows a project setup card can cover the editor and terminal together.
-fn offer_in_bell(ctx: &Context, notice: &tiny_notify::Notification) -> bool {
+fn offer_in_bell(ctx: &Context, notice: &tiny_core::notify::Notification) -> bool {
     const COMPACT_HEIGHT: f32 = 480.0;
     ctx.content_rect().height() <= COMPACT_HEIGHT
         && notice.key == crate::lsp::offer::PROJECT_OFFER_KEY
@@ -147,12 +147,13 @@ impl Notifications {
         }
     }
 
+    #[cfg(any(test, feature = "scripted"))]
     /// The text of the newest notice on screen, as given to `App::notify` (for scripted runs).
     pub(crate) fn latest_notice(&self) -> Option<&str> {
         self.center
             .visible()
             .rev()
-            .find_map(|n| n.key.strip_prefix(tiny_notify::NOTICE_KEY_PREFIX))
+            .find_map(|n| n.key.strip_prefix(tiny_core::notify::NOTICE_KEY_PREFIX))
     }
 
     /// The bell's label: the bell, with the unread count when there is one.
@@ -215,16 +216,21 @@ impl Notifications {
                 });
             });
             ui.separator();
-            ScrollArea::vertical()
-                .id_salt("notification-history")
-                .max_height(design::OVERLAY_ROWS * design::ROW)
-                .show_rows(ui, design::ROW, total, |ui, rows| {
+            tiny_ui::list::virtual_list(
+                ui,
+                Id::unique("notification-history"),
+                design::ROW,
+                total,
+                None,
+                Some(design::OVERLAY_ROWS * design::ROW),
+                |ui, rows| {
                     design::tight(ui, |ui| {
                         for record in center.history().skip(rows.start).take(rows.len()) {
                             history_row(ui, theme, &record.notification);
                         }
                     });
-                });
+                },
+            );
         });
         self.history_open = shown.is_some();
         if clear_all {

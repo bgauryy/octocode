@@ -1,12 +1,12 @@
 //! Reusable row and card widgets for [`super`] (`Tab::Welcome`).
 
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
-use tiny_config::{RecentEntry, RecentKind};
+use tiny_core::config::{RecentEntry, RecentKind};
 
 use crate::app::{Action, App};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::mix;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 impl App {
     pub(super) fn draw_welcome_recent_row(&mut self, ui: &mut Ui, width: f32, entry: &RecentEntry) {
@@ -154,7 +154,7 @@ impl App {
         for item in parked {
             Frame::NONE
                 .fill(self.theme.panel)
-                .stroke(Stroke::new(1.0, design::line_color(ui)))
+                .stroke(design::line(ui))
                 .corner_radius(CornerRadius::same(design::RADIUS))
                 .inner_margin(Margin::same(design::PAD))
                 .show(ui, |ui| {
@@ -258,7 +258,7 @@ pub(super) fn welcome_card(
     let fill = mix(panel_bg, accent, 0.04);
     let inner = Frame::NONE
         .fill(fill)
-        .stroke(Stroke::new(1.0, design::line_color(ui)))
+        .stroke(design::line(ui))
         .corner_radius(CornerRadius::same(design::RADIUS))
         .inner_margin(Margin::same(design::PAD))
         .show(ui, |ui| {

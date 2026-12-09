@@ -79,6 +79,7 @@ fn the_defaults_that_differ_by_platform_follow_vs_code() {
             .unwrap_or_default()
     };
     for (title, mac, other) in [
+        ("Agent: Add Editor Context to Chat", "Cmd+L", "Ctrl+L"),
         ("Edit: Replace", "Cmd+Alt+F", "Ctrl+H"),
         ("Edit: Redo", "Cmd+Shift+Z", "Ctrl+Y"),
         ("Go: Back", "Ctrl+−", "Alt+⏴"),

@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use tiny_git::{Change, DiffKind, parse_status};
-use tiny_plugin::{MenuPlace, ResultMode};
+use tiny_core::git::{Change, DiffKind, parse_status};
+use tiny_core::plugin::{MenuPlace, ResultMode};
 
 use super::{Env, Item, PluginEntry, Section, Selection, TabShows, Target, items};
 use crate::scm::panel::Group;
@@ -129,7 +129,7 @@ fn targets(changes: &[Change]) -> Vec<Target> {
         },
         Target::RecentEntry {
             key: "folder:/repo".to_owned(),
-            spec: tiny_config::WorkspaceSpec::SingleFolder("/repo".into()),
+            spec: tiny_core::config::WorkspaceSpec::SingleFolder("/repo".into()),
             pinned: false,
         },
         Target::WorkspaceRoot {

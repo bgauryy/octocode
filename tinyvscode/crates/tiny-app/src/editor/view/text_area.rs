@@ -13,8 +13,8 @@ use crate::editor::files::Editor;
 use crate::editor::highlight::CodeColors;
 use crate::editor::linked_tags::{LinkedAnchor, apply_after_edit, supports_linked_tags};
 use crate::editor::prefs::EditorPrefs;
-use crate::look::design;
 use crate::shell::menu;
+use tiny_ui::design;
 
 /// What the text area is drawn with.
 pub(super) struct Text {
@@ -79,10 +79,11 @@ pub(super) fn text_area(ui: &mut Ui, editor: &mut Editor, text: &Text) {
     let multi_snap = editing
         .then(|| editor.view.multi.snapshot(ui.ctx(), id, &editor.text))
         .flatten();
-    let tag_anchor =
-        (prefs.linked_editing && multi_snap.is_none() && supports_linked_tags(&editor.path))
-            .then(|| LinkedAnchor::capture(&editor.text, editor.cursor))
-            .flatten();
+    let tag_anchor = (prefs.linked_editing
+        && multi_snap.is_none()
+        && supports_linked_tags(&editor.path))
+    .then(|| LinkedAnchor::capture(&editor.text, editor.cursor, (editor.id, editor.revision)))
+    .flatten();
     let viewport = ui.clip_rect();
     // Cmd+click goes to a definition: the widget keeps the selection it had.
     let held = crate::lsp::command_click(ui, &editor.view.lsp, viewport)
@@ -191,7 +192,7 @@ fn decorate(
             ui,
             galley,
             origin,
-            &editor.text,
+            (&editor.text, (editor.id, editor.revision)),
             editor.cursor,
             &text.colors,
         );
@@ -300,6 +301,9 @@ fn lsp_after(
         editor: editor.id,
         widget: id,
         text: &editor.text,
+        buf: Some(&editor.buf),
+        char_offset: 0,
+        window_chars: usize::MAX,
         text_hash: editor.view.text_hash,
         layout: editor.view.layouts,
         galley: &output.galley,

@@ -1,6 +1,6 @@
 //! Accepting a suggestion: its edits in the text as one change, and the caret.
 
-use tiny_lsp::{Completion, Insert, Position};
+use tiny_core::lsp::{Completion, Insert, Position};
 
 use crate::lsp::text::byte_at;
 
@@ -28,8 +28,8 @@ pub fn accept(text: &str, accept: &Accept, caret: usize) -> Option<(String, usiz
     let typed = caret.saturating_sub(accept.asked_at);
     // `moves`: whether a place exactly where the list was asked for moves with the typing.
     let place = |position: Position, moves: bool| -> Option<usize> {
-        let at = tiny_lsp::char_index_of(text, position);
-        if tiny_lsp::position_of(text, at) != position {
+        let at = tiny_core::lsp::char_index_of(text, position);
+        if tiny_core::lsp::position_of(text, at) != position {
             return None;
         }
         let after = at > accept.asked_at || (moves && at == accept.asked_at);
@@ -89,7 +89,7 @@ pub fn accept(text: &str, accept: &Accept, caret: usize) -> Option<(String, usiz
 }
 #[cfg(test)]
 mod tests {
-    use tiny_lsp::{Range as LspRange, TextEdit};
+    use tiny_core::lsp::{Range as LspRange, TextEdit};
 
     use super::*;
 
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_snippet_caret_lands_on_its_first_stop() {
-        let (snippet, caret) = tiny_lsp::features::strip_snippet("push(${1:value})$0");
+        let (snippet, caret) = tiny_core::lsp::features::strip_snippet("push(${1:value})$0");
         let mut item = Completion::new("push");
         item.insert = Insert::Text(snippet);
         item.caret = caret;

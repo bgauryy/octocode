@@ -64,7 +64,7 @@ fn lab() -> Option<Lab> {
 impl Lab {
     /// The recorder's command line; `tag` marks its lines (and makes another identity).
     fn command(&self, tag: &str) -> String {
-        tiny_lsp::join_command(&[
+        tiny_core::lsp::join_command(&[
             self.python.to_owned(),
             self.script.display().to_string(),
             self.log.display().to_string(),

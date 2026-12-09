@@ -7,9 +7,9 @@ use eframe::egui::{
 
 use super::{COLLAPSE_TREE, menu_command, note, with_shortcut};
 use crate::app::{Action, App, SideView, Tab};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::mix;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 impl App {
     /// The narrow strip of view icons at the far left.
@@ -63,29 +63,19 @@ impl App {
                 } else {
                     design::BADGE
                 };
-                let galley =
-                    design::label_galley(ui, &text, size, self.theme.on_accent(), f32::INFINITY);
                 // On the lower right corner of the item's highlight, as VS Code places it,
-                // half out of it on both sides; a wider count grows to the left.
+                // half out of it on both sides; a wider count grows to the left. A ring in
+                // the rail's color sets it apart from the highlight under it.
                 let frame = rect.shrink(1.5 * design::UNIT);
                 let out = 0.5 * design::UNIT;
-                let width = (galley.size().x + 2.0 * design::UNIT).max(design::BADGE_HEIGHT);
-                let pill = egui::Rect::from_min_size(
-                    egui::pos2(
-                        frame.right() + out - width,
-                        frame.bottom() + out - design::BADGE_HEIGHT,
-                    ),
-                    Vec2::new(width, design::BADGE_HEIGHT),
+                design::count_badge(
+                    ui,
+                    frame.right() + out,
+                    frame.bottom() + out - design::BADGE_HEIGHT / 2.0,
+                    (&text, size),
+                    (self.theme.accent, self.theme.on_accent()),
+                    Some(self.theme.panel),
                 );
-                // A ring in the rail's color sets it apart from the highlight under it.
-                ui.painter().rect_filled(
-                    pill.expand(1.0),
-                    CornerRadius::same(design::PILL + 1),
-                    self.theme.panel,
-                );
-                ui.painter()
-                    .rect_filled(pill, CornerRadius::same(design::PILL), self.theme.accent);
-                design::paint_centered(ui, pill.center(), galley, self.theme.on_accent());
             }
             let shortcut_title = match view {
                 SideView::SourceControl => "View: Show Source Control",
@@ -101,6 +91,7 @@ impl App {
             }
         }
         self.plugin_rail_items(ui);
+        self.rail_settings(ui);
     }
 
     pub(super) fn side_panel(&mut self, ui: &mut Ui) {

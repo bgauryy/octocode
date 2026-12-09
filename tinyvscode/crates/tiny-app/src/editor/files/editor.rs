@@ -13,6 +13,9 @@ use crate::editor::highlight::Language;
 use crate::editor::history::History;
 
 const MAX_PENDING_DELTAS: usize = 64;
+/// The largest text whose edits the undo history records. Recording compares the whole text
+/// with a copy of it on every edit; above this, typing would pay for that on each key.
+const UNDO_MAX_TEXT: usize = 1 << 20;
 
 /// An open text file.
 #[derive(Debug)]
@@ -26,7 +29,7 @@ pub struct Editor {
     /// Chunked piece buffer for `O(groups)` line/char/UTF-16 indexing and viewport windowing.
     pub buf: PieceBuffer,
     /// Incremental UTF-16 `EditDelta`s accumulated since the last LSP sync.
-    pub pending_deltas: Vec<tiny_lsp::EditDelta>,
+    pub pending_deltas: Vec<tiny_core::lsp::EditDelta>,
     /// The text holds edits not yet on disk: a save is pending, or failed.
     pub dirty: bool,
     /// The file on disk as seen at the last open, reload or save.
@@ -127,18 +130,19 @@ impl Editor {
     }
 
     /// Applies a direct `[range.start .. range.end)` byte replacement in `O(touched_chunks)` on
-    /// `self.buf` and records its [`tiny_lsp::EditDelta`] without scanning the whole buffer.
+    /// `self.buf` and records its [`tiny_core::lsp::EditDelta`] without scanning the whole buffer.
     pub fn apply_byte_edit(
         &mut self,
         range: std::ops::Range<usize>,
         replacement: &str,
         now: Instant,
-    ) -> tiny_lsp::EditDelta {
+    ) -> tiny_core::lsp::EditDelta {
         let delta = self.buf.replace_bytes(range.clone(), replacement);
         self.text.replace_range(range, replacement);
         self.push_delta(delta.clone());
-        // Skip whole-file `History` snapshots above `1 MiB` so multi-megabyte typing stays `< 1 ms`.
-        self.history_current = self.text.len() <= (1 << 20);
+        // Skip whole-file `History` snapshots above the limit so multi-megabyte typing stays
+        // `< 1 ms`.
+        self.history_current = self.text.len() <= UNDO_MAX_TEXT;
         if self.history_current {
             self.history.typed(&self.text);
         }
@@ -146,12 +150,12 @@ impl Editor {
         delta
     }
 
-    /// Drains accumulated incremental [`tiny_lsp::EditDelta`]s for `LspJob::SyncDelta`.
-    pub fn take_lsp_deltas(&mut self) -> Vec<tiny_lsp::EditDelta> {
+    /// Drains accumulated incremental [`tiny_core::lsp::EditDelta`]s for `LspJob::SyncDelta`.
+    pub fn take_lsp_deltas(&mut self) -> Vec<tiny_core::lsp::EditDelta> {
         std::mem::take(&mut self.pending_deltas)
     }
 
-    fn push_delta(&mut self, delta: tiny_lsp::EditDelta) {
+    fn push_delta(&mut self, delta: tiny_core::lsp::EditDelta) {
         if self.pending_deltas.len() < MAX_PENDING_DELTAS {
             self.pending_deltas.push(delta);
         } else {
@@ -183,7 +187,7 @@ impl Editor {
     /// range. When the history is not current (skipped above `1 MiB`, parked) the line index
     /// diffs on its own. The changed line, for the language server's delta.
     fn record_edit(&mut self, typing: bool) -> Option<usize> {
-        let small = self.text.len() <= (1 << 20);
+        let small = self.text.len() <= UNDO_MAX_TEXT;
         if small && self.history_current && self.history.seen_len() == Some(self.buf.len_bytes()) {
             let (at, removed, inserted) = self.history.record_range(&self.text, typing)?;
             let delta = self
@@ -211,8 +215,32 @@ impl Editor {
             .invalidate_from_line(line, self.revision);
     }
 
+    /// Releases transient view/undo caches when parking a workspace in RAM.
+    pub fn park_caches(&mut self) {
+        self.history.park();
+        self.history_current = false;
+        self.view.park();
+    }
+
+    /// Rehydrates undo `seen` state when a parked workspace returns to the foreground. A file
+    /// of any size: a history left parked has no text to measure the next change against.
+    pub fn unpark_caches(&mut self) {
+        let applies = self.history.unpark(&self.text);
+        self.history_current = applies && self.text.len() <= UNDO_MAX_TEXT;
+    }
+
+    /// Whether the file is too large for its edits to be recorded: Undo and Redo then do
+    /// nothing, since the only step the history could make is "everything since it last
+    /// looked", and taking that back would throw away far more than the last edit.
+    pub fn undo_limited(&self) -> bool {
+        self.text.len() > UNDO_MAX_TEXT
+    }
+
     /// Takes back the newest change; returns where the text cursor goes, in characters.
     pub fn undo(&mut self, now: Instant) -> Option<usize> {
+        if self.undo_limited() {
+            return None;
+        }
         let cursor = self.history.undo(&mut self.text)?;
         let dirty_line = self.sync_piece_buffer();
         self.edited_at_line(now, dirty_line);
@@ -221,6 +249,9 @@ impl Editor {
 
     /// Does the change undone last again; returns where the text cursor goes.
     pub fn redo(&mut self, now: Instant) -> Option<usize> {
+        if self.undo_limited() {
+            return None;
+        }
         let cursor = self.history.redo(&mut self.text)?;
         let dirty_line = self.sync_piece_buffer();
         self.edited_at_line(now, dirty_line);
@@ -320,7 +351,7 @@ impl Editor {
         self.buf = PieceBuffer::from_text(&text);
         self.pending_deltas.clear();
         self.text = text;
-        self.history_current = self.text.len() <= (1 << 20);
+        self.history_current = self.text.len() <= UNDO_MAX_TEXT;
         if self.history_current {
             self.history.step(&self.text);
         }
@@ -359,6 +390,9 @@ impl Editor {
 
 mod background_save;
 mod disk;
+mod draft;
 pub use disk::{DiskCheck, DiskSeen};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod undo_limit_tests;

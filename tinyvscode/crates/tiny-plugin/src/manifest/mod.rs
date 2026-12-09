@@ -177,7 +177,7 @@ impl PluginManifest {
         .collect()
     }
 
-    pub fn legacy_views(&self) -> Vec<PluginView> {
+    pub(crate) fn normalized_views(&self) -> Vec<PluginView> {
         self.views
             .iter()
             .map(|v| PluginView {

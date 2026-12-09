@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tiny_config::WorkspaceSpec;
+use tiny_core::config::WorkspaceSpec;
 
 use crate::editor::fileops;
 use crate::shell::dnd::shell_escape_paths;
@@ -133,7 +133,7 @@ impl App {
         let mut workspace_files = Vec::new();
         let mut files = Vec::new();
         for p in paths {
-            if tiny_config::is_workspace_file(&p) {
+            if tiny_core::config::is_workspace_file(&p) {
                 workspace_files.push(p);
             } else if p.is_dir() {
                 dirs.push(p);

@@ -3,18 +3,56 @@
 //! off-thread native OS file/folder dialog (`dialog_os`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, Context, CornerRadius, Frame, Key, Margin, ScrollArea, Sense, Ui,
+    self, Align2, Color32, Context, CornerRadius, Key, Margin, ScrollArea, Sense, Ui,
 };
 
 use super::{Overlay, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::workspace::PathPurpose;
 use crate::app::{Action, App};
-use crate::look::design;
-use crate::look::icons;
+use tiny_ui::design;
+use tiny_ui::icons;
+
+/// How long a folder listing is shown before the folder is read again, so a file made
+/// meanwhile turns up without the folder being read on every frame.
+const LISTING_FRESH: Duration = Duration::from_secs(2);
+
+/// The candidates for one typed path, and when its folder was read.
+pub(super) struct PathCandidates {
+    query: String,
+    purpose: PathPurpose,
+    read_at: Instant,
+    items: Arc<Vec<(PathBuf, bool)>>,
+}
 
 impl Overlay {
+    /// The candidates for the typed path. The folder is read when the path or the purpose
+    /// changes and again after [`LISTING_FRESH`], never once a frame: a large folder or a
+    /// slow volume would otherwise stall the window for as long as the overlay is open.
+    fn path_candidates(&mut self, purpose: PathPurpose) -> Arc<Vec<(PathBuf, bool)>> {
+        let fresh = self.path_candidates.as_ref().is_some_and(|kept| {
+            kept.query == self.query
+                && kept.purpose == purpose
+                && kept.read_at.elapsed() < LISTING_FRESH
+        });
+        if !fresh {
+            let items = Arc::new(list_completions(&expand_tilde(&self.query), purpose));
+            self.path_candidates = Some(PathCandidates {
+                query: self.query.clone(),
+                purpose,
+                read_at: Instant::now(),
+                items,
+            });
+        }
+        self.path_candidates
+            .as_ref()
+            .map(|kept| Arc::clone(&kept.items))
+            .unwrap_or_default()
+    }
+
     pub(super) fn show_open_path(
         &mut self,
         ctx: &Context,
@@ -23,7 +61,7 @@ impl Overlay {
     ) -> bool {
         self.seed_open_path_query(&app.root, purpose);
         let expanded = expand_tilde(&self.query);
-        let candidates = list_completions(&expanded, purpose);
+        let candidates = self.path_candidates(purpose);
         let len = candidates.len();
         self.cursor = self.cursor.min(len.saturating_sub(1));
         let (mut open, submit, tab_complete) = self.read_open_path_keys(ctx, len);
@@ -152,7 +190,7 @@ impl Overlay {
         let mut browse_clicked = false;
         let mut row_clicked = None;
         let mut cursor = self.cursor;
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         let win = egui::Window::new("overlay-open-path")
             .title_bar(false)
             .resizable(false)
@@ -324,4 +362,37 @@ fn draw_candidate(
     let gal = design::label_galley(ui, &label, design::TEXT, col, rect.width() - 2.0 * pad);
     design::paint_left(ui, rect, rect.left() + pad, gal);
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::overlay::OverlayKind;
+
+    /// The folder was once read on every frame the overlay was open. It is read when the
+    /// typed path changes, and what was listed is shown until then.
+    #[test]
+    fn the_folder_is_read_when_the_path_changes_not_on_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("alpha.rs"), "").unwrap();
+        let purpose = PathPurpose::OpenFileOrFolder;
+        let typed = format!("{}{}", dir.path().display(), std::path::MAIN_SEPARATOR);
+        let mut overlay = Overlay::with_query(OverlayKind::OpenPath(purpose), typed.clone());
+        let names = |items: &[(PathBuf, bool)]| -> Vec<String> {
+            items
+                .iter()
+                .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let first = overlay.path_candidates(purpose);
+        assert_eq!(names(&first), ["alpha.rs"]);
+        // A second frame with the same path: the same listing, not a second read.
+        std::fs::write(dir.path().join("beta.rs"), "").unwrap();
+        let second = overlay.path_candidates(purpose);
+        assert!(Arc::ptr_eq(&first, &second));
+        // The path changed: the folder is read again.
+        overlay.query = format!("{typed}b");
+        assert_eq!(names(&overlay.path_candidates(purpose)), ["beta.rs"]);
+    }
 }

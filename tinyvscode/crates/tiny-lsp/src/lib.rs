@@ -23,6 +23,7 @@
 //! "use", "install" or "missing tool" offers) and [`install`] (run a recipe into
 //! `~/.tinyeditor/servers/<server>/` on a background thread, with progress, output lines and
 //! cancel).
+#![forbid(unsafe_code)]
 
 pub mod catalog;
 mod client;

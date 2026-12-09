@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use tiny_git::{Commit, FileDiff, Status};
-use tiny_notify::Notification;
-use tiny_plugin::Plugin;
-use tiny_plugin::package::StagedInstall;
+use tiny_core::git::{Commit, FileDiff, Status};
+use tiny_core::notify::Notification;
+use tiny_core::plugin::Plugin;
+use tiny_core::plugin::package::StagedInstall;
 
 use crate::editor::files::Opened;
 use crate::host::ops_ui::HostUiRequest;
@@ -55,7 +55,7 @@ pub enum Msg {
     PluginDiagnostics {
         plugin: String,
         path: Option<PathBuf>,
-        diagnostics: Vec<tiny_lsp::Diagnostic>,
+        diagnostics: Vec<tiny_core::lsp::Diagnostic>,
     },
     PluginOpenForm {
         plugin: String,
@@ -91,10 +91,10 @@ pub enum Msg {
         result: std::io::Result<PathBuf>,
     },
     /// Matches a running search found, with the number of that search.
-    SearchBatch(u64, Vec<tiny_search::Match>),
+    SearchBatch(u64, Vec<tiny_core::search::Match>),
     SearchDone {
         generation: u64,
-        result: Result<tiny_search::Summary>,
+        result: Result<tiny_core::search::Summary>,
         took: Duration,
     },
     Log(Result<Vec<Commit>>),
@@ -108,7 +108,7 @@ pub enum Msg {
     LspStarted {
         server: super::servers::ServerId,
         generation: u64,
-        result: Result<tiny_lsp::Server>,
+        result: Result<tiny_core::lsp::Server>,
     },
     /// The connection to a running language server ended.
     LspExited {
@@ -121,9 +121,9 @@ pub enum Msg {
         generation: u64,
         path: PathBuf,
         version: Option<i32>,
-        diagnostics: Vec<tiny_lsp::Diagnostic>,
+        diagnostics: Vec<tiny_core::lsp::Diagnostic>,
     },
-    Definition(Result<Option<tiny_lsp::Location>>),
+    Definition(Result<Option<tiny_core::lsp::Location>>),
     /// Language servers above `lsp_max_rss_mb`: generation, name and MiB.
     LspRss(Vec<(u64, String, u64)>),
     /// A language server missed an edit to this file: send it the whole text again.
@@ -144,7 +144,7 @@ pub enum Msg {
     /// Who last changed the caret's line, for the status bar.
     Blame {
         key: super::blame::BlameKey,
-        blame: Option<tiny_git::LineBlame>,
+        blame: Option<tiny_core::git::LineBlame>,
     },
     Files(Result<Vec<PathBuf>>),
     LastMessage(Result<String>),
@@ -164,7 +164,7 @@ pub enum Msg {
     /// A tool call of a coding agent, for the UI thread to answer.
     Agent(crate::agent::Request),
     /// A streamed event from the running `ACP` v1 agent child process.
-    Acp(u64, tiny_agent::acp::AcpEvent),
+    Acp(u64, tiny_core::agent::acp::AcpEvent),
     /// Imports rewritten after a rename: files written on the worker, and new text for open tabs.
     ImportsRewritten {
         written: usize,
@@ -178,7 +178,10 @@ pub enum Msg {
     Saved {
         path: PathBuf,
         revision: u64,
-        result: Result<()>,
+        /// The user asked for this save: a failure is always announced.
+        explicit: bool,
+        /// The file's stamp as the write left it; `None` when a newer save was on disk.
+        result: Result<Option<tiny_core::fs::save::Stamp>>,
     },
     /// A Replace All finished writing the files no tab has open.
     Replaced(super::dispatch::replace::ReplaceTally),
@@ -211,6 +214,11 @@ pub enum Msg {
         root: PathBuf,
         tree: crate::editor::files::Node,
     },
+    /// Subfolder's directory entries loaded off-thread after UI expansion.
+    FolderChildrenLoaded {
+        folder: PathBuf,
+        children: Vec<crate::editor::files::Node>,
+    },
     /// Off-thread workspace symbol scan finished (`Cmd/Ctrl+T`).
     SymbolsLoaded {
         generation: u64,
@@ -224,6 +232,8 @@ pub enum Msg {
         path: PathBuf,
         entries: Vec<crate::editor::timeline::TimelineEntry>,
     },
+    /// Off-thread `Developer: Open Process Explorer` report ready to show.
+    ProcessExplorer(String),
 }
 
 /// What a file operation did, with the full paths it made or removed.

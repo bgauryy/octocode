@@ -4,6 +4,7 @@ mod bar;
 mod conflicts;
 mod decor;
 pub(crate) mod fold;
+mod line_index;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -24,13 +25,13 @@ use crate::editor::highlight::{self, CodeColors, State};
 use crate::editor::multi_cursor::MultiCursor;
 use crate::editor::prefs::EditorPrefs;
 use crate::editor::sticky::show_sticky_bar;
-use crate::look::design;
 use bar::{conflict_bar, unsaved_bar};
 use conflicts::tint_conflicts;
 pub(crate) use selection::set_cursor;
 use selection::trim_widget_undo;
 pub use selection::{copy_selection, put_cursor, replace, select};
 use text_area::{Text, gutter_width, text_area};
+use tiny_ui::design;
 
 /// Files up to this line count color every line once; larger files color a sliding viewport
 /// window (`±160` lines bucketed by `64` lines) so `450 KiB` files lay out in `< 2 ms`.
@@ -44,6 +45,8 @@ type StickyCache = ((u64, usize), Arc<Vec<crate::editor::sticky::StickyHeader>>)
 #[derive(Default)]
 pub struct Cache {
     galley: Option<Box<(Key, Arc<Galley>)>>,
+    /// The chunks the galley was joined from: an edit lays out one of them again.
+    chunks: design::long_text::ChunkedLayout,
     galley_contains_source: bool,
     row_lines: Vec<Option<u32>>,
     /// Cached per-line start [`State`] + line byte offsets for viewport-windowed syntax coloring.
@@ -106,43 +109,22 @@ pub(crate) fn hash_str(text: &str) -> u64 {
 }
 
 impl Cache {
-    fn ensure_line_index(
-        &mut self,
-        text: &str,
-        text_hash: u64,
-        language: Option<&Arc<highlight::Language>>,
-    ) -> (&[usize], &[State]) {
-        let lang_id = LanguageId(language.cloned());
-        let needs_rebuild = self
-            .line_index
-            .as_deref()
-            .is_none_or(|(h, l, _, _)| *h != text_hash || *l != lang_id);
-        if needs_rebuild {
-            let mut starts = Vec::with_capacity(text.len() / 36 + 1);
-            let mut states = Vec::with_capacity(starts.capacity());
-            let mut offset = 0usize;
-            let mut state = State::Code;
-            for raw in text.split_inclusive('\n') {
-                starts.push(offset);
-                states.push(state);
-                if let Some(lang) = language {
-                    let code = raw.strip_suffix('\n').unwrap_or(raw);
-                    state = lang.line(code, state).1;
-                }
-                offset += raw.len();
-            }
-            if starts.is_empty() {
-                starts.push(0);
-                states.push(State::Code);
-            }
-            self.line_index = Some(Box::new((text_hash, lang_id, starts, states)));
-        }
-        self.line_index
-            .as_deref()
-            .map_or((&[], &[]), |(_, _, st, ss)| (st.as_slice(), ss.as_slice()))
+    /// Releases derived layout/galley caches while the workspace is parked off-screen.
+    pub fn park(&mut self) {
+        self.galley = None;
+        self.chunks.clear();
+        self.galley_contains_source = false;
+        self.row_lines = Vec::new();
+        self.line_index = None;
+        self.window_galley = windowed_edit::WindowGalley::default();
     }
 
-    fn layout_text_hash(&self, text: &str) -> u64 {
+    /// The hash of `text`, taken from the galley kept here when it still holds this text.
+    /// After a reset of the glyph atlas that galley points into the old one, and is dropped.
+    fn layout_text_hash(&mut self, ui: &Ui, text: &str) -> u64 {
+        if !self.chunks.fresh(ui.ctx()) {
+            self.galley = None;
+        }
         // The galley already owns an immutable copy. Comparing bytes also detects in-place edits.
         self.galley
             .as_deref()
@@ -159,7 +141,7 @@ impl Cache {
         colors: CodeColors,
         wrap: f32,
     ) -> Arc<Galley> {
-        let text_hash = self.layout_text_hash(text);
+        let text_hash = self.layout_text_hash(ui, text);
         let row = design::code_row(ui, font).height;
         let (line_starts_len, window) = {
             let (starts, _) = self.ensure_line_index(text, text_hash, language);
@@ -254,7 +236,7 @@ impl Cache {
             section.format.line_height = Some(row);
             section.format.valign = egui::Align::Center;
         }
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let galley = self.chunks.layout(ui, job);
         self.galley_contains_source = galley.text() == text;
         self.text_hash = key.text;
         self.layouts += 1;

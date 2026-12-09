@@ -3,6 +3,7 @@ Type=Application
 Name=Tinyeditor
 Comment=Native code editor
 Exec=tinyeditor %F
+Icon=tinyeditor
 Terminal=false
 Categories=Development;TextEditor;
 StartupNotify=true

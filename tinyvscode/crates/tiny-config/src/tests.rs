@@ -229,3 +229,21 @@ fn v7_rejects_mcp_server_with_empty_command() {
     let err = Config::parse(missing_text).unwrap_err().to_string();
     assert!(err.contains("sentry"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn ensure_home_and_store_enforce_private_directory_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = tmp.path().join("dot-tinyeditor");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    super::ensure_home(&home).unwrap();
+    let mode = std::fs::metadata(&home).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o700,
+        "home directory must be locked down to 0700, got {mode:o}"
+    );
+}

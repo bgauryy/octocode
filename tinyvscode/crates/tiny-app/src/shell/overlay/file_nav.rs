@@ -5,14 +5,14 @@
 //! - `OverlayKind::GotoLine` (`Ctrl+G` or `:line[:col]` in Quick Open): jumps directly to a
 //!   1-based `(line, column)` in the active editor tab.
 
-use eframe::egui::{self, Align2, Context, Frame, Key, Margin};
+use eframe::egui::{self, Align2, Context, Key, Margin};
 
 use super::lean_overlays::ModalRow;
 use super::{Overlay, OverlayKind, dim_behind, pressed_outside};
 use crate::app::symbols::extract_file_symbols;
 use crate::app::{Action, App, Tab};
 use crate::editor::files::parse_goto_line;
-use crate::look::design;
+use tiny_ui::design;
 
 impl Overlay {
     pub(super) fn try_file_prefix_redirect(&self, app: &mut App) -> bool {
@@ -106,7 +106,7 @@ impl Overlay {
             }
         });
         dim_behind(ctx, app);
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         let win = egui::Window::new("overlay-goto-line")
             .title_bar(false)
             .resizable(false)
@@ -168,7 +168,7 @@ impl Overlay {
         &mut self,
         ctx: &Context,
         app: &mut App,
-        locs: &[tiny_lsp::Location],
+        locs: &[tiny_core::lsp::Location],
     ) -> bool {
         let rows: Vec<ModalRow> = locs
             .iter()
@@ -205,7 +205,7 @@ impl Overlay {
         &mut self,
         ctx: &Context,
         app: &mut App,
-        items: &[tiny_lsp::CodeActionItem],
+        items: &[tiny_core::lsp::CodeActionItem],
     ) -> bool {
         let rows: Vec<ModalRow> = items
             .iter()

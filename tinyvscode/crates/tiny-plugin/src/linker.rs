@@ -1,13 +1,22 @@
 //! `wasmi` host import linker (`tiny.call`, `tiny.log`, and legacy `api = 2..4` imports).
 
+mod legacy;
+
 use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::Result;
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use wasmi::{Caller, Engine, Linker, Module};
 
+pub(crate) use self::legacy::default_host_call;
+use self::legacy::link_legacy_imports;
 use crate::running::{HostState, wasm_error};
-use crate::{Host, MAX_LOG_LINE_CHARS, MAX_LOG_LINES, MAX_OUTPUT_BYTES, Permission};
+use crate::{MAX_LOG_LINE_CHARS, MAX_LOG_LINES, MAX_OUTPUT_BYTES, Permission};
+
+const PLUGIN_MODULE_CACHE_CAP: usize = 16;
+const MAX_RETAINED_SCRATCH_BYTES: usize = 64 << 10;
 
 /// Allocates `bytes.len()` in plugin linear memory via `tiny_alloc` and returns `(ptr << 32) | len`.
 pub(crate) fn give(caller: &mut Caller<'_, HostState>, bytes: Option<Vec<u8>>) -> i64 {
@@ -39,7 +48,7 @@ pub(crate) fn give(caller: &mut Caller<'_, HostState>, bytes: Option<Vec<u8>>) -
     handed.unwrap_or(-1)
 }
 
-fn take(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+fn borrow_guest_str<'a>(caller: &'a Caller<'_, HostState>, ptr: i32, len: i32) -> Option<&'a str> {
     let memory = match caller.data().memory {
         Some(mem) => mem,
         None => caller.get_export("memory")?.into_memory()?,
@@ -49,13 +58,27 @@ fn take(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<Vec<u8>> {
         return None;
     }
     let offset = usize::try_from(ptr.cast_unsigned()).ok()?;
-    let mut buffer = vec![0u8; len];
-    memory.read(caller, offset, &mut buffer).ok()?;
-    Some(buffer)
+    let end = offset.checked_add(len)?;
+    let slice = memory.data(caller).get(offset..end)?;
+    std::str::from_utf8(slice).ok()
 }
 
-fn take_text(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
-    String::from_utf8(take(caller, ptr, len)?).ok()
+pub(super) fn take(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+    let memory = match caller.data().memory {
+        Some(mem) => mem,
+        None => caller.get_export("memory")?.into_memory()?,
+    };
+    let len = usize::try_from(len.cast_unsigned()).ok()?;
+    if len > MAX_OUTPUT_BYTES {
+        return None;
+    }
+    let offset = usize::try_from(ptr.cast_unsigned()).ok()?;
+    let end = offset.checked_add(len)?;
+    Some(memory.data(caller).get(offset..end)?.to_vec())
+}
+
+pub(super) fn take_text(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
+    borrow_guest_str(caller, ptr, len).map(str::to_owned)
 }
 
 fn push_log_line(log: &mut VecDeque<String>, text: &str) {
@@ -113,8 +136,14 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<HostState>> {
             "tiny",
             "log",
             |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-                if let Some(text) = take_text(&caller, ptr, len) {
-                    push_log_line(&mut caller.data_mut().log, &text);
+                let line = borrow_guest_str(&caller, ptr, len)
+                    .map(|text| text.chars().take(MAX_LOG_LINE_CHARS).collect::<String>());
+                if let Some(truncated) = line {
+                    let log = &mut caller.data_mut().log;
+                    if log.len() == MAX_LOG_LINES {
+                        log.pop_front();
+                    }
+                    log.push_back(truncated);
                 }
             },
         )
@@ -129,12 +158,20 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<HostState>> {
              json_ptr: i32,
              json_len: i32|
              -> i64 {
-                let (Some(op), Some(req)) = (
-                    take_text(&caller, op_ptr, op_len),
-                    take_text(&caller, json_ptr, json_len),
-                ) else {
+                let mut op = std::mem::take(&mut caller.data_mut().scratch_op);
+                let mut req = std::mem::take(&mut caller.data_mut().scratch_req);
+                op.clear();
+                req.clear();
+                let copied = (|| {
+                    op.push_str(borrow_guest_str(&caller, op_ptr, op_len)?);
+                    req.push_str(borrow_guest_str(&caller, json_ptr, json_len)?);
+                    Some(())
+                })();
+                if copied.is_none() {
+                    caller.data_mut().scratch_op = op;
+                    caller.data_mut().scratch_req = req;
                     return -1;
-                };
+                }
                 let resp = dispatch_tiny_call(&mut caller, &op, &req);
                 let bytes = if resp.len() > MAX_OUTPUT_BYTES {
                     json!({
@@ -152,6 +189,12 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<HostState>> {
                 } else {
                     resp.into_bytes()
                 };
+                if op.capacity() <= MAX_RETAINED_SCRATCH_BYTES {
+                    caller.data_mut().scratch_op = op;
+                }
+                if req.capacity() <= MAX_RETAINED_SCRATCH_BYTES {
+                    caller.data_mut().scratch_req = req;
+                }
                 give(&mut caller, Some(bytes))
             },
         )
@@ -160,99 +203,52 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<HostState>> {
     Ok(linker)
 }
 
-fn link_legacy_imports(linker: &mut Linker<HostState>) -> Result<()> {
-    linker
-        .func_wrap("tiny", "changes", |mut caller: Caller<'_, HostState>| {
-            let changes = caller.data_mut().host.changes();
-            give(&mut caller, Some(changes.into_bytes()))
-        })
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "read_file",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-                let bytes = take_text(&caller, ptr, len)
-                    .and_then(|path| caller.data_mut().host.read_file(&path));
-                give(&mut caller, bytes)
-            },
-        )
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "diff",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, staged: i32| {
-                let diff = take_text(&caller, ptr, len)
-                    .and_then(|path| caller.data_mut().host.diff(&path, staged != 0));
-                give(&mut caller, diff.map(String::into_bytes))
-            },
-        )
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap("tiny", "selection", |mut caller: Caller<'_, HostState>| {
-            let selected = caller.data().selection.clone();
-            give(&mut caller, selected.map(String::into_bytes))
-        })
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "storage_get",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-                let value = take_text(&caller, ptr, len)
-                    .and_then(|key| caller.data_mut().host.storage_get(&key));
-                give(&mut caller, value)
-            },
-        )
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "storage_set",
-            |mut caller: Caller<'_, HostState>, kptr: i32, klen: i32, vptr: i32, vlen: i32| {
-                let stored = match (take_text(&caller, kptr, klen), take(&caller, vptr, vlen)) {
-                    (Some(key), Some(value)) => caller.data_mut().host.storage_set(&key, &value),
-                    _ => false,
-                };
-                i32::from(stored)
-            },
-        )
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "run_in_terminal",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-                if let Some(command) = take_text(&caller, ptr, len) {
-                    caller.data_mut().host.run_in_terminal(&command);
-                }
-            },
-        )
-        .map_err(wasm_error)?;
-    linker
-        .func_wrap(
-            "tiny",
-            "notify",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> i64 {
-                let posted = take_text(&caller, ptr, len)
-                    .is_some_and(|json| caller.data_mut().host.notify(&json));
-                if posted { 1 } else { -1 }
-            },
-        )
-        .map_err(wasm_error)?;
-    Ok(())
+pub(crate) fn shared_engine_and_linker() -> Result<&'static (Engine, Linker<HostState>)> {
+    static SHARED: OnceLock<Result<(Engine, Linker<HostState>), String>> = OnceLock::new();
+    let init = SHARED.get_or_init(|| {
+        let mut config = wasmi::Config::default();
+        config.consume_fuel(true);
+        config.compilation_mode(wasmi::CompilationMode::LazyTranslation);
+        let engine = Engine::new(&config);
+        let host_linker = linker(&engine).map_err(|e| e.to_string())?;
+        Ok((engine, host_linker))
+    });
+    init.as_ref().map_err(|msg| anyhow::anyhow!("{msg}"))
 }
 
-pub(crate) fn validate_wasm_imports(
-    wasm: &[u8],
-    permissions: &[Permission],
-) -> Result<(Engine, Module)> {
-    let mut config = wasmi::Config::default();
-    config.consume_fuel(true);
-    config.compilation_mode(wasmi::CompilationMode::LazyTranslation);
-    let engine = Engine::new(&config);
-    let module = Module::new(&engine, wasm).map_err(wasm_error)?;
+type CachedModule = ([u8; 32], usize, Module);
+
+fn compile_cached_module(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    static CACHE: OnceLock<Mutex<VecDeque<CachedModule>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(PLUGIN_MODULE_CACHE_CAP)));
+    let digest: [u8; 32] = Sha256::digest(wasm).into();
+    let len = wasm.len();
+    {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = guard.iter().position(|(d, l, _)| *l == len && *d == digest)
+            && let Some(entry) = guard.remove(pos)
+        {
+            let module = entry.2.clone();
+            guard.push_back(entry);
+            return Ok(module);
+        }
+    }
+    let module = Module::new(engine, wasm).map_err(wasm_error)?;
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= PLUGIN_MODULE_CACHE_CAP {
+        guard.pop_front();
+    }
+    guard.push_back((digest, len, module.clone()));
+    Ok(module)
+}
+
+pub(crate) fn validate_wasm_imports(wasm: &[u8], permissions: &[Permission]) -> Result<Module> {
+    let (engine, _) = shared_engine_and_linker()?;
+    let module = compile_cached_module(engine, wasm)?;
     for import in module.imports() {
         if import.module() != "tiny" {
             anyhow::bail!(
@@ -271,70 +267,5 @@ pub(crate) fn validate_wasm_imports(
             );
         }
     }
-    Ok((engine, module))
-}
-
-pub(crate) fn default_host_call(
-    host: &mut (impl Host + ?Sized),
-    op: &str,
-    req_json: &str,
-) -> String {
-    let parsed: serde_json::Value = serde_json::from_str(req_json).unwrap_or_default();
-    match op {
-        "fs.read" => {
-            let path = parsed
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            match host.read_file(path) {
-                Some(bytes) => {
-                    json!({ "ok": true, "text": String::from_utf8_lossy(&bytes) }).to_string()
-                }
-                None => r#"{"ok":false,"code":"not_found"}"#.to_owned(),
-            }
-        }
-        "git.diff" => {
-            let rel_path = parsed
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let staged = parsed
-                .get("staged")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            match host.diff(rel_path, staged) {
-                Some(diff_text) => json!({ "ok": true, "patch": diff_text }).to_string(),
-                None => r#"{"ok":false,"code":"not_found"}"#.to_owned(),
-            }
-        }
-        "storage.get" => {
-            let key = parsed
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let value = host
-                .storage_get(key)
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-            json!({ "ok": true, "value": value }).to_string()
-        }
-        "storage.set" => {
-            let key = parsed
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let val_bytes = serde_json::to_vec(&parsed.get("value").cloned().unwrap_or_default())
-                .unwrap_or_default();
-            json!({ "ok": host.storage_set(key, &val_bytes) }).to_string()
-        }
-        "ui.notify" => json!({ "ok": host.notify(req_json) }).to_string(),
-        "terminal.propose" => {
-            if let Some(cmd) = parsed.get("command").and_then(serde_json::Value::as_str) {
-                host.run_in_terminal(cmd);
-                r#"{"ok":true,"queued":true}"#.to_owned()
-            } else {
-                r#"{"ok":false,"code":"invalid_request"}"#.to_owned()
-            }
-        }
-        _ => json!({ "ok": false, "code": "unsupported", "op": op }).to_string(),
-    }
+    Ok(module)
 }

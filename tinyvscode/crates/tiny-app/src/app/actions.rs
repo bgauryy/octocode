@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use tiny_git::{Change, SyncVerb};
+use tiny_core::git::{Change, SyncVerb};
 
 use crate::scm::diff::DiffAction;
 use crate::scm::panel::Group;
@@ -73,8 +73,10 @@ pub enum Action {
         hash: String,
         subject: String,
     },
-    /// Show the Markdown file being edited as a rendered page.
+    /// Show the Markdown, HTML or SVG file being edited as a rendered page.
     PreviewMarkdown,
+    /// The same for the open file at this path (its Preview button, its tab's menu).
+    PreviewFile(PathBuf),
     /// Open a file as text even when it has a preview.
     OpenAsText(PathBuf),
     /// Open a browser tab at this address; empty waits for one to be typed.
@@ -220,13 +222,14 @@ pub enum Action {
     /// Open or focus the configured coding agent (`Agent: Open`).
     OpenAgent,
     OpenChatEditor,
+    AttachEditorContext,
     MoveChatToPanel,
     /// Show or hide the right-hand Agent & Activity panel.
     ToggleAgentPanel,
     /// Switch this window in place to `WorkspaceSpec` (`Active` -> `Warm`).
-    SwitchWorkspace(tiny_config::WorkspaceSpec),
+    SwitchWorkspace(tiny_core::config::WorkspaceSpec),
     /// Open `WorkspaceSpec` in a separate native OS window.
-    OpenWorkspaceNewWindow(tiny_config::WorkspaceSpec),
+    OpenWorkspaceNewWindow(tiny_core::config::WorkspaceSpec),
     /// Spawn a new empty `tinyeditor --welcome` window.
     NewWindow,
     /// Close the active folder/workspace back to `Tab::Welcome`.
@@ -349,7 +352,7 @@ pub enum Action {
     /// `Cmd/Ctrl+.`: Request LSP code actions / quick fixes at the cursor.
     QuickFix,
     /// Apply a workspace-confined LSP `WorkspaceEdit` across open tabs and disk.
-    ApplyWorkspaceEdit(tiny_lsp::WorkspaceEdit),
+    ApplyWorkspaceEdit(tiny_core::lsp::WorkspaceEdit),
     /// Move a file or folder inside the workspace via Drag-and-Drop.
     MoveEntry {
         from: PathBuf,

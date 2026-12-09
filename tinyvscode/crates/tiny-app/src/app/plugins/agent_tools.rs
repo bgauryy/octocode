@@ -5,8 +5,8 @@ use std::sync::mpsc::Sender;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use tiny_agent::plugin_tools;
-use tiny_plugin::Permission;
+use tiny_core::agent::plugin_tools;
+use tiny_core::plugin::Permission;
 
 use super::super::App;
 use crate::host::tool_index::agent_tool_specs;
@@ -74,14 +74,19 @@ impl App {
         if !plugin.manifest.permissions.contains(&Permission::Agent) {
             bail!("plugin `{plugin_id}` does not hold `agent` permission");
         }
-        if !plugin
+        let Some(tool_spec) = plugin
             .manifest
             .agent
             .tool
             .iter()
-            .any(|t| t.name == tool_name)
-        {
+            .find(|t| t.name == tool_name)
+        else {
             bail!("plugin `{plugin_id}` has no MCP tool `{tool_name}`");
+        };
+        if self.restricted && !tool_spec.read_only {
+            bail!(
+                "restricted_workspace: plugin `{plugin_id}` tool `{tool_name}` is not `read_only` and cannot run in an untrusted workspace"
+            );
         }
         if !plugin.has_wasm {
             bail!("plugin `{plugin_id}` has no WebAssembly module to run `{tool_name}`");

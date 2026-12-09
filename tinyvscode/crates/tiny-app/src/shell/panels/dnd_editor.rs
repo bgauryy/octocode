@@ -1,12 +1,12 @@
 //! Panel-level Drag-and-Drop drop zones for Central Editor, Right-Side Split, Terminal PTYs,
 //! and end-of-frame Ghost Pill rendering.
 
-use eframe::egui::{Color32, CornerRadius, DragAndDrop, Pos2, Rect, Stroke, StrokeKind, Ui};
+use eframe::egui::{Color32, DragAndDrop, Pos2, Rect, Ui};
 
 use crate::app::{Action, App};
 use crate::editor::highlight::CodeColors;
-use crate::look::{design, icons};
 use crate::shell::dnd::{self, DragSource, UiDrag};
+use tiny_ui::{design, icons};
 
 use super::dnd_zones::paint_zone_border;
 
@@ -76,7 +76,7 @@ impl App {
                     && !self.tabs.is_empty()
                     && paths.len() == 1
                     && paths[0].is_file()
-                    && !tiny_config::is_workspace_file(&paths[0]);
+                    && !tiny_core::config::is_workspace_file(&paths[0]);
                 if single_file_split {
                     paint_split_preview(ui, right_preview, accent);
                     dnd::set_badge(ctx, format!("{} Open to the Side", icons::FORWARD), true);
@@ -84,7 +84,7 @@ impl App {
                     paint_zone_border(ui, central_rect, accent);
                     let any_dir = paths
                         .iter()
-                        .any(|p| p.is_dir() || tiny_config::is_workspace_file(p));
+                        .any(|p| p.is_dir() || tiny_core::config::is_workspace_file(p));
                     let label = if any_dir {
                         if self.workspace_spec.is_empty() {
                             format!("{} Open Folder", icons::FOLDER_OPEN)
@@ -107,7 +107,7 @@ impl App {
                 && !self.tabs.is_empty()
                 && dropped.len() == 1
                 && dropped[0].is_file()
-                && !tiny_config::is_workspace_file(&dropped[0])
+                && !tiny_core::config::is_workspace_file(&dropped[0])
             {
                 self.actions.push(Action::OpenInSplit(dropped[0].clone()));
             } else {
@@ -172,12 +172,5 @@ impl App {
 }
 
 fn paint_split_preview(ui: &Ui, rect: Rect, accent: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26);
-    ui.painter().rect(
-        rect.shrink(2.0),
-        CornerRadius::same(design::RADIUS),
-        fill,
-        Stroke::new(1.5, accent),
-        StrokeKind::Inside,
-    );
+    design::drop_target(ui, rect.shrink(2.0), accent, true, false);
 }

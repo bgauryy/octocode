@@ -9,13 +9,13 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
-use tiny_config::{Config, PluginScope, Store};
-use tiny_plugin::Permission;
+use tiny_core::config::{Config, PluginScope, Store};
+use tiny_core::plugin::Permission;
 
-use super::AppHost;
 use super::cli::run_plugin_cli;
 use super::ops::dispatch_call;
 use super::ops_ui::handle_host_ui;
+use super::{AppHost, GuiPluginPort};
 use crate::app::{App, Msg};
 
 fn make_host(root: &Path, store: Option<Arc<Store>>, tx: std::sync::mpsc::Sender<Msg>) -> AppHost {
@@ -37,8 +37,7 @@ fn make_host(root: &Path, store: Option<Arc<Store>>, tx: std::sync::mpsc::Sender
         repo: None,
         store,
         config: Arc::new(RwLock::new(Config::default())),
-        tx,
-        ctx: crate::look::typeface::test_context(),
+        ui: Arc::new(GuiPluginPort::new(tx, tiny_ui::typeface::test_context())),
         unkeyed: 0,
     }
 }
@@ -117,7 +116,7 @@ fn cli_install_and_uninstall_purge_report_store_failures_and_retry_finishes_clea
     // Clean `install --yes` succeeds and records both grant and `.agent-tools.json`.
     cli(&home, &["install", "--yes", &radar_src]).unwrap();
     assert!(
-        tiny_agent::plugin_tools::load_index(&home)
+        tiny_core::agent::plugin_tools::load_index(&home)
             .iter()
             .any(|t| t.plugin_id == "radar")
     );
@@ -144,7 +143,7 @@ fn cli_install_and_uninstall_purge_report_store_failures_and_retry_finishes_clea
     assert!(format!("{purge_err:#}").contains("state"), "{purge_err:#}");
     assert!(!home.join("plugins/radar").exists());
     assert!(
-        !tiny_agent::plugin_tools::load_index(&home)
+        !tiny_core::agent::plugin_tools::load_index(&home)
             .iter()
             .any(|t| t.plugin_id == "radar"),
         ".agent-tools.json must be synced even when purge partially fails"
@@ -268,6 +267,19 @@ fn fs_list_paginates_5001_files_editor_read_bounds_6mib_and_diagnostics_edit_val
     .unwrap();
     assert_eq!(half_range["ok"], false);
     assert_eq!(half_range["error"]["code"], "not_open");
+
+    // 5. `editor.apply_edit` enforces `MAX_EDITOR_BYTES` (16 MiB) on open buffers.
+    let _ = dispatch_call(&mut host, "editor.open", r#"{"path":"bulk/f0000.txt"}"#);
+    assert!(crate::editor::files::would_exceed_editor_cap(
+        usize::try_from(crate::editor::files::MAX_EDITOR_BYTES).unwrap(),
+        0,
+        1
+    ));
+    assert!(!crate::editor::files::would_exceed_editor_cap(
+        usize::try_from(crate::editor::files::MAX_EDITOR_BYTES).unwrap() - 4,
+        2,
+        6
+    ));
 
     drop(host);
     ui_thread.join().unwrap();

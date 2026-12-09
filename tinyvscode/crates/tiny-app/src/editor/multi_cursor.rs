@@ -342,7 +342,7 @@ pub fn replace_all_selected(editor: &mut Editor, primary: (usize, usize), replac
         old_text: old,
         secondary: editor.view.multi.ranges.clone(),
     };
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let id = Id::unique("test-multi");
     let caret = editor
         .view

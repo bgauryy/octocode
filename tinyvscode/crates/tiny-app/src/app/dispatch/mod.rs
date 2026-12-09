@@ -10,9 +10,9 @@ mod workspace_actions;
 use std::collections::VecDeque;
 use std::path::Path;
 
-use tiny_git::{Repo, SyncVerb};
+use tiny_core::git::{Repo, SyncVerb};
 
-use crate::look::theme::Themes;
+use crate::app::themes::{FOLLOW_SETTINGS, Themes};
 use crate::shell::overlay::{NameFor, Overlay, OverlayKind};
 use crate::shell::web::WebTab;
 
@@ -84,7 +84,8 @@ impl App {
             Action::OpenFileAt(path, line) => self.open_file_at(&path, Some(line), true),
             Action::OpenAsText(path) => self.open_text(&path, None, true),
             Action::ShowCommit { hash, subject } => self.show_commit(hash, subject),
-            Action::PreviewMarkdown => self.preview_markdown(),
+            Action::PreviewMarkdown => self.preview_tab(self.active_tab),
+            Action::PreviewFile(path) => self.preview_file(&path),
             Action::GoToDefinition => self.go_to_definition(),
             Action::RestartLanguageServer => self.restart_lsp(),
             Action::TriggerSuggest => self.trigger_suggest(),
@@ -99,9 +100,7 @@ impl App {
                 revision,
                 login,
             } => self.connect_saved_profile(id, &revision, login),
-            Action::Save => {
-                self.save_tab(self.active_tab, true);
-            }
+            Action::Save => self.save_asked(self.active_tab),
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::OnDisk(path, choice) => self.on_disk(&path, choice),
@@ -152,6 +151,7 @@ impl App {
             Action::ToggleTerminalList => self.show_terminal_list = !self.show_terminal_list,
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             Action::OpenAgent => self.open_agent(),
+            Action::AttachEditorContext => self.attach_editor_context(),
             Action::OpenChatEditor => self.place_chat_in_editor(),
             Action::MoveChatToPanel => self.place_chat_in_panel(),
             Action::ToggleAgentPanel => self.toggle_right_panel(),
@@ -277,7 +277,7 @@ impl App {
             OverlayKind::Branches => self.with_repo(|repo| Msg::Branches(repo.branches())),
             OverlayKind::Themes => {
                 self.picker_themes = Themes::all(&self.home.join("themes"));
-                self.theme_list = std::iter::once(crate::look::theme::FOLLOW_SETTINGS)
+                self.theme_list = std::iter::once(FOLLOW_SETTINGS)
                     .chain(self.picker_themes.iter().map(|theme| theme.name.as_str()))
                     .map(str::to_owned)
                     .collect();

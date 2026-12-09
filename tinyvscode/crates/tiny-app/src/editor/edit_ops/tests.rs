@@ -241,7 +241,7 @@ fn tab_round_trip(lines: usize) {
     }
     std::fs::write(&path, &text).unwrap();
     let mut editor = Editor::open(&path).unwrap();
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     frame(&ctx, &mut editor, Vec::new());
     let id = editor.view.widget.unwrap();
     // `line1` through `line3`.

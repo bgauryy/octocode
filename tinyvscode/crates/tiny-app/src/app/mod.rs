@@ -5,11 +5,12 @@ mod actions;
 mod autosave;
 pub(crate) mod blame;
 mod dispatch;
+mod drafts;
 mod editing;
 mod file_ops;
 mod frame;
+mod frame_stats;
 mod git;
-pub(crate) mod headless;
 mod menus;
 mod msg;
 mod notify;
@@ -17,6 +18,10 @@ mod opened;
 mod plugins;
 pub(crate) mod process_explorer;
 mod receive;
+#[cfg(any(test, feature = "scripted"))]
+mod scripted;
+#[cfg(not(any(test, feature = "scripted")))]
+#[path = "scripted_off.rs"]
 mod scripted;
 mod server_msgs;
 mod server_worker;
@@ -25,11 +30,12 @@ mod session;
 mod settings;
 mod shortcuts;
 mod start;
-pub(crate) mod symbols;
+pub(crate) use tiny_core::symbols;
 mod tabs;
 pub(crate) mod tasks_runner;
 mod terminal_menu;
 mod terminals;
+pub(crate) mod themes;
 pub(crate) mod ui_state;
 mod undo_files;
 pub(crate) mod workspace;
@@ -44,15 +50,17 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use eframe::egui;
 use eframe::egui::Context;
-use frame::FrameStats;
-use tiny_config::{Config, ConfigFile, FolderTerminals, Session, SessionTab, Store};
-use tiny_git::{Change, Commit, DiffKind, Repo, Status};
-use tiny_notify::Notification;
+use frame_stats::FrameStats;
+use tiny_core::config::{Config, ConfigFile, FolderTerminals, Session, SessionTab, Store};
+use tiny_core::git::{Change, Commit, DiffKind, Repo, Status};
+use tiny_core::notify::Notification;
+
+use tiny_ui::theme::Theme;
 
 use crate::agent::Agent;
+use crate::app::themes::Themes;
 use crate::editor::files::Node;
 use crate::editor::highlight::Registry;
-use crate::look::theme::{Theme, Themes};
 use crate::lsp::offer::LspOffers;
 use crate::scm::diff::{DiffAction, DiffState};
 use crate::scm::panel::ScmRow;
@@ -125,7 +133,7 @@ struct Timing {
     reason = "the window's on/off states are independent; grouping them would only rename the fields"
 )]
 pub struct App {
-    pub(crate) workspace_spec: tiny_config::WorkspaceSpec,
+    pub(crate) workspace_spec: tiny_core::config::WorkspaceSpec,
     pub(crate) root: PathBuf,
     pub(crate) extra_roots: Vec<workspace::FolderRoot>,
     parked_workspaces: Vec<workspace::ParkedWorkspace>,
@@ -181,6 +189,8 @@ pub struct App {
     /// no shells, and saving that would lose them.
     session_terminals: (Vec<String>, bool),
     session_checked: Instant,
+    /// Unsaved text a crash can still write out ([`App::keep_drafts`]).
+    pub(crate) drafts: Arc<tiny_core::crash::Drafts>,
     /// What the saved session had open that needs the first status to restore.
     restore_diff: Option<(PathBuf, bool)>,
     restore_active: Option<SessionTab>,
@@ -216,9 +226,9 @@ pub struct App {
     /// open document was sent to.
     lsp: servers::Servers,
     /// The problems language servers and plugins report, merged per file.
-    pub(crate) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_lsp::Diagnostic>>>,
-    pub(crate) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_lsp::Diagnostic>>,
-    pub(crate) plugin_diagnostics: BTreeMap<(String, PathBuf), Vec<tiny_lsp::Diagnostic>>,
+    pub(crate) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_core::lsp::Diagnostic>>>,
+    pub(crate) lsp_diagnostics: BTreeMap<PathBuf, Vec<tiny_core::lsp::Diagnostic>>,
+    pub(crate) plugin_diagnostics: BTreeMap<(String, PathBuf), Vec<tiny_core::lsp::Diagnostic>>,
     /// Where the web view of the tab on show goes this frame.
     pub(crate) web_rect: Option<egui::Rect>,
 
@@ -274,10 +284,12 @@ pub struct App {
     pub(crate) trash_items: Vec<crate::editor::undo::Trashed>,
     pub(crate) trash_labels: Vec<String>,
     /// Toasts, the bell's history and their rules; `notifications.center` is the
-    /// `tiny_notify::Center`.
+    /// `tiny_core::notify::Center`.
     pub(crate) notifications: Notifications,
     /// The MCP server of this window; empty while `[agent] mcp` is off or it could not start.
     pub(crate) agent: Agent,
+    /// Shared heavy-build semaphore across the active workspace and all warm parked workspaces.
+    pub(crate) build_semaphore: Arc<tiny_core::agent::exec::BuildSemaphore>,
     /// Language-server offers on show, installs running, and the catalog with plugin servers.
     lsp_offers: LspOffers,
     /// The grouped language-server offer was planned for this window.
@@ -303,7 +315,7 @@ pub struct App {
     pub(crate) plugin_install_input: String,
     pub(crate) plugin_install_dev: bool,
     pub(crate) plugin_installing: bool,
-    pub(crate) pending_plugin_install: Option<tiny_plugin::package::StagedInstall>,
+    pub(crate) pending_plugin_install: Option<tiny_core::plugin::package::StagedInstall>,
     /// Plugin installs and uninstalls in flight, one per plugin, and those waiting.
     pub(crate) plugin_updates: plugins::Updates,
     pub(crate) bisect: Option<plugins::PluginBisect>,

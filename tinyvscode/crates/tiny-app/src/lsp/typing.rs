@@ -6,7 +6,7 @@ use eframe::egui::{Id, Key, Memory, Modifiers, Ui};
 
 use super::text::{is_trigger, is_word, word_before};
 use super::{Accept, Ask, State, Suggest};
-use crate::look::design;
+use tiny_ui::design;
 
 impl State {
     /// Takes the keys the open pop-ups use, before the text widget sees them: Up and Down
@@ -88,9 +88,21 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn edited(&mut self, text: &str, caret: Option<usize>, typed: &str, now: f64) {
+        self.edited_with_buffer(text, None, caret, typed, now);
+    }
+
     /// The user changed the text, typing `typed` (empty for a deletion): the hover goes, and
     /// the suggestion list and signature help follow the typing.
-    pub(crate) fn edited(&mut self, text: &str, caret: Option<usize>, typed: &str, now: f64) {
+    pub(crate) fn edited_with_buffer(
+        &mut self,
+        text: &str,
+        buf: Option<&crate::editor::buffer::PieceBuffer>,
+        caret: Option<usize>,
+        typed: &str,
+        now: f64,
+    ) {
         self.close_hover();
         self.pointer = None;
         // A signature answer stays good while the call is typed on: only `)`, Escape or a
@@ -153,12 +165,17 @@ impl State {
                     || (open && is_trigger(&options.retrigger_characters, *c))
             });
             if let Some(trigger) = asks {
+                // The shared copy of the text is made here, for the request, not per frame.
+                let payload: Arc<str> = buf.map_or_else(
+                    || Arc::from(text),
+                    crate::editor::buffer::PieceBuffer::snapshot,
+                );
                 let seq = self.ask(
                     Ask::Signature {
                         at: caret,
                         trigger: Some(trigger.to_string()),
                     },
-                    text,
+                    payload,
                 );
                 self.waiting.signature = Some(seq);
             }

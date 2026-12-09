@@ -10,17 +10,17 @@ use std::collections::BTreeSet;
 
 use eframe::egui::FontId;
 use eframe::egui::text::LayoutJob;
-use tiny_git::{FileDiff, LineKind, PatchAction};
+use tiny_core::git::{FileDiff, LineKind, PatchAction};
 
 use self::rows::{Row, SplitRow, split_rows, unified_rows};
 pub(crate) use self::view::show;
 use crate::editor::highlight::{self, CodeColors, Language, State};
-use crate::look::theme::Theme;
+use tiny_ui::theme::Theme;
 
 /// Characters reserved for one line-number column.
 pub(crate) const NUMBER_CHARS: f32 = 6.0;
 
-pub(crate) use crate::look::design::points;
+pub(crate) use tiny_ui::design::points;
 
 /// A diff prepared for display, with the user's line selection.
 pub struct DiffState {
@@ -159,7 +159,7 @@ impl DiffState {
         }
     }
 
-    /// The selection grouped per hunk, as `tiny_git::Repo::apply_lines` takes it.
+    /// The selection grouped per hunk, as `tiny_core::git::Repo::apply_lines` takes it.
     pub fn selection(&self) -> Vec<(usize, Vec<usize>)> {
         let mut grouped: Vec<(usize, Vec<usize>)> = Vec::new();
         for &(hunk, line) in &self.selected {
@@ -174,7 +174,7 @@ impl DiffState {
 
 #[cfg(test)]
 mod tests {
-    use tiny_git::parse_diff;
+    use tiny_core::git::parse_diff;
 
     use super::rows::tests::DIFF;
     use super::*;

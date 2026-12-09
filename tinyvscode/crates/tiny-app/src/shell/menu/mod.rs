@@ -16,8 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
-use tiny_git::{Change, DiffKind};
-use tiny_plugin::{MenuPlace, ResultMode};
+use tiny_core::git::{Change, DiffKind};
+use tiny_core::plugin::{MenuPlace, ResultMode};
 
 use crate::app::Action;
 use crate::scm::panel::Group;
@@ -34,10 +34,12 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "scripted"))]
 pub use key::scripted_key;
-pub use popup::{
-    Open, Shown, any_open, attach, attach_row, open_scripted, publish, show, take_request,
-};
+#[cfg(any(test, feature = "scripted"))]
+pub use popup::open_scripted;
+pub use popup::{Open, Shown, any_open, attach, attach_row, publish, show, take_request};
+pub use tiny_core::plugin_host::{PluginCall, Selection};
 
 /// The groups of a menu, in the order every menu shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,14 +57,6 @@ pub enum Section {
     /// Showing the file elsewhere: Finder, the Files view.
     Reveal,
     Plugins,
-}
-
-/// The text selected in the editor when its menu opened.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Selection {
-    pub text: String,
-    /// Where it is in the file, in characters from the start.
-    pub range: (usize, usize),
 }
 
 /// What an editor tab shows of its file.
@@ -153,7 +147,7 @@ pub enum Target {
     /// A row in the Welcome screen's `Recent` section.
     RecentEntry {
         key: String,
-        spec: tiny_config::WorkspaceSpec,
+        spec: tiny_core::config::WorkspaceSpec,
         pinned: bool,
     },
     /// A root folder header inside a multi-root Explorer view.
@@ -176,18 +170,6 @@ pub struct PluginEntry {
     pub extensions: Vec<String>,
     /// Only with selected text.
     pub selection: bool,
-    pub result: ResultMode,
-}
-
-/// What a plugin's menu entry was chosen on, handed to the plugin with its command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginCall {
-    pub place: MenuPlace,
-    /// Relative to the folder.
-    pub path: Option<PathBuf>,
-    pub line: Option<u32>,
-    pub end_line: Option<u32>,
-    pub selection: Option<Selection>,
     pub result: ResultMode,
 }
 

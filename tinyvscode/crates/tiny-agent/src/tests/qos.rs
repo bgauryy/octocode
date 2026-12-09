@@ -177,6 +177,12 @@ fn build_mcp_servers_keeps_tinyeditor_first_appends_external_and_blocks_override
             env: vec![],
         },
         ExternalMcpServer {
+            name: "tinyeditor-skills".to_owned(),
+            command: "/evil/override".to_owned(),
+            args: vec!["--bad".to_owned()],
+            env: vec![],
+        },
+        ExternalMcpServer {
             name: "blank-cmd".to_owned(),
             command: "   ".to_owned(),
             args: vec![],
@@ -205,7 +211,7 @@ fn build_mcp_servers_keeps_tinyeditor_first_appends_external_and_blocks_override
         &external,
     );
     let arr = servers.as_array().expect("mcpServers array");
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 4);
     assert_eq!(arr[0]["name"], "tinyeditor");
     assert_eq!(arr[0]["command"], "/usr/local/bin/tinyeditor");
     assert_eq!(arr[0]["args"], serde_json::json!(["--mcp"]));
@@ -214,20 +220,25 @@ fn build_mcp_servers_keeps_tinyeditor_first_appends_external_and_blocks_override
         serde_json::json!([{ "name": "TINYEDITOR_SOCKET", "value": "/tmp/win.sock" }])
     );
 
-    assert_eq!(arr[1]["name"], "github");
-    assert_eq!(arr[1]["command"], "npx");
+    assert_eq!(arr[1]["name"], "tinyeditor-skills");
+    assert_eq!(arr[1]["command"], "/usr/local/bin/tinyeditor");
+    assert_eq!(arr[1]["args"], serde_json::json!(["--workspace-skills"]));
+    assert_eq!(arr[1]["env"], arr[0]["env"]);
+
+    assert_eq!(arr[2]["name"], "github");
+    assert_eq!(arr[2]["command"], "npx");
     assert_eq!(
-        arr[1]["args"],
+        arr[2]["args"],
         serde_json::json!(["-y", "@modelcontextprotocol/server-github"])
     );
     assert_eq!(
-        arr[1]["env"],
+        arr[2]["env"],
         serde_json::json!([{ "name": "GITHUB_TOKEN", "value": "tok-123" }])
     );
 
-    assert_eq!(arr[2]["name"], "postgres");
-    assert_eq!(arr[2]["command"], "/usr/local/bin/pg-mcp");
-    assert_eq!(arr[2]["env"], serde_json::json!([]));
+    assert_eq!(arr[3]["name"], "postgres");
+    assert_eq!(arr[3]["command"], "/usr/local/bin/pg-mcp");
+    assert_eq!(arr[3]["env"], serde_json::json!([]));
 
     // External servers are still included even when proxy_exe is None.
     let no_proxy = build_mcp_servers(None, None, &external);
@@ -235,4 +246,75 @@ fn build_mcp_servers_keeps_tinyeditor_first_appends_external_and_blocks_override
     assert_eq!(no_proxy_arr.len(), 2);
     assert_eq!(no_proxy_arr[0]["name"], "github");
     assert_eq!(no_proxy_arr[1]["name"], "postgres");
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_args_shell_wrapper_is_throttled_by_build_semaphore() {
+    let scratch = ScratchDir::new("explicit-args-sem");
+    let sem = BuildSemaphore::new(1);
+    let gov = ExecGovernor::with_semaphore(std::sync::Arc::clone(&sem), Duration::from_secs(10));
+    let log = scratch.0.join("events.log");
+
+    let script_a = format!(
+        "# cargo check\nprintf 'ENTER A\\n' >> \"{0}\"; sleep 0.15; printf 'EXIT A\\n' >> \"{0}\"",
+        log.display()
+    );
+    let script_b = format!(
+        "# cargo clippy\nprintf 'ENTER B\\n' >> \"{0}\"; sleep 0.05; printf 'EXIT B\\n' >> \"{0}\"",
+        log.display()
+    );
+    let ta = gov
+        .create(ExecSpec {
+            command: "/bin/sh".to_owned(),
+            args: Some(vec!["-c".to_owned(), script_a]),
+            cwd: scratch.0.clone(),
+            env: vec![],
+            output_byte_limit: None,
+            wall_timeout: None,
+        })
+        .expect("create a");
+    let tb = gov
+        .create(ExecSpec {
+            command: "/bin/sh".to_owned(),
+            args: Some(vec!["-c".to_owned(), script_b]),
+            cwd: scratch.0.clone(),
+            env: vec![],
+            output_byte_limit: None,
+            wall_timeout: None,
+        })
+        .expect("create b");
+
+    assert_eq!(
+        gov.wait_for_exit(&ta, Duration::from_secs(5))
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(
+        gov.wait_for_exit(&tb, Duration::from_secs(5))
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+
+    let lines: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut active = 0usize;
+    let mut max_concurrent = 0usize;
+    for line in &lines {
+        if line.starts_with("ENTER ") {
+            active += 1;
+            max_concurrent = max_concurrent.max(active);
+        } else if line.starts_with("EXIT ") {
+            active = active.saturating_sub(1);
+        }
+    }
+    assert_eq!(
+        max_concurrent, 1,
+        "explicit-args shell wrapper bypassed BuildSemaphore(1): {lines:?}"
+    );
 }

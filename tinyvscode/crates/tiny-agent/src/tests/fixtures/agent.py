@@ -2,6 +2,8 @@ import json, sys
 
 cancelled = False
 authenticated = False
+pending_snapshot = None
+list_starts = 0
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -35,17 +37,30 @@ for raw in sys.stdin:
             send({"jsonrpc":"2.0","id":mid,"error":{"code":-32000,"message":"Authentication required"}})
             continue
         mcp = params.get("mcpServers") or []
-        assert len(mcp) == 1 and mcp[0]["name"] == "tinyeditor"
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+        assert [server["name"] for server in mcp] == ["tinyeditor", "tinyeditor-skills"]
+        assert mcp[0]["args"] == ["--mcp"] and mcp[1]["args"] == ["--workspace-skills"]
+        assert mcp[0]["env"] == mcp[1]["env"]
+        new_id = "sess-new" if pending_snapshot is not None else "sess-1"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": new_id}})
+        if pending_snapshot is not None:
+            send({"jsonrpc":"2.0","id":pending_snapshot,"result":{"sessions":[]}})
+            pending_snapshot = None
     elif method == "session/list":
         if "cursor" not in params:
+            list_starts += 1
             directory = params["cwd"]
+            if list_starts == 1:
+                pending_snapshot = mid
+                send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"snapshot taken"}}}})
+                continue
+            assert list_starts == 2
             send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new","cwd":directory},{"sessionId":"other","cwd":directory+"/other"}],"nextCursor":"older"}})
         else:
             assert params["cwd"] == directory and params["cursor"] == "older"
             send({"jsonrpc":"2.0","id":mid,"result":{"sessions":[{"sessionId":"sess-new","cwd":directory},{"sessionId":"unscoped"},{"sessionId":"sess-old","cwd":directory,"title":"Fix parser","updatedAt":"12:00"}],"_meta":{"tinyeditor/unreadableJournals":1}}})
     elif method == "session/load":
         sid = params["sessionId"]
+        assert list_starts == 2
         send({
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -73,6 +88,8 @@ for raw in sys.stdin:
                     send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
                     break
             continue
+        for status in ["in_progress", "completed"]:
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"plan","entries":[{"content":"Inspect source", "priority":"high", "status":status}]}}})
         # Unknown update variant must be ignored cleanly.
         send({
             "jsonrpc": "2.0",

@@ -1,14 +1,15 @@
 //! `Developer: Open Process Explorer` (`Action::OpenProcessExplorer`) and `lsp_max_rss_mb`
 //! child-tree memory budget monitor.
 
+mod report;
+
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use tiny_config::RECOMMENDED_MAX_PLUGINS;
-use tiny_notify::{Level, Notification, Source};
+use tiny_core::notify::{Level, Notification, Source};
 
+use self::report::{LspSnap, PluginSnap, ReportInput, TermSnap};
 use super::App;
 use super::msg::Msg;
 use super::tabs::Tab;
@@ -17,22 +18,36 @@ use crate::shell::notify_view::NeverChoices;
 /// How often language-server memory is checked.
 const RSS_CHECK_EVERY: Duration = Duration::from_secs(30);
 
-struct ProcTable {
+#[cfg(test)]
+std::thread_local! {
+    static EXPLORER_THREAD_PS_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn explorer_thread_ps_spawns() -> usize {
+    EXPLORER_THREAD_PS_SPAWNS.with(std::cell::Cell::get)
+}
+
+pub(super) struct ProcTable {
     rss_kib: HashMap<u32, u64>,
     cpu_time: HashMap<u32, String>,
+    pub(super) parent_of: HashMap<u32, u32>,
     children: HashMap<u32, Vec<u32>>,
 }
 
 impl ProcTable {
-    fn snapshot() -> Self {
+    pub(super) fn snapshot() -> Self {
         let mut table = Self {
             rss_kib: HashMap::new(),
             cpu_time: HashMap::new(),
+            parent_of: HashMap::new(),
             children: HashMap::new(),
         };
         if !cfg!(unix) {
             return table;
         }
+        #[cfg(test)]
+        EXPLORER_THREAD_PS_SPAWNS.with(|c| c.set(c.get() + 1));
         let Ok(out) = Command::new("ps")
             .args(["-eo", "pid=,ppid=,rss=,time="])
             .output()
@@ -54,12 +69,13 @@ impl ProcTable {
             let cpu = it.next().unwrap_or("—").to_owned();
             table.rss_kib.insert(child_id, rss);
             table.cpu_time.insert(child_id, cpu);
+            table.parent_of.insert(child_id, parent_id);
             table.children.entry(parent_id).or_default().push(child_id);
         }
         table
     }
 
-    fn tree_stats(&self, root_pid: u32) -> (u64, String, String) {
+    pub(super) fn tree_stats(&self, root_pid: u32) -> (u64, String, String) {
         if !self.rss_kib.contains_key(&root_pid) {
             return (0, "—".into(), "—".into());
         }
@@ -90,8 +106,13 @@ impl ProcTable {
 }
 
 impl App {
+    /// Captures lightweight UI metadata in `O(1)` and runs `ps` + daemon queries on a worker.
     pub(crate) fn open_process_explorer(&mut self) {
-        let report = self.build_process_report();
+        let input = self.capture_process_input();
+        self.spawn(move || Msg::ProcessExplorer(input.build_report()));
+    }
+
+    pub(crate) fn on_process_explorer_report(&mut self, report: String) {
         let title = "Process Explorer".to_owned();
         if let Some(idx) = self
             .tabs
@@ -108,6 +129,68 @@ impl App {
                 title,
                 text: report,
             });
+        }
+    }
+
+    fn capture_process_input(&self) -> ReportInput {
+        let lsp_servers = self
+            .lsp
+            .running
+            .iter()
+            .map(|(server_id, running)| LspSnap {
+                id: server_id.to_string(),
+                pid: running.pid,
+                open_docs: self
+                    .lsp
+                    .documents
+                    .values()
+                    .filter(|id| *id == server_id)
+                    .count(),
+                generation: running.generation,
+            })
+            .collect();
+        let plugins = self
+            .plugins
+            .iter()
+            .map(|p| PluginSnap {
+                id: p.id.clone(),
+                enabled: p.is_enabled(),
+                mode: if p.worker.is_some() {
+                    "WASM worker (live)"
+                } else if p.has_wasm {
+                    "WASM (lazy/idle)"
+                } else {
+                    "declarative (0-process)"
+                },
+                rejected: p.rejected,
+            })
+            .collect();
+        let terminals = self
+            .terminals
+            .iter()
+            .map(|term| TermSnap {
+                id: term.id,
+                title: term.title.clone(),
+                shell_pid: term.terminal.shell_pid(),
+            })
+            .collect();
+        ReportInput {
+            active_profile: self.active_profile.clone(),
+            home: self.home.clone(),
+            exclude_globs: self.config.exclude_globs.clone(),
+            open_tabs: self.tabs.len(),
+            warm_workspaces: self.parked_workspaces.len(),
+            search_workers: tiny_core::search::active_workers(),
+            acp_pid: self
+                .agent
+                .acp
+                .client
+                .as_ref()
+                .map(tiny_core::agent::acp::AcpClient::pid),
+            lsp_max_rss_mb: self.config.lsp_max_rss_mb,
+            lsp_servers,
+            plugins,
+            terminals,
         }
     }
 
@@ -170,145 +253,36 @@ impl App {
             self.notifications.center.post(note, &never);
         }
     }
+}
 
-    pub(crate) fn build_process_report(&self) -> String {
-        let mut out = String::with_capacity(2560);
-        let table = ProcTable::snapshot();
-        let pid = std::process::id();
-        let (_, rss, cpu) = table.tree_stats(pid);
+#[cfg(all(test, unix))]
+mod tests {
+    use super::explorer_thread_ps_spawns;
+    use crate::app::{App, Tab};
 
-        let _ = writeln!(out, "=== tinyeditor Process Explorer ===");
-        let _ = writeln!(out, "Active Stack Profile : {}", self.active_profile);
-        let _ = writeln!(out, "Profile Home         : {}", self.home.display());
-        let _ = writeln!(
-            out,
-            "Telemetry / Ghost AI : disabled (0 background telemetry or ghost-text threads)"
+    #[test]
+    fn open_process_explorer_spawns_zero_ps_processes_on_ui_thread() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let mut app = App::for_test(tmp.path().join("home"), ws, true);
+        let before = explorer_thread_ps_spawns();
+        app.open_process_explorer();
+        assert_eq!(
+            explorer_thread_ps_spawns() - before,
+            0,
+            "open_process_explorer must not invoke `ps` on the UI thread"
         );
-        let _ = writeln!(
-            out,
-            "Search Exclusions    : {} active globs ({})",
-            self.config.exclude_globs.len(),
-            self.config.exclude_globs.join(", ")
-        );
-        let _ = writeln!(out);
-
-        let _ = writeln!(out, "--- 1. Host & Worker Budgets ---");
-        let _ = writeln!(out, "  PID {pid:<8}  Tree RSS: {rss:<22}  CPU: {cpu}");
-        let _ = writeln!(
-            out,
-            "  Open Tabs: {}   Warm Workspaces: {}   Active Search Workers: {}",
-            self.tabs.len(),
-            self.parked_workspaces.len(),
-            tiny_search::active_workers()
-        );
-        if let Some(acp_client) = &self.agent.acp.client {
-            let acp_pid = acp_client.pid();
-            let (_, acp_rss, acp_cpu) = table.tree_stats(acp_pid);
-            let _ = writeln!(
-                out,
-                "  ACP Agent   PID {acp_pid:<8}  Tree RSS: {acp_rss:<22}  CPU: {acp_cpu}"
-            );
-        }
-        let _ = writeln!(out);
-
-        let _ = writeln!(
-            out,
-            "--- 2. Language Servers (LSP) [{} running · budget {} MiB] ---",
-            self.lsp.running.len(),
-            self.config.lsp_max_rss_mb
-        );
-        if self.lsp.running.is_empty() {
-            let _ = writeln!(
-                out,
-                "  (0 language servers running — zero external server RAM)"
-            );
-        } else {
-            for (server_id, running) in &self.lsp.running {
-                let docs = self
-                    .lsp
-                    .documents
-                    .values()
-                    .filter(|id| *id == server_id)
-                    .count();
-                let (pid_label, rss_label, cpu_label) = match running.pid {
-                    Some(spid) => {
-                        let (_, srss, scpu) = table.tree_stats(spid);
-                        (spid.to_string(), srss, scpu)
-                    }
-                    None => ("—".into(), "—".into(), "—".into()),
-                };
-                let _ = writeln!(
-                    out,
-                    "  • {:<18}  PID: {pid_label:<8}  Tree RSS: {rss_label:<22}  CPU: {cpu_label}  open_docs: {docs}  gen: {}",
-                    server_id, running.generation
-                );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            app.receive();
+            if app.tabs.iter().any(
+                |t| matches!(t, Tab::Output { title, text } if title == "Process Explorer" && text.contains("Process Explorer")),
+            ) {
+                return;
             }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = writeln!(out);
-        self.write_plugin_and_terminal_sections(&mut out, &table);
-        out
-    }
-
-    fn write_plugin_and_terminal_sections(&self, out: &mut String, table: &ProcTable) {
-        let enabled_plugins = self.plugins.iter().filter(|p| p.is_enabled()).count();
-        let wasm_workers = self.plugins.iter().filter(|p| p.worker.is_some()).count();
-        let cap_status = if enabled_plugins > RECOMMENDED_MAX_PLUGINS {
-            format!(
-                "OVER CAP ({enabled_plugins} > {RECOMMENDED_MAX_PLUGINS} recommended — consider splitting into Stack Profiles!)"
-            )
-        } else {
-            format!("OK ({enabled_plugins} / {RECOMMENDED_MAX_PLUGINS} recommended cap)")
-        };
-        let _ = writeln!(
-            out,
-            "--- 3. Extensions / Plugins [{enabled_plugins} enabled, {wasm_workers} live WASM workers] · {cap_status} ---"
-        );
-        if self.plugins.is_empty() {
-            let _ = writeln!(out, "  (0 plugins installed)");
-        } else {
-            for p in &self.plugins {
-                let mode = if p.worker.is_some() {
-                    "WASM worker (live)"
-                } else if p.has_wasm {
-                    "WASM (lazy/idle)"
-                } else {
-                    "declarative (0-process)"
-                };
-                let _ = writeln!(
-                    out,
-                    "  • {:<24}  enabled: {:<5}  runtime: {:<23}  rejected_jobs: {}",
-                    p.id,
-                    p.is_enabled(),
-                    mode,
-                    p.rejected
-                );
-            }
-        }
-        let _ = writeln!(out);
-
-        let _ = writeln!(
-            out,
-            "--- 4. Integrated Terminal Sessions [{} open] ---",
-            self.terminals.len()
-        );
-        if self.terminals.is_empty() {
-            let _ = writeln!(out, "  (0 terminal tabs open)");
-        } else {
-            for term in &self.terminals {
-                match term.terminal.shell_pid() {
-                    Some(pid) => {
-                        let (_, rss, cpu) = table.tree_stats(pid);
-                        let _ = writeln!(
-                            out,
-                            "  • [{}] {:<20}  PID: {pid:<8}  Tree RSS: {rss:<22}  CPU: {cpu}",
-                            term.id, term.title
-                        );
-                    }
-                    None => {
-                        let _ = writeln!(out, "  • [{}] {}", term.id, term.title);
-                    }
-                }
-            }
-        }
+        panic!("Process Explorer report never arrived off-thread");
     }
 }

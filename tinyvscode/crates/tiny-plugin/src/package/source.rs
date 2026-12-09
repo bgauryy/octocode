@@ -235,35 +235,58 @@ pub(super) fn download_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
         }
         return std::fs::read(local_path).with_context(|| format!("could not read {local_path}"));
     }
-    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
-        bail!("plugin download URL `{url}` must use `https://`");
+    let max_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let mut current_url = url.trim().to_owned();
+    for hop in 0..=5usize {
+        if !current_url.starts_with("https://") && !current_url.starts_with("http://127.0.0.1:") {
+            bail!("plugin download URL `{current_url}` must use `https://`");
+        }
+        let connect_to = crate::net::resolve_and_pin_url(&current_url)?;
+        let proto = if current_url.starts_with("https://") {
+            "=https"
+        } else {
+            "=http"
+        };
+        let output = Command::new("curl")
+            .args([
+                "--proto",
+                proto,
+                "--silent",
+                "--show-error",
+                "--include",
+                "--max-redirs",
+                "0",
+                "--connect-to",
+                &connect_to,
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "60",
+                "--max-filesize",
+                &max_bytes.to_string(),
+                &current_url,
+            ])
+            .output()
+            .context("could not run `curl` to download plugin")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!("download failed for `{current_url}`: {}", stderr.trim());
+        }
+        let (status, headers, body) =
+            crate::net::parse_http_response_bounded(&output.stdout, max_usize)?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = headers.get("location")
+        {
+            if hop == 5 {
+                bail!("too many HTTP redirects downloading `{url}`");
+            }
+            current_url = crate::net::resolve_redirect(&current_url, loc)?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            bail!("download failed for `{current_url}`: HTTP {status}");
+        }
+        return Ok(body);
     }
-    let output = Command::new("curl")
-        .args([
-            "--proto",
-            "=https,http",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-redirs",
-            "5",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "60",
-            "--max-filesize",
-            &max_bytes.to_string(),
-            url,
-        ])
-        .output()
-        .context("could not run `curl` to download plugin")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("download failed for `{url}`: {}", stderr.trim());
-    }
-    if output.stdout.len() as u64 > max_bytes {
-        bail!("download from `{url}` exceeded {max_bytes} bytes");
-    }
-    Ok(output.stdout)
+    bail!("redirect loop downloading `{url}`")
 }

@@ -4,8 +4,8 @@ use eframe::egui::Ui;
 
 use super::{check_item, cmd_item};
 use crate::app::{Action, App};
-use crate::look::{design, icons};
 use crate::shell::overlay::OverlayKind;
+use tiny_ui::{design, icons};
 
 impl App {
     pub(super) fn menu_view(&self, ui: &mut Ui, out: &mut Vec<Action>) {

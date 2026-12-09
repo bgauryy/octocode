@@ -7,12 +7,20 @@ use eframe::egui::text::CCursor;
 use eframe::egui::{CursorIcon, Stroke, Ui};
 
 use super::{Ask, Drawn, State};
-use crate::look::design;
+use tiny_ui::design;
 
 /// Underlines `word` in the link color: Cmd+click goes to its definition.
 pub(crate) fn paint_link(ui: &Ui, drawn: &Drawn<'_>, word: &Range<usize>) {
-    let left = drawn.galley.pos_from_cursor(CCursor::new(word.start));
-    let right = drawn.galley.pos_from_cursor(CCursor::new(word.end));
+    let win_end = drawn.char_offset.saturating_add(drawn.window_chars);
+    if word.end <= drawn.char_offset || word.start >= win_end {
+        return;
+    }
+    let left = drawn
+        .galley
+        .pos_from_cursor(CCursor::new(word.start.saturating_sub(drawn.char_offset)));
+    let right = drawn.galley.pos_from_cursor(CCursor::new(
+        word.end.min(win_end).saturating_sub(drawn.char_offset),
+    ));
     let y = drawn.origin.y + left.max.y - design::MARK / 2.0;
     ui.painter().hline(
         drawn.origin.x + left.min.x..=drawn.origin.x + right.min.x,
@@ -36,7 +44,7 @@ impl State {
         paint_link(ui, drawn, word);
         if clicked {
             self.close_hover();
-            self.ask(Ask::GoTo { at }, drawn.text);
+            self.ask(Ask::GoTo { at }, drawn.snapshot_arc());
         }
         clicked
     }

@@ -47,6 +47,36 @@ fn files_open_for_editing_or_read_only_by_size_and_content() {
     assert!(err.contains("MiB"), "{err}");
 }
 
+/// A `WebAssembly` module opens read-only as its interface, not as text and not refused; a
+/// file that only starts as one is refused by name.
+#[test]
+fn a_wasm_module_opens_as_its_outline() {
+    let plugin =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-todo/plugin.wasm");
+    let Opened::Viewer(viewer) = open(&plugin, None).unwrap() else {
+        panic!("a module opens in the viewer");
+    };
+    assert_ne!(viewer.note, NOT_EDITABLE);
+    let lines: Vec<&str> = (0..viewer.lines()).map(|at| viewer.line(at)).collect();
+    assert!(lines[0].starts_with("(module"), "{lines:?}");
+    // What every plugin with a runtime exports (`validate_wasm_contract`).
+    for export in [
+        r#"  (export "memory" (memory"#,
+        r#"  (export "tiny_alloc" (func (param i32) (result i32)))"#,
+    ] {
+        assert!(
+            lines.iter().any(|line| line.starts_with(export)),
+            "{export}: {lines:?}"
+        );
+    }
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let cut = dir.path().join("cut.wasm");
+    std::fs::write(&cut, b"\0asm\x01\0\0\0\x01").unwrap();
+    let err = format!("{:#}", open(&cut, None).unwrap_err());
+    assert!(err.contains("not a valid WebAssembly module"), "{err}");
+}
+
 #[test]
 fn viewer_lines_with_and_without_a_final_newline() {
     let path = Path::new("x");

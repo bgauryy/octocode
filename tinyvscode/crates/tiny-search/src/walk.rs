@@ -1,9 +1,13 @@
 //! The folder walk both the search and the file list use: ripgrep's rules, a bounded pool.
 
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use ignore::overrides::OverrideBuilder;
-use ignore::{DirEntry, WalkBuilder};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 
 /// Upper bound on threads one parallel walk starts, so rapid keystroke cancellations never
 /// pile up full-machine thread pools. Re-measured 2026-12-07 on a 14-core M4 Pro in `--release`
@@ -54,6 +58,51 @@ fn walker_threads(root: &Path, threads: usize) -> WalkBuilder {
         .add_custom_ignore_filename(".rgignore")
         .filter_entry(|entry| entry.file_name() != ".git");
     walk
+}
+
+/// For each of `folders` (`root` or folders under it, each with the folders between): the
+/// names of its entries the walk keeps, which are those no rule hides (`.gitignore` inside a
+/// repository, `.ignore`, `.rgignore`, the global git excludes), with the rules of the
+/// folders above. An entry that is not among them is ignored, and so is everything under
+/// it. Whether `root` itself is ignored is not looked at: a caller that lists an ignored
+/// folder hands that down. One walk reads the rules once for all the folders, and lists
+/// no folder outside them.
+pub fn kept_in<S: BuildHasher + Sync>(
+    root: &Path,
+    folders: &HashSet<PathBuf, S>,
+) -> HashMap<PathBuf, HashSet<OsString>> {
+    let kept: Mutex<HashMap<PathBuf, HashSet<OsString>>> = Mutex::new(HashMap::new());
+    walker_threads(root, 1).build_parallel().run(|| {
+        Box::new(|entry| {
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            let Some(parent) = entry.path().parent().filter(|_| entry.depth() > 0) else {
+                return WalkState::Continue;
+            };
+            if folders.contains(parent)
+                && let Ok(mut kept) = kept.lock()
+            {
+                kept.entry(parent.to_owned())
+                    .or_default()
+                    .insert(entry.file_name().to_owned());
+            }
+            if folders.contains(entry.path()) {
+                WalkState::Continue
+            } else {
+                WalkState::Skip
+            }
+        })
+    });
+    kept.into_inner().unwrap_or_default()
+}
+
+/// [`kept_in`] for one folder: the names of the entries of `dir` the walk keeps. Reads the
+/// folder and the rules above it, so call it off the UI thread.
+pub fn kept_names(dir: &Path) -> HashSet<OsString> {
+    kept_in(dir, &HashSet::from([dir.to_owned()]))
+        .remove(dir)
+        .unwrap_or_default()
 }
 
 /// A regular file of the walk, relative to `root`. Links, folders, FIFOs and devices are not.
@@ -112,6 +161,46 @@ mod tests {
             })
         });
         t0.elapsed().as_micros()
+    }
+
+    /// A folder's kept entries follow the rules of the folders above it, anchored ones too.
+    #[test]
+    fn kept_names_follow_the_rules_of_the_folders_above() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("sub/build")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::write(root.join(".gitignore"), "/build/\nsub/*.tmp\n*.log\n").unwrap();
+        fs::write(root.join("sub/.gitignore"), "local.txt\n").unwrap();
+        for name in [
+            "a.log",
+            "kept.txt",
+            "sub/a.tmp",
+            "sub/b.log",
+            "sub/local.txt",
+            "sub/c.rs",
+        ] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        let names = |dir: &Path| {
+            let mut kept: Vec<String> = kept_names(dir)
+                .into_iter()
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            kept.sort();
+            kept
+        };
+        assert_eq!(names(root), [".gitignore", "kept.txt", "sub"]);
+        // `/build/` is anchored at the repository: the `build` under `sub` is kept.
+        assert_eq!(names(&root.join("sub")), [".gitignore", "build", "c.rs"]);
+        assert!(kept_names(&root.join("missing")).is_empty());
+        // One walk answers for several folders, and does not list a folder it was not asked for.
+        let both = kept_in(root, &HashSet::from([root.to_owned(), root.join("sub")]));
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[root], kept_names(root));
+        assert_eq!(both[&root.join("sub")], kept_names(&root.join("sub")));
+        assert!(!kept_in(root, &HashSet::from([root.to_owned()])).contains_key(&root.join("sub")));
     }
 
     #[test]

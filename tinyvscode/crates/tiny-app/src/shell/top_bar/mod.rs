@@ -3,16 +3,18 @@
 //! - Center: `[ 🗀 <Workspace> ⏷ | 🔍 Go to File or > Command ]` split pill
 //! - Right: `● N active` Background Process Manager popover + Left/Bottom/Right layout toggles
 
+mod chat;
+
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Popup, RichText, Sense, Stroke, Ui, Vec2,
 };
 
 use crate::app::{Action, App};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
-use crate::look::theme::mix;
 use crate::shell::commands::Keymap;
 use crate::shell::overlay::OverlayKind;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 /// Height of the unified top bar (`32 pt`, matching VS Code's custom command-center title bar).
 pub(crate) const TOP_BAR_HEIGHT: f32 = 32.0;
@@ -32,7 +34,9 @@ impl App {
                 + design::UNIT
                 + ui.spacing().item_spacing.x
         };
-        let fixed_width = 5.0 * (design::ICON_BUTTON + ui.spacing().item_spacing.x)
+        let provider_count = self.top_chat_icon_count(total_w);
+        let fixed_width = (7.0 + design::points(provider_count))
+            * (design::ICON_BUTTON + ui.spacing().item_spacing.x)
             + 2.0 * f32::from(design::PAD)
             + warm_width
             + design::UNIT;
@@ -73,6 +77,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(f32::from(design::PAD));
                 self.draw_top_bar_right(ui, &parked);
+                self.top_chat_actions(ui, provider_count);
 
                 // 3. Center Workspace + Command Search Pill inside remaining width
                 let rem = ui.available_width();
@@ -111,7 +116,7 @@ impl App {
         ui.painter().vline(
             ws_rect.right(),
             pill_rect.y_range().shrink(4.0),
-            Stroke::new(1.0, design::soft_line_color(ui)),
+            design::soft_line(ui),
         );
         self.draw_search_half(ui, search_rect);
     }
@@ -132,7 +137,7 @@ impl App {
         }
         design::focus_ring(ui, &ws_resp);
         let ws_icon = match &self.workspace_spec {
-            tiny_config::WorkspaceSpec::MultiRoot { .. } => icons::WORKSPACE,
+            tiny_core::config::WorkspaceSpec::MultiRoot { .. } => icons::WORKSPACE,
             _ => icons::FOLDER,
         };
         let name = if self.workspace_spec.is_empty() {

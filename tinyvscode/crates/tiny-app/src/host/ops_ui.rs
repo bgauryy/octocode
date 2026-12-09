@@ -6,12 +6,10 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use serde::Deserialize;
-use tiny_lsp::{Diagnostic, Severity};
 
 use crate::agent::Ticket;
 use crate::app::{App, Msg, Tab};
-use crate::lsp::text::byte_at;
+use crate::editor::files::{MAX_EDITOR_BYTES, would_exceed_editor_cap};
 
 const HOST_UI_WAIT: Duration = Duration::from_secs(3);
 
@@ -70,7 +68,7 @@ pub fn ask_ui<T>(
     ctx.request_repaint();
     match rx.recv_timeout(HOST_UI_WAIT) {
         Ok(val) => Some(val),
-        Err(RecvTimeoutError::Timeout) if !ticket.abandon() => rx.recv().ok(),
+        Err(RecvTimeoutError::Timeout) if !ticket.abandon() => rx.recv_timeout(HOST_UI_WAIT).ok(),
         Err(_) => None,
     }
 }
@@ -105,7 +103,7 @@ pub fn handle_host_ui(app: &mut App, req: HostUiRequest) {
             let _ = reply.send(snap);
         }
         HostUiCall::ReadEditor { relative, reply } => {
-            const MAX_EDITOR_READ_BYTES: usize = tiny_plugin::MAX_OUTPUT_BYTES - 1024;
+            const MAX_EDITOR_READ_BYTES: usize = tiny_core::plugin::MAX_OUTPUT_BYTES - 1024;
             let full = app.root.join(&relative);
             let snap = match crate::app::editor_ref(&app.tabs, &full) {
                 Some(ed) if ed.text.len() > MAX_EDITOR_READ_BYTES => {
@@ -186,61 +184,31 @@ fn apply_editor_edit(
                 format!("start_char ({start}) > end_char ({end})"),
             ));
         }
-        let char_count = editor.text.chars().count();
+        let char_count = editor.buf.len_chars();
         if end > char_count {
             return Err((
                 "invalid_range",
                 format!("end_char ({end}) exceeds file length ({char_count})"),
             ));
         }
-        let start_byte = byte_at(&editor.text, start);
-        let end_byte = byte_at(&editor.text, end);
-        editor.text.replace_range(start_byte..end_byte, replacement);
+        let start_byte = editor.buf.char_to_byte(start);
+        let end_byte = editor.buf.char_to_byte(end);
+        if would_exceed_editor_cap(editor.text.len(), end_byte - start_byte, replacement.len()) {
+            return Err((
+                "too_large",
+                format!("edit exceeds {} MiB editor limit", MAX_EDITOR_BYTES >> 20),
+            ));
+        }
+        editor.apply_byte_edit(start_byte..end_byte, replacement, Instant::now());
     } else {
-        replacement.clone_into(&mut editor.text);
+        if would_exceed_editor_cap(editor.text.len(), editor.text.len(), replacement.len()) {
+            return Err((
+                "too_large",
+                format!("edit exceeds {} MiB editor limit", MAX_EDITOR_BYTES >> 20),
+            ));
+        }
+        editor.apply_byte_edit(0..editor.text.len(), replacement, Instant::now());
     }
-    editor.changed(Instant::now());
     app.ctx.request_repaint();
     Ok(editor.revision)
-}
-
-const fn default_one() -> u32 {
-    1
-}
-
-#[derive(Deserialize)]
-pub struct RawPluginDiagnostic {
-    pub line: u32,
-    #[serde(alias = "col", default = "default_one")]
-    pub column: u32,
-    #[serde(default)]
-    pub end_line: Option<u32>,
-    #[serde(alias = "end_col", default)]
-    pub end_column: Option<u32>,
-    #[serde(default)]
-    pub severity: String,
-    pub message: String,
-}
-
-impl RawPluginDiagnostic {
-    pub fn into_lsp(self) -> Diagnostic {
-        let line = self.line.max(1);
-        let column = self.column.max(1);
-        let end_line = self.end_line.unwrap_or(line).max(line);
-        let end_column = self.end_column.unwrap_or(column.saturating_add(1));
-        let severity = match self.severity.to_ascii_lowercase().as_str() {
-            "error" => Severity::Error,
-            "warning" | "warn" => Severity::Warning,
-            "hint" => Severity::Hint,
-            _ => Severity::Information,
-        };
-        Diagnostic {
-            line,
-            column,
-            end_line,
-            end_column,
-            severity,
-            message: self.message,
-        }
-    }
 }

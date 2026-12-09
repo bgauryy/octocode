@@ -32,6 +32,7 @@ pub fn tree_focused(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(test, feature = "scripted"))]
 /// For a scripted run: the tree treats the next frame's draw of this row as a double-click.
 pub fn double_click_scripted(ctx: &egui::Context, path: &Path) {
     ctx.data_mut(|data| data.insert_temp(double_click_id(), Some(path.to_owned())));

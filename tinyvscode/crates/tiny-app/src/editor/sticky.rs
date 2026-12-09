@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{self, FontId, Pos2, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, FontId, Pos2, Rect, Sense, Ui};
 
 use crate::editor::files::Editor;
 use crate::editor::highlight::{self, CodeColors, State};
-use crate::look::design;
+use tiny_ui::design;
 
 pub const MAX_STICKY_LINES: usize = 3;
 
@@ -298,7 +298,7 @@ pub fn show_sticky_bar(
             Pos2::new(rect.min.x, rect.max.y - 1.0),
             Pos2::new(rect.max.x, rect.max.y - 1.0),
         ],
-        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        design::line(ui),
     );
 }
 

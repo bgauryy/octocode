@@ -2,9 +2,14 @@
 //! the close button.
 
 use eframe::egui::{
-    Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportEvent,
-    ViewportId,
+    Context, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, Rect, TouchPhase, Vec2, ViewportEvent, ViewportId,
 };
+
+/// The lines one notch of a mouse wheel scrolls, and the frames a scripted run leaves
+/// between two notches, as a hand turning a wheel does.
+const NOTCH_LINES: f32 = 3.0;
+const NOTCH_GAP_FRAMES: usize = 2;
 
 use super::Smoke;
 
@@ -25,8 +30,15 @@ pub fn is_active() -> bool {
     #[cfg(not(test))]
     {
         static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ACTIVE.get_or_init(|| crate::env("SMOKE").is_some())
+        *ACTIVE.get_or_init(|| tiny_core::app_env("SMOKE").is_some())
     }
+}
+
+/// Whether this run shows the design gallery in place of the editor
+/// (`TINYEDITOR_SMOKE_GALLERY`).
+pub fn gallery_requested() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| tiny_core::app_env("SMOKE_GALLERY").is_some())
 }
 
 #[cfg(test)]
@@ -58,6 +70,13 @@ pub fn button_rect(ctx: &Context, label: &str) -> Option<Rect> {
 
 fn button_id(label: &str) -> Id {
     Id::unique(("smoke-button", label))
+}
+
+/// `x,y,notches`: a point of the window in points, and a count of wheel notches.
+fn parse_scroll(text: &str) -> Option<(Pos2, i32)> {
+    let mut parts = text.split(',').map(str::trim);
+    let pos = Pos2::new(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some((pos, parts.next()?.parse().ok()?))
 }
 
 /// `Escape`, `cmd+W`, `shift+F7`: modifiers joined by `+`, then a key as egui names it.
@@ -113,6 +132,11 @@ impl Smoke {
                     Input::Events(vec![event(false)]),
                 ]);
             }),
+            // `scroll:<x>,<y>,<notches>`: the wheel turned over that point, down for a
+            // positive count and up for a negative one.
+            "scroll" => parse_scroll(argument)
+                .map(|(pos, notches)| self.scroll(pos, notches))
+                .ok_or_else(|| format!("scroll takes x,y,notches, not {argument}")),
             // Typed into the widget with the keyboard, one character per frame.
             "text" => {
                 let target = ctx.memory(egui::Memory::focused);
@@ -137,6 +161,35 @@ impl Smoke {
             Input::Events(vec![button(true)]),
             Input::Events(vec![button(false)]),
         ]);
+    }
+
+    /// Moves the pointer to `pos` and turns the wheel `notches` times, a few frames apart.
+    fn scroll(&mut self, pos: Pos2, notches: i32) {
+        // A positive wheel delta moves the content down, which shows what is above.
+        let lines = if notches > 0 {
+            -NOTCH_LINES
+        } else {
+            NOTCH_LINES
+        };
+        let notch = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        self.input
+            .push_back(Input::Events(vec![Event::PointerMoved(pos)]));
+        for _ in 0..notches.unsigned_abs() {
+            self.input.push_back(Input::Events(vec![notch.clone()]));
+            self.input
+                .extend((0..NOTCH_GAP_FRAMES).map(|_| Input::Events(Vec::new())));
+        }
+    }
+
+    /// Whether input queued by an action is still to be given to the window.
+    pub fn input_pending(&self) -> bool {
+        !self.input.is_empty()
     }
 
     /// Gives this frame's queued input to the window, before egui reads it.

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use tiny_lsp::{FormatOptions, TextEdit};
+use tiny_core::lsp::{FormatOptions, TextEdit};
 
 use crate::editor::indent::Indent;
 use crate::lsp::Ask;
@@ -116,7 +116,7 @@ impl App {
             self.notify("Format skipped: the file changed while formatting", false);
             return;
         }
-        let formatted = tiny_lsp::apply_text_edits(&editor.text, &edits);
+        let formatted = tiny_core::lsp::apply_text_edits(&editor.text, &edits);
         if formatted != editor.text {
             editor.text = formatted;
             editor.changed(Instant::now());
@@ -126,7 +126,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use tiny_lsp::{Position, Range};
+    use tiny_core::lsp::{Position, Range};
 
     use super::*;
     use crate::editor::files::Editor;

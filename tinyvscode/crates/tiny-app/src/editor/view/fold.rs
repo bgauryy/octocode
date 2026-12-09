@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn hidden_rows_take_no_height() {
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let font = FontId::monospace(14.0);
         let mut job = egui::text::LayoutJob::default();
         let shown = TextFormat::simple(font.clone(), Color32::WHITE);

@@ -306,18 +306,7 @@ fn os_random_32() -> Result<[u8; 32]> {
 
 #[cfg(not(unix))]
 fn os_random_32() -> Result<[u8; 32]> {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
     let mut out = [0u8; 32];
-    for chunk in out.chunks_mut(8) {
-        let mut h = RandomState::new().build_hasher();
-        let low = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| {
-                u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(0)
-            });
-        h.write_u64(low);
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
-    }
+    getrandom::fill(&mut out).map_err(|err| anyhow!("OS CSPRNG failed: {err}"))?;
     Ok(out)
 }

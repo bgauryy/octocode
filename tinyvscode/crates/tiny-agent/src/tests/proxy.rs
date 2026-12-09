@@ -108,29 +108,37 @@ fn notify_rejects_duplicate_button_ids_and_bogus_window_answer() {
     let mut session = Session::default();
     let mut win = FakeWindow::with_files(&[]);
 
-    let dup = call_tool(
-        &mut session,
-        &mut win,
-        json!({
-            "name": "notify",
-            "arguments": {
-                "title": "Pick",
-                "buttons": [{ "id": "same", "label": "One" }, { "id": "same", "label": "Two" }]
-            }
-        }),
-    );
+    let dup = session
+        .answer(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": crate::mcp::SYSTEM_NOTIFY_METHOD,
+                "params": {
+                    "title": "Pick",
+                    "buttons": [{ "id": "same", "label": "One" }, { "id": "same", "label": "Two" }]
+                }
+            })
+            .to_string(),
+            &mut win,
+        )
+        .unwrap();
     assert_eq!(dup["result"]["isError"], true);
     assert!(result_texts(&dup)[0].contains("twice"));
 
     win.answer_button = Some("ghost".to_owned());
-    let ghost = call_tool(
-        &mut session,
-        &mut win,
-        json!({
-            "name": "notify",
-            "arguments": { "title": "Pick", "buttons": [{ "id": "real", "label": "Real" }] }
-        }),
-    );
+    let ghost = session
+        .answer(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": crate::mcp::SYSTEM_NOTIFY_METHOD,
+                "params": { "title": "Pick", "buttons": [{ "id": "real", "label": "Real" }] }
+            })
+            .to_string(),
+            &mut win,
+        )
+        .unwrap();
     assert_eq!(ghost["result"]["isError"], true);
     assert!(result_texts(&ghost)[0].contains("ghost"));
 }

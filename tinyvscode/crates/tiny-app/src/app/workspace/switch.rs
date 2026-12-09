@@ -8,8 +8,8 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use eframe::egui;
-use tiny_config::WorkspaceSpec;
-use tiny_git::{Repo, Status};
+use tiny_core::config::WorkspaceSpec;
+use tiny_core::git::{Repo, Status};
 
 use crate::agent::Agent;
 use crate::editor::files::Node;
@@ -40,6 +40,7 @@ impl App {
 
         if target.is_empty() {
             self.install_welcome_workspace();
+            self.rebind_plugins_for_workspace();
             self.update_viewport_title();
             self.ctx.request_repaint();
             return;
@@ -56,6 +57,7 @@ impl App {
         } else {
             self.open_cold_workspace(target);
         }
+        self.rebind_plugins_for_workspace();
         if let Some(store) = &self.store {
             let _ = store.record_recent(&self.workspace_spec);
         }
@@ -85,16 +87,21 @@ impl App {
             self.save_all();
         }
         self.save_session(false);
-        for tab in &self.tabs {
-            if let Tab::Web(web) = tab {
-                web.place(None);
+        for tab in &mut self.tabs {
+            match tab {
+                Tab::Web(web) => web.place(None),
+                Tab::Editor(ed) => ed.park_caches(),
+                _ => {}
             }
         }
         for term in &mut self.terminals {
             term.terminal.set_visible(false);
+            term.view.park();
         }
         self.focused.store(false, Ordering::Relaxed);
         self.search.cancel_running();
+        self.files = Vec::new();
+        self.branches = Vec::new();
 
         let (fresh_tx, fresh_rx) = channel();
         let fresh_focused = Arc::new(AtomicBool::new(self.was_focused));
@@ -196,6 +203,11 @@ impl App {
         self.tree = parked.tree;
         self.tree_stale = parked.tree_stale;
         self.tabs = parked.tabs;
+        for tab in &mut self.tabs {
+            if let Tab::Editor(ed) = tab {
+                ed.unpark_caches();
+            }
+        }
         self.active_tab = parked.active_tab;
         self.files = parked.files;
         self.branches = parked.branches;
@@ -214,6 +226,7 @@ impl App {
         self.closed_histories = parked.closed_histories;
         self.file_journal = parked.file_journal;
         self.agent = parked.agent;
+        self.agent.build_semaphore = Some(Arc::clone(&self.build_semaphore));
         self.lsp_planned = parked.lsp_planned;
         self.highlight_offered = parked.highlight_offered;
         self.opening = 0;
@@ -225,6 +238,12 @@ impl App {
     }
 
     pub(crate) fn install_welcome_workspace(&mut self) {
+        for tab in &self.tabs {
+            if let Tab::Editor(ed) = tab {
+                crate::editor::view::release_tab_state(&self.ctx, ed.id, ed.view.widget);
+            }
+        }
+        self.agent.stop_socket();
         self.workspace_spec = WorkspaceSpec::NoWorkspace;
         self.root = PathBuf::new();
         self.extra_roots.clear();
@@ -355,12 +374,9 @@ impl App {
     }
 
     pub(crate) fn update_viewport_title(&self) {
-        let title = if self.workspace_spec.is_empty() {
-            "tinyeditor".to_owned()
-        } else {
-            format!("{} — tinyeditor", self.workspace_spec.display_name())
-        };
         self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Title(title));
+            .send_viewport_cmd(egui::ViewportCommand::Title(super::window_title(
+                &self.workspace_spec,
+            )));
     }
 }

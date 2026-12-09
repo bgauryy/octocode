@@ -1,0 +1,18 @@
+# Clippy settings for tiny-app: inherits the strict workspace profile and blocks raw egui
+# primitives that bypass `tiny_ui` tokens, surfaces, loaders, and reduced-motion animations.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+too-many-lines-threshold = 100
+
+disallowed-methods = [
+    { path = "egui::Ui::spinner", reason = "use tiny_ui::design::loader::wait_arc" },
+    { path = "egui::Spinner::new", reason = "use tiny_ui::design::loader::wait_arc" },
+    { path = "egui::Frame::window", reason = "use tiny_ui::design::overlay_frame" },
+    { path = "egui::Color32::from_rgb", reason = "use a Theme color, tiny_ui::theme::mix, or tiny_ui::theme::tint" },
+    { path = "egui::Color32::from_rgba_unmultiplied", reason = "use a Theme color, tiny_ui::theme::mix, or tiny_ui::theme::tint" },
+    { path = "egui::Context::animate_bool", reason = "use tiny_ui::design::motion (reduced motion, hidden-window stop)" },
+    { path = "egui::Context::animate_bool_responsive", reason = "use tiny_ui::design::motion" },
+    { path = "egui::Context::animate_bool_with_time", reason = "use tiny_ui::design::motion" },
+]

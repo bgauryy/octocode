@@ -8,9 +8,9 @@ use eframe::egui::{
 
 use super::{DragSource, UiDrag, active_drag, frame_zones};
 use crate::editor::highlight::CodeColors;
-use crate::look::design;
-use crate::look::icons;
-use crate::look::theme::{Theme, mix};
+use tiny_ui::design;
+use tiny_ui::icons;
+use tiny_ui::theme::{Theme, mix};
 
 /// Paints the floating Drag Ghost Pill clamped inside the window bounds.
 pub fn paint_drag_ghost(ctx: &Context, theme: &Theme, code_colors: &CodeColors) {
@@ -77,7 +77,7 @@ pub fn paint_drag_ghost(ctx: &Context, theme: &Theme, code_colors: &CodeColors) 
         rect,
         CornerRadius::same(design::RADIUS),
         mix(theme.panel, theme.background, 0.25),
-        Stroke::new(1.0, border_color),
+        Stroke::new(design::HAIRLINE, border_color),
         StrokeKind::Inside,
     );
 
@@ -128,7 +128,7 @@ fn ghost_subject(
             if *is_dir {
                 (icons::FOLDER_OPEN, theme.accent, format!("{name}/"), 0)
             } else {
-                let (glyph, tint) = crate::look::file_icons::file_icon(path);
+                let (glyph, tint) = tiny_ui::file_icons::file_icon(path);
                 let c = tint.ansi().map_or(theme.weak_text, |a| colors.ansi[a - 1]);
                 (glyph, c, name.clone(), 0)
             }
@@ -138,7 +138,7 @@ fn ghost_subject(
         }
         DragSource::Internal(UiDrag::EditorTab { title, path, .. }) => {
             let (glyph, c) = path.as_deref().map_or((icons::FILES, theme.accent), |p| {
-                let (g, t) = crate::look::file_icons::file_icon(p);
+                let (g, t) = tiny_ui::file_icons::file_icon(p);
                 (g, t.ansi().map_or(theme.weak_text, |a| colors.ansi[a - 1]))
             });
             (glyph, c, title.clone(), 0)
@@ -151,10 +151,10 @@ fn ghost_subject(
             );
             let (glyph, c, label) = if first.is_dir() {
                 (icons::FOLDER_OPEN, theme.accent, format!("{base}/"))
-            } else if tiny_config::is_workspace_file(first) {
+            } else if tiny_core::config::is_workspace_file(first) {
                 (icons::WORKSPACE, theme.accent, base)
             } else {
-                let (g, t) = crate::look::file_icons::file_icon(first);
+                let (g, t) = tiny_ui::file_icons::file_icon(first);
                 (
                     g,
                     t.ansi().map_or(theme.weak_text, |a| colors.ansi[a - 1]),

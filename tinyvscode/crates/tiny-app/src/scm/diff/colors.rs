@@ -3,7 +3,7 @@
 use eframe::egui::Color32;
 
 use crate::editor::highlight::CodeColors;
-use crate::look::theme::{TEXT_CONTRAST, Theme, contrast, mix};
+use tiny_ui::theme::{TEXT_CONTRAST, Theme, contrast, mix};
 
 /// The diff's colors, mixed from the theme so the tints read on any background: a line's
 /// fill, a stronger one for its gutter, and stronger still once selected.

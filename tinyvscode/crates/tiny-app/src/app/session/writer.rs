@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use anyhow::Result;
-use tiny_config::{FolderTerminals, Session, Store, WorkspaceSpec};
+use tiny_core::config::{FolderTerminals, Session, Store, WorkspaceSpec};
 
 #[derive(Clone, PartialEq, Eq)]
 struct SlotKey {
@@ -45,7 +45,22 @@ pub(super) struct WorkspaceSlot {
 
 type SlotEntry = (SlotKey, Arc<WorkspaceSlot>);
 
+const MAX_WORKSPACE_SLOTS: usize = 64;
+
 static SLOTS: OnceLock<Mutex<Vec<SlotEntry>>> = OnceLock::new();
+
+fn prune_idle_slots(entries: &mut Vec<SlotEntry>) {
+    while entries.len() >= MAX_WORKSPACE_SLOTS {
+        let Some(victim) = entries.iter().position(|(_, slot)| {
+            slot.state
+                .try_lock()
+                .is_ok_and(|st| !st.in_flight && st.pending.is_none())
+        }) else {
+            break;
+        };
+        entries.remove(victim);
+    }
+}
 
 pub(super) fn slot_for(
     home: &Path,
@@ -62,9 +77,13 @@ pub(super) fn slot_for(
         let mut entries = map_mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, existing)) = entries.iter().find(|(k, _)| *k == key) {
-            Arc::clone(existing)
+        if let Some(idx) = entries.iter().position(|(k, _)| *k == key) {
+            let entry = entries.remove(idx);
+            let arc = Arc::clone(&entry.1);
+            entries.push(entry);
+            arc
         } else {
+            prune_idle_slots(&mut entries);
             let created = Arc::new(WorkspaceSlot {
                 state: Mutex::new(SlotState {
                     seeded: false,
@@ -242,148 +261,5 @@ pub(super) fn persist_to_store(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Barrier;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    use tiny_config::{SessionTab, Store};
-
-    use super::*;
-
-    fn sample_session(tab_name: &str) -> Session {
-        Session {
-            tabs: vec![SessionTab::Editor(PathBuf::from(tab_name))],
-            active_tab: 0,
-            ..Session::default()
-        }
-    }
-
-    #[test]
-    fn delayed_commit_coalesces_newer_snapshots_and_flush_on_exit_wins_deterministically() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = Arc::new(Store::open(dir.path()).unwrap().0);
-        let root = dir.path().join("ws");
-        std::fs::create_dir_all(&root).unwrap();
-        let spec = WorkspaceSpec::SingleFolder(root.clone());
-        let slot = slot_for(
-            dir.path(),
-            &spec,
-            &Session::default(),
-            &FolderTerminals::default(),
-        );
-
-        let s1 = sample_session("older.rs");
-        let s2 = sample_session("middle.rs");
-        let s3 = sample_session("latest_on_exit.rs");
-
-        assert!(slot.enqueue(SavePayload {
-            spec: spec.clone(),
-            root: root.clone(),
-            session: s1,
-            terms: None,
-        }));
-
-        let entered = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let commits = Arc::new(AtomicUsize::new(0));
-        let slot_bg = Arc::clone(&slot);
-        let store_bg = Arc::clone(&store);
-        let entered_bg = Arc::clone(&entered);
-        let release_bg = Arc::clone(&release);
-        let commits_bg = Arc::clone(&commits);
-
-        let bg = std::thread::spawn(move || {
-            slot_bg
-                .drain_with(|job, ws, wt| {
-                    let n = commits_bg.fetch_add(1, Ordering::SeqCst);
-                    if n == 0 {
-                        entered_bg.wait();
-                        release_bg.wait();
-                    }
-                    persist_to_store(&store_bg, job, ws, wt)
-                })
-                .unwrap();
-        });
-
-        // Wait until commit #1 (`s1`) is paused mid-flight, then queue `s2` (coalesced) and
-        // immediately flush `s3` on exit once `s1` unblocks.
-        entered.wait();
-        assert!(!slot.enqueue(SavePayload {
-            spec: spec.clone(),
-            root: root.clone(),
-            session: s2,
-            terms: None,
-        }));
-
-        let slot_exit = Arc::clone(&slot);
-        let store_exit = Arc::clone(&store);
-        let spec_exit = spec.clone();
-        let root_exit = root.clone();
-        let s3_expected = s3.clone();
-        let exit_thread = std::thread::spawn(move || {
-            slot_exit
-                .flush_sync_with(
-                    SavePayload {
-                        spec: spec_exit,
-                        root: root_exit,
-                        session: s3_expected,
-                        terms: None,
-                    },
-                    |job, ws| persist_to_store(&store_exit, job, ws, false),
-                )
-                .unwrap();
-        });
-
-        release.wait();
-        bg.join().unwrap();
-        exit_thread.join().unwrap();
-
-        let reopened = store.workspace_session(&spec).unwrap().unwrap();
-        assert_eq!(
-            reopened.tabs, s3.tabs,
-            "exit snapshot must never be overwritten by older worker"
-        );
-    }
-
-    #[test]
-    fn failed_commit_does_not_mark_snapshot_saved_so_unchanged_retry_succeeds() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = Store::open(dir.path()).unwrap().0;
-        let root = dir.path().join("ws-retry");
-        std::fs::create_dir_all(&root).unwrap();
-        let spec = WorkspaceSpec::SingleFolder(root.clone());
-        let slot = slot_for(
-            dir.path(),
-            &spec,
-            &Session::default(),
-            &FolderTerminals::default(),
-        );
-
-        let target = sample_session("must_retry.rs");
-        let payload = SavePayload {
-            spec: spec.clone(),
-            root,
-            session: target.clone(),
-            terms: None,
-        };
-
-        assert!(slot.enqueue(payload.clone()));
-        let fail_once = AtomicBool::new(true);
-        let res = slot.drain_with(|job, ws, wt| {
-            if fail_once.swap(false, Ordering::SeqCst) {
-                anyhow::bail!("simulated transient redb commit error");
-            }
-            persist_to_store(&store, job, ws, wt)
-        });
-        assert!(res.is_err());
-        assert!(store.workspace_session(&spec).unwrap().is_none());
-
-        // Re-submitting the EXACT SAME unchanged `payload` must enqueue again because the failed
-        // commit did NOT advance `committed_session`!
-        assert!(slot.enqueue(payload));
-        slot.drain_with(|job, ws, wt| persist_to_store(&store, job, ws, wt))
-            .unwrap();
-        let saved = store.workspace_session(&spec).unwrap().unwrap();
-        assert_eq!(saved.tabs, target.tabs);
-    }
-}
+#[path = "writer_tests.rs"]
+mod tests;

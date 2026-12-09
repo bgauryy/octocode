@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tiny_search::{Match, Summary};
+use tiny_core::search::{Match, Summary};
 
 use super::{CONTEXT_CHARS, Progress, Row, SearchState, Shown};
 
@@ -95,7 +95,7 @@ fn starting_a_new_search_while_one_runs_keeps_only_the_replacement() {
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let mut state = SearchState::default();
     state.query.text = "alpha_needle".to_owned();
     state.start(dir.path(), &tx, &ctx);

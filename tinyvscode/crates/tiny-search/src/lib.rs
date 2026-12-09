@@ -18,7 +18,9 @@
 //! - `matcher`, `shape`: the matcher, and the shown text of a matching line;
 //! - `folder`: [`search`] of a folder, in batches, cancellable;
 //! - `text`: [`search_text`] of text in memory;
-//! - `files`: [`files`], the file list for "go to file".
+//! - `files`: [`files`], the file list for "go to file"; [`kept_in`] and [`kept_names`], the entries
+//!   of a folder that no ignore rule hides.
+#![forbid(unsafe_code)]
 
 mod files;
 mod folder;
@@ -32,10 +34,9 @@ mod walk;
 mod test_support;
 
 pub use files::{files, files_filtered};
-pub use folder::{
-    active_workers, search, search_cancellable, search_with_metrics, take_peak_workers,
-};
+pub use folder::{active_workers, search, search_cancellable, take_peak_workers};
 pub use query::{
     MAX_MATCH_CHARS, MAX_MATCHES, MAX_WALKED_FILES, Match, Query, SearchMetrics, Summary,
 };
 pub use text::{find_spans, replace_all_text, search_text, search_text_bounded};
+pub use walk::{kept_in, kept_names};

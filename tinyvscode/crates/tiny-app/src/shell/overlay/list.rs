@@ -1,13 +1,13 @@
 //! Quick open, commands, branches, themes and deleted items.
 
-use eframe::egui::{self, Align2, Color32, Context, FontId, Frame, Key, Margin, ScrollArea};
+use eframe::egui::{self, Align2, Color32, Context, FontId, Id, Key, Margin};
 
 use super::row::{RowLook, RowParts, draw_row, marks};
 use super::{Overlay, OverlayKind, TASK_PREFIX, TRUST, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::{Action, App};
 use crate::editor::files::{best_matches, split_line};
-use crate::look::design;
 use crate::shell::commands::{COMMANDS, find};
+use tiny_ui::design;
 
 /// A plugin's command in the palette: the plugin, the command's id and the title shown.
 type PluginTitle = (usize, String, String);
@@ -159,28 +159,45 @@ impl Overlay {
         if self.rows_for.as_ref() == Some(&key) {
             return;
         }
-        let candidates: Vec<&str> = match self.kind {
-            OverlayKind::Files => app.files.iter().map(String::as_str).collect(),
-            OverlayKind::Branches => app.branches.iter().map(String::as_str).collect(),
-            OverlayKind::Themes => app.theme_list.iter().map(String::as_str).collect(),
-            OverlayKind::Deleted => app.trash_labels.iter().map(String::as_str).collect(),
-            OverlayKind::Commands => COMMANDS
-                .iter()
-                .map(|command| command.title)
-                .chain(extra.iter().map(String::as_str))
-                .chain(plugin_titles.iter().map(|(_, _, title)| title.as_str()))
-                .collect(),
-            _ => Vec::new(),
-        };
         // "app.rs:120" looks for app.rs; the line is used when the file is chosen.
         let wanted = match self.kind {
             OverlayKind::Files => split_line(&key.0).0,
             _ => key.0.as_str(),
         };
-        self.rows = best_matches(wanted, candidates.into_iter(), VISIBLE_ROWS)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let matched: Vec<String> = match self.kind {
+            OverlayKind::Files => {
+                best_matches(wanted, app.files.iter().map(String::as_str), VISIBLE_ROWS)
+            }
+            OverlayKind::Branches => best_matches(
+                wanted,
+                app.branches.iter().map(String::as_str),
+                VISIBLE_ROWS,
+            ),
+            OverlayKind::Themes => best_matches(
+                wanted,
+                app.theme_list.iter().map(String::as_str),
+                VISIBLE_ROWS,
+            ),
+            OverlayKind::Deleted => best_matches(
+                wanted,
+                app.trash_labels.iter().map(String::as_str),
+                VISIBLE_ROWS,
+            ),
+            OverlayKind::Commands => best_matches(
+                wanted,
+                COMMANDS
+                    .iter()
+                    .map(|command| command.title)
+                    .chain(extra.iter().map(String::as_str))
+                    .chain(plugin_titles.iter().map(|(_, _, title)| title.as_str())),
+                VISIBLE_ROWS,
+            ),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        self.rows = matched;
         if let Some(label) = create {
             self.rows.push(label.to_owned());
         }
@@ -242,7 +259,7 @@ impl Overlay {
         chosen: &mut Option<usize>,
     ) -> Option<egui::Rect> {
         let (hint, empty) = (hint(&self.kind), empty(&self.kind));
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(design::PAD));
+        let frame = design::overlay_frame(&ctx.global_style());
         let (rows, kind) = (&self.rows, &self.kind);
         let (name_at, details, row_marks) = (&self.name_at, &self.details, &self.marks);
         let window = egui::Window::new("overlay")
@@ -280,14 +297,18 @@ impl Overlay {
                     marked,
                     body: egui::TextStyle::Body.resolve(ui.style()),
                     small: FontId::proportional(design::SMALL),
-                    follow,
                 };
                 design::tight(ui, |ui| {
-                    ScrollArea::vertical()
-                        .max_height(design::OVERLAY_ROWS * design::ROW)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for (index, row) in rows.iter().enumerate() {
+                    tiny_ui::list::virtual_list(
+                        ui,
+                        Id::unique("overlay-list"),
+                        design::ROW,
+                        rows.len(),
+                        follow.then_some(*cursor),
+                        Some(design::OVERLAY_ROWS * design::ROW),
+                        |ui, range| {
+                            for index in range {
+                                let row = &rows[index];
                                 let parts = RowParts {
                                     name_at: name_at.get(index).copied().unwrap_or(0),
                                     detail: details.get(index).and_then(Option::as_deref),
@@ -297,7 +318,8 @@ impl Overlay {
                                     *chosen = Some(index);
                                 }
                             }
-                        });
+                        },
+                    );
                 });
             });
         window.map(|window| window.response.rect)

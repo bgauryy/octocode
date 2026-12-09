@@ -1,6 +1,6 @@
 //! Ranking suggestions for the typed prefix, and the list's selection.
 
-use tiny_lsp::{Completion, Completions};
+use tiny_core::lsp::{Completion, Completions};
 
 use super::Accept;
 

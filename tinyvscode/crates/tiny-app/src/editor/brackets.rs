@@ -12,22 +12,15 @@ use crate::editor::highlight::CodeColors;
 /// enclosing bracket pair, bounding per-frame work to microseconds even on huge files.
 const MAX_BRACKET_SCAN_CHARS: usize = 32_768;
 
-type BracketCacheEntry = (usize, u64, usize, Option<(usize, usize, usize)>);
+/// Which text a cached answer is for: the editor and its revision, new with every edit.
+pub type TextVersion = (u64, u64);
+
+type BracketCacheEntry = (TextVersion, usize, usize, Option<(usize, usize, usize)>);
 
 thread_local! {
     static BRACKET_CACHE: Cell<Option<BracketCacheEntry>> = const { Cell::new(None) };
     #[cfg(test)]
     static BRACKET_SCANS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// FNV-1a over `bytes`: a fast, non-cryptographic text key for the editor's caches.
-pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 fn bracket_palette(colors: &CodeColors) -> [Color32; 4] {
@@ -159,14 +152,17 @@ pub fn tint_brackets_in_range(
 
 /// Finds `(open_char_idx, close_char_idx, depth)` of the innermost bracket pair enclosing or
 /// immediately touching `caret_char`, ignoring brackets inside simple quotes and `//` comments.
-pub fn enclosing_bracket_pair(text: &str, caret_char: usize) -> Option<(usize, usize, usize)> {
+pub fn enclosing_bracket_pair(
+    text: &str,
+    caret_char: usize,
+    version: TextVersion,
+) -> Option<(usize, usize, usize)> {
     if text.is_empty() {
         return None;
     }
-    let hash = fnv1a64(text.as_bytes());
-    if let Some((len, cached_hash, cached_caret, cached)) = BRACKET_CACHE.with(Cell::get)
+    if let Some((cached_version, len, cached_caret, cached)) = BRACKET_CACHE.with(Cell::get)
+        && cached_version == version
         && len == text.len()
-        && cached_hash == hash
         && cached_caret == caret_char
     {
         return cached;
@@ -175,7 +171,7 @@ pub fn enclosing_bracket_pair(text: &str, caret_char: usize) -> Option<(usize, u
     BRACKET_SCANS.with(|c| c.set(c.get() + 1));
 
     let found = scan_enclosing_bracket_pair(text, caret_char);
-    BRACKET_CACHE.with(|c| c.set(Some((text.len(), hash, caret_char, found))));
+    BRACKET_CACHE.with(|c| c.set(Some((version, text.len(), caret_char, found))));
     found
 }
 
@@ -255,14 +251,15 @@ pub fn paint_active_bracket_guide(
     ui: &Ui,
     galley: &Galley,
     origin: Pos2,
-    text: &str,
+    (text, version): (&str, TextVersion),
     caret: Option<usize>,
     colors: &CodeColors,
 ) {
     let Some(caret_idx) = caret else {
         return;
     };
-    let Some((open_idx, close_idx, depth)) = enclosing_bracket_pair(text, caret_idx) else {
+    let Some((open_idx, close_idx, depth)) = enclosing_bracket_pair(text, caret_idx, version)
+    else {
         return;
     };
     let palette = bracket_palette(colors);
@@ -310,8 +307,8 @@ pub fn paint_active_bracket_guide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::theme::Theme;
     use eframe::egui::{FontId, TextFormat};
+    use tiny_ui::theme::Theme;
 
     #[test]
     fn bracket_colorization_cycles_depths_and_skips_strings_and_comments() {
@@ -376,12 +373,12 @@ mod tests {
     fn enclosing_bracket_pair_finds_innermost_and_ignores_quoted_brackets() {
         let src = "fn demo() {\n    let x = \"}\";\n    call(foo[bar]);\n}\n";
         let bar_caret = src.find("bar").unwrap() + 1;
-        let (open, close, depth) = enclosing_bracket_pair(src, bar_caret).unwrap();
+        let (open, close, depth) = enclosing_bracket_pair(src, bar_caret, (1, 1)).unwrap();
         assert_eq!(&src[open..=close], "[bar]");
         assert_eq!(depth, 2);
 
         let body_caret = src.find("let x").unwrap();
-        let (b_open, b_close, b_depth) = enclosing_bracket_pair(src, body_caret).unwrap();
+        let (b_open, b_close, b_depth) = enclosing_bracket_pair(src, body_caret, (1, 1)).unwrap();
         assert_eq!(src.chars().nth(b_open), Some('{'));
         assert_eq!(src.chars().nth(b_close), Some('}'));
         assert_eq!(b_depth, 0);
@@ -390,8 +387,14 @@ mod tests {
         BRACKET_SCANS.with(|c| c.set(0));
         let plain = "no brackets anywhere on this line\n".repeat(128);
         for _ in 0..32 {
-            assert_eq!(enclosing_bracket_pair(&plain, 10), None);
+            assert_eq!(enclosing_bracket_pair(&plain, 10, (1, 2)), None);
         }
         assert_eq!(BRACKET_SCANS.with(Cell::get), 1);
+        // An edit is a new revision: the text is scanned again, once.
+        let edited = format!("({plain})");
+        for _ in 0..8 {
+            assert!(enclosing_bracket_pair(&edited, 10, (1, 3)).is_some());
+        }
+        assert_eq!(BRACKET_SCANS.with(Cell::get), 2);
     }
 }

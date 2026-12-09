@@ -3,4 +3,3 @@
 pub(crate) mod commit;
 pub(crate) mod diff;
 pub(crate) mod panel;
-pub(crate) mod sandbox_cli;

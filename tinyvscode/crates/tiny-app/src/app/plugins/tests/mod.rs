@@ -208,7 +208,7 @@ impl Rig {
 
 /// Whether the agent tool index on disk lists a tool of `plugin_id`.
 pub(super) fn tool_listed(home: &Path, plugin_id: &str) -> bool {
-    tiny_agent::plugin_tools::load_index(home)
+    tiny_core::agent::plugin_tools::load_index(home)
         .iter()
         .any(|spec| spec.plugin_id == plugin_id)
 }

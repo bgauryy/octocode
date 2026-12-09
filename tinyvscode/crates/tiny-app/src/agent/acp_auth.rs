@@ -1,8 +1,8 @@
 //! User-initiated authentication on the same ACP connection that requested it.
 use super::acp::{AcpPhase, ChatEntry};
 use crate::app::App;
-use crate::look::design::toolbar;
 use egui::Ui;
+use tiny_ui::design::toolbar;
 
 impl App {
     /// Records the user's permission choice and sends the reply to the active `ACP` slot.
@@ -29,8 +29,40 @@ impl App {
             match client.answer_permission(req_id, Some(opt_id)) {
                 Ok(()) => {
                     let label = option.name.clone();
-                    let request = s.pending.remove(index);
-                    s.push_entry(ChatEntry::Note(format!("{} · {label}", request.title)));
+                    let kind = s.pending[index].kind;
+                    s.pending.remove(index);
+                    let prefix = match kind {
+                        tiny_core::agent::acp::PromptKind::Question => "Answered",
+                        tiny_core::agent::acp::PromptKind::Permission => "Permission",
+                    };
+                    s.push_entry(ChatEntry::Note(format!("{prefix} · {label}")));
+                }
+                Err(err) => self.fail(err),
+            }
+        }
+    }
+
+    /// Submits a free-form custom user answer to an `ask` question card.
+    pub(crate) fn answer_active_acp_custom(&mut self, req_id: u64, custom_text: &str) {
+        let trimmed = custom_text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let slot = self.agent.acp.clamp_active_slot();
+        let Some(mut s) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        let Some(index) = s.pending.iter().position(|request| {
+            request.request_id == req_id
+                && request.kind == tiny_core::agent::acp::PromptKind::Question
+        }) else {
+            return;
+        };
+        if let Some(client) = s.client.as_ref() {
+            match client.answer_permission_custom(req_id, trimmed) {
+                Ok(()) => {
+                    s.pending.remove(index);
+                    s.push_entry(ChatEntry::Note(format!("Answered · {trimmed}")));
                 }
                 Err(err) => self.fail(err),
             }
@@ -54,11 +86,19 @@ impl App {
     pub(super) fn on_slot_initialized(
         &mut self,
         slot: usize,
-        caps: tiny_agent::acp::AcpCapabilities,
+        caps: tiny_core::agent::acp::AcpCapabilities,
     ) {
-        let can_load = slot == 0 && caps.can_load_session;
+        let previous = self
+            .agent
+            .acp
+            .slot_mut(slot)
+            .and_then(|s| s.session_id.clone());
         let can_list = caps.can_list_sessions;
-        let saved: Option<String> = if can_load {
+        let saved = if !caps.can_load_session {
+            None
+        } else if previous.is_some() || slot != 0 {
+            previous.clone()
+        } else {
             match self
                 .store
                 .as_ref()
@@ -77,14 +117,25 @@ impl App {
                     return;
                 }
             }
-        } else {
-            None
         };
         let res = {
-            let Some(s) = self.agent.acp.slot_mut(slot) else {
+            let Some(mut s) = self.agent.acp.slot_mut(slot) else {
                 return;
             };
             *s.capabilities = caps;
+            if previous.is_some() && s.client.is_some() {
+                s.entries.clear();
+                *s.omitted_entries = 0;
+                if saved.is_none() {
+                    // The peer can only start a fresh chat. Let the user send the draft there.
+                    s.restore_submitted();
+                    *s.session_id = None;
+                    s.push_entry(ChatEntry::Note(
+                        "This agent started a new chat because it cannot reopen the previous one."
+                            .into(),
+                    ));
+                }
+            }
             let Some(client) = s.client.as_ref() else {
                 return;
             };
@@ -100,7 +151,7 @@ impl App {
             }
         };
         if let Err(err) = res {
-            self.fail(err);
+            self.on_slot_error(slot, &err.to_string());
         }
     }
 
@@ -108,6 +159,8 @@ impl App {
         if let Some(s) = self.agent.acp.slot_mut(slot)
             && let Some(client) = s.client
         {
+            s.entries.clear();
+            *s.omitted_entries = 0;
             let result = if let Some(id) = s.session_id {
                 *s.phase = AcpPhase::LoadingSaved;
                 client.load_session(id)

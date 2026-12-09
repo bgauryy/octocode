@@ -20,17 +20,10 @@ mod specs;
 
 use eframe::egui::{Color32, Painter, Rect};
 
-/// Returns `true` when `ch` is drawn procedurally by [`paint_cell_glyph`].
-#[inline]
-pub fn is_procedural_glyph(ch: char) -> bool {
-    matches!(
-        u32::from(ch),
-        0x2500..=0x259F | 0x2800..=0x28FF | 0xE0B0..=0xE0B6
-    )
-}
+pub use crate::terminal::session::is_procedural_glyph;
 
 /// Paints `ch` inside `cell_rect` using `fg`. Returns `true` if handled procedurally.
-pub fn paint_cell_glyph(painter: &Painter, cell_rect: Rect, ch: char, fg: Color32) -> bool {
+pub fn draw_box_cell(painter: &Painter, cell_rect: Rect, ch: char, fg: Color32) -> bool {
     let cp = u32::from(ch);
     // Each range below is at most 256 code points wide, so its offset fits in a `u8`.
     let offset = |start: u32| u8::try_from(cp - start).expect("invariant: offset within a range");
@@ -64,7 +57,7 @@ mod tests {
 
     #[test]
     fn covers_all_box_block_braille_and_powerline_ranges_without_panicking() {
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(8.0, 16.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
@@ -74,10 +67,10 @@ mod tests {
             {
                 let ch = char::from_u32(cp).unwrap();
                 assert!(is_procedural_glyph(ch));
-                assert!(paint_cell_glyph(painter, rect, ch, Color32::WHITE));
+                assert!(draw_box_cell(painter, rect, ch, Color32::WHITE));
             }
             assert!(!is_procedural_glyph('A'));
-            assert!(!paint_cell_glyph(painter, rect, 'A', Color32::WHITE));
+            assert!(!draw_box_cell(painter, rect, 'A', Color32::WHITE));
         });
         out.textures_delta.clear();
     }

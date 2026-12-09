@@ -2,10 +2,10 @@
 //! the right, a navigation column of list rows under small-capital group names, a full-height
 //! divider, and rows for the entries of a section.
 
-use egui::{Align, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{Align, Layout, Pos2, Rect, Response, RichText, Sense, Ui, UiBuilder, Vec2};
 
-use crate::look::design;
-use crate::look::icons;
+use tiny_ui::design;
+use tiny_ui::icons;
 
 /// The margin around the page.
 pub(super) const PAGE_MARGIN: i8 = 16;
@@ -57,20 +57,14 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
 /// A full-width line under the title row.
 pub(super) fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        Stroke::new(1.0, design::soft_line_color(ui)),
-    );
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, design::soft_line(ui));
 }
 
 /// The divider between the navigation and the section, from `top` to the page's bottom.
 pub(super) fn divider(ui: &Ui, x: f32, top: f32) {
-    ui.painter().vline(
-        x,
-        top..=ui.max_rect().bottom(),
-        Stroke::new(1.0, design::soft_line_color(ui)),
-    );
+    ui.painter()
+        .vline(x, top..=ui.max_rect().bottom(), design::soft_line(ui));
 }
 
 /// A group name of the navigation, in small capitals.

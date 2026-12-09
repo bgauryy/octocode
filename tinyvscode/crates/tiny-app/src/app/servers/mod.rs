@@ -44,7 +44,7 @@ impl App {
             self.config.exclude_globs.clone(),
         );
         self.spawn(move || {
-            let files = tiny_search::files_filtered(&root, &excludes).unwrap_or_default();
+            let files = tiny_core::search::files_filtered(&root, &excludes).unwrap_or_default();
             let configured = |key: &str| {
                 crate::lsp::offer::command_for(&lsp, |key| store.as_ref()?.server_choice(key), key)
                     .is_some()
@@ -121,11 +121,19 @@ impl App {
     /// Asks the language server where the symbol under the text cursor is defined. The
     /// answer comes back as a message, as a Cmd+click's does.
     pub(super) fn go_to_definition(&mut self) {
-        let Some(Tab::Editor(editor)) = self.tabs.get(self.active_tab) else {
+        let Some(Tab::Editor(editor)) = self.tabs.get_mut(self.active_tab) else {
             return self.notify("Go to Definition works in the editor", true);
         };
-        let (path, text) = (editor.path.clone(), editor.text.clone());
-        let at = editor.cursor.unwrap_or(0);
+        let (path, text, at, resolved) = {
+            let at = editor.cursor.unwrap_or(0);
+            let pos = editor.buf.char_to_position(at);
+            (
+                editor.path.clone(),
+                editor.buf.snapshot(),
+                at,
+                Some((pos, None)),
+            )
+        };
         let Some((server, jobs)) = self.lsp_for(&path) else {
             let why = self.why_no_server(&path);
             return self.notify(why, true);
@@ -133,6 +141,7 @@ impl App {
         let request = crate::lsp::Request {
             seq: 0,
             text,
+            resolved,
             ask: crate::lsp::Ask::GoTo { at },
         };
         jobs.push(LspJob::Ask {
@@ -203,7 +212,7 @@ impl App {
 
     /// How many errors and warnings the language servers report.
     pub(crate) fn problem_counts(&self) -> (usize, usize) {
-        let count = |wanted: tiny_lsp::Severity| {
+        let count = |wanted: tiny_core::lsp::Severity| {
             self.diagnostics
                 .values()
                 .flat_map(|v| v.iter())
@@ -211,15 +220,15 @@ impl App {
                 .count()
         };
         (
-            count(tiny_lsp::Severity::Error),
-            count(tiny_lsp::Severity::Warning),
+            count(tiny_core::lsp::Severity::Error),
+            count(tiny_core::lsp::Severity::Warning),
         )
     }
 }
 
 /// The key a file's language server is chosen and kept by: the catalog's (`Dockerfile` →
 /// `dockerfile`), else the lowercase extension (the key of the `[lsp]` settings).
-pub(super) fn server_key(catalog: &tiny_lsp::catalog::Catalog, path: &Path) -> String {
+pub(super) fn server_key(catalog: &tiny_core::lsp::catalog::Catalog, path: &Path) -> String {
     crate::lsp::offer::file_key(catalog, path).unwrap_or_else(|| {
         path.extension()
             .map(|extension| extension.to_string_lossy().to_ascii_lowercase())

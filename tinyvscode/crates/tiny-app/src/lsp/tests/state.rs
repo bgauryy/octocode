@@ -2,10 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use tiny_lsp::{Capabilities, Completion, Completions, Hover, Signatures};
+use tiny_core::lsp::{Capabilities, Completion, Completions, Hover, Signatures};
 
-use crate::look::design;
 use crate::lsp::{Answer, Ask, Asked, Request, Sink, State};
+use tiny_ui::design;
 
 fn attached(capabilities: Capabilities) -> (State, Arc<Mutex<Vec<Request>>>) {
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -22,15 +22,15 @@ fn rust_like() -> Capabilities {
     Capabilities {
         hover: true,
         definition: true,
-        completion: Some(tiny_lsp::CompletionOptions {
+        completion: Some(tiny_core::lsp::CompletionOptions {
             trigger_characters: vec![".".into(), ":".into()],
             resolve: true,
         }),
-        signature_help: Some(tiny_lsp::SignatureOptions {
+        signature_help: Some(tiny_core::lsp::SignatureOptions {
             trigger_characters: vec!["(".into(), ",".into()],
             retrigger_characters: Vec::new(),
         }),
-        text_sync: tiny_lsp::TextSync::default(),
+        text_sync: tiny_core::lsp::TextSync::default(),
         ..Capabilities::default()
     }
 }
@@ -129,7 +129,7 @@ fn typing_triggers_suggestions_and_signature_help_as_the_server_says() {
     ));
     let seq = state.waiting.signature.unwrap();
     let help = Signatures {
-        signatures: vec![tiny_lsp::Signature {
+        signatures: vec![tiny_core::lsp::Signature {
             label: "fn f(a: u8, b: u8)".into(),
             documentation: None,
             parameters: vec![5..10, 12..17],

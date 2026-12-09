@@ -2,7 +2,13 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 
-use tiny_config::WorkspaceSpec;
+use tiny_core::config::WorkspaceSpec;
+
+mod parallel_isolation;
+mod profile_bench;
+#[path = "tests_evict.rs"]
+mod tests_evict;
+mod window_title;
 
 use super::handoff::{start_listener, try_handoff_to_existing_window};
 use super::{JumpEntry, JumpHistory, MAX_JUMP_ENTRIES};
@@ -142,7 +148,7 @@ fn reuse_window_handoff_delivers_open_request_over_private_socket() {
     std::fs::create_dir_all(&target_folder).unwrap();
 
     let (tx, rx) = channel();
-    let _guard = start_listener(dir.path(), tx, crate::look::typeface::test_context());
+    let _guard = start_listener(dir.path(), tx, tiny_ui::typeface::test_context());
     assert!(try_handoff_to_existing_window(
         dir.path(),
         Some(&target_folder),
@@ -231,12 +237,13 @@ fn parked_workspace_terminal_exit_clamps_active_index_and_eviction_persists_term
     let home = tempfile::TempDir::new().unwrap();
     let ws_a = tempfile::TempDir::new().unwrap();
     let ws_b = tempfile::TempDir::new().unwrap();
-    let (store_inner, _) = tiny_config::Store::open(home.path()).unwrap();
+    let (store_inner, _) = tiny_core::config::Store::open(home.path()).unwrap();
     let store = Arc::new(store_inner);
     store.trust(ws_a.path()).unwrap();
     store.trust(ws_b.path()).unwrap();
 
     let mut app = App::for_test(home.path().to_path_buf(), ws_a.path().to_path_buf(), true);
+    app.config.shell = Some("/bin/sh".into());
     app.store = Some(Arc::clone(&store));
 
     // Open two shells in Workspace A: shell 0 stays alive, shell 1 is active (`active_terminal = 1`)

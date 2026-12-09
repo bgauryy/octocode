@@ -31,7 +31,7 @@ fn v6_reject_hunk_reverts_only_middle_hunk_and_preserves_siblings() {
         collapsed: false,
     };
     let mut rv = MultiBufferReview::new("claude-code", vec![entry]);
-    let ctx = crate::look::typeface::test_context();
+    let ctx = tiny_ui::typeface::test_context();
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 480.0));
     let input = egui::RawInput {
         screen_rect: Some(rect),
@@ -56,7 +56,7 @@ fn long_changed_lines_scroll_to_both_endings_in_split_and_multi_file_views() {
     let old = format!("{prefix}left_end");
     let new = format!("{prefix}rightend");
     let patch = format!("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-{old}\n+{new}\n");
-    let mut split = super::super::DiffState::new(tiny_git::parse_diff(&patch));
+    let mut split = super::super::DiffState::new(tiny_core::git::parse_diff(&patch));
     let mut multi = MultiBufferReview::new(
         "agent",
         vec![ReviewFileEntry {
@@ -69,7 +69,7 @@ fn long_changed_lines_scroll_to_both_endings_in_split_and_multi_file_views() {
         }],
     );
     for split_view in [true, false] {
-        let ctx = crate::look::typeface::test_context();
+        let ctx = tiny_ui::typeface::test_context();
         let mut endings = Vec::new();
         for frame in 0..12 {
             let mut events = vec![egui::Event::PointerMoved(egui::pos2(240.0, 145.0))];
@@ -95,7 +95,7 @@ fn long_changed_lines_scroll_to_both_endings_in_split_and_multi_file_views() {
                             ui,
                             &mut split,
                             std::path::Path::new("f"),
-                            tiny_git::DiffKind::Unstaged,
+                            tiny_core::git::DiffKind::Unstaged,
                             &mut true,
                             &Theme::dark(),
                         );

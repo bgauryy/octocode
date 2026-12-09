@@ -4,13 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{
-    self, Color32, CornerRadius, DragAndDrop, Rect, Response, Stroke, StrokeKind, Ui,
-};
+use eframe::egui::{self, CornerRadius, DragAndDrop, Rect, Response, Ui};
 
 use super::{Node, TreeAsk};
-use crate::look::{design, icons};
 use crate::shell::dnd::{self, DragSource, SpringPhase, UiDrag};
+use tiny_ui::{design, icons};
 
 pub(super) struct TreeDragFrame {
     pub active: Option<DragSource>,
@@ -61,7 +59,7 @@ pub(super) fn inspect_row(
         ui.painter().rect_filled(
             rect,
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(128, 128, 128, 28),
+            tiny_ui::theme::tint(ui.visuals().text_color(), 28),
         );
     }
 
@@ -177,23 +175,11 @@ pub(super) fn paint_highlights(
     if let Some(ref target) = frame.target_dir
         && frame.target_valid
     {
-        let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28);
         if target == root_path {
-            ui.painter().rect(
-                outer_rect.shrink(1.0),
-                CornerRadius::same(design::RADIUS),
-                Color32::TRANSPARENT,
-                Stroke::new(1.5, accent),
-                StrokeKind::Inside,
-            );
+            design::drop_target(ui, outer_rect.shrink(1.0), accent, false, false);
         } else if let Some((_, row_rect)) = drawn_rows.iter().find(|(p, _)| p == target) {
-            ui.painter().rect(
-                row_rect.shrink2(egui::vec2(1.0, 0.5)),
-                CornerRadius::same(design::RADIUS),
-                fill,
-                Stroke::new(1.25, accent),
-                StrokeKind::Inside,
-            );
+            let row = row_rect.shrink2(egui::vec2(1.0, 0.5));
+            design::drop_target(ui, row, accent, true, false);
         }
     }
     if let Some((ref spring_path, progress)) = frame.spring_row

@@ -34,7 +34,8 @@ impl eframe::App for App {
         self.poll_editor_plugin_snapshots();
         // Timers and expiry of toasts; asks for a frame when the next one expires.
         self.notifications.tick(&ctx);
-        crate::look::design::motion::sync_style(&ctx);
+        tiny_ui::design::motion::sync_style(&ctx);
+        tiny_ui::design::long_text::track_atlas(&ctx);
         // An install's events wake a frame (its waker); this takes them.
         if self.lsp_offers.installing() {
             for effect in self.lsp_offers.poll() {
@@ -43,6 +44,7 @@ impl eframe::App for App {
         }
         self.follow_focus(&ctx);
         self.autosave(&ctx);
+        self.keep_drafts(&ctx);
         if self.session_checked.elapsed() >= SESSION_CHECK_EVERY {
             self.save_session(false);
             self.enforce_warm_budgets();
@@ -84,7 +86,8 @@ impl eframe::App for App {
         self.finish_ui_pass_milestones(&ctx);
         let logic_took = std::mem::take(&mut self.pending_logic_elapsed);
         if let Some(stats) = &mut self.frames {
-            stats.record(logic_took + frame_started.elapsed());
+            let build = logic_took + frame_started.elapsed();
+            stats.record(build, frame.info().cpu_usage);
             if stats.since.elapsed() >= Duration::from_secs(5) {
                 stats.print();
             }
@@ -180,12 +183,16 @@ impl eframe::App for App {
         self.persist_parked_workspaces();
         self.restore_abandoned_bisect_on_exit();
         self.agent.stop_socket();
+        for parked in &mut self.parked_workspaces {
+            parked.agent.stop_socket();
+            parked.stop_lsp();
+        }
         self.parked_workspaces.clear();
         self.plugins.clear();
         if let Some(store_arc) = &mut self.store
             && let Some(store) = Arc::get_mut(store_arc)
         {
-            let _ = store.compact_if_over(&self.home, tiny_config::COMPACT_THRESHOLD_BYTES);
+            let _ = store.compact_if_over(&self.home, tiny_core::config::COMPACT_THRESHOLD_BYTES);
         }
         if let Some(stats) = &mut self.frames {
             stats.print();
@@ -217,7 +224,7 @@ impl App {
             }
         }
         if !std::mem::replace(&mut self.post_first_frame_done, true) {
-            ctx.add_font_provider(Arc::new(crate::look::fonts::OsFontProvider::new()));
+            ctx.add_font_provider(Arc::new(tiny_ui::fonts::OsFontProvider::new()));
             if self.explorer_visible()
                 && !self.workspace_spec.is_empty()
                 && !self.root.as_os_str().is_empty()
@@ -332,7 +339,7 @@ impl App {
             self.check_disk();
         }
         if !focused && was_focused && self.autosave_on() {
-            self.save_all();
+            self.autosave_all();
         }
     }
 
@@ -349,48 +356,5 @@ impl App {
                 web.place(self.web_rect.filter(|_| shown));
             }
         }
-    }
-}
-
-/// How many frames were drawn and how long building each took, for `TINYEDITOR_TIMING`.
-pub(super) struct FrameStats {
-    pub(super) frames: u32,
-    pub(super) total: Duration,
-    pub(super) longest: Duration,
-    pub(super) since: Instant,
-}
-
-impl FrameStats {
-    pub(super) fn new() -> Self {
-        Self {
-            frames: 0,
-            total: Duration::ZERO,
-            longest: Duration::ZERO,
-            since: Instant::now(),
-        }
-    }
-
-    pub(super) fn record(&mut self, frame: Duration) {
-        self.frames += 1;
-        self.total += frame;
-        self.longest = self.longest.max(frame);
-    }
-
-    /// Prints the numbers since the last print and starts over.
-    #[expect(
-        clippy::print_stderr,
-        reason = "startup and frame timings are printed only when TINYEDITOR_TIMING asks for them"
-    )]
-    pub(super) fn print(&mut self) {
-        if self.frames > 0 {
-            eprintln!(
-                "tinyeditor: {} frames in {} ms; building one took {:.2} ms on average, {:.2} ms at most",
-                self.frames,
-                self.since.elapsed().as_millis(),
-                self.total.as_secs_f64() * 1000.0 / f64::from(self.frames),
-                self.longest.as_secs_f64() * 1000.0,
-            );
-        }
-        *self = Self::new();
     }
 }

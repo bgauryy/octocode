@@ -103,8 +103,15 @@ impl App {
             .record_active(self.active_tab, self.tabs.len());
     }
 
-    /// Shows a file in a tab: as a preview when the system's web view can show it (images,
-    /// SVG, PDF, HTML), else as text.
+    /// Whether the folder `full` is in is not trusted (its own root's trust in a multi-root
+    /// workspace): its pages, SVGs and PDFs are not shown, since they can carry scripts.
+    pub(crate) fn restricted_at(&self, full: &Path) -> bool {
+        self.owning_root(full)
+            .map_or(self.restricted && full.starts_with(&self.root), |(_, r)| r)
+    }
+
+    /// Shows a file in a tab: as a preview when it has no text to show and the system's web
+    /// view can show it (images, PDF), else as text.
     pub(crate) fn open_file_at(&mut self, path: &Path, line: Option<u32>, activate: bool) {
         let full = self.resolve_workspace_path(path);
         if activate
@@ -116,11 +123,8 @@ impl App {
         if !crate::shell::web::is_previewed(&full) || !crate::shell::web::EMBEDDED {
             return self.open_text(&full, line, activate);
         }
-        let is_restricted = self
-            .owning_root(&full)
-            .map_or(self.restricted && full.starts_with(&self.root), |(_, r)| r);
-        if is_restricted {
-            // A page, an SVG or a PDF can carry scripts; this folder's are not trusted.
+        if self.restricted_at(&full) {
+            // A PDF can carry scripts; this folder's are not trusted.
             return self.notify(
                 "Trust this folder to preview its files; “Open as text” is not affected",
                 true,

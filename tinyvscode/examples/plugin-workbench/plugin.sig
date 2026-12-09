@@ -1,5 +1,5 @@
 sig_version = 1
-key_id = "author:f96cad4f9f61d1af"
-public_key = "HAaWc98No9WFDPF5zswi/eujCHps94NmiBB8JcfuQhE="
-package_sha256 = "2e24082bd24bad9c27c7d7c4ae958d653e292bbaf0953e34b7810d20aaeb7639"
-signature = "p+Cuh0DbfHewLaUT/TzoFjsSoHtQV1v6ZHKnQzyY6OKt7ZkQpZOex1V969orYTmhG3XuoXfdpY6ODJD3g59oCw=="
+key_id = "author:4471b719ae3f7628"
+public_key = "bKfc87MgxqG+7UpnCIrwIvP9RbqmUploy7hipxNkggg="
+package_sha256 = "174d009d97ac6d4f17b13c21acfbe08fc9632dc5a658db8f652512bbec5a6817"
+signature = "EbGLUNAS6tSZsCaKAANRe1LzRsGyulUWJVnez4fh3S4/LRn1v5UHyXw/zHWH2gKKnK8Ob9tbfV32g65qJwFdBg=="

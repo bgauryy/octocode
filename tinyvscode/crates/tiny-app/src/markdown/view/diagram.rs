@@ -1,5 +1,7 @@
 //! Lay out Mermaid locally with the same egui fonts used to paint the chat.
-use eframe::egui::{Align, Id, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
+use std::sync::Arc;
+
+use eframe::egui::{Align, Galley, Id, Layout, Pos2, Rect, TextStyle, Ui, UiBuilder, Vec2};
 
 pub(super) struct Diagram {
     source: String,
@@ -35,6 +37,12 @@ impl Diagram {
         })
     }
 
+    pub(super) fn keep_source_choice(&mut self, old: &Self) {
+        if self.source == old.source {
+            self.source_visible = old.source_visible;
+        }
+    }
+
     pub(super) fn measure(&mut self, ui: &mut Ui, index: usize, width: f32) -> Option<Vec2> {
         use egui_mermaid::layout::Diagram as Parsed;
         let source = &self.source;
@@ -60,13 +68,41 @@ impl Diagram {
                 .layout(Layout::top_down(Align::Min))
                 .invisible(),
         );
-        egui_mermaid::diagram(&mut measuring, &self.source).ok()?;
+        if egui_mermaid::diagram(&mut measuring, &self.source).is_err() {
+            *valid = false;
+            return None;
+        }
         let size = measuring.min_rect().size();
         *valid = size.is_finite() && size.y > 0.0;
         valid.then_some(Vec2::new(size.x.min(width), size.y))
     }
 
+    pub(super) fn header_height(&self, ui: &Ui, width: f32) -> f32 {
+        if self.valid == Some(false) {
+            Self::unavailable(ui, width).size().y
+        } else {
+            ui.spacing().interact_size.y
+        }
+    }
+
+    fn unavailable(ui: &Ui, width: f32) -> Arc<Galley> {
+        ui.painter().layout(
+            "Mermaid diagram unavailable".into(),
+            TextStyle::Small.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+            width,
+        )
+    }
+
     pub(super) fn toggle(&mut self, ui: &mut Ui, id: Id, area: &mut Rect) -> bool {
+        if self.valid == Some(false) {
+            let galley = Self::unavailable(ui, area.width());
+            let height = galley.size().y;
+            ui.painter()
+                .galley(area.min, galley, ui.visuals().weak_text_color());
+            area.min.y += height;
+            return false;
+        }
         let bar = area.top() + ui.spacing().interact_size.y;
         let mut toolbar = ui.new_child(
             UiBuilder::new()

@@ -36,7 +36,7 @@ fn resource_id() -> Id {
 
 impl App {
     pub(in crate::app) fn start_resource_cycles(&mut self, cycles: usize) {
-        let mut sample_files: Vec<PathBuf> = tiny_search::files(&self.root)
+        let mut sample_files: Vec<PathBuf> = tiny_core::search::files(&self.root)
             .unwrap_or_default()
             .into_iter()
             .filter(|p| {
@@ -132,7 +132,7 @@ impl App {
 #[cfg(unix)]
 fn spawn_and_reap_demo_orphan(
     home: &std::path::Path,
-    store: Option<&tiny_config::Store>,
+    store: Option<&tiny_core::config::Store>,
     spawn_orphan: bool,
 ) -> Vec<u64> {
     if spawn_orphan && let Some(stream) = crate::terminal::daemon::try_connect(home) {
@@ -147,7 +147,7 @@ fn spawn_and_reap_demo_orphan(
             cell_height: 16,
         };
         if let Ok(mut orphan) = crate::terminal::daemon::spawn_via_socket(stream, &spec) {
-            orphan.detach();
+            orphan.writer.detach();
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -160,7 +160,7 @@ fn spawn_and_reap_demo_orphan(
 #[cfg(not(unix))]
 fn spawn_and_reap_demo_orphan(
     _home: &std::path::Path,
-    _store: Option<&tiny_config::Store>,
+    _store: Option<&tiny_core::config::Store>,
     _spawn_orphan: bool,
 ) -> Vec<u64> {
     Vec::new()
@@ -212,7 +212,7 @@ fn log_resource_cycle(app: &App, cycle: usize, total: usize, reaped: &[u64]) {
          daemon_sessions={daemon_sessions:?} reaped_orphan_ids={reaped:?}",
         app.tabs.len(),
         app.closed_histories.len(),
-        tiny_search::active_workers(),
+        tiny_core::search::active_workers(),
         app.lsp.documents.len(),
     );
 }

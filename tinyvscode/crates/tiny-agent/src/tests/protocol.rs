@@ -68,11 +68,18 @@ fn tools_list_exposes_all_ten_tools_with_schemas_and_annotations() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let expected: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
-    assert_eq!(TOOLS.len(), 10);
+    assert_eq!(TOOLS.len(), 11);
+    assert!(expected.contains(&"ask"));
+    assert!(expected.contains(&"a2a"));
+    assert!(!expected.contains(&"notify"));
     assert_eq!(names, expected);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
-        assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty() && d.len() <= 160)
+        );
         assert!(tool["annotations"]["readOnlyHint"].is_boolean());
         assert!(tool["annotations"]["destructiveHint"].is_boolean());
         assert!(tool["annotations"]["openWorldHint"].is_boolean());

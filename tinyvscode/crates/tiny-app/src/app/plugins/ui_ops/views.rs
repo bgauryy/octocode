@@ -2,7 +2,7 @@
 //! instance only, faults, and showing a plugin's panel.
 
 use anyhow::Result;
-use tiny_plugin::{Placement, ViewItem, ViewNode};
+use tiny_core::plugin::{Placement, ViewItem, ViewNode};
 
 use super::super::super::App;
 use super::super::super::tabs::{SideView, Tab};

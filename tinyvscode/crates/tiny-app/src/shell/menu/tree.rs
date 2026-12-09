@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use tiny_git::DiffKind;
+use tiny_core::git::DiffKind;
 
 use super::{Env, Item, NO_SHELL, Section};
 use crate::app::{Action, Selected};

@@ -1,231 +1,215 @@
-//! What the app does for a plugin: [`AppHost`] ([`tiny_plugin::Host`]), worker supervision,
-//! lazy `[[trigger]]` activation, keybinding precedence, CSP forms, and `--plugin` CLI.
+//! What the app does for a plugin: [`GuiPluginPort`] bridging [`AppHost`] to the `egui` window,
+//! keybinding precedence, UI-thread editor RPCs, and re-exports of `tiny_core::plugin_host`.
 
-pub mod cli;
-mod cli_sign;
-pub mod forms;
+pub use tiny_core::codec as forms;
+pub use tiny_core::plugin_host::{
+    AppHost, PluginUiPort, RawPluginDiagnostic, cli, plugin_key_of, tool_index, triggers, worker,
+};
+#[cfg(test)]
+pub use tiny_core::plugin_host::{inside, ops, plugin_notification};
+
 pub mod keys;
-pub mod ops;
-mod ops_ext;
 pub mod ops_ui;
-pub mod tool_index;
-pub mod triggers;
-pub mod worker;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_audit;
 
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, RwLock};
+use std::sync::{Mutex, PoisonError};
 
 use eframe::egui::Context;
-use serde::Deserialize;
-use tiny_config::{Config, Store};
-use tiny_git::{DiffKind, Repo};
-use tiny_notify::{Level, Notification, Source};
-use tiny_plugin::Permission;
+use serde_json::{Value, json};
+use tiny_core::notify::Notification;
 
+use self::ops_ui::{HostUiCall, ask_ui};
 use crate::app::Msg;
 
-pub struct AppHost {
-    /// Canonical plugin identifier (`manifest.id`).
-    pub plugin: String,
-    /// Installed plugin directory on disk (`pages/*.html`, `icon.png`, etc.).
-    pub dir: Option<PathBuf>,
-    pub root: PathBuf,
-    pub scratch_dir: PathBuf,
-    pub cancel: Arc<AtomicBool>,
-    pub restricted: bool,
-    pub permissions: Vec<Permission>,
-    pub host_permissions: Vec<String>,
-    pub repo: Option<Repo>,
-    pub store: Option<Arc<Store>>,
-    pub config: Arc<RwLock<Config>>,
-    pub tx: Sender<Msg>,
-    pub ctx: Context,
-    /// Notifications posted without a key so far: each gets a key of its own.
-    pub unkeyed: u64,
+/// Window-backed [`PluginUiPort`] forwarding UI/editor host calls onto the `egui` message channel.
+pub struct GuiPluginPort {
+    tx: Mutex<Sender<Msg>>,
+    ctx: Context,
 }
 
-/// A plugin's notification keys are `plugin/<name>/key:<its key>`, or `plugin/<name>/#<n>`
-/// for the n-th without one. A folder name has no `/`, so one plugin cannot replace
-/// another's notification or the app's.
-pub fn plugin_key(plugin: &str, key: Option<&str>, unkeyed: u64) -> String {
-    match key {
-        Some(key) => format!("plugin/{plugin}/key:{key}"),
-        None => format!("plugin/{plugin}/#{unkeyed}"),
-    }
-}
-
-/// The key a plugin gave its notification, from the notification's key: empty when it gave
-/// none; `None` when the notification is not that plugin's.
-pub fn plugin_key_of<'a>(plugin: &str, full: &'a str) -> Option<&'a str> {
-    let rest = full
-        .strip_prefix("plugin/")?
-        .strip_prefix(plugin)?
-        .strip_prefix('/')?;
-    match rest.strip_prefix("key:") {
-        Some(key) => Some(key),
-        None => rest.starts_with('#').then_some(""),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Posted {
-    key: Option<String>,
-    title: String,
-    body: Option<String>,
-    level: Option<String>,
-    #[serde(default)]
-    buttons: Vec<PostedButton>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PostedButton {
-    id: String,
-    label: String,
-}
-
-/// Validates and namespaces a plugin notification payload.
-pub fn plugin_notification(plugin: &str, json: &str, unkeyed: u64) -> Option<Notification> {
-    let posted: Posted = serde_json::from_str(json).ok()?;
-    if posted.title.trim().is_empty() {
-        return None;
-    }
-    let level = match posted.level.as_deref().unwrap_or("info") {
-        "info" => Level::Info,
-        "success" => Level::Success,
-        "warning" => Level::Warning,
-        "error" => Level::Error,
-        _ => return None,
-    };
-    let key = plugin_key(plugin, posted.key.as_deref(), unkeyed);
-    let mut notification =
-        Notification::new(key, posted.title, level, Source::Plugin(plugin.to_owned()));
-    notification.body = posted.body.filter(|body| !body.trim().is_empty());
-    for (index, button) in posted.buttons.into_iter().enumerate() {
-        if button.id.is_empty()
-            || button.label.trim().is_empty()
-            || button.id == tiny_notify::NEVER_BUTTON
-        {
-            return None;
+impl GuiPluginPort {
+    pub fn new(tx: Sender<Msg>, ctx: Context) -> Self {
+        Self {
+            tx: Mutex::new(tx),
+            ctx,
         }
-        notification = notification.button(button.id, button.label, index == 0);
     }
-    Some(notification)
+
+    fn tx_clone(&self) -> Sender<Msg> {
+        self.tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn send(&self, msg: Msg) -> bool {
+        let ok = self
+            .tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(msg)
+            .is_ok();
+        if ok {
+            self.ctx.request_repaint();
+        }
+        ok
+    }
 }
 
-/// Confines `relative` inside `root` using [`crate::editor::fileops::confined`] plus canonical
-/// symlink containment so neither `..`, `.git`, absolute paths, nor escaping symlinks resolve.
-pub fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
-    let cleaned = relative.strip_prefix("./").unwrap_or(relative);
-    let rel = Path::new(cleaned);
-    let joined = crate::editor::fileops::confined(root, rel).ok()?;
-    let full = joined.canonicalize().ok()?;
-    let real_root = root.canonicalize().ok()?;
-    full.starts_with(&real_root).then_some(full)
-}
-
-impl tiny_plugin::Host for AppHost {
-    fn read_file(&mut self, path: &str) -> Option<Vec<u8>> {
-        let full = inside(&self.root, path)?;
-        let size = std::fs::metadata(&full).ok()?.len();
-        if size > tiny_plugin::MAX_OUTPUT_BYTES as u64 {
-            return None;
-        }
-        std::fs::read(full).ok()
-    }
-
-    fn changes(&mut self) -> String {
-        let Some(status) = self.repo.as_ref().and_then(|repo| repo.status().ok()) else {
-            return String::new();
-        };
-        let mut lines = String::new();
-        for (group, kind) in [
-            ("staged", DiffKind::Staged),
-            ("changed", DiffKind::Unstaged),
-        ] {
-            for change in status.changes.iter().filter(|change| change.is_in(kind)) {
-                writeln!(
-                    lines,
-                    "{group}\t{}\t{}",
-                    change.letter(kind == DiffKind::Staged),
-                    change.path.display()
-                )
-                .expect("invariant: writing to a String cannot fail");
-            }
-        }
-        lines
-    }
-
-    fn diff(&mut self, path: &str, staged: bool) -> Option<String> {
-        let repo = self.repo.as_ref()?;
-        let status = repo.status().ok()?;
-        let kind = if staged {
-            DiffKind::Staged
-        } else {
-            DiffKind::Unstaged
-        };
-        let change = status.find(Path::new(path), kind)?;
-        let diff = repo.diff(change, kind).ok()?;
-        let selection: Vec<_> = diff
-            .hunks
-            .iter()
-            .enumerate()
-            .map(|(index, hunk)| (index, (0..hunk.lines.len()).collect()))
-            .collect();
-        diff.patch(&selection, false).ok()?
-    }
-
-    fn storage_get(&mut self, key: &str) -> Option<Vec<u8>> {
-        self.store
-            .as_ref()?
-            .plugin_get(&self.plugin, key)
-            .ok()
-            .flatten()
-    }
-
-    fn storage_set(&mut self, key: &str, value: &[u8]) -> bool {
-        self.store
-            .as_ref()
-            .is_some_and(|store| store.plugin_set(&self.plugin, key, value).is_ok())
-    }
-
-    fn run_in_terminal(&mut self, command: &str) {
-        let asked = self.tx.send(Msg::PluginTerminal {
-            plugin: self.plugin.clone(),
+impl PluginUiPort for GuiPluginPort {
+    fn run_in_terminal(&self, plugin: &str, command: &str) {
+        let _ = self.send(Msg::PluginTerminal {
+            plugin: plugin.to_owned(),
             command: command.to_owned(),
         });
-        if asked.is_ok() {
-            self.ctx.request_repaint();
+    }
+
+    fn post_notification(&self, notification: Notification) -> bool {
+        self.send(Msg::PluginNotification(Box::new(notification)))
+    }
+
+    fn open_form(&self, plugin: &str, title: &str, wrapped_html: String) -> Result<(), String> {
+        let _ = self.send(Msg::PluginOpenForm {
+            plugin: plugin.to_owned(),
+            title: title.to_owned(),
+            html: wrapped_html,
+        });
+        Ok(())
+    }
+
+    fn show_panel(&self, plugin: &str, view: &str) -> Result<(), String> {
+        let _ = self.send(Msg::PluginShowPanel {
+            plugin: plugin.to_owned(),
+            view: view.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn refresh_view(&self, plugin: &str, view: &str) -> Result<(), String> {
+        let _ = self.send(Msg::PluginRefreshView {
+            plugin: plugin.to_owned(),
+            view: view.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn open_file(&self, path: PathBuf, line: Option<u32>) -> Result<(), String> {
+        let _ = self.send(Msg::PluginOpenFile { path, line });
+        Ok(())
+    }
+
+    fn set_diagnostics(
+        &self,
+        plugin: &str,
+        path: PathBuf,
+        diagnostics: Vec<RawPluginDiagnostic>,
+    ) -> Result<(), String> {
+        let diagnostics = diagnostics
+            .into_iter()
+            .map(RawPluginDiagnostic::into_lsp)
+            .collect();
+        let _ = self.send(Msg::PluginDiagnostics {
+            plugin: plugin.to_owned(),
+            path: Some(path),
+            diagnostics,
+        });
+        Ok(())
+    }
+
+    fn clear_diagnostics(&self, plugin: &str, path: Option<PathBuf>) -> Result<(), String> {
+        let _ = self.send(Msg::PluginDiagnostics {
+            plugin: plugin.to_owned(),
+            path,
+            diagnostics: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn editor_active(&self) -> Result<Value, (&'static str, String)> {
+        let tx = self.tx_clone();
+        match ask_ui(&tx, &self.ctx, |reply| HostUiCall::ActiveEditor { reply }) {
+            Some(Some(snap)) => Ok(json!({
+                "path": snap.path,
+                "language": snap.language,
+                "dirty": snap.dirty,
+                "revision": snap.revision,
+                "cursor": snap.cursor_char,
+            })),
+            Some(None) => Ok(json!({ "path": Value::Null })),
+            None => Err(("timeout", "window did not answer in time".to_owned())),
         }
     }
 
-    fn notify(&mut self, json: &str) -> bool {
-        let Some(notification) = plugin_notification(&self.plugin, json, self.unkeyed) else {
-            return false;
+    fn editor_read(
+        &self,
+        path: Option<&str>,
+        _start_line: Option<usize>,
+        _max_lines: Option<usize>,
+    ) -> Result<Value, (&'static str, String)> {
+        let Some(path) = path else {
+            return Err(("invalid_args", "`editor.read` requires `path`".to_owned()));
         };
-        if notification.key.contains("/#") {
-            self.unkeyed += 1;
+        let tx = self.tx_clone();
+        match ask_ui(&tx, &self.ctx, |reply| HostUiCall::ReadEditor {
+            relative: PathBuf::from(path),
+            reply,
+        }) {
+            Some(Ok(Some(snap))) => Ok(json!({
+                "path": path,
+                "text": snap.text,
+                "dirty": snap.dirty,
+                "revision": snap.revision,
+            })),
+            Some(Ok(None)) => Ok(Value::Null),
+            Some(Err((code, msg))) => Err((code, msg)),
+            None => Err(("timeout", "window did not answer in time".to_owned())),
         }
-        let posted = self
-            .tx
-            .send(Msg::PluginNotification(Box::new(notification)))
-            .is_ok();
-        if posted {
-            self.ctx.request_repaint();
-        }
-        posted
     }
 
-    fn call(&mut self, op: &str, req_json: &str) -> String {
-        ops::dispatch_call(self, op, req_json)
+    fn editor_apply_edit(&self, req: &Value) -> Result<Value, (&'static str, String)> {
+        let Some(path) = req.get("path").and_then(Value::as_str) else {
+            return Err((
+                "invalid_args",
+                "`editor.apply_edit` requires `path`".to_owned(),
+            ));
+        };
+        let Some(replacement) = req
+            .get("replacement")
+            .or_else(|| req.get("text"))
+            .and_then(Value::as_str)
+        else {
+            return Err((
+                "invalid_args",
+                "`editor.apply_edit` requires `replacement` or `text`".to_owned(),
+            ));
+        };
+        let expected_revision = req.get("expected_revision").and_then(Value::as_u64);
+        let start_char = req
+            .get("start_char")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok());
+        let end_char = req
+            .get("end_char")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok());
+        let tx = self.tx_clone();
+        match ask_ui(&tx, &self.ctx, |reply| HostUiCall::ApplyEdit {
+            relative: PathBuf::from(path),
+            expected_revision,
+            start_char,
+            end_char,
+            replacement: replacement.to_owned(),
+            reply,
+        }) {
+            Some(Ok(rev)) => Ok(json!({ "revision": rev })),
+            Some(Err((code, msg))) => Err((code, msg)),
+            None => Err(("timeout", "window did not answer in time".to_owned())),
+        }
     }
 }

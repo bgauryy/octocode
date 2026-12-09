@@ -1,14 +1,14 @@
 //! Structured [`ViewNode`] widget renderer for `manifest_version = 1` plugin panels.
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Key, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Key, Margin, RichText, Ui};
 use serde_json::json;
-use tiny_plugin::{BadgeTone, RowAction, ViewItem, ViewNode};
+use tiny_core::plugin::{BadgeTone, RowAction, ViewItem, ViewNode};
 
 use super::{heading, note};
 use crate::app::Action;
-use crate::look::design;
-use crate::look::theme::mix;
 use crate::shell::menu;
+use tiny_ui::design;
+use tiny_ui::theme::mix;
 
 fn paint_row(
     ui: &Ui,
@@ -33,12 +33,18 @@ pub(super) fn render_legacy_items(
     run_cmd: &dyn Fn(&str) -> Action,
     actions: &mut Vec<Action>,
 ) {
+    ui.add_space(design::UNIT);
     for (row_idx, item) in items.iter().enumerate() {
         match item {
             ViewItem::Text(line) => {
+                ui.add_space(design::UNIT);
                 design::padded(ui, |ui| {
-                    ui.add(egui::Label::new(line.as_str()).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(line.as_str()).line_height(Some(TEXT_LINE)))
+                            .wrap(),
+                    );
                 });
+                ui.add_space(design::UNIT);
             }
             ViewItem::Row {
                 label,
@@ -77,7 +83,7 @@ pub(super) fn render_view_nodes(
     ui: &mut Ui,
     vctx: &ViewCtx<'_>,
     nodes: &[ViewNode],
-    theme: &crate::look::theme::Theme,
+    theme: &tiny_ui::theme::Theme,
     run_cmd: &dyn Fn(&str) -> Action,
     actions: &mut Vec<Action>,
 ) {
@@ -102,11 +108,12 @@ pub(super) fn render_view_nodes(
                 } else {
                     design::padded(ui, |ui| {
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(text.as_str())
-                                    .color(theme.text)
-                                    .line_height(Some(TEXT_LINE)),
-                            )
+                            egui::Label::new(super::plugin_text::job(
+                                text,
+                                theme.text,
+                                ui.visuals().strong_text_color(),
+                                TEXT_LINE,
+                            ))
                             .wrap(),
                         );
                     });
@@ -119,7 +126,7 @@ pub(super) fn render_view_nodes(
                 design::padded(ui, |ui| {
                     Frame::NONE
                         .fill(mix(theme.panel, theme.text, 0.08))
-                        .stroke(Stroke::new(1.0, design::line_color(ui)))
+                        .stroke(design::line(ui))
                         .corner_radius(CornerRadius::same(design::RADIUS))
                         .inner_margin(Margin::same(design::PAD))
                         .show(ui, |ui| {
@@ -144,7 +151,7 @@ pub(super) fn render_view_nodes(
             } => {
                 let mapped = action
                     .clone()
-                    .map(tiny_plugin::NodeRowAction::into_row_action);
+                    .map(tiny_core::plugin::NodeRowAction::into_row_action);
                 draw_action_row(
                     ui,
                     (plugin_idx, view_idx, node_idx),
@@ -330,7 +337,7 @@ pub(super) fn draw_badge_pill(
     ui: &mut Ui,
     label: &str,
     tone: BadgeTone,
-    theme: &crate::look::theme::Theme,
+    theme: &tiny_ui::theme::Theme,
 ) {
     let tone_color = match tone {
         BadgeTone::Neutral => theme.weak_text,
@@ -340,16 +347,6 @@ pub(super) fn draw_badge_pill(
         BadgeTone::Error => ui.visuals().error_fg_color,
     };
     // A tinted fill with text that stays readable on it; no outline.
-    let fill = mix(theme.panel, tone_color, 0.14);
-    Frame::NONE
-        .fill(fill)
-        .corner_radius(CornerRadius::same(design::PILL))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .size(design::SMALL)
-                    .color(theme.text_on(tone_color, fill)),
-            );
-        });
+    let fill = design::tag_fill(ui, tone_color);
+    design::tag_label(ui, label, (fill, theme.text_on(tone_color, fill)));
 }

@@ -99,6 +99,39 @@ fn authenticate_fixture(client: &AcpClient, rx: &Receiver<AcpEvent>) {
     recv_until(rx, |ev| matches!(ev, AcpEvent::Authenticated));
 }
 
+fn assert_plan_then_allow(client: &AcpClient, before_perm: &[AcpEvent]) {
+    let steps: Vec<_> = before_perm
+        .iter()
+        .filter_map(|event| match event {
+            AcpEvent::Plan {
+                session_id,
+                entries,
+                ..
+            } if session_id == "sess-1" => Some(&entries[0].status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            &crate::acp::PlanStatus::InProgress,
+            &crate::acp::PlanStatus::Completed
+        ]
+    );
+    let Some(AcpEvent::PermissionRequest {
+        request_id,
+        options,
+        ..
+    }) = before_perm.last().cloned()
+    else {
+        panic!("expected permission request");
+    };
+    assert_eq!(options.len(), 2);
+    client
+        .answer_permission(request_id, Some("allow"))
+        .expect("answer permission");
+}
+
 #[test]
 fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -143,18 +176,7 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
 
     client.prompt("sess-1", "Add comment").expect("prompt");
     let before_perm = recv_until(&rx, |ev| matches!(ev, AcpEvent::PermissionRequest { .. }));
-    let Some(AcpEvent::PermissionRequest {
-        request_id,
-        options,
-        ..
-    }) = before_perm.last().cloned()
-    else {
-        panic!("expected permission request");
-    };
-    assert_eq!(options.len(), 2);
-    client
-        .answer_permission(request_id, Some("allow"))
-        .expect("answer permission");
+    assert_plan_then_allow(&client, &before_perm);
 
     let turn = recv_until(&rx, |ev| matches!(ev, AcpEvent::TurnFinished { .. }));
     assert!(turn.iter().any(|ev| matches!(
@@ -177,9 +199,15 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
 
     // Session list + load + cancel.
     client.list_sessions().expect("list sessions");
+    recv_until(
+        &rx,
+        |ev| matches!(ev,AcpEvent::AgentChunk {text,..} if text=="snapshot taken"),
+    );
+    client.list_sessions().expect("queue a fresh snapshot");
+    client.list_sessions().expect("coalesce another refresh");
     client
-        .list_sessions()
-        .expect("coalesce overlapping refresh");
+        .new_session()
+        .expect("create a chat before the old snapshot arrives");
     let listed = recv_until(&rx, |ev| matches!(ev, AcpEvent::SessionsListed { .. }));
     assert!(matches!(
         listed.last(),

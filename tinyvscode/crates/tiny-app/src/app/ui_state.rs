@@ -22,8 +22,8 @@ pub(crate) enum RightPanelFocus {
 pub(crate) struct UiState {
     pub(crate) picked_code_size: PickedChoice<f32>,
     pub(crate) picked_theme: PickedChoice<String>,
-    pub(crate) sidebar_spring: crate::look::design::Spring,
-    pub(crate) terminal_spring: crate::look::design::Spring,
+    pub(crate) sidebar_spring: tiny_ui::design::Spring,
+    pub(crate) terminal_spring: tiny_ui::design::Spring,
     pub(crate) right_panel_width: f32,
     pub(crate) preferred_right_panel_width: Option<f32>,
     pub(crate) preferred_plugin_panel_height: Option<f32>,
@@ -52,8 +52,8 @@ impl Default for UiState {
         Self {
             picked_code_size: PickedChoice::Unloaded,
             picked_theme: PickedChoice::Unloaded,
-            sidebar_spring: crate::look::design::Spring::default(),
-            terminal_spring: crate::look::design::Spring::default(),
+            sidebar_spring: tiny_ui::design::Spring::default(),
+            terminal_spring: tiny_ui::design::Spring::default(),
             right_panel_width: 0.0,
             preferred_right_panel_width: None,
             preferred_plugin_panel_height: None,

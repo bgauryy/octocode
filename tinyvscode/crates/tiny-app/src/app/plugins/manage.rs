@@ -1,7 +1,7 @@
 //! Extension Manager install, consent approval, enable/disable, reload, and uninstall operations.
 
 use anyhow::Result;
-use tiny_plugin::package::{PackageSource, StagedInstall, stage_install};
+use tiny_core::plugin::package::{PackageSource, StagedInstall, stage_install};
 
 use super::super::App;
 use super::super::actions::Action;

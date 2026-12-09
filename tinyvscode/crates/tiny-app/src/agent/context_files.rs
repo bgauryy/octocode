@@ -5,7 +5,7 @@ use egui::{Popup, RectAlign, Response, ScrollArea};
 use std::{fmt::Write, path::Path};
 
 impl App {
-    fn chat_file_label(&self, path: &Path) -> Option<String> {
+    pub(super) fn chat_file_label(&self, path: &Path) -> Option<String> {
         let (root, restricted) = self.owning_root(path)?;
         if restricted || self.workspace_spec.is_empty() {
             return None;

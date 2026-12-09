@@ -2,11 +2,11 @@
 //! terminal list at the right when there is room, and the gate shown instead of a shell in a
 //! folder that is not trusted.
 
-use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
+use eframe::egui::{self, CursorIcon, Pos2, Rect, RichText, Sense, Ui, UiBuilder};
 
 use super::note;
 use crate::app::{Action, App, BottomView};
-use crate::look::design;
+use tiny_ui::design;
 
 /// How renaming a terminal ended: Escape cancels; leaving the box keeps what it holds (an
 /// empty name goes back to the automatic title).
@@ -70,11 +70,8 @@ impl App {
             let actual_split = (body.right() - list_w).max(body.left() + 120.0);
             let list_rect = Rect::from_min_max(Pos2::new(actual_split, body.top()), body.max);
             self.terminal_instance_list(ui, list_rect);
-            ui.painter().vline(
-                actual_split - 0.5,
-                body.y_range(),
-                Stroke::new(1.0, design::line_color(ui)),
-            );
+            ui.painter()
+                .vline(actual_split - 0.5, body.y_range(), design::line(ui));
             Rect::from_min_max(body.min, Pos2::new(actual_split - 1.0, body.bottom()))
         } else {
             body
@@ -145,11 +142,8 @@ impl App {
             }
             self.terminal_pane_drop_zone(ui, pane_rect, term_idx);
             if slot + 1 < pane_count {
-                ui.painter().vline(
-                    right + 0.5,
-                    rect.y_range(),
-                    Stroke::new(1.0, design::line_color(ui)),
-                );
+                ui.painter()
+                    .vline(right + 0.5, rect.y_range(), design::line(ui));
             }
         }
         if let Some(idx) = newly_focused_idx {

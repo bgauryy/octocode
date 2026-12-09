@@ -123,6 +123,12 @@ pub(crate) fn extract_str_array(json: &str, key: &str) -> Vec<String> {
 }
 
 fn take_quoted_with_rest(inner: &str) -> Option<(String, &str)> {
+    // Most strings have no escapes: copy them whole. Pushing one character at a time costs
+    // hundreds of WebAssembly instructions each, which adds up over a long listing.
+    let end = inner.find(['"', '\\'])?;
+    if inner.as_bytes()[end] == b'"' {
+        return Some((inner[..end].to_owned(), &inner[end + 1..]));
+    }
     let mut out = String::new();
     let mut iter = inner.char_indices();
     while let Some((idx, ch)) = iter.next() {

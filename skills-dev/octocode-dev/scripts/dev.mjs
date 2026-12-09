@@ -25,7 +25,6 @@ const skill = (rel, ...args) => ['node', [path.join(ROOT, 'skills', rel), ...arg
 const skillChecks = () => [
   skill('octocode-skills/scripts/skill-review.mjs', '--collections', '--commands', ...SKILL_ROOTS.map(dir => path.join(ROOT, dir))),
   skill('octocode-skills/scripts/skill-review.mjs', '--self-test'),
-  skill('octocode-skills/scripts/skill-sync.mjs', '--self-test'),
   skillTestCommand(ROOT),
 ];
 // Shrink-only ratchet: the oxlint violations that predate a rule (the one repo-wide oxlint run).

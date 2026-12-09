@@ -6,9 +6,9 @@ use eframe::egui::{
 };
 
 use crate::app::{Action, App};
-use crate::look::design;
-use crate::look::icons;
-use crate::look::theme::mix;
+use tiny_ui::design;
+use tiny_ui::icons;
+use tiny_ui::theme::mix;
 
 /// The commit button: the action at the left, a drop-down of the other ways to commit at the
 /// right, both in the accent. Returns the two halves.

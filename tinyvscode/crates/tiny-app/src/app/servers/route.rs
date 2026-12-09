@@ -99,17 +99,18 @@ impl App {
             .collect();
         let command = server.command();
         self.spawn(move || {
-            let report: tiny_lsp::OnDiagnostics = Box::new(move |path, version, diagnostics| {
-                // The receiver is gone only when the window has closed.
-                let _ = tx.send(Msg::Diagnostics {
-                    generation,
-                    path,
-                    version,
-                    diagnostics,
+            let report: tiny_core::lsp::OnDiagnostics =
+                Box::new(move |path, version, diagnostics| {
+                    // The receiver is gone only when the window has closed.
+                    let _ = tx.send(Msg::Diagnostics {
+                        generation,
+                        path,
+                        version,
+                        diagnostics,
+                    });
+                    ctx.request_repaint();
                 });
-                ctx.request_repaint();
-            });
-            let result = tiny_lsp::Server::start_roots(&command, &root, &folders, report);
+            let result = tiny_core::lsp::Server::start_roots(&command, &root, &folders, report);
             Msg::LspStarted {
                 server,
                 generation,
@@ -133,12 +134,12 @@ impl App {
         self.lsp_attach(path);
     }
 
-    /// Sends incremental [`tiny_lsp::EditDelta`]s to the file's running language server in
+    /// Sends incremental [`tiny_core::lsp::EditDelta`]s to the file's running language server in
     /// `O(edit_len)` without cloning or diffing the whole document.
     pub(in crate::app) fn lsp_sync_delta(
         &mut self,
         path: &Path,
-        deltas: Vec<tiny_lsp::EditDelta>,
+        deltas: Vec<tiny_core::lsp::EditDelta>,
         fallback_text: Option<Arc<str>>,
         saved: bool,
     ) {

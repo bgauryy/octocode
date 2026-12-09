@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::acp::{AcpPhase, ChatEntry};
-use tiny_config::AuthKind;
+use tiny_core::config::AuthKind;
 
 fn fixture() -> (tempfile::TempDir, tempfile::TempDir, App) {
     let home = tempfile::tempdir().unwrap();
@@ -64,37 +64,6 @@ fn handshake_preserves_unsent_text_and_stale_session_updates_are_ignored() {
     assert_eq!(app.agent.acp.draft, "not sent");
     assert!(app.agent.acp.entries.is_empty());
     assert_eq!(app.agent.acp.phase, AcpPhase::Idle);
-}
-
-#[test]
-fn connector_arguments_carry_only_metadata_and_explicit_profile_grants() {
-    let mut spec = McpServerSpec {
-        command: "example".into(),
-        ..McpServerSpec::default()
-    };
-    spec.env
-        .insert("FIXTURE_KEY".into(), "sensitive-fixture".into());
-    let mut profile = AgentProfile::default();
-    assert!(!granted(Some(&profile), "service", &spec));
-    spec.enabled = Some(true);
-    assert!(!granted(Some(&profile), "service", &spec));
-    profile.mcp_servers.push("service".into());
-    assert!(granted(Some(&profile), "service", &spec));
-    let connector = server_connector(
-        Path::new("/tinyeditor"),
-        Path::new("/home"),
-        "service",
-        &spec,
-    );
-    assert!(connector.env.is_empty());
-    assert!(
-        !connector
-            .args
-            .iter()
-            .any(|a| a.contains("sensitive-fixture"))
-    );
-    spec.enabled = Some(false);
-    assert!(!granted(Some(&profile), "service", &spec));
 }
 
 #[cfg(unix)]

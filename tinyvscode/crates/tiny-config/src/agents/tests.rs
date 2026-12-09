@@ -24,6 +24,37 @@ fn api(url: &str, auth: AuthKind) -> AgentProfile {
 }
 
 #[test]
+fn one_hour_anthropic_cache_is_opt_in_and_profile_scoped() {
+    let mut profile = api("https://api.anthropic.com/v1", AuthKind::Env);
+    profile.api_key_env = Some("FIXTURE_API_KEY".into());
+    profile.wire = Some(ApiWire::AnthropicMessages);
+    assert!(
+        !serde_json::to_string(&profile)
+            .unwrap()
+            .contains("anthropic_cache_one_hour")
+    );
+    profile.anthropic_cache_one_hour = true;
+    profile.adaptive_thinking = true;
+    profile.validate().unwrap();
+    let restored: AgentProfile =
+        serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
+    assert!(restored.anthropic_cache_one_hour && restored.adaptive_thinking);
+
+    let dir = scratch();
+    let mut settings = PersonalSettings::load(dir.path()).unwrap();
+    settings.save_profile("claude", &profile, true).unwrap();
+    let reloaded = PersonalSettings::load(dir.path()).unwrap();
+    let saved = &reloaded.config.agent.profiles["claude"];
+    assert!(saved.anthropic_cache_one_hour && saved.adaptive_thinking);
+
+    profile.wire = Some(ApiWire::OpenAiChat);
+    assert!(profile.validate().is_err());
+    profile.wire = Some(ApiWire::AnthropicMessages);
+    profile.base_url = Some("https://another.example/v1".into());
+    assert!(profile.validate().is_err());
+}
+
+#[test]
 fn config_requires_secure_endpoints_and_consistent_references() {
     assert_eq!(
         canonical_endpoint("https://EXAMPLE.invalid:443/v1", false)

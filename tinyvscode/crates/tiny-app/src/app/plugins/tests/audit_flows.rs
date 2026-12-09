@@ -162,7 +162,7 @@ fn refused_git_checkout_emits_zero_branch_switched_events_while_valid_checkout_e
     // Dirty `conflict.txt` on `main` so `git checkout feature` is refused by Git!
     std::fs::write(root.join("conflict.txt"), "dirty-conflicting-main\n").unwrap();
 
-    rig.app.repo = tiny_git::Repo::discover_as(&root, false).ok();
+    rig.app.repo = tiny_core::git::Repo::discover_as(&root, false).ok();
 
     // Attempt refused checkout -> must NOT emit `git:branch-switched`!
     rig.app.actions.push(Action::Checkout("feature".to_owned()));

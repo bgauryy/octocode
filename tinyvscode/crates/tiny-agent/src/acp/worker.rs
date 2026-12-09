@@ -4,21 +4,18 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::ChildStdin;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use super::fs::{serve_fs_read, serve_fs_write};
+use super::outbox::Outbox;
 use super::terminals::handle_terminal_request;
 use super::types::{
     AcpEvent, FsAccess, parse_capabilities, parse_permission_request, parse_session_update,
-    relativize,
 };
 use crate::exec::ExecGovernor;
-use crate::paths::check_relative;
-use crate::rpc::{
-    self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, error_response, response,
-};
+use crate::rpc::{self, Incoming, METHOD_NOT_FOUND, RpcError, error_response, response};
 
 #[derive(Debug, Clone)]
 pub(super) enum PendingKind {
@@ -26,14 +23,33 @@ pub(super) enum PendingKind {
     Authenticate,
     SessionNew,
     SessionList,
-    SetModel { session_id: String },
-    Compact { session_id: String },
-    SessionLoad { session_id: String },
-    Prompt { session_id: String },
+    SetModel {
+        session_id: String,
+    },
+    SetMode {
+        session_id: String,
+    },
+    SetCachePolicy {
+        session_id: String,
+    },
+    Permissions {
+        session_id: String,
+    },
+    Compact {
+        session_id: String,
+    },
+    SessionLoad {
+        session_id: String,
+    },
+    Prompt {
+        session_id: String,
+        context: Option<crate::usage::ContextWindow>,
+    },
 }
 
 pub(super) struct Shared {
-    pub stdin: Option<ChildStdin>,
+    /// The way to the agent's stdin. Sends queue and return: see [`Outbox`].
+    pub stdin: Option<Outbox>,
     pub next_id: i64,
     pub pending: HashMap<i64, PendingKind>,
     pub permissions: HashMap<u64, Value>,
@@ -44,9 +60,9 @@ pub(super) struct Shared {
 
 impl Shared {
     pub fn send_request(&mut self, method: &str, params: &Value, kind: PendingKind) -> bool {
-        let Some(stdin) = self.stdin.as_mut() else {
+        if self.stdin.is_none() {
             return false;
-        };
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.pending.insert(id, kind);
@@ -56,7 +72,7 @@ impl Shared {
             "method": method,
             "params": params,
         });
-        if rpc::write_message(stdin, &msg).is_err() {
+        if !self.send_raw(&msg) {
             self.pending.remove(&id);
             return false;
         }
@@ -64,9 +80,7 @@ impl Shared {
     }
 
     pub fn send_raw(&mut self, msg: &Value) -> bool {
-        self.stdin
-            .as_mut()
-            .is_some_and(|stdin| rpc::write_message(stdin, msg).is_ok())
+        self.stdin.as_ref().is_some_and(|stdin| stdin.send(msg))
     }
 }
 
@@ -101,6 +115,7 @@ pub(super) fn read_stdout(
             Incoming::Notification { method, params } => {
                 if method == "session/update"
                     && let Some(params) = params.as_ref()
+                    && !super::usage::record_context(params, shared)
                     && let Some(ev) = parse_session_update(params, &real_root)
                 {
                     emit(ev);
@@ -154,42 +169,16 @@ fn handle_response(
         return;
     }
     if let Some(err) = body.get("error") {
-        let msg = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("ACP request failed");
-        if let PendingKind::Compact { session_id } = kind {
-            emit(AcpEvent::ContextCompacted {
-                session_id,
-                result: Err(msg.to_owned()),
-            });
-            return;
-        }
-        if let PendingKind::SetModel { session_id } = kind {
-            emit(AcpEvent::ModelError {
-                session_id,
-                message: msg.to_owned(),
-            });
-            return;
-        }
-        if matches!(kind, PendingKind::Authenticate)
-            || (err["code"] == -32000
-                && matches!(
-                    kind,
-                    PendingKind::SessionNew
-                        | PendingKind::SessionLoad { .. }
-                        | PendingKind::Prompt { .. }
-                ))
-        {
-            emit(AcpEvent::AuthenticationRequired(msg.to_owned()));
-        } else {
-            emit(AcpEvent::Error(msg.to_owned()));
-        }
+        handle_response_error(kind, err, emit);
         return;
     }
     let result = body.get("result").unwrap_or(&Value::Null);
     match kind {
         PendingKind::Compact { session_id } => emit(super::compact::receipt(session_id, result)),
+        PendingKind::Permissions { session_id } => emit(AcpEvent::PermissionsUpdated {
+            session_id,
+            result: Ok(result.clone()),
+        }),
         PendingKind::Authenticate => emit(AcpEvent::Authenticated),
         PendingKind::Initialize => emit(AcpEvent::Initialized(parse_capabilities(result))),
         PendingKind::SessionNew => {
@@ -217,23 +206,27 @@ fn handle_response(
                 }
             }),
         ),
-        PendingKind::Prompt { session_id } => {
-            let stop_reason = result
-                .get("stopReason")
-                .and_then(Value::as_str)
-                .unwrap_or("end_turn")
-                .to_owned();
-            let report = &result["_meta"]["tinyeditor/cacheUsage"];
-            let cache_read = report["reportedReadTokens"].as_u64().and_then(|tokens| {
-                let reports = report["readReports"].as_u64()?;
-                let responses = report["responses"].as_u64()?;
-                (reports > 0 && reports <= responses).then_some((tokens, reports, responses))
-            });
-            emit(AcpEvent::TurnFinished {
-                cache_read,
-                session_id,
-                stop_reason,
-            });
+        PendingKind::SetMode { session_id } => emit(
+            super::models::mode_update(session_id.clone(), result, true).unwrap_or_else(|| {
+                AcpEvent::ModelError {
+                    session_id,
+                    message: "Agent omitted its updated mode configuration".to_owned(),
+                }
+            }),
+        ),
+        PendingKind::SetCachePolicy { session_id } => emit(
+            super::models::cache_update(session_id.clone(), result, true).unwrap_or_else(|| {
+                AcpEvent::ModelError {
+                    session_id,
+                    message: "Agent omitted its updated cache configuration".to_owned(),
+                }
+            }),
+        ),
+        PendingKind::Prompt {
+            session_id,
+            context,
+        } => {
+            emit(super::usage::finished(session_id, result, context));
         }
     }
 }
@@ -272,10 +265,11 @@ fn handle_agent_request(
                 return;
             };
             let val = Value::Object(map);
-            let (session_id, title, options) = parse_permission_request(&val);
+            let (session_id, kind, title, options) = parse_permission_request(&val);
             emit(AcpEvent::PermissionRequest {
                 request_id: req_id,
                 session_id,
+                kind,
                 title,
                 options,
             });
@@ -310,79 +304,34 @@ fn send_result(id: Value, reply: Result<Value, RpcError>, shared: &Arc<Mutex<Sha
     }
 }
 
-fn checked_rel_path(map: &Map<String, Value>, root: &Path) -> Result<String, RpcError> {
-    let raw = map
-        .get("path")
+fn handle_response_error(kind: PendingKind, err: &Value, emit: &(dyn Fn(AcpEvent) + Send + Sync)) {
+    let msg = err
+        .get("message")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| RpcError::new(INVALID_PARAMS, "`path` must be a non-empty string"))?;
-    let rel = relativize(raw, root);
-    check_relative(&rel).map_err(|e| RpcError::new(INVALID_PARAMS, e.to_string()))?;
-    Ok(rel)
-}
-
-fn serve_fs_read(
-    map: &Map<String, Value>,
-    root: &Path,
-    fs: &mut dyn FsAccess,
-) -> Result<Value, RpcError> {
-    let rel = checked_rel_path(map, root)?;
-    let line = map
-        .get("line")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok());
-    let limit = map
-        .get("limit")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok());
-    let content = fs
-        .read_text_file(&rel, line, limit)
-        .map_err(|e| RpcError::new(INVALID_PARAMS, e.to_string()))?;
-    Ok(json!({ "content": content }))
-}
-
-fn serve_fs_write(
-    map: &Map<String, Value>,
-    root: &Path,
-    fs: &mut dyn FsAccess,
-) -> Result<Value, RpcError> {
-    let rel = checked_rel_path(map, root)?;
-    let content = map
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| RpcError::new(INVALID_PARAMS, "`content` must be a string"))?;
-    fs.write_text_file(&rel, content)
-        .map_err(|e| RpcError::new(INVALID_PARAMS, e.to_string()))?;
-    Ok(json!({}))
-}
-
-/// Splits a command line (`claude-agent-acp --flag "two words"`) into program and arguments.
-pub(super) fn split_command(line: &str) -> Option<(String, Vec<String>)> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => quote = None,
-            (None, '\'' | '"') => quote = Some(ch),
-            (None | Some('"'), '\\') => {
-                if let Some(next) = chars.next() {
-                    cur.push(next);
-                }
-            }
-            (None, c) if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    parts.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(ch),
+        .unwrap_or("ACP request failed");
+    match kind {
+        PendingKind::Compact { session_id } => emit(AcpEvent::ContextCompacted {
+            session_id,
+            result: Err(msg.to_owned()),
+        }),
+        PendingKind::Permissions { session_id } => emit(AcpEvent::PermissionsUpdated {
+            session_id,
+            result: Err(msg.to_owned()),
+        }),
+        PendingKind::SetModel { session_id }
+        | PendingKind::SetMode { session_id }
+        | PendingKind::SetCachePolicy { session_id } => {
+            emit(AcpEvent::ModelError {
+                session_id,
+                message: msg.to_owned(),
+            });
         }
+        PendingKind::Authenticate => emit(AcpEvent::AuthenticationRequired(msg.to_owned())),
+        PendingKind::SessionNew | PendingKind::SessionLoad { .. } | PendingKind::Prompt { .. }
+            if err["code"] == -32000 =>
+        {
+            emit(AcpEvent::AuthenticationRequired(msg.to_owned()));
+        }
+        _ => emit(AcpEvent::Error(msg.to_owned())),
     }
-    if !cur.is_empty() {
-        parts.push(cur);
-    }
-    let mut iter = parts.into_iter();
-    let program = iter.next()?;
-    Some((program, iter.collect()))
 }

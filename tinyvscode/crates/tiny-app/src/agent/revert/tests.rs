@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use tiny_agent::window::file_revision;
+use tiny_core::agent::window::file_revision;
 
 use super::{KEPT_CHANGED, KEPT_UNSAVED, revert_files};
 use crate::agent::changeset::{OriginalFile, SnapshotRef};
@@ -94,7 +94,7 @@ fn a_file_without_a_recorded_write_is_restored_as_before() {
 #[test]
 fn desktop_socket_edits_feed_the_workspace_inline_review() {
     use serde_json::json;
-    use tiny_agent::proxy::Proxy;
+    use tiny_core::agent::proxy::Proxy;
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.toml"), "[agent]\nmcp=true\n").unwrap();

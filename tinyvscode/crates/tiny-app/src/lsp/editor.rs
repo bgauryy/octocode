@@ -48,12 +48,81 @@ pub(crate) fn accept_suggestion(
     let Some(caret) = editor.cursor else {
         return;
     };
-    let Some((text, caret)) = crate::lsp::accept(&editor.text, chosen, caret) else {
+    if let tiny_core::lsp::Insert::Text(new_text) = &chosen.item.insert
+        && chosen.item.additional_edits.is_empty()
+        && chosen.start <= caret
+        && caret <= editor.buf.len_chars()
+    {
+        let from = editor.buf.char_to_byte(chosen.start);
+        let to = editor.buf.char_to_byte(caret);
+        if crate::editor::files::would_exceed_editor_cap(
+            editor.text.len(),
+            to - from,
+            new_text.len(),
+        ) {
+            return;
+        }
+        let ins_chars = new_text.chars().count();
+        let inside = chosen.item.caret.unwrap_or(ins_chars).min(ins_chars);
+        let next_caret = chosen.start + inside;
+        editor.apply_byte_edit(from..to, new_text, Instant::now());
+        editor.cursor = Some(next_caret);
+        let local = next_caret.saturating_sub(editor.view.sel_offset);
+        select(ctx, widget, local, local);
+        ctx.request_repaint();
+        return;
+    }
+    let Some((text, next_caret)) = crate::lsp::accept(&editor.text, chosen, caret) else {
         return;
     };
+    if crate::editor::files::would_exceed_editor_cap(text.len(), 0, 0) {
+        return;
+    }
     editor.text = text;
     editor.changed(Instant::now());
-    editor.cursor = Some(caret);
-    select(ctx, widget, caret, caret);
+    editor.cursor = Some(next_caret);
+    let local = next_caret.saturating_sub(editor.view.sel_offset);
+    select(ctx, widget, local, local);
     ctx.request_repaint();
+}
+
+/// Runs post-frame LSP pop-up, wave, and Error Lens passes for a viewport-windowed large editor.
+pub(crate) fn windowed_after(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    output: &egui::text_edit::TextEditOutput,
+    viewport: egui::Rect,
+    typed: &str,
+    (char_offset, window_chars, changed): (usize, usize, bool),
+) {
+    let Some(id) = editor.view.widget else {
+        return;
+    };
+    let text_hash = crate::editor::find::find_key(editor);
+    let fence = editor
+        .path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let drawn = crate::lsp::Drawn {
+        editor: editor.id,
+        widget: id,
+        text: &editor.text,
+        buf: Some(&editor.buf),
+        char_offset,
+        window_chars,
+        text_hash,
+        layout: editor.revision.wrapping_add(1),
+        galley: &output.galley,
+        origin: output.galley_pos,
+        viewport,
+        caret: editor.cursor,
+        changed,
+        typed,
+        fence,
+        path: &editor.path,
+    };
+    if let Some(chosen) = editor.view.lsp.after(ui, &drawn) {
+        accept_suggestion(ui.ctx(), editor, &chosen, id);
+    }
 }

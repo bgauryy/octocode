@@ -75,6 +75,9 @@ pub struct AgentProfile {
     pub default_model: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub adaptive_thinking: bool,
+    /// Opt-in longer writes on the first-party Anthropic Messages API.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub anthropic_cache_one_hour: bool,
     /// Non-secret source identity. Only the linked personal file can supply this field.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub pi_source_id: Option<String>,
@@ -83,7 +86,23 @@ pub struct AgentProfile {
 }
 
 impl AgentProfile {
+    pub fn supports_anthropic_cache(&self) -> bool {
+        self.kind == AgentKind::Api
+            && self.wire == Some(ApiWire::AnthropicMessages)
+            && self
+                .base_url
+                .as_deref()
+                .and_then(|raw| canonical_endpoint(raw, false).ok())
+                .is_some_and(|url| {
+                    url.host_str() == Some("api.anthropic.com")
+                        && url.port_or_known_default() == Some(443)
+                })
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.anthropic_cache_one_hour && !self.supports_anthropic_cache() {
+            bail!("One-hour cache requires the first-party Anthropic Messages endpoint");
+        }
         if self.adaptive_thinking
             && (self.kind != AgentKind::Api || self.wire != Some(ApiWire::AnthropicMessages))
         {

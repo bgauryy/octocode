@@ -1,8 +1,8 @@
 //! The pages of Settings and their shared navigation.
 
 use super::{SettingsEditor, layout};
-use crate::look::design;
 use egui::Ui;
+use tiny_ui::design;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Section {

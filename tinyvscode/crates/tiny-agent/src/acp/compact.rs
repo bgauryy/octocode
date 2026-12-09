@@ -22,6 +22,24 @@ impl AcpClient {
         );
         Ok(())
     }
+
+    /// Forks a loaded session into a new durable `sessionId` sharing its warm KV prefix.
+    pub fn fork_session(&self, session: &str) -> Result<()> {
+        ensure!(!session.trim().is_empty(), "Provide a sessionId to fork");
+        let params = json!({"sessionId": session});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut shared| shared.send_request(
+                    "_tinyeditor/session/fork",
+                    &params,
+                    PendingKind::SessionNew,
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
 }
 
 pub(super) fn receipt(session_id: String, value: &Value) -> AcpEvent {
@@ -39,3 +57,13 @@ pub(super) fn receipt(session_id: String, value: &Value) -> AcpEvent {
     };
     AcpEvent::ContextCompacted { session_id, result }
 }
+
+/// Displayable receipt for a replayed or newly committed context checkpoint.
+pub fn checkpoint_label(bytes: Option<(u64, u64)>) -> String {
+    bytes.map_or_else(
+        || "Earlier conversation context was compacted.".to_owned(),
+        |(before, after)| format!("Model context reduced from {before} to {after} bytes."),
+    )
+}
+
+pub(crate) const CHECKPOINT_UPDATE: &str = "_tinyeditor/context_checkpoint";

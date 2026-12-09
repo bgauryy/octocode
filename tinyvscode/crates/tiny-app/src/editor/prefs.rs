@@ -34,7 +34,7 @@ impl Default for EditorPrefs {
 }
 
 impl EditorPrefs {
-    pub fn from_config(cfg: &tiny_config::Config) -> Self {
+    pub fn from_config(cfg: &tiny_core::config::Config) -> Self {
         Self {
             bracket_colorization: cfg.bracket_colorization,
             bracket_guides: cfg.bracket_guides,

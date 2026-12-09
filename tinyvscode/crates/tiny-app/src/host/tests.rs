@@ -3,17 +3,17 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
-use tiny_config::{Config, Store};
-use tiny_notify::{Level, Source};
-use tiny_plugin::Permission;
-use tiny_plugin::manifest::{KeyWhen, KeybindingDecl, PluginManifest};
-use tiny_plugin::sig::TrustTier;
+use tiny_core::config::{Config, Store};
+use tiny_core::notify::{Level, Source};
+use tiny_core::plugin::Permission;
+use tiny_core::plugin::manifest::{KeyWhen, KeybindingDecl, PluginManifest};
+use tiny_core::plugin::sig::TrustTier;
 
 use super::forms::{PLUGIN_FORM_CSP, parse_form_submission, wrap_plugin_form_html};
 use super::keys::{parse_chord, resolve_plugin_bindings, shadows_builtin};
 use super::ops::dispatch_call;
 use super::triggers::{PluginRuntimeState, build_grant, compute_initial_state};
-use super::{AppHost, inside, plugin_key_of, plugin_notification};
+use super::{AppHost, GuiPluginPort, inside, plugin_key_of, plugin_notification};
 
 #[test]
 fn a_plugin_notification_is_checked_and_keyed_by_its_plugin() {
@@ -101,8 +101,7 @@ fn host_ops_storage_scopes_and_restricted_net_fetch_guard() {
         repo: None,
         store: Some(Arc::new(store)),
         config: Arc::new(RwLock::new(Config::default())),
-        tx,
-        ctx: crate::look::typeface::test_context(),
+        ui: Arc::new(GuiPluginPort::new(tx, tiny_ui::typeface::test_context())),
         unkeyed: 0,
     };
 

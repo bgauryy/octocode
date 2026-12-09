@@ -3,19 +3,19 @@
 //! `[mcp.servers.<name>]` forwarding (`T9` / `V7`).
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
-use crate::agent::connections::Launch;
 use crate::agent::inline_review::ChatReviews;
 use anyhow::{Result, bail};
-use tiny_agent::acp::{AcpCapabilities, AcpClient, AcpEvent, SessionSummary, SpawnOptions};
-use tiny_agent::exec::BuildSemaphore;
-use tiny_git::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
+use tiny_core::agent::acp::{AcpCapabilities, AcpClient, AcpEvent, SessionSummary};
+use tiny_core::git::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
 
-use super::super::listen::ListenerHandle;
+use super::super::ListenerHandle;
 use super::{AcpPhase, ChatEntry};
 use crate::app::{App, Msg};
+
+#[path = "acp_slots/process.rs"]
+mod process;
 
 const MAX_EVENTS_PER_POLL: usize = 64;
 
@@ -26,14 +26,18 @@ const MAX_EVENTS_PER_POLL: usize = 64;
 pub(crate) struct WorktreeAgentSlot {
     pub(crate) sandbox: AgentSandbox,
     pub(crate) listener: ListenerHandle,
+    bridge: crate::agent::Bridge,
     pub(crate) client: Option<AcpClient>,
     pub(crate) capabilities: AcpCapabilities,
-    pub(in crate::agent) models: Option<tiny_agent::acp::ModelOptions>,
+    pub(in crate::agent) models: Option<tiny_core::agent::acp::ModelOptions>,
+    pub(in crate::agent) modes: Option<tiny_core::agent::acp::ModeOptions>,
+    pub(in crate::agent) cache_policies: Option<tiny_core::agent::acp::ModeOptions>,
     pub(crate) session_id: Option<String>,
     pub(crate) sessions: Vec<SessionSummary>,
     pub(in crate::agent) pending: Vec<super::Permission>,
     pub(in crate::agent) reviews: ChatReviews,
     pub(crate) entries: Vec<ChatEntry>,
+    pub(in crate::agent) omitted_entries: usize,
     pub(crate) draft: String,
     pub(crate) submitted: Option<String>,
     pub(super) drafts: std::collections::HashMap<String, String>,
@@ -64,22 +68,7 @@ impl App {
             bail!("Maximum {MAX_SANDBOXES_PER_REPO} parallel worktree agents reached");
         }
         self.sync_agent_profile();
-        let (program, args, pass_env) = match self.agent_launch()? {
-            Launch::Structured {
-                program,
-                args,
-                pass_env,
-            } => (program, args, pass_env),
-            Launch::Terminal(program, args) if self.current_profile_name().is_none() => {
-                (program, Some(args), Vec::new())
-            }
-            Launch::Terminal(..) => bail!("Select a structured agent for worktree chat"),
-        };
-        let servers = self.managed_mcp_servers()?;
         let sandbox = AgentSandbox::create(&self.home, &self.root, None)?;
-        let sem: Arc<BuildSemaphore> = self
-            .agent
-            .shared_build_semaphore(self.config.agent.max_concurrent_builds);
         let bridge = self.agent.make_sandbox_bridge(
             self.home.clone(),
             &sandbox.worktree_path,
@@ -96,36 +85,12 @@ impl App {
             let _ = AgentSandbox::remove(&self.home, &self.root, &sandbox.id);
             return Err(err);
         }
-        let relay_env = crate::agent::connections::relay_environment(&servers);
-        let options = SpawnOptions {
-            command: program,
-            args,
-            pass_env,
-            root: sandbox.worktree_path.clone(),
-            proxy_exe: std::env::current_exe().ok(),
-            socket: listener.primary_socket().map(Path::to_owned),
-            allow_terminal: true,
-            max_concurrent_builds: self.config.agent.max_concurrent_builds,
-            exec_idle_timeout: std::time::Duration::from_secs(
-                self.config.agent.exec_idle_timeout_secs,
-            ),
-            build_semaphore: Some(sem),
-            external_mcp_servers: servers,
-            // The sandbox's own ports, temp folder and build output, for the agent and its commands.
-            env: sandbox
-                .env_vars()
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v))
-                .chain(relay_env)
-                .collect(),
-        };
-        let (slot_tx, slot_rx) = channel();
-        let ctx = self.ctx.clone();
-        let client = match AcpClient::spawn(options, Box::new(bridge), move |ev: AcpEvent| {
-            let _ = slot_tx.send(ev);
-            ctx.request_repaint();
-        }) {
-            Ok(client) => client,
+        let (client, slot_rx) = match self.spawn_sandbox_process(
+            &sandbox,
+            bridge.clone(),
+            listener.primary_socket().map(Path::to_owned),
+        ) {
+            Ok(process) => process,
             Err(err) => {
                 drop(listener);
                 let _ = AgentSandbox::remove(&self.home, &self.root, &sandbox.id);
@@ -135,14 +100,18 @@ impl App {
         self.agent.acp.worktree_slots.push(WorktreeAgentSlot {
             sandbox,
             listener,
+            bridge,
             client: Some(client),
             capabilities: AcpCapabilities::default(),
             models: None,
+            modes: None,
+            cache_policies: None,
             session_id: None,
             sessions: Vec::new(),
             pending: Vec::new(),
             reviews: ChatReviews::default(),
             entries: Vec::new(),
+            omitted_entries: 0,
             draft: String::new(),
             submitted: None,
             drafts: std::collections::HashMap::new(),
@@ -208,24 +177,17 @@ impl App {
 
     /// Applies one streamed [`AcpEvent`] to slot `slot` (`0` = root, `1..=N` = worktree slot).
     pub(super) fn apply_acp_event(&mut self, slot: usize, event: AcpEvent) {
-        if let Some(id) = event.bound_session()
-            && self
-                .agent
-                .acp
-                .slot_mut(slot)
-                .is_none_or(|s| s.session_id.as_deref() != Some(id))
-        {
+        if !self.slot_accepts_event(slot, &event) {
             return;
         }
         match event {
-            AcpEvent::Models { options, ack, .. } => {
-                if let Some(s) = self.agent.acp.slot_mut(slot) {
-                    *s.models = options;
-                    if ack && *s.phase == AcpPhase::Configuring {
-                        *s.phase = AcpPhase::Idle;
-                    }
-                }
+            AcpEvent::Models { options, ack, .. } => self.on_slot_models(slot, options, ack),
+            AcpEvent::Modes { options, ack, .. } => self.on_slot_modes(slot, options, ack),
+            AcpEvent::CachePolicies { options, ack, .. } => {
+                self.on_slot_cache_policies(slot, options, ack);
             }
+            AcpEvent::PermissionsUpdated { result: Err(e), .. } => self.on_slot_error(slot, &e),
+            AcpEvent::PermissionsUpdated { result: Ok(_), .. } => {}
             AcpEvent::ContextCompacted { result, .. } => {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
                     s.finish_compaction(result);
@@ -243,6 +205,18 @@ impl App {
                 sessions,
                 unreadable,
             } => self.finish_listing(slot, sessions, unreadable),
+            AcpEvent::Checkpoint { bytes, .. } => {
+                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+                    s.push_entry(ChatEntry::Note(tiny_core::agent::acp::checkpoint_label(
+                        bytes,
+                    )));
+                }
+            }
+            AcpEvent::Usage { report, .. } => {
+                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+                    s.push_entry(ChatEntry::Note(report.label()));
+                }
+            }
             AcpEvent::UserChunk { text, .. } => {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
                     s.append_user(&text);
@@ -253,14 +227,27 @@ impl App {
                     s.append_markdown(&text, false);
                 }
             }
+            AcpEvent::Image { bytes, .. } => {
+                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+                    s.append_image(bytes);
+                }
+            }
             AcpEvent::ThoughtChunk { text, .. } => {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
                     s.append_markdown(&text, true);
                 }
             }
+            AcpEvent::Plan {
+                entries, outcome, ..
+            } => {
+                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+                    s.update_plan(entries, outcome);
+                }
+            }
             AcpEvent::ToolCall { update, .. } => self.on_slot_tool(slot, update),
             AcpEvent::PermissionRequest {
                 request_id,
+                kind,
                 title,
                 options,
                 ..
@@ -268,39 +255,50 @@ impl App {
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
                     s.request_permission(super::Permission {
                         request_id,
+                        kind,
                         title,
                         options,
+                        custom_draft: String::new(),
                     });
                 }
             }
             AcpEvent::TurnFinished {
-                stop_reason,
-                cache_read,
-                ..
+                stop_reason, usage, ..
             } => {
                 self.close_slot_tools(slot);
                 if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.finish_turn(&stop_reason, cache_read);
+                    s.finish_turn(&stop_reason, usage.as_deref());
                     if s.capabilities.can_list_sessions {
                         self.agent.acp.browser.mark_stale(slot);
                     }
                 }
             }
             AcpEvent::Error(err) => self.on_slot_error(slot, &err),
-            AcpEvent::Exited(detail) => {
-                self.close_slot_tools(slot);
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    *s.phase = AcpPhase::Idle;
-                    s.close_permissions();
-                    *s.client = None;
-                    *s.models = None;
-                    let fallback =
-                        ["ACP agent exited", "Worktree ACP agent exited"][usize::from(slot > 0)];
-                    s.push_entry(ChatEntry::Note(
-                        detail.unwrap_or_else(|| fallback.to_owned()),
-                    ));
-                }
-            }
+            AcpEvent::Exited(detail) => self.on_slot_exit(slot, detail),
+        }
+    }
+
+    fn on_slot_exit(&mut self, slot: usize, detail: Option<String>) {
+        self.close_slot_tools(slot);
+        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+            s.settle_plan(crate::agent::chat_plan::PlanOutcome::Interrupted);
+            s.settle_replies(super::chat_text::ReplyState::Partial);
+            let stopping = *s.phase == AcpPhase::Cancelling;
+            s.restore_submitted();
+            *s.phase = AcpPhase::Idle;
+            s.close_permissions();
+            *s.client = None;
+            *s.models = None;
+            *s.modes = None;
+            *s.cache_policies = None;
+            let fallback = if stopping {
+                "Agent disconnected before confirming the stop."
+            } else {
+                ["ACP agent exited", "Worktree ACP agent exited"][usize::from(slot > 0)]
+            };
+            s.push_entry(ChatEntry::Note(
+                detail.unwrap_or_else(|| fallback.to_owned()),
+            ));
         }
     }
 
@@ -326,10 +324,16 @@ impl App {
                 true,
             );
         }
+        let generation = self.agent.acp.connection_id;
         let queued = {
-            let Some(s) = self.agent.acp.slot_mut(slot) else {
+            let Some(mut s) = self.agent.acp.slot_mut(slot) else {
                 return;
             };
+            if *s.phase == AcpPhase::LoadingSaved {
+                s.close_tool_cards(generation, slot, &mut self.agent.activity);
+                s.settle_plan(crate::agent::chat_plan::PlanOutcome::Finished);
+                s.settle_replies(super::chat_text::ReplyState::Complete);
+            }
             *s.phase = AcpPhase::Idle;
             *s.session_id = Some(session_id);
             if s.capabilities.can_list_sessions
@@ -354,6 +358,9 @@ impl App {
                 s.failed_load(err);
                 return;
             }
+            s.settle_plan(crate::agent::chat_plan::PlanOutcome::Failed);
+            s.restore_submitted();
+            s.settle_replies(super::chat_text::ReplyState::Partial);
             *s.phase = AcpPhase::Idle;
             s.close_permissions();
             s.push_entry(ChatEntry::Note(err.to_owned()));

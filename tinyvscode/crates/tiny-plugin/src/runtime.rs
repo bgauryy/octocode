@@ -58,11 +58,21 @@ fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
 
 impl Plugin {
     pub fn from_folder(dir: &Path, host: Box<dyn Host>) -> Result<Self> {
+        let dir_hint = dir.file_name().and_then(|s| s.to_str());
+        Self::from_folder_named(dir, dir_hint, host)
+    }
+
+    /// A package being installed, in a staging folder whose name says nothing: a manifest
+    /// without an id (interface 2 to 4) takes it from its `name`, not from that folder.
+    pub fn from_staged(dir: &Path, host: Box<dyn Host>) -> Result<Self> {
+        Self::from_folder_named(dir, None, host)
+    }
+
+    fn from_folder_named(dir: &Path, dir_hint: Option<&str>, host: Box<dyn Host>) -> Result<Self> {
         let manifest_path = dir.join("plugin.toml");
         let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES, "plugin manifest")?;
         let text = String::from_utf8(bytes)
             .with_context(|| format!("{} is not UTF-8 text", manifest_path.display()))?;
-        let dir_hint = dir.file_name().and_then(|s| s.to_str());
         let manifest = PluginManifest::parse_any(&text, dir_hint)
             .with_context(|| format!("{} is not a valid manifest", manifest_path.display()))?;
         let module = dir.join("plugin.wasm");
@@ -87,7 +97,7 @@ impl Plugin {
         }
         let wants_notifications =
             manifest.wants_event(NOTIFICATION) || manifest.wants_event("ui:notification");
-        let views = manifest.legacy_views();
+        let views = manifest.normalized_views();
         Ok(Self {
             manifest,
             views,

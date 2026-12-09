@@ -2,11 +2,11 @@
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Sense, Ui};
-use tiny_config::{RecentEntry, RecentKind, WorkspaceSpec};
+use tiny_core::config::{RecentEntry, RecentKind, WorkspaceSpec};
 
 use crate::app::{Action, App};
-use crate::look::design::{self, IconButton};
-use crate::look::icons;
+use tiny_ui::design::{self, IconButton};
+use tiny_ui::icons;
 
 pub(super) enum RowAction {
     Switch {

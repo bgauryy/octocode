@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use super::reader::{Answer, Live, Pending, RawDiagnostics, STOPPED, Waiter, end, read_loop};
-use super::server_requests::build_initialize_params;
+use super::server_requests::{VSCODE_WEB_SERVERS, build_initialize_params};
 use super::transport::{Outbox, Queue, write_loop};
 use super::{
     OnDiagnostics, OnExit, RequestId, SHUTDOWN_GRACE, START_TIMEOUT, Server, split_command,
@@ -59,14 +59,10 @@ impl Server {
         let hint_program = if resolved.file_stem().and_then(|s| s.to_str()) == Some("sh") {
             args.iter()
                 .find_map(|arg| {
-                    [
-                        "vscode-html-language-server",
-                        "vscode-css-language-server",
-                        "vscode-json-language-server",
-                    ]
-                    .into_iter()
-                    .find(|name| arg.contains(name))
-                    .map(PathBuf::from)
+                    VSCODE_WEB_SERVERS
+                        .into_iter()
+                        .find(|name| arg.contains(name))
+                        .map(PathBuf::from)
                 })
                 .unwrap_or_else(|| resolved.clone())
         } else {

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tiny_plugin::{MenuPlace, ResultMode};
+use tiny_core::plugin::{MenuPlace, ResultMode};
 
 use super::{changes, entry, env, plugins, selection, titles};
 use crate::app::Action;

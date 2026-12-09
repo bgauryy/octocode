@@ -2,10 +2,10 @@
 use std::path::{Path, PathBuf};
 
 use egui::{TextEdit, Ui};
-use tiny_config::{ApiWire, AuthKind, PiImportPlan, PiImportReport, PiModelsSource};
+use tiny_core::config::{ApiWire, AuthKind, PiImportPlan, PiImportReport, PiModelsSource};
 
 use super::{layout, operations::Change};
-use crate::look::design;
+use tiny_ui::design;
 
 pub(super) enum Outcome {
     Picked(PathBuf),

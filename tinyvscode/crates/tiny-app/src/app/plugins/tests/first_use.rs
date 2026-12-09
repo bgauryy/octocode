@@ -130,3 +130,63 @@ fn work_past_capacity_before_activation_is_refused_visibly_and_the_rest_runs() {
         "{stats:?}"
     );
 }
+
+#[test]
+fn non_read_only_agent_tool_is_blocked_in_restricted_workspace() {
+    let mut rig = rig(&[("plugin-radar", "radar"), ("plugin-workbench", "workbench")]);
+    rig.grant_without_starting("radar");
+    rig.grant_without_starting("workbench");
+    rig.app.restricted = true;
+
+    // `plugin-workbench` declares a mutating (`read_only = false`) MCP tool (`apply_patch` / `upsert_note`).
+    let mutating_tool = rig
+        .plugin("workbench")
+        .manifest
+        .agent
+        .tool
+        .iter()
+        .find(|t| !t.read_only)
+        .expect("workbench has a non-read_only tool")
+        .name
+        .clone();
+    let (reply, _answer) = channel();
+    let err = rig
+        .app
+        .queue_agent_tool(
+            "workbench",
+            &mutating_tool,
+            json!({}),
+            JobTicket::default(),
+            reply,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("restricted_workspace"),
+        "expected restricted_workspace rejection for mutating tool, got: {err}"
+    );
+
+    // Meanwhile a `read_only = true` tool (`radar` `scan_markers`) remains allowed.
+    let (ro_reply, _ro_answer) = channel();
+    rig.app
+        .queue_agent_tool(
+            "radar",
+            "scan_markers",
+            json!({}),
+            JobTicket::default(),
+            ro_reply,
+        )
+        .expect("read_only tool remains allowed in restricted workspace");
+}
+
+#[test]
+fn wasm_eval_base64_decoder_rejects_oversized_input_before_allocating_unbounded() {
+    let oversized = "AAAA".repeat((tiny_core::plugin::MAX_EVAL_WASM_BYTES / 3) + 16);
+    let err = crate::agent::lsp_tools::decode_base64(&oversized)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("exceeds"),
+        "expected byte-cap rejection, got: {err}"
+    );
+}

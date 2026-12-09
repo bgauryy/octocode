@@ -182,3 +182,78 @@ fn concurrent_updates_of_one_plugin_run_one_at_a_time() {
     assert_ne!(version, "1.0.0");
     assert_eq!(leftovers(&plugins), Vec::<PathBuf>::new());
 }
+
+/// Every plugin under `examples/` can be installed from its folder, and each gets its own id:
+/// one without an id in its manifest (interface 2 to 4) is named after its `name`, never
+/// after the staging folder, where two of them would replace each other.
+#[test]
+fn every_example_plugin_stages_under_its_own_id() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let plugins = tempfile::tempdir().unwrap();
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(&examples).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("plugin.toml").is_file() {
+            continue;
+        }
+        let source = PackageSource::LocalDir {
+            path: dir.clone(),
+            dev_link: false,
+        };
+        let staged = stage_install(plugins.path(), &source, None, &[])
+            .unwrap_or_else(|err| panic!("{} does not install: {err:#}", dir.display()));
+        ids.push(staged.manifest.id.clone());
+    }
+    ids.sort();
+    assert!(ids.len() >= 6, "{ids:?}");
+    let mut unique = ids.clone();
+    unique.dedup();
+    assert_eq!(unique, ids, "two examples share an id");
+    assert!(!ids.iter().any(|id| id == "pkg"), "{ids:?}");
+}
+
+#[test]
+fn plugin_download_blocks_metadata_and_private_ip_ssrf_before_curl() {
+    let err = super::source::download_bytes("https://169.254.169.254/evil.tgz", 4096)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("SSRF") || err.contains("private/link-local"),
+        "expected SSRF DNS pin rejection, got: {err}"
+    );
+}
+
+#[test]
+fn unpack_tar_gz_rejects_excessive_directory_entries_above_archive_cap() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("flood.tar.gz");
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let mut gz = GzEncoder::new(
+        std::fs::File::create(&archive).unwrap(),
+        Compression::fast(),
+    );
+    for i in 0..300 {
+        let mut hdr = [0u8; 512];
+        let name = format!("dir_{i}/");
+        hdr[..name.len()].copy_from_slice(name.as_bytes());
+        hdr[124..135].copy_from_slice(b"00000000000");
+        hdr[156] = b'5'; // directory entry
+        gz.write_all(&hdr).unwrap();
+    }
+    gz.write_all(&[0u8; 1024]).unwrap();
+    gz.finish().unwrap();
+
+    let err = super::archive::unpack_archive(&archive, &dest)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("too many"),
+        "expected directory flood tar.gz to be capped, got: {err}"
+    );
+}

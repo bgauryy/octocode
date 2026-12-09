@@ -1,7 +1,7 @@
 //! Keyboard, IME and clipboard events of a focused terminal, turned into bytes for the shell
 //! or into the pane's own shortcuts.
 
-use alacritty_terminal::term::TermMode;
+use crate::terminal::TermMode;
 use eframe::egui::{Event, ImeEvent, Key, Modifiers, Ui};
 
 use super::keys::key_bytes_with_kitty;
@@ -35,6 +35,7 @@ impl TermView {
                     ImeEvent::Commit(text) => {
                         self.ime_preedit.clear();
                         if !text.is_empty() {
+                            self.scroll_rest = 0.0;
                             terminal.scroll_to_bottom();
                             terminal.write(text.into_bytes());
                         }
@@ -52,11 +53,13 @@ impl TermView {
                         bytes.push(0x1b);
                     }
                     bytes.extend_from_slice(text.as_bytes());
+                    self.scroll_rest = 0.0;
                     terminal.scroll_to_bottom();
                     terminal.write(bytes);
                 }
                 Event::Paste(text) => {
                     self.ime_preedit.clear();
+                    self.scroll_rest = 0.0;
                     terminal.scroll_to_bottom();
                     terminal.paste(&text);
                 }
@@ -100,6 +103,7 @@ impl TermView {
             return;
         }
         if let Some(seq) = shell_editing_bytes(key, modifiers, modes) {
+            self.scroll_rest = 0.0;
             terminal.scroll_to_bottom();
             terminal.write(seq);
             return;
@@ -107,6 +111,7 @@ impl TermView {
         if let Some(bytes) =
             key_bytes_with_kitty(key, modifiers, modes.app_cursor, modes.kitty_keys)
         {
+            self.scroll_rest = 0.0;
             terminal.scroll_to_bottom();
             terminal.write(bytes);
         }
@@ -128,12 +133,14 @@ impl TermView {
             mac_cmd
         };
         if key == Key::K && clear_combo {
+            self.scroll_rest = 0.0;
             terminal.clear();
             return true;
         }
         if (mac_cmd || (modifiers.ctrl && modifiers.shift))
             && matches!(key, Key::ArrowUp | Key::ArrowDown)
         {
+            self.scroll_rest = 0.0;
             terminal.jump_prompt(key == Key::ArrowUp);
             return true;
         }

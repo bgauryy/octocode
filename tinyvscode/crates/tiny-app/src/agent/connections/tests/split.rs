@@ -30,6 +30,8 @@ for line in sys.stdin:
     elif method=="session/prompt":
         turn=obj["id"]
         prompt=obj["params"]["prompt"][0]["text"]
+        if prompt in ("permission alpha", "permission beta"):
+            profile=prompt.split()[1]
         if prompt.startswith("permission"):
             send(dict(id=77,method="session/request_permission",params=dict(sessionId="same-session",toolCall=dict(toolCallId="call",title=profile),options=[dict(optionId=k,name=k,kind=v) for k,v in [("yes","allow_once"),("no","reject_once")]])))
         else:
@@ -74,6 +76,12 @@ fn approval(app: &App) -> Option<u64> {
 
 #[test]
 fn two_chat_panes_route_colliding_sessions_approvals_and_cancel_to_their_workers() {
+    for profile in ["alpha", "beta"] {
+        two_chat_panes_on(profile);
+    }
+}
+
+fn two_chat_panes_on(dock_profile: &str) {
     let (home, _root, mut app) = fixture();
     let script = home.path().join("agent.py");
     std::fs::write(&script, AGENT).unwrap();
@@ -84,7 +92,8 @@ fn two_chat_panes_route_colliding_sessions_approvals_and_cancel_to_their_workers
     app.sync_agent_profile();
     app.place_chat_in_editor();
     app.agent.acp.draft = "editor draft".into();
-    app.split_chat("beta");
+    app.split_chat(dock_profile);
+    assert_eq!(app.dock_profile(), Some(dock_profile));
     app.with_dock_chat(|app| {
         app.agent.acp.draft = "dock draft".into();
         app.send_acp_prompt("permission beta");
@@ -181,7 +190,7 @@ fn reverse_review_replies_survive_parking_and_only_open_in_the_originating_chat(
     let (_home, root, mut app) = fixture();
     let other = tempfile::tempdir().unwrap();
     app.place_chat_in_editor();
-    app.split_chat("beta");
+    app.split_chat("alpha");
     app.agent.acp.session_id = Some("shared".into());
     let alpha = app.begin_inline_review("alpha");
     let beta = app.with_dock_chat(|app| {
@@ -189,17 +198,137 @@ fn reverse_review_replies_survive_parking_and_only_open_in_the_originating_chat(
         app.begin_inline_review("beta")
     });
     app.agent.acp.session_id = Some("other-session".into());
-    app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(
+    app.switch_workspace(tiny_core::config::WorkspaceSpec::SingleFolder(
         other.path().into(),
     ));
     assert!(beta.send(MultiBufferReview::new("beta", vec![])).is_ok());
     assert!(alpha.send(MultiBufferReview::new("alpha", vec![])).is_ok());
     assert!(app.active_inline_review().is_none());
-    app.switch_workspace(tiny_config::WorkspaceSpec::SingleFolder(root.path().into()));
+    app.switch_workspace(tiny_core::config::WorkspaceSpec::SingleFolder(
+        root.path().into(),
+    ));
     assert!(app.active_inline_review().is_none());
     app.with_dock_chat(|app| {
         assert_eq!(app.active_inline_review().unwrap().client, "beta");
     });
     app.agent.acp.session_id = Some("shared".into());
     assert_eq!(app.active_inline_review().unwrap().client, "alpha");
+}
+
+#[test]
+fn same_profile_panes_keep_independent_resume_choices_in_shared_history() {
+    let (_home, _root, mut app) = fixture();
+    app.place_chat_in_editor();
+    let primary_key = app.agent_session_key();
+    let history = app.agent_history_key();
+    app.store
+        .as_ref()
+        .unwrap()
+        .set_choice(&primary_key, Some("primary-session"))
+        .unwrap();
+    app.split_chat("alpha");
+    app.with_dock_chat(|app| {
+        let dock_key = app.agent_session_key();
+        let store = app.store.as_ref().unwrap();
+        assert_eq!(app.agent_history_key(), history);
+        assert_ne!(dock_key, primary_key);
+        assert_eq!(store.choice(&dock_key).unwrap(), None);
+        store.set_choice(&dock_key, Some("dock-session")).unwrap();
+    });
+    assert_eq!(app.agent_session_key(), primary_key);
+    assert_eq!(
+        app.store
+            .as_ref()
+            .unwrap()
+            .choice(&primary_key)
+            .unwrap()
+            .as_deref(),
+        Some("primary-session")
+    );
+}
+
+#[test]
+fn model_menu_connects_before_first_turn_and_uses_only_the_bound_sessions_options() {
+    let (home, _root, mut app) = fixture();
+    let script = home.path().join("model.py");
+    std::fs::write(&script, AGENT
+        .replace("agentCapabilities={}", "agentCapabilities=dict(loadSession=True)")
+        .replace("elif method==\"session/load\":", "elif method==\"session/load\":\n        assert obj['params']['sessionId']=='same-session' and profile=='alpha'\n        model='large'")
+    ).unwrap();
+    for (id, profile) in &mut app.config.agent.profiles {
+        profile.program = Some("python3".into());
+        profile.args = vec![script.to_string_lossy().into_owned(), id.clone()];
+    }
+    app.sync_agent_profile();
+    app.store
+        .as_ref()
+        .unwrap()
+        .set_choice(&app.agent_session_key(), Some("same-session"))
+        .unwrap();
+    app.agent.acp.draft = "unsent on alpha".to_owned();
+    app.connect_for_model_menu();
+    assert!(!app.take_model_menu_request(0));
+    app.select_agent_profile("beta".into());
+    assert!(!app.take_model_menu_request(0));
+    app.connect_for_model_menu();
+    pump(&mut app, |app| app.take_model_menu_request(0));
+    assert_eq!(app.agent.acp.models.as_ref().unwrap().current, "small");
+    assert!(app.agent.acp.entries.is_empty());
+    app.choose_chat_model(0, "large");
+    pump(&mut app, |app| app.agent.acp.phase == AcpPhase::Idle);
+    assert_eq!(app.agent.acp.models.as_ref().unwrap().current, "large");
+    app.select_agent_profile("alpha".into());
+    pump(&mut app, |app| app.take_model_menu_request(0));
+    assert_eq!(app.agent.acp.models.as_ref().unwrap().current, "large");
+    assert!(!app.take_model_menu_request(0));
+    assert_eq!(app.agent.acp.draft, "unsent on alpha");
+    assert!(app.agent.acp.entries.is_empty());
+}
+
+#[test]
+fn unresponsive_stop_reconnects_without_losing_or_cross_sending_the_next_draft() {
+    for can_load in [true, false] {
+        let (home, _root, mut app) = fixture();
+        let script = home.path().join("stalled_agent.py");
+        let source = AGENT
+            .replace(
+                "agentCapabilities={}",
+                &format!(
+                    "agentCapabilities=dict(loadSession={})",
+                    if can_load { "True" } else { "False" }
+                ),
+            )
+            .replace(
+                "elif method==\"session/cancel\":",
+                "elif method==\"session/cancel\":\n        continue",
+            );
+        std::fs::write(&script, source).unwrap();
+        let profile = app.config.agent.profiles.get_mut("alpha").unwrap();
+        profile.program = Some("python3".into());
+        profile.args = vec![script.to_string_lossy().into_owned(), "alpha".into()];
+        app.send_acp_prompt("First request");
+        pump(&mut app, |app| has_answer(app, "waiting on"));
+        app.cancel_active_acp();
+        assert_eq!(app.agent.acp.phase, AcpPhase::Cancelling);
+        app.disconnect_stopping_chat();
+        pump(&mut app, |app| app.agent.acp.client.is_none());
+        assert!(
+            has_answer(&app, "waiting on"),
+            "partial reply stays available until reconnect"
+        );
+        app.send_acp_prompt("Follow up after reconnect");
+        if can_load {
+            pump(&mut app, |app| app.agent.acp.phase == AcpPhase::Busy);
+            assert!(app.agent.acp.entries.iter().any(|entry| matches!(entry, ChatEntry::User(text) if text == "Follow up after reconnect")));
+        } else {
+            pump(&mut app, |app| {
+                app.agent.acp.client.is_some() && app.agent.acp.phase == AcpPhase::Idle
+            });
+            assert_eq!(app.agent.acp.draft, "Follow up after reconnect");
+            assert!(
+                !has_answer(&app, "waiting on"),
+                "a fresh chat must not inherit the old transcript"
+            );
+        }
+    }
 }

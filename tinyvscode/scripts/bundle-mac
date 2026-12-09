@@ -59,6 +59,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 sed "s/@VERSION@/$version/g" "$ROOT/scripts/macos/Info.plist" > "$app/Contents/Info.plist"
 cp "$bin" "$app/Contents/MacOS/tinyeditor"
+cp "$ROOT/scripts/macos/tinyeditor.icns" "$app/Contents/Resources/tinyeditor.icns"
 chmod +x "$app/Contents/MacOS/tinyeditor"
 release_stage_licenses "$app/Contents/Resources" "$ROOT"
 

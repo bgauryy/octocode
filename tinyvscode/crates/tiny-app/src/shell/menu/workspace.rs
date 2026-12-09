@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tiny_config::WorkspaceSpec;
+use tiny_core::config::WorkspaceSpec;
 
 use super::{Env, Item, NO_SHELL, Section};
 use crate::app::Action;

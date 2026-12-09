@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use tiny_config::{Config, ConfigFile, Store};
-use tiny_notify::Source;
+use tiny_core::config::{Config, ConfigFile, Store};
+use tiny_core::notify::Source;
 
-use crate::look::theme::Themes;
+use crate::app::themes::{FOLLOW_SETTINGS, Themes};
 use crate::shell::notify_view::NeverChoices;
 
 use super::msg::Msg;
@@ -74,7 +74,7 @@ impl App {
             );
         }
         if login {
-            if crate::agent::login::arguments(profile).is_none() {
+            if tiny_core::agent::login::arguments(profile).is_none() {
                 return self.notify("No vendor login for this profile", true);
             }
             let program = match std::env::current_exe() {
@@ -111,7 +111,7 @@ impl App {
         if let Ok(mut shared) = self.shared_config.write() {
             *shared = self.config.clone();
         }
-        crate::look::design::apply(&self.ctx, self.code_size());
+        tiny_ui::design::apply(&self.ctx, self.code_size());
         self.refresh_min_secs
             .store(self.config.refresh_min_secs, Ordering::Relaxed);
         // The environment wins, then the theme picked in the app, then the settings file.
@@ -123,7 +123,7 @@ impl App {
                 .as_ref()
                 .and_then(|store| store.choice(THEME_CHOICE).ok().flatten()),
         };
-        let wanted = crate::env("THEME")
+        let wanted = tiny_core::app_env("THEME")
             .map(|name| name.to_string_lossy().into_owned())
             .or(picked)
             .or_else(|| self.config.theme.clone());
@@ -158,8 +158,14 @@ impl App {
     /// A socket that cannot start goes to the bell's history, never to a toast: the user did not
     /// ask for it at that moment.
     pub(super) fn apply_agent(&mut self) {
+        let wanted_slots = self.config.agent.max_concurrent_builds.clamp(1, 8);
+        if self.build_semaphore.max_slots() != wanted_slots {
+            self.build_semaphore = tiny_core::agent::exec::BuildSemaphore::new(wanted_slots);
+        }
+        self.agent.build_semaphore = Some(Arc::clone(&self.build_semaphore));
         self.sync_agent_profile();
         for workspace in &mut self.parked_workspaces {
+            workspace.agent.build_semaphore = Some(Arc::clone(&self.build_semaphore));
             workspace.agent.sync_profile(&self.config);
         }
         if self.workspace_spec.is_empty() {
@@ -181,10 +187,10 @@ impl App {
             self.agent
                 .start_socket(&self.home, roots, self.tx.clone(), self.ctx.clone(), true)
         {
-            let why = tiny_notify::Notification::new(
+            let why = tiny_core::notify::Notification::new(
                 "agent.socket",
                 "Coding agents cannot reach this window",
-                tiny_notify::Level::Warning,
+                tiny_core::notify::Level::Warning,
                 Source::App,
             )
             .body(format!("{err:#}"));
@@ -223,7 +229,7 @@ impl App {
         if let Some(store) = self.store.clone() {
             self.spawn(move || Msg::Quiet(store.set_choice(SIZE_CHOICE, picked.as_deref())));
         }
-        crate::look::design::apply(&self.ctx, self.code_size());
+        tiny_ui::design::apply(&self.ctx, self.code_size());
     }
 
     /// Shows a theme without choosing it.
@@ -244,7 +250,7 @@ impl App {
     pub(super) fn choose_theme(&mut self, name: Option<String>) {
         if let Some(name) = name {
             // "Follow the settings" forgets the pick.
-            let pick = (name != crate::look::theme::FOLLOW_SETTINGS).then_some(name);
+            let pick = (name != FOLLOW_SETTINGS).then_some(name);
             self.ui_state.picked_theme = match &pick {
                 Some(chosen) => super::ui_state::PickedChoice::Picked(chosen.clone()),
                 None => super::ui_state::PickedChoice::Inherited,

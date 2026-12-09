@@ -209,7 +209,7 @@ fn edit_write_open_notify_and_overlapping_occurrences_behave() {
     assert_eq!(win.opened, vec![("main.rs".to_owned(), Some(2), true)]);
 
     win.answer_button = None;
-    let dismissed = call_tool(
+    let agent_notify = call_tool(
         &mut session,
         &mut win,
         json!({
@@ -217,17 +217,35 @@ fn edit_write_open_notify_and_overlapping_occurrences_behave() {
             "arguments": { "title": "Ship?", "buttons": [{ "id": "go", "label": "Ship" }] }
         }),
     );
+    assert_eq!(agent_notify["error"]["code"], INVALID_PARAMS);
+
+    let dismissed = session
+        .answer(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": crate::mcp::SYSTEM_NOTIFY_METHOD,
+                "params": { "title": "Ship?", "buttons": [{ "id": "go", "label": "Ship" }] }
+            })
+            .to_string(),
+            &mut win,
+        )
+        .unwrap();
     let body: Value = serde_json::from_str(&result_texts(&dismissed)[0]).unwrap();
     assert_eq!(body["button"], UNUSED_DISMISSED);
 
-    let reserved = call_tool(
-        &mut session,
-        &mut win,
-        json!({
-            "name": "notify",
-            "arguments": { "title": "Bad", "buttons": [{ "id": "dismissed", "label": "No" }] }
-        }),
-    );
+    let reserved = session
+        .answer(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": crate::mcp::SYSTEM_NOTIFY_METHOD,
+                "params": { "title": "Bad", "buttons": [{ "id": "dismissed", "label": "No" }] }
+            })
+            .to_string(),
+            &mut win,
+        )
+        .unwrap();
     assert_eq!(reserved["result"]["isError"], true);
 }
 
@@ -283,14 +301,14 @@ fn revision_cas_dirty_tab_guard_and_lsp_diagnostics_schemas_behave() {
     let diag = call_tool(
         &mut session,
         &mut dirty_win,
-        json!({ "name": "diagnostics", "arguments": { "severity": "error" } }),
+        json!({ "name": "lsp", "arguments": { "action": "diagnostics", "severity": "error" } }),
     );
     assert_eq!(diag["result"]["isError"], false);
 
     let bad_sev = call_tool(
         &mut session,
         &mut dirty_win,
-        json!({ "name": "diagnostics", "arguments": { "severity": "fatal" } }),
+        json!({ "name": "lsp", "arguments": { "action": "diagnostics", "severity": "fatal" } }),
     );
     assert_eq!(bad_sev["error"]["code"], INVALID_PARAMS);
 

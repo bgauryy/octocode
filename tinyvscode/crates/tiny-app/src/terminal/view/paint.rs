@@ -8,9 +8,9 @@ use eframe::egui::{
 
 use super::show::Frame;
 use super::{LEFT_GUTTER, TermView, color, rows_f32};
-use crate::look::fonts::is_likely_emoji;
 use crate::terminal::box_draw;
 use crate::terminal::session::{CursorKind, Run, SearchMatch, Snapshot, Terminal};
+use tiny_ui::fonts::is_likely_emoji;
 
 impl TermView {
     /// Steps 0 to 5 of a frame.
@@ -27,51 +27,68 @@ impl TermView {
         paint_prompt_marks(ui, &outer_painter, snapshot, frame);
         let painter = ui.painter_at(frame.rect);
         self.paint_rows(ui, &painter, snapshot, frame);
-        paint_images(ui, &painter, terminal, snapshot, frame);
+        self.paint_images(ui, &painter, terminal, snapshot, frame);
         self.paint_cursor(ui, &painter, snapshot, frame, focused);
         self.paint_hits(&painter, search_hits, snapshot, terminal, frame);
         super::chrome::paint_scroll_thumb(&outer_painter, snapshot, terminal, frame);
     }
 
     /// 1. Cell backgrounds, procedural box/block/Braille/Powerline, styled runs, hyperlinks.
-    fn paint_rows(&mut self, ui: &Ui, painter: &Painter, snapshot: &Snapshot, frame: &Frame) {
-        let (rect, cell) = (frame.rect, frame.cell);
+    pub(super) fn paint_rows(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        snapshot: &Snapshot,
+        frame: &Frame,
+    ) {
+        let (rect, cell, sub_line_px) = (frame.rect, frame.cell, frame.sub_line_px);
+        if sub_line_px > 0.0
+            && let Some(overhang) = &snapshot.top_overhang_row
+        {
+            let y = rect.top() - cell.y + sub_line_px;
+            self.paint_row(ui, painter, overhang, y, frame);
+        }
         for (line, runs) in (0u16..).zip(snapshot.rows.iter()) {
-            let y = rect.top() + f32::from(line) * cell.y;
-            for run in runs {
-                let x = rect.left() + f32::from(run.column) * cell.x;
-                let width = f32::from(run.width) * cell.x;
-                let run_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, cell.y));
+            let y = rect.top() + f32::from(line) * cell.y + sub_line_px;
+            self.paint_row(ui, painter, runs, y, frame);
+        }
+    }
 
-                if let Some(bg) = run.bg {
-                    painter.rect_filled(run_rect, 0.0, color(bg));
-                }
-                let fg = color(run.fg);
-                if run.text != " " {
-                    self.paint_glyphs(ui, painter, run_rect, run, &frame.font, fg);
-                }
-                if run.underline || run.hyperlink.is_some() {
-                    let stroke_w = if run.underline { 1.0 } else { 0.8 };
-                    let stroke_col = if run.underline {
-                        fg
-                    } else {
-                        fg.gamma_multiply(0.65)
-                    };
-                    painter.hline(
-                        x..=x + width,
-                        y + cell.y - 1.5,
-                        Stroke::new(stroke_w, stroke_col),
-                    );
-                }
-                if run.strike {
-                    painter.hline(x..=x + width, y + cell.y * 0.5, Stroke::new(1.0, fg));
-                }
+    fn paint_row(&mut self, ui: &Ui, painter: &Painter, runs: &[Run], y: f32, frame: &Frame) {
+        let (rect, cell) = (frame.rect, frame.cell);
+        for run in runs {
+            let x = rect.left() + f32::from(run.column) * cell.x;
+            let width = f32::from(run.width) * cell.x;
+            let run_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, cell.y));
+
+            if let Some(bg) = run.bg {
+                painter.rect_filled(run_rect, 0.0, color(bg));
+            }
+            let fg = color(run.fg);
+            if run.text != " " {
+                self.draw_box_cells(ui, painter, run_rect, run, &frame.font, fg);
+            }
+            if run.underline || run.hyperlink.is_some() {
+                let stroke_w = if run.underline { 1.0 } else { 0.8 };
+                let stroke_col = if run.underline {
+                    fg
+                } else {
+                    fg.gamma_multiply(0.65)
+                };
+                painter.hline(
+                    x..=x + width,
+                    y + cell.y - 1.5,
+                    Stroke::new(stroke_w, stroke_col),
+                );
+            }
+            if run.strike {
+                painter.hline(x..=x + width, y + cell.y * 0.5, Stroke::new(1.0, fg));
             }
         }
     }
 
     /// The text of one run: a procedural glyph, a color emoji, or shaped text.
-    fn paint_glyphs(
+    fn draw_box_cells(
         &mut self,
         ui: &Ui,
         painter: &Painter,
@@ -87,7 +104,7 @@ impl TermView {
             && first.is_some_and(box_draw::is_procedural_glyph);
 
         if is_single_proc && let Some(ch) = first {
-            box_draw::paint_cell_glyph(painter, run_rect, ch, fg);
+            box_draw::draw_box_cell(painter, run_rect, ch, fg);
         } else if let Some(ch) = first.filter(|&c| is_likely_emoji(c))
             && let Some(tex) = self.emoji_texture(ui.ctx(), ch)
         {
@@ -100,7 +117,7 @@ impl TermView {
                 Color32::WHITE,
             );
         } else {
-            paint_styled_run(ui, painter, run_rect, run, font, fg);
+            self.paint_styled_run(ui, painter, run_rect, run, font, fg);
         }
     }
 
@@ -113,11 +130,11 @@ impl TermView {
         frame: &Frame,
         focused: bool,
     ) {
-        let (rect, cell) = (frame.rect, frame.cell);
+        let (rect, cell, sub_line_px) = (frame.rect, frame.cell, frame.sub_line_px);
         let cursor_cell_pos = snapshot.cursor.unwrap_or((0, 0));
         let cursor_min = Pos2::new(
             rect.left() + f32::from(cursor_cell_pos.1) * cell.x,
-            rect.top() + f32::from(cursor_cell_pos.0) * cell.y,
+            rect.top() + f32::from(cursor_cell_pos.0) * cell.y + sub_line_px,
         );
         if focused {
             let cursor_rect = Rect::from_min_size(cursor_min, Vec2::new(2.0, cell.y));
@@ -136,9 +153,9 @@ impl TermView {
         };
         let min = Pos2::new(
             rect.left() + f32::from(column) * cell.x,
-            rect.top() + f32::from(line) * cell.y,
+            rect.top() + f32::from(line) * cell.y + sub_line_px,
         );
-        let cursor = color(frame.palette.foreground);
+        let cursor = frame.palette.foreground;
         let block = Rect::from_min_size(min, cell);
         if !self.ime_preedit.is_empty() && focused {
             let galley = ui.fonts_mut(|f| {
@@ -146,7 +163,7 @@ impl TermView {
             });
             let preedit_w = galley.size().x.max(cell.x);
             let preedit_rect = Rect::from_min_size(min, Vec2::new(preedit_w, cell.y));
-            painter.rect_filled(preedit_rect, 0.0, color(frame.palette.background));
+            painter.rect_filled(preedit_rect, 0.0, frame.palette.background);
             painter.galley(min, galley, cursor);
             painter.hline(
                 min.x..=min.x + preedit_w,
@@ -200,10 +217,10 @@ impl TermView {
             };
             let hx = rect.left() + f32::from(hit.col_start) * cell.x;
             let hw = f32::from(hit.col_end.saturating_sub(hit.col_start).max(1)) * cell.x;
-            let hy = rect.top() + f32::from(row) * cell.y;
+            let hy = rect.top() + f32::from(row) * cell.y + frame.sub_line_px;
             let hrect = Rect::from_min_size(Pos2::new(hx, hy), Vec2::new(hw, cell.y));
             // The theme's terminal yellows: bright for the current match, dim for the rest.
-            let (bright, dim) = (color(frame.palette.ansi[11]), color(frame.palette.ansi[3]));
+            let (bright, dim) = (frame.palette.ansi[11], frame.palette.ansi[3]);
             if idx == self.find_active {
                 painter.rect_filled(hrect, CornerRadius::same(2), bright.linear_multiply(0.45));
                 painter.rect_stroke(
@@ -222,104 +239,112 @@ impl TermView {
 /// 0. OSC 133 Shell Integration prompt markers in the left gutter (`○` active, `●` done).
 fn paint_prompt_marks(ui: &Ui, outer_painter: &Painter, snapshot: &Snapshot, frame: &Frame) {
     let (rect, cell) = (frame.rect, frame.cell);
+    let gutter_clip = Rect::from_min_max(
+        Pos2::new(frame.outer.left(), rect.top()),
+        Pos2::new(rect.left(), rect.bottom()),
+    );
+    let gutter_painter =
+        outer_painter.with_clip_rect(gutter_clip.intersect(outer_painter.clip_rect()));
     for mark in &snapshot.prompts {
-        let cy = rect.top() + f32::from(mark.row) * cell.y + cell.y * 0.5;
+        let cy = rect.top() + f32::from(mark.row) * cell.y + cell.y * 0.5 + frame.sub_line_px;
         let center = Pos2::new(frame.outer.left() + LEFT_GUTTER * 0.5, cy);
         match mark.exit_code {
             None => {
-                outer_painter.circle_stroke(
+                gutter_painter.circle_stroke(
                     center,
                     2.8,
-                    Stroke::new(1.2, color(frame.palette.foreground).gamma_multiply(0.55)),
+                    Stroke::new(1.2, frame.palette.foreground.gamma_multiply(0.55)),
                 );
             }
             Some(0) => {
-                outer_painter.circle_filled(
+                gutter_painter.circle_filled(
                     center,
                     2.6,
                     ui.visuals().hyperlink_color.gamma_multiply(0.85),
                 );
             }
             Some(_) => {
-                outer_painter.circle_filled(center, 2.8, color(frame.palette.ansi[1]));
+                gutter_painter.circle_filled(center, 2.8, frame.palette.ansi[1]);
             }
         }
     }
 }
 
-/// 2. Inline images (Kitty Graphics + iTerm2 OSC 1337), clipped cleanly inside `rect`.
-fn paint_images(
-    ui: &Ui,
-    painter: &Painter,
-    terminal: &Terminal,
-    snapshot: &Snapshot,
-    frame: &Frame,
-) {
-    let (rect, cell) = (frame.rect, frame.cell);
-    for img in &snapshot.images {
-        if let Some(tex) = terminal.image_texture(ui.ctx(), img.image_id) {
-            let x = rect.left() + f32::from(img.col) * cell.x;
-            let y = rect.top() + rows_f32(img.row) * cell.y;
-            let img_rect = Rect::from_min_size(
-                Pos2::new(x, y),
-                Vec2::new(f32::from(img.cols) * cell.x, f32::from(img.rows) * cell.y),
-            );
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            painter.image(tex.id(), img_rect, uv, Color32::WHITE);
+impl TermView {
+    /// 2. Inline images (Kitty Graphics + iTerm2 OSC 1337), clipped cleanly inside `rect`.
+    fn paint_images(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        terminal: &Terminal,
+        snapshot: &Snapshot,
+        frame: &Frame,
+    ) {
+        self.prune_stale_textures(terminal);
+        let (rect, cell) = (frame.rect, frame.cell);
+        for img in &snapshot.images {
+            if let Some(tex) = self.terminal_image_texture(ui.ctx(), terminal, img.image_id) {
+                let x = rect.left() + f32::from(img.col) * cell.x;
+                let y = rect.top() + rows_f32(img.row) * cell.y + frame.sub_line_px;
+                let img_rect = Rect::from_min_size(
+                    Pos2::new(x, y),
+                    Vec2::new(f32::from(img.cols) * cell.x, f32::from(img.rows) * cell.y),
+                );
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                painter.image(tex.id(), img_rect, uv, Color32::WHITE);
+            }
         }
     }
-}
 
-/// Shaped text of a run, with fallback glyphs scaled into their cells and synthetic bold and
-/// italic for a single-weight font.
-fn paint_styled_run(
-    ui: &Ui,
-    painter: &Painter,
-    run_rect: Rect,
-    run: &Run,
-    font: &FontId,
-    fg: Color32,
-) {
-    let text = run.text.as_str();
-    let mut active_font = font.clone();
-    let mut galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), active_font.clone(), fg));
+    /// Shaped text of a run, with fallback glyphs scaled into their cells and synthetic bold and
+    /// italic for a single-weight font.
+    fn paint_styled_run(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        run_rect: Rect,
+        run: &Run,
+        font: &FontId,
+        fg: Color32,
+    ) {
+        let text = run.text.as_str();
+        let mut active_font = font.clone();
+        let mut galley = self.cached_run_galley(ui, text, &active_font, fg);
 
-    // If a fallback emoji/symbol glyph is wider than its allocated cell span, scale the font
-    // down proportionally and clip to `run_rect` so wide glyphs never bleed into neighbor cells.
-    let avail_w = run_rect.width();
-    if !text.is_ascii() && galley.size().x > avail_w + 1.5 && galley.size().x > 0.0 {
-        let ratio = (avail_w / galley.size().x).clamp(0.55, 1.0);
-        active_font.size *= ratio;
-        galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), active_font, fg));
-    }
+        // If a fallback emoji/symbol glyph is wider than its allocated cell span, scale the font
+        // down proportionally and clip to `run_rect` so wide glyphs never bleed into neighbor cells.
+        let avail_w = run_rect.width();
+        if !text.is_ascii() && galley.size().x > avail_w + 1.5 && galley.size().x > 0.0 {
+            let ratio = (avail_w / galley.size().x).clamp(0.55, 1.0);
+            active_font.size *= ratio;
+            galley = self.cached_run_galley(ui, text, &active_font, fg);
+        }
 
-    let pos = if !text.is_ascii() && galley.size().x < avail_w {
-        // Center single-cluster non-ASCII symbols/emojis neatly inside their cell(s).
-        Pos2::new(
-            run_rect.left() + (avail_w - galley.size().x) * 0.5,
-            run_rect.top() + ((run_rect.height() - galley.size().y) * 0.5).max(0.0),
-        )
-    } else {
-        run_rect.min
-    };
+        let pos = if !text.is_ascii() && galley.size().x < avail_w {
+            Pos2::new(
+                run_rect.left() + (avail_w - galley.size().x) * 0.5,
+                run_rect.top() + ((run_rect.height() - galley.size().y) * 0.5).max(0.0),
+            )
+        } else {
+            run_rect.min
+        };
 
-    let target_painter = if text.is_ascii() {
-        painter.clone()
-    } else {
-        painter.with_clip_rect(run_rect.intersect(painter.clip_rect()))
-    };
+        let target_painter = if text.is_ascii() {
+            painter.clone()
+        } else {
+            painter.with_clip_rect(run_rect.intersect(painter.clip_rect()))
+        };
 
-    if run.italic {
-        // Synthesize crisp oblique slant when the monospace font has no dedicated italic face.
-        let mut shape = egui::epaint::TextShape::new(pos, galley.clone(), fg);
-        shape.angle = 0.0;
-        target_painter.add(Shape::Text(shape));
-    } else {
-        target_painter.galley(pos, galley.clone(), fg);
-    }
+        if run.italic {
+            let mut shape = egui::epaint::TextShape::new(pos, galley.clone(), fg);
+            shape.angle = 0.0;
+            target_painter.add(Shape::Text(shape));
+        } else {
+            target_painter.galley(pos, galley.clone(), fg);
+        }
 
-    if run.bold {
-        // Synthetic embolden stroke (+0.5px horizontal overstrike) for single-weight fonts.
-        target_painter.galley(Pos2::new(pos.x + 0.5, pos.y), galley, fg);
+        if run.bold {
+            target_painter.galley(Pos2::new(pos.x + 0.5, pos.y), galley, fg);
+        }
     }
 }

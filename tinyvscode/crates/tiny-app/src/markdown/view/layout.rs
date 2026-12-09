@@ -3,11 +3,15 @@
 use eframe::egui::{Ui, Vec2};
 
 use super::{CODE_PAD, Kind, Laid, MARKER, MdView, QUOTE, RULE};
-use crate::look::design::UNIT;
+use tiny_ui::design::UNIT;
 
 impl MdView {
     pub(super) fn lay_out(&mut self, ui: &mut Ui, width: f32) {
         let painter = ui.painter().clone();
+        let code_pad = self
+            .parsed
+            .as_ref()
+            .map_or(CODE_PAD, |(_, look)| look.code_padding());
         let markers: Vec<_> = self
             .blocks
             .iter()
@@ -34,7 +38,7 @@ impl MdView {
                 let indent = f32::from(block.quote) * QUOTE
                     + block.lists.iter().map(|&list| columns[list]).sum::<f32>();
                 let pad = if block.kind == Kind::Code {
-                    CODE_PAD
+                    code_pad
                 } else {
                     0.0
                 };
@@ -56,15 +60,31 @@ impl MdView {
                     });
                     content + Vec2::splat(2.0 * pad)
                 };
+                if block.fence.is_some() {
+                    size.x = (width - indent).max(0.0);
+                    size.y += super::fence::HEIGHT;
+                }
+                if let Some(picture) = &block.picture {
+                    let preview = picture.layout_size(ui, wrap);
+                    size.x = size.x.max(preview.x);
+                    size.y += preview.y;
+                }
+                let table = block
+                    .table
+                    .as_ref()
+                    .map(|table| super::table::LaidTable::new(ui, table, wrap));
+                if let Some(table) = &table {
+                    size = table.size();
+                }
                 let mut rendered = false;
-                if let Some(diagram) = &mut block.diagram
-                    && let Some(diagram_size) = diagram.measure(ui, index, wrap)
-                {
-                    if !diagram.source_visible {
+                if let Some(diagram) = &mut block.diagram {
+                    if let Some(diagram_size) = diagram.measure(ui, index, wrap)
+                        && !diagram.source_visible
+                    {
                         rendered = true;
                         size = diagram_size + Vec2::splat(2.0 * pad);
                     }
-                    size.y += ui.spacing().interact_size.y;
+                    size.y += diagram.header_height(ui, wrap);
                 }
                 widest = widest.max(indent + size.x);
                 let laid = Laid {
@@ -74,6 +94,7 @@ impl MdView {
                     top,
                     height: size.y,
                     diagram: rendered,
+                    table,
                 };
                 top += size.y;
                 laid
