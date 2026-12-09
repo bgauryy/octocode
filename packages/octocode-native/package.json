@@ -1,7 +1,7 @@
 {
   "name": "@octocodeai/octocode-native",
   "private": true,
-  "version": "20.3.2",
+  "version": "20.4.0",
   "description": "Native Octocode CLI and MCP server: the Rust workspace and the per-platform binary packages (npm/<platform>)",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",

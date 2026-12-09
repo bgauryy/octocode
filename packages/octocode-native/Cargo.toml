@@ -7,7 +7,7 @@ resolver = "3"
 
 # Shared metadata keeps internal crates on the native npm release version.
 [workspace.package]
-version = "20.3.2"
+version = "20.4.0"
 edition = "2024"
 # MSRV: the pinned toolchain (rust-toolchain.toml). Dependencies such as oxc
 # need it, so no lower floor is claimed; CI builds and tests on this version.

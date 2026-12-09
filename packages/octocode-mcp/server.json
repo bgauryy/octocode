@@ -8,12 +8,12 @@
     "url": "https://github.com/bgauryy/octocode",
     "source": "github"
   },
-  "version": "20.3.2",
+  "version": "20.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@octocodeai/octocode-mcp",
-      "version": "20.3.2",
+      "version": "20.4.0",
       "transport": {
         "type": "stdio"
       },

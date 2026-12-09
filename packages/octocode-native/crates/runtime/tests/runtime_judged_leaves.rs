@@ -921,14 +921,51 @@ async fn walk_read(
     }
 }
 
-/// The source line numbers the pages of a line walk show, in order.
+/// The source line numbers the pages of a line walk show, in order (excluding
+/// any opening `[...]` lead block ahead of `\n--\n` on page 1).
 fn walked_lines(rows: &[Value]) -> Vec<usize> {
     rows.iter()
         .filter_map(|row| row["content"].as_str())
+        .map(|content| {
+            if content.starts_with('[')
+                && let Some((_, body)) = content.split_once("\n--\n")
+            {
+                body
+            } else {
+                content
+            }
+        })
         .flat_map(str::lines)
         .filter_map(|line| {
             usize::try_from(octocode_runtime_base::response::numbered::numbered_row(line)?.line)
                 .ok()
+        })
+        .collect()
+}
+
+/// The hit line numbers named in page 1's `[hits]` lead block, if any.
+fn lead_hits(rows: &[Value]) -> Vec<usize> {
+    let Some(first) = rows.first().and_then(|row| row["content"].as_str()) else {
+        return Vec::new();
+    };
+    let Some((lead, _)) = first
+        .strip_prefix("[hits]\n")
+        .and_then(|rest| rest.split_once("\n--\n"))
+    else {
+        return Vec::new();
+    };
+    lead.lines()
+        .flat_map(|row| {
+            let (_, _, text) = octocode_runtime_base::response::numbered::span_row(row)
+                .unwrap_or_else(|| panic!("hits span row: {row:?}"));
+            let numbers = text
+                .strip_suffix(')')
+                .and_then(|text| text.rsplit_once("(hits "))
+                .map(|(_, numbers)| numbers)
+                .unwrap_or_else(|| panic!("hits tag: {row:?}"));
+            numbers
+                .split(", ")
+                .map(|n| n.parse::<usize>().expect("hit line"))
         })
         .collect()
 }
@@ -1021,23 +1058,19 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
             json!({"path": path, "view": "content", "matchString": term, "limit": 10}),
         )
         .await;
-        let lines = walked_lines(&matched);
-        // A read over its page leads its first page with every hit, behind
-        // one `--` line, ahead of its lines: the walk is that lead (if any),
-        // then the lines, each in order, and the lines read every hit the
-        // lead names.
-        let lead = lines
-            .windows(2)
-            .position(|pair| pair[0] >= pair[1])
-            .map_or(0, |at| at + 1);
-        let (hits, shown) = lines.split_at(lead);
+        let hits = lead_hits(&matched);
+        let shown = walked_lines(&matched);
+        assert!(
+            hits.windows(2).all(|pair| pair[0] < pair[1]),
+            "{name} matchString lead hits: {hits:?}"
+        );
         assert!(
             !shown.is_empty() && shown.windows(2).all(|pair| pair[0] < pair[1]),
-            "{name} matchString: {lines:?}"
+            "{name} matchString: {shown:?}"
         );
         assert!(
             hits.iter().all(|hit| shown.contains(hit)),
-            "{name} matchString reads every hit its lead names: {lines:?}"
+            "{name} matchString reads every hit its lead names: hits={hits:?} shown={shown:?}"
         );
     }
     runtime.close().await;

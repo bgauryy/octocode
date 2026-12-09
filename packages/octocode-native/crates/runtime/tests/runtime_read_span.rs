@@ -29,6 +29,15 @@ fn records(output: &Value, asked: &[String]) -> Vec<(String, usize, String)> {
                 .into_owned();
             row["data"]["content"]
                 .as_str()
+                .map(|content| {
+                    if content.starts_with('[')
+                        && let Some((_, body)) = content.split_once("\n--\n")
+                    {
+                        body
+                    } else {
+                        content
+                    }
+                })
                 .into_iter()
                 .flat_map(str::lines)
                 .filter_map(move |line| {

@@ -62,12 +62,17 @@ describe('canonical CLI and MCP discovery', () => {
     }
   });
 
-  // A package whose bin is one path installs it as the package's unscoped name.
+  // A package whose bin is one path (string shorthand or normalized single-key object) installs that one command.
   it('names each tool by the command its package installs', () => {
     const command = (dir: string): string => {
       const { name, bin } = JSON.parse(readFileSync(new URL(`../../${dir}/package.json`, import.meta.url), 'utf8'));
-      expect(typeof bin, dir).toBe('string');
-      return String(name).replace(/^@[^/]+\//, '');
+      if (typeof bin === 'string') {
+        return String(name).replace(/^@[^/]+\//, '');
+      }
+      expect(typeof bin === 'object' && bin !== null && !Array.isArray(bin), dir).toBe(true);
+      const keys = Object.keys(bin as Record<string, string>);
+      expect(keys.length, dir).toBe(1);
+      return keys[0]!;
     };
     expect(toolPackage(TOOL_NAMES.LOCAL_SEARCH)).toBe(command('octocode-mcp'));
     expect(toolPackage(TOOL_NAMES.GRAPH_QUERY)).toBe(command('octocode-graph'));

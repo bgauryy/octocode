@@ -1,7 +1,7 @@
 {
   "name": "@octocodeai/octocode-mcp",
   "description": "Octocode MCP server and CLI for code research across GitHub, npm, local files and LSP. Run bare by an MCP client it serves MCP; `octocode-mcp <command>` runs a CLI command. A launcher for the native Octocode binary.",
-  "version": "20.3.2",
+  "version": "20.4.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bin": {
     "octocode-mcp": "out/octocode-mcp"
@@ -96,14 +96,14 @@
   },
   "type": "module",
   "optionalDependencies": {
-    "@octocodeai/octocode-native-darwin-arm64": "20.3.2",
-    "@octocodeai/octocode-native-darwin-x64": "20.3.2",
-    "@octocodeai/octocode-native-linux-arm64-gnu": "20.3.2",
-    "@octocodeai/octocode-native-linux-arm64-musl": "20.3.2",
-    "@octocodeai/octocode-native-linux-x64-gnu": "20.3.2",
-    "@octocodeai/octocode-native-linux-x64-musl": "20.3.2",
-    "@octocodeai/octocode-native-win32-arm64-msvc": "20.3.2",
-    "@octocodeai/octocode-native-win32-x64-msvc": "20.3.2"
+    "@octocodeai/octocode-native-darwin-arm64": "20.4.0",
+    "@octocodeai/octocode-native-darwin-x64": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-musl": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-musl": "20.4.0",
+    "@octocodeai/octocode-native-win32-arm64-msvc": "20.4.0",
+    "@octocodeai/octocode-native-win32-x64-msvc": "20.4.0"
   },
   "exports": {
     "./native": "./dist/native.js"

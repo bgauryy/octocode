@@ -1,7 +1,7 @@
 {
   "name": "@octocodeai/octocode-native-darwin-x64",
   "description": "Octocode native binary — darwin-x64",
-  "version": "20.3.2",
+  "version": "20.4.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "repository": {
