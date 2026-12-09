@@ -150,6 +150,16 @@ describe('published launcher package', () => {
       const swapped = run();
       expect(swapped.status).toBe(1);
       expect(swapped.stderr).toContain('#!/usr/bin/env node');
+
+      // A string "bin" shorthand must fail prepack rather than destructuring its first char ("o").
+      writeFileSync(resolve(dir, bin!), '#!/usr/bin/env node\n');
+      writeFileSync(
+        resolve(dir, 'package.json'),
+        JSON.stringify({ ...packageJson, bin: bin! }, null, 2)
+      );
+      const stringBin = run();
+      expect(stringBin.status).toBe(1);
+      expect(stringBin.stderr).toContain('"bin" must be an object');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

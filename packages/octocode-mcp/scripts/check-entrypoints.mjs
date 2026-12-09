@@ -5,6 +5,15 @@ import manifest from '../package.json' with { type: 'json' };
 import extension from '../manifest.json' with { type: 'json' };
 
 const root = new URL('../', import.meta.url);
+if (
+  typeof manifest.bin !== 'object' ||
+  manifest.bin === null ||
+  Array.isArray(manifest.bin)
+) {
+  throw new Error(
+    'package.json "bin" must be an object mapping command names to paths'
+  );
+}
 const [bin] = Object.values(manifest.bin);
 const entries = [
   bin,

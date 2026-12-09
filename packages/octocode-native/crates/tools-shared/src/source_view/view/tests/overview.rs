@@ -169,8 +169,10 @@ fn a_walk_builds_its_outline_once() {
 }
 
 /// Only a whole read that overflows, of a file with an outline smaller than
-/// itself, leads with one: a page that holds the file, a read that names its
-/// lines, matches, view or page size, plain text and data keep their page.
+/// itself, leads with a file outline: a page that holds the file, a read that
+/// names its lines, view or page size, an unenclosed match read, plain text
+/// and data lead with nothing, and an enclosed match read leads only with
+/// `[hits]`.
 #[test]
 fn other_reads_keep_their_page_without_an_outline() {
     let source = declared(60);
@@ -184,7 +186,7 @@ fn other_reads_keep_their_page_without_an_outline() {
     for fields in [
         json!({"view": "content"}),
         json!({"ranges": [{"startLine": 1}]}),
-        json!({"matchString": ["return"]}),
+        json!({"matchString": ["header"]}),
         json!({"limit": 400}),
     ] {
         let mut row = json!({"path": "/fixture/app.ts"});
@@ -195,6 +197,18 @@ fn other_reads_keep_their_page_without_an_outline() {
         let page = fetch_as(&source, "/fixture/app.ts", &q, 3_000);
         assert!(page.outline.is_none(), "{fields}: {page:?}");
     }
+    let matched: LocalFetchQuery =
+        serde_json::from_value(json!({"path": "/fixture/app.ts", "matchString": ["return"]}))
+            .expect("query");
+    let matched_page = fetch_as(&source, "/fixture/app.ts", &matched, 3_000);
+    assert_eq!(
+        matched_page
+            .outline
+            .as_deref()
+            .and_then(|lead| lead.lines().next()),
+        Some(HITS_MARKER),
+        "{matched_page:?}"
+    );
     let text = "plain words\n".repeat(2_000);
     let page = fetch_as(
         &text,

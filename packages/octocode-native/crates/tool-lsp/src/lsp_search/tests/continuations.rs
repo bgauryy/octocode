@@ -187,18 +187,19 @@ async fn reference_pages_reach_every_location_once_and_preserve_the_saved_reques
 #[tokio::test]
 async fn a_later_page_checks_only_the_rows_not_yet_served() {
     let (_dir, root, paths) = temp_workspace();
+    const LINES: u64 = 80;
     let (first_file, second_file) = (root.join("a.ts"), root.join("b.ts"));
-    std::fs::write(&first_file, "run();\n".repeat(40)).expect("a.ts");
-    std::fs::write(&second_file, "run();\n".repeat(40)).expect("b.ts");
+    std::fs::write(&first_file, "run();\n".repeat(LINES as usize)).expect("a.ts");
+    std::fs::write(&second_file, "run();\n".repeat(LINES as usize)).expect("b.ts");
     let site = |file: &std::path::Path, line: u64| {
         let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
         json!({"uri": uri, "value": "run();", "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}}})
     };
     // a.ts's rows from zero-based line `from`, then every row of b.ts.
     let answer = |from: u64| {
-        (from..40)
+        (from..LINES)
             .map(|line| site(&first_file, line))
-            .chain((0..40).map(|line| site(&second_file, line)))
+            .chain((0..LINES).map(|line| site(&second_file, line)))
             .collect::<Vec<_>>()
     };
     let first = query(
@@ -235,7 +236,10 @@ async fn a_later_page_checks_only_the_rows_not_yet_served() {
     };
     let one = page(first.clone(), answer(0)).await;
     let served = location_rows(&one).len();
-    assert!(served < 40, "page 1 ends inside a.ts: {served}");
+    assert!(
+        served > 1 && (served as u64) < LINES,
+        "page 1 ends inside a.ts: {served}"
+    );
     // A served row of a.ts went away (another session edited it).
     let two = page(next_of(&one), answer(1)).await;
     assert!(

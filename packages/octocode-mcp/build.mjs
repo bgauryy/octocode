@@ -16,6 +16,11 @@ import { stageSkills } from './scripts/stage-skills.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync('./package.json', 'utf8'));
 const launcher = 'dist/index.js';
+if (typeof pkg.bin !== 'object' || pkg.bin === null || Array.isArray(pkg.bin)) {
+  throw new Error(
+    'package.json "bin" must be an object mapping command names to paths'
+  );
+}
 const [bin] = Object.values(pkg.bin);
 
 await Promise.all(

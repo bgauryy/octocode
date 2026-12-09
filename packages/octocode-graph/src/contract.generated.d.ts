@@ -70,10 +70,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -1116,10 +1112,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -1169,10 +1161,6 @@ remainingFiles: number
 scip?: ("indexed" | "failed")
 reused?: true
 [k: string]: unknown
-}
-export interface ClientWait {
-kind: ("quotaPacing" | "spacing" | "retryAfter" | "secondaryLimit")
-ms: number
 }
 export interface GraphBuildRelatedCall {
 kind?: "related"
@@ -2024,9 +2012,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 21
+ * @maxItems 16
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody" | "mergeCommitSha")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "body" | "mergeCommitSha")[]
 owner?: string
 repo?: string
 filters?: {
@@ -2074,9 +2062,9 @@ keywords?: string[]
 limit?: number
 /**
  * @minItems 1
- * @maxItems 21
+ * @maxItems 12
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody" | "mergeCommitSha")[]
+fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "createdAt" | "updatedAt" | "labels" | "commentsCount" | "reactionCount" | "body")[]
 owner: string
 repo: string
 filters?: {
@@ -2115,9 +2103,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 21
+ * @maxItems 8
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody" | "mergeCommitSha")[]
+fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
 limit?: number
 /**
  * @minItems 1
@@ -2135,9 +2123,9 @@ owner: string
 repo: string
 /**
  * @minItems 1
- * @maxItems 21
+ * @maxItems 8
  */
-fields?: ("number" | "owner" | "repo" | "title" | "state" | "author" | "baseRef" | "createdAt" | "updatedAt" | "mergedAt" | "labels" | "commentsCount" | "totalCommentsCount" | "reactionCount" | "commitSha" | "messageHeadline" | "committedAt" | "committer" | "body" | "messageBody" | "mergeCommitSha")[]
+fields?: ("commitSha" | "owner" | "repo" | "messageHeadline" | "committedAt" | "author" | "committer" | "messageBody")[]
 limit?: number
 path?: string
 ref?: string
@@ -3378,10 +3366,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
@@ -3443,10 +3427,6 @@ errorClass?: ErrorClass
 httpStatus?: number
 retryable?: boolean
 ssoUrl?: string
-/**
- * @minItems 1
- */
-clientWaits?: ClientWait[]
 observedAt?: string
 redacted?: boolean
 rateLimit?: {
