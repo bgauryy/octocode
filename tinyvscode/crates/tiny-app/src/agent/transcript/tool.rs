@@ -1,14 +1,17 @@
 //! Inline tool activity and independent disclosures for the public request and output.
 use egui::{
-    Button, Color32, Id, Label, Margin, RichText, TextStyle, Ui, WidgetInfo,
-    collapsing_header::CollapsingState, vec2,
+    Button, Color32, Id, Label, Margin, Rect, RichText, Sense, TextFormat, TextStyle, Ui, Vec2,
+    WidgetInfo, collapsing_header::CollapsingState, text::LayoutJob, vec2,
 };
 use tiny_core::agent::{acp::ToolUpdate, event::Outcome};
 
 use super::Target;
 use crate::agent::AcpPhase;
 use crate::shell::smoke::publish_button;
-use tiny_ui::{design, icons};
+use tiny_ui::{design, icons, theme::mix};
+
+/// The side of a running tool's arc: the height of its title's capitals and a little more.
+const ARC: f32 = 13.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
@@ -54,26 +57,29 @@ impl Status {
 pub(super) fn show(
     ui: &mut Ui,
     tool: &ToolUpdate,
-    phase: AcpPhase,
+    (phase, live): (AcpPhase, bool),
     scroll_id: Id,
     (ink, muted, added): (Color32, Color32, Color32),
     target: &mut Option<Target>,
 ) {
     let status = Status::from_outcome(&tool.outcome, phase);
     let (label, glyph, tone) = status.appearance(ui, added, muted);
+    ui.spacing_mut().indent = super::GUTTER;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = design::UNIT * 1.5;
-        ui.label(RichText::new(glyph).color(tone));
+        let gap = design::UNIT * 1.5;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // A turn that waits for the person's answer stands still: nothing is running.
+        let running = status == Status::Running && live;
+        mark(ui, running, glyph, tone);
         let font = TextStyle::Small.resolve(ui.style());
         let status_width =
             ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font, muted).size().x);
-        let title_width =
-            (ui.available_width() - status_width - ui.spacing().item_spacing.x).max(0.0);
+        let title_width = (ui.available_width() - status_width - gap).max(0.0);
         ui.scope(|ui| {
             ui.set_max_width(title_width);
-            ui.add(Label::new(RichText::new(&tool.title).color(ink).strong()).truncate())
-                .on_hover_text(&tool.title);
+            title(ui, &tool.title, (ink, muted), running);
         });
+        ui.add_space(gap);
         let text_tone = if matches!(status, Status::Running | Status::Denied | Status::Failed) {
             tone
         } else {
@@ -93,6 +99,44 @@ pub(super) fn show(
             ui.add(Label::new(RichText::new(reason).small().color(tone)).wrap());
         });
     }
+}
+
+/// The mark of a tool row, centered in the gutter. A running tool's turns: the row itself
+/// says the work goes on, wherever the transcript is scrolled to.
+fn mark(ui: &mut Ui, running: bool, glyph: &str, tone: Color32) {
+    let font = TextStyle::Body.resolve(ui.style());
+    let height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let (cell, _) = ui.allocate_exact_size(vec2(super::GUTTER, height), Sense::hover());
+    if running {
+        let arc = Rect::from_center_size(cell.center(), Vec2::splat(ARC));
+        design::loader::wait_arc_in(ui, arc, tone);
+    } else if ui.is_rect_visible(cell) {
+        let galley = design::label_galley(ui, glyph, design::ICON, tone, f32::INFINITY);
+        design::paint_centered(ui, cell.center(), galley, tone);
+    }
+}
+
+/// The title of a tool row: what the tool does, then (after the first ` · `) what the call
+/// is for, in a quieter ink. While the tool runs a band of light sweeps across the words,
+/// as it does across the status under the conversation.
+fn title(ui: &mut Ui, text: &str, (ink, muted): (Color32, Color32), running: bool) {
+    let font = TextStyle::Body.resolve(ui.style());
+    let (action, purpose) = text.split_once(" · ").unwrap_or((text, ""));
+    let mut job = LayoutJob::default();
+    job.append(action, 0.0, TextFormat::simple(font.clone(), ink));
+    if !purpose.is_empty() {
+        let quiet = mix(ink, muted, 0.55);
+        job.append(" · ", 0.0, TextFormat::simple(font.clone(), quiet));
+        job.append(purpose, 0.0, TextFormat::simple(font, quiet));
+    }
+    let (pos, galley, response) = Label::new(job).truncate().layout_in_ui(ui);
+    if running {
+        let rest = mix(muted, ink, 0.36);
+        design::loader::text_sweep(ui, pos, &galley, response.rect, (rest, ink), true);
+    } else if ui.is_rect_visible(response.rect) {
+        ui.painter().galley(pos, galley, ink);
+    }
+    response.on_hover_text(text);
 }
 
 fn details(

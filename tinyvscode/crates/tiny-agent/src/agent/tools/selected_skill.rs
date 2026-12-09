@@ -147,6 +147,7 @@ mod tests {
                     default_model: request.model.clone(),
                     models: vec![request.model.clone()],
                     personal_home: root.clone(),
+                    ..HarnessConfig::default()
                 })),
                 socket: Some(address),
                 external: vec![],

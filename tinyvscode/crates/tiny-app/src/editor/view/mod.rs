@@ -68,6 +68,8 @@ pub struct Cache {
     pub sticky: Option<StickyCache>,
     /// Per-file in-buffer Find & Replace state (`Cmd/Ctrl+F`, `Cmd/Ctrl+Alt+F`).
     pub find: Box<BufferFindState>,
+    /// Structural `Expand Selection` / `Shrink Selection` history stack.
+    pub selection_stack: crate::editor::selection_expand::SelectionStack,
     /// Lazy 256-line syntax lexer checkpoints for multi-megabyte windowed editors.
     pub sparse_checkpoints: windowed_edit::SparseCheckpoints,
     pub window_galley: windowed_edit::WindowGalley,
@@ -116,6 +118,7 @@ impl Cache {
         self.galley_contains_source = false;
         self.row_lines = Vec::new();
         self.line_index = None;
+        self.selection_stack.clear();
         self.window_galley = windowed_edit::WindowGalley::default();
     }
 

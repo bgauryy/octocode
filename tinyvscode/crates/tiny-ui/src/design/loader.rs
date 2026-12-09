@@ -20,9 +20,16 @@ const DOTS_WIDTH: f32 = 29.0;
 /// A turning arc `side` points across: work whose length is not known (connecting, loading).
 pub fn wait_arc(ui: &mut Ui, side: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    wait_arc_in(ui, rect, color);
+}
+
+/// The same arc painted in `rect`, for a row that laid out the cell of its mark itself (a
+/// running tool, in the column where a finished one shows its check).
+pub fn wait_arc_in(ui: &Ui, rect: Rect, color: Color32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let side = rect.width().min(rect.height());
     #[expect(
         clippy::cast_possible_truncation,
         reason = "The remainder is bounded to one rotation."
@@ -127,7 +134,14 @@ pub fn text_sweep(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let shown = rect.intersect(ui.clip_rect());
+    // The columns of `rect` (where a truncated label ends) and every row the glyphs reach:
+    // a line is as high as its font says, and descenders hang below that.
+    let glyphs = galley.mesh_bounds.translate(pos.to_vec2());
+    let rows = Rangef::new(
+        rect.top().min(glyphs.top()),
+        rect.bottom().max(glyphs.bottom()),
+    );
+    let shown = Rect::from_x_y_ranges(rect.x_range(), rows).intersect(ui.clip_rect());
     let Some(time) = moving.then(|| motion::ambient(ui)).flatten() else {
         ui.painter()
             .with_clip_rect(shown)
@@ -136,7 +150,7 @@ pub fn text_sweep(
     };
     let highlight = mix(highlight, ui.visuals().hyperlink_color, 0.18);
     for (span, strength) in sweep_pieces(pos.x, rect.x_range(), time, ui.pixels_per_point()) {
-        let clip = Rect::from_x_y_ranges(span, rect.y_range()).intersect(shown);
+        let clip = Rect::from_x_y_ranges(span, rows).intersect(shown);
         if clip.is_positive() {
             ui.painter()
                 .with_clip_rect(clip)
@@ -230,6 +244,47 @@ mod tests {
                 assert!(
                     shared.width() <= 0.0 || shared.height() <= 0.0,
                     "{clip:?} and {other:?} are painted twice where they meet"
+                );
+            }
+        }
+    }
+
+    /// A line of text is as high as its font says, and descenders hang below that: a label
+    /// cut at its own line loses the feet of its g and p, standing still or sweeping.
+    #[test]
+    fn a_label_keeps_the_ink_below_its_line() {
+        let ctx = crate::typeface::test_context();
+        for moving in [false, true] {
+            let mut cuts = Vec::new();
+            let output = ctx.run_ui(
+                RawInput {
+                    time: Some(SWEEP_SECS / 2.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ink = ui.visuals().weak_text_color();
+                    let galley =
+                        super::super::label_galley(ui, "Waiting for approval", 12.0, ink, 400.0);
+                    let rect = Rect::from_min_size(pos2(20.0, 20.0), galley.size());
+                    let glyphs = galley.mesh_bounds.translate(rect.min.to_vec2());
+                    assert!(
+                        glyphs.bottom() > rect.bottom(),
+                        "nothing hangs below the line"
+                    );
+                    text_sweep(ui, rect.min, &galley, rect, (ink, Color32::WHITE), moving);
+                    ui.painter().for_each_shape(|shape| {
+                        if matches!(shape.shape, Shape::Text(_)) {
+                            cuts.push((shape.clip_rect, glyphs));
+                        }
+                    });
+                },
+            );
+            output.drop_without_applying_deltas();
+            assert!(!cuts.is_empty());
+            for (clip, glyphs) in cuts {
+                assert!(
+                    clip.top() <= glyphs.top() && clip.bottom() >= glyphs.bottom(),
+                    "moving={moving}: {clip:?} cuts the glyphs at {glyphs:?}"
                 );
             }
         }

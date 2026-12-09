@@ -16,6 +16,9 @@ toml.workspace = true
 # Without the default `wat` feature: plugins are binary modules, and the text-format parser it
 # pulls in is about half a megabyte. `validate` stays: modules come from outside.
 wasmi = { version = "2.0.5", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+# The parser `wasmi` already links, at its version and without more of its features: it reads
+# a module's sections and instructions for the editor's listing of a `.wasm` file.
+wasmparser = { version = "0.228.0", default-features = false, features = ["std"] }
 # `deflate-flate2`, not `-zlib-rs`: flate2's `rust_backend` above does the inflating, so zlib-rs
 # (200 KiB) is not linked as a second deflate engine.
 zip.workspace = true

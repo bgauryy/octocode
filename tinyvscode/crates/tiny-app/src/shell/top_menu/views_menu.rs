@@ -48,6 +48,23 @@ impl App {
             out,
         );
         design::menu_separator(ui);
+        check_item(
+            ui,
+            self.config.inlay_hints,
+            Some("View: Toggle Inlay Hints"),
+            "Inlay Hints",
+            Action::ToggleInlayHints,
+            out,
+        );
+        check_item(
+            ui,
+            self.config.error_lens,
+            Some("View: Toggle Inline Error Lens"),
+            "Inline Error Lens",
+            Action::ToggleErrorLens,
+            out,
+        );
+        design::menu_separator(ui);
         cmd_item(ui, "Preferences: Color Theme", "Color Theme…", true, out);
         cmd_item(ui, "Preferences: Larger Text", "Zoom In", true, out);
         cmd_item(ui, "Preferences: Smaller Text", "Zoom Out", true, out);
@@ -74,6 +91,24 @@ impl App {
         cmd_item(ui, "File: Open Recent…", "Switch Workspace…", true, out);
         design::menu_separator(ui);
         cmd_item(ui, "Go to Definition", "Go to Definition", true, out);
+        cmd_item(ui, "Go to Declaration", "Go to Declaration", true, out);
+        cmd_item(
+            ui,
+            "Go to Type Definition",
+            "Go to Type Definition",
+            true,
+            out,
+        );
+        cmd_item(
+            ui,
+            "Go to Implementation",
+            "Go to Implementation",
+            true,
+            out,
+        );
+        cmd_item(ui, "Go to References", "Go to References", true, out);
+        cmd_item(ui, "Go to Bracket", "Go to Bracket", true, out);
+        design::menu_separator(ui);
         cmd_item(ui, "Go to Next Change", "Next Change", true, out);
         cmd_item(ui, "Go to Previous Change", "Previous Change", true, out);
     }

@@ -55,6 +55,7 @@ fn editor_catalog_is_stable_and_dispatches_only_approved_plugin_calls() {
             models: vec!["fixture".into()],
             personal_home: root,
             anthropic_cache_one_hour: false,
+            ..crate::direct::HarnessConfig::default()
         })),
         cwd,
         socket: Some(socket),

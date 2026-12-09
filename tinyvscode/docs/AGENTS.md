@@ -8,8 +8,8 @@ Open **File → Settings** (`~/.tinyeditor/config.toml`; `%USERPROFILE%\.tinyedi
 
 Composer and transcript controls:
 - **Send and interrupt:** Press `Enter` for a newline and `Cmd/Ctrl+Enter` to send. **Stop** cancels the active turn; **Copy** / **Copy partial reply** copies Markdown at any point.
-- **Attachments and skills:** Click **+** or press `Cmd/Ctrl+L` in an editor to attach the selection (with line range) or active buffer. Type **`/`** to search local skills (`.agent/skills`, `.agents/skills`, `skills`, `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`); activation validates YAML frontmatter and asks before loading `SKILL.md` or supporting files.
-- **Progress, reasoning, and plans:** Labeled wait indicators track connection, model switch, compaction, and **Waiting for approval** (`TINYEDITOR_REDUCE_MOTION=1` disables motion). Click **Thinking…** / **Reasoning summary** to inspect public reasoning, **Show source** on Mermaid diagrams, and **Request** / **Output** on tool cards. Multi-step plans render pending, active, completed, and **Unfinished** items.
+- **Attachments and skills:** Click **+** or press `Cmd/Ctrl+L` in an editor, image/PDF viewer (`png`, `jpg`, `webp`, `gif`, `pdf`, `<= 8 MiB`), or diff to stage selections, buffers, or native Vision/PDF blocks. Type **`/`** to search local skills (`.agent/skills`, `.agents/skills`, `skills`, `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`); activation validates YAML frontmatter and asks before loading `SKILL.md` or supporting files.
+- **Progress, reasoning, and plans:** Labeled wait indicators track connection, model switch, compaction, and **Waiting for approval** (`TINYEDITOR_REDUCE_MOTION=1` disables motion). Click **Thinking…** / **Reasoning summary** to inspect public reasoning, **Show source** on Mermaid diagrams, and **Request** / **Output** on tool cards. Multi-step plans render pending, active, completed, and **Unfinished** items. The built-in agent states a `goal` with every tool call and a `reason` with the ones that change files, run commands or leave the workspace: the goal names the running call (`Edit file · Cover the flag with a test`) in its card and in the status under the conversation, the reason stands on the approval card after what is asked, marked as the agent's own words, and both open the card's **Request**.
 - **Sessions and archiving:** Open **Sessions** to search Recent or Archived conversations, **Archive** / **Restore** per workspace, or **Connect** an offline profile.
 
 | Connection | Choose in Settings | How it runs |
@@ -32,6 +32,8 @@ base_url = "http://127.0.0.1:11434/v1"
 auth = "none"
 models = ["your-installed-model"]
 default_model = "your-installed-model"
+# max_turn_input_tokens = 250000  # optional per-turn input-token circuit breaker
+# max_turn_requests = 24          # optional per-turn model-request cap (1..=64)
 ```
 
 In **MCP Servers**, add a stdio executable (absolute path) or Streamable HTTP URL, bind secrets in **Credentials**, test, and enable it in the profile's checklist.
@@ -40,11 +42,11 @@ In **MCP Servers**, add a stdio executable (absolute path) or Streamable HTTP UR
 
 Direct API profiles run Tiny Agent ([architecture and tool catalog](../crates/tiny-agent/TINY_AGENT.md#direct-agent-tools)):
 - **Workspace edits and permissions:** `search` reads files and unsaved tabs; `edit` requires the current `revision` (or creates new files only when `revision` is omitted). Choose **Ask**, **Auto-edit**, or **Plan** (read-only) under **Session permissions**.
-- **Delegation and dual panes:** Enter `/delegate <task>` for a tool-free second opinion in the same chat, or choose **Open another chat in Right Panel** to run two independent agent panes.
-- **Instructions and journals:** Trusted workspaces load root `AGENTS.md` (`<= 32 KiB`). Transcripts persist under `~/.tinyeditor/agent-history/` (`0700`/`0600`), compressing completed journals older than 7 days to `.json.gz` when smaller and recording step-by-step tool receipts (**Outcome unknown** if interrupted mid-batch).
+- **Delegation, swarms, and A2A coordination:** Enter `/delegate <task>` for a tool-free advisor, `/subagent <task>` for a 1-step warm-KV subagent, `/fork` to branch a session, or **Open another chat in Right Panel** for dual panes. Inside turns, `swarm` runs `1..=4` parallel subagents (`{plan, goals, kpis, references}`, optional profile `model`, in `research`, `context`, or isolated CoW `worktree` mode returning unified diff `patch`es) and `a2a` coordinates peers, inbox mail, and the shared task DAG across worktrees and CLI clients.
+- **Instructions, memory, and journals:** Trusted workspaces load root `AGENTS.md` (`<= 32 KiB`) and expose hybrid BM25+vector `memory` with live `path:line` citation checks. Transcripts (including multimodal attachments and streamed reasoning summaries) persist under `~/.tinyeditor/agent-history/` (`0700`/`0600`), compressing completed journals older than 7 days to `.json.gz` when smaller.
 - **Codemods (`codemod`):** Runs pure `wasmi` modules (`memory`, `alloc`, `eval`) in-process, or Python/Node JSON transforms inside unprivileged read-only Docker containers (`python:3.13-slim-bookworm`, `node:22-bookworm-slim`) with networking disabled and zero workspace mounts.
-- **Prompt caching and token usage:** Marks stable prefixes on [Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) (5-minute default, optional 1-hour in Settings), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching) (scoped routing key), and [Gemini](https://ai.google.dev/gemini-api/docs/caching). Reports input, output, cache read/write tokens, and context-window occupancy (`_meta["tinyeditor/tokenUsage"]`).
-- **Compaction:** Enter `/compact SUMMARY` (or call `agent_session_compact`) to checkpoint context bytes with zero model calls while keeping the full history readable through `agent_session_load`.
+- **Prompt cache and budgets:** `short`, `hybrid`, or `long` cache tiers, plus optional per-profile `max_turn_input_tokens` and `max_turn_requests` circuit breakers. Images, PDF, and audio travel on the prompt and on tool results. The turn reports input, output, reasoning, 1h/5m cache writes, rate limits, and latency. The tier table is in [Tiny Agent](../crates/tiny-agent/TINY_AGENT.md).
+- **Compaction and spillover:** Tool outputs above `48 KiB` spill to `.octocode/tmp/tool-outputs/` (`0600`) with `headPreview`/`tailPreview` and `search(action="read")` continuations. Enter `/compact SUMMARY` (or call `agent_session_compact`) to checkpoint context bytes manually; if a turn exceeds `75%` of the model's context window after a `harness:context_budget` notice, Tiny Agent automatically checkpoints earlier history and prunes stale tool rounds while keeping full history readable through `agent_session_load`.
 
 ### Import Pi models and declare workspace servers
 
@@ -127,11 +129,11 @@ codex mcp add tinyeditor -- tinyeditor --mcp
 | `write` | No | Writes a confined workspace file; refuses to overwrite dirty tabs unless `expectedRevision` matches. |
 | `context` | Yes | Returns workspace roots, open/active tabs, selected Git change, restricted flag, terminals, and active plugin context. |
 | `diagnostics` | Yes | Returns live LSP and plugin diagnostics (`path`, `severity`, `waitForDiagnosticsMs` `0..=5000`, `offset`, `limit`). |
-| `lsp` | Yes | Runs `action = "symbols"` (works without a running server) or headless `definition`, `hover`, `references`, and `documentSymbols`. |
+| `lsp` | Yes | Runs `action = "symbols"` (works without a running server) or headless `definition`, `typeDefinition`, `implementation`, `declaration`, `hover`, `references`, `documentSymbols`, `inlayHints`, and `diagnostics`. |
 | `open` | No | Opens a file at `line` or its Git diff (`diff: true`) in a background tab without stealing focus. |
-| `notify` | No | Posts an interactive toast with `buttons` and returns the chosen button `id` or `dismissed`. |
 | `ask` | Yes | Asks an unresolved multiple-choice decision (`question`, `title`, `options`) and returns the chosen option, custom reply, or `cancelled`. |
-| `wasm_eval` | Yes | Evaluates a zero-import WebAssembly module (`wasmBase64` or `wasmPath`, `inputJson`) in a `200M`-fuel, `64 MiB` sandbox. |
+| `wasm_eval` | Yes | Evaluates a zero-import WebAssembly module (`oneOf`: `wasmBase64` XOR `wasmPath`, `inputJson`) in a `200M`-fuel, `64 MiB` sandbox. |
+| `a2a` | No | Coordinates repo-shared peers, structured messages (`request` requires `goals`+`kpis`), `inbox`, `reply`, and persistent task DAGs across main checkouts and CoW worktrees. |
 | `plugin__<id>__<tool>` | Per tool | Invokes enabled plugin tools (`[[agent.tool]]`); non-`read_only` tools are blocked in restricted folders. |
 
 ## Edit safety, build throttling (`ExecGovernor`), and CoW sandboxes

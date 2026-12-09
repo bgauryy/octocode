@@ -27,7 +27,7 @@ fn tool_receipts_open_independently_in_compact_and_wide_chats() {
                 tool::show(
                     ui,
                     card,
-                    AcpPhase::Idle,
+                    (AcpPhase::Idle, false),
                     scroll,
                     (Color32::WHITE, Color32::GRAY, Color32::GREEN),
                     &mut None,

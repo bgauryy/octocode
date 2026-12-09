@@ -161,6 +161,7 @@ impl App {
             | Msg::Diagnostics { .. }
             | Msg::Definition(_)
             | Msg::LspResync(_)
+            | Msg::LspInlayRefresh(_)
             | Msg::LspRss(_)
             | Msg::Lsp(_, _)
             | Msg::LspPlan(_)
@@ -281,6 +282,7 @@ impl App {
             },
             Msg::Lsp(path, event) => self.on_lsp_event(path, event),
             Msg::LspResync(path) => self.lsp_resync(&path),
+            Msg::LspInlayRefresh(server) => self.on_lsp_inlay_refresh(&server),
             Msg::LspRss(alerts) => self.on_lsp_rss(alerts),
             Msg::LspPlan(offers) => self.on_lsp_plan(offers),
             Msg::LspChosen { key, command } => self.on_lsp_chosen(key, command),

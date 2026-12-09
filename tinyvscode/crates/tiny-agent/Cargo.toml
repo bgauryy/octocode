@@ -13,13 +13,14 @@ base64.workspace = true
 flate2.workspace = true
 globset = { version = "0.4.22", default-features = false, features = ["simd-accel"] }
 hex.workspace = true
-redb = "5.0.1"
+redb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 time = { version = "0.3.55", default-features = false, features = ["formatting", "parsing"] }
 tiny-config = { path = "../tiny-config" }
+tiny-git = { path = "../tiny-git" }
 toml.workspace = true
 url.workspace = true
 yaml-rust2 = { version = "0.13.2", default-features = false }

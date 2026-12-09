@@ -5,6 +5,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Chunks {
     text: String,
+    refusal: String,
     calls: Vec<Call>,
     stop: Option<String>,
     usage: Value,
@@ -17,26 +18,37 @@ struct Call {
 }
 
 impl Chunks {
-    pub(super) fn push(&mut self, v: &Value) -> Result<String> {
+    pub(super) fn push(&mut self, v: &Value) -> Result<(String, String)> {
         let has_usage = !v["usage"].is_null();
         if has_usage {
             self.usage = v["usage"].clone();
         }
         let choices = match v.get("choices") {
             Some(Value::Array(arr)) => arr.as_slice(),
-            None | Some(Value::Null) if has_usage => return Ok(String::new()),
+            None | Some(Value::Null) if has_usage => return Ok((String::new(), String::new())),
             _ => anyhow::bail!("Missing streamed choices"),
         };
         let Some(c) = choices
             .iter()
             .find(|c| c["index"].as_u64().unwrap_or(0) == 0)
         else {
-            return Ok(String::new());
+            return Ok((String::new(), String::new()));
         };
         let delta = &c["delta"];
         let text = crate::direct::openai_text(delta.get("content"));
+        let thought = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(ref_part) = delta["refusal"].as_str() {
+            self.refusal.push_str(ref_part);
+        }
         let calls = delta["tool_calls"].as_array();
-        let has_payload = !text.is_empty() || calls.is_some_and(|arr| !arr.is_empty());
+        let has_payload = !text.is_empty()
+            || !self.refusal.is_empty()
+            || calls.is_some_and(|arr| !arr.is_empty());
         ensure!(
             self.stop.is_none() || !has_payload,
             "Unexpected content after finish"
@@ -64,15 +76,30 @@ impl Chunks {
         if let Some(reason) = c["finish_reason"].as_str() {
             self.stop = Some(reason.to_owned());
         }
-        Ok(text)
+        Ok((text, thought))
     }
 
     pub(super) fn finish(self) -> Result<Value> {
-        let mut message = json!({"role":"assistant","content":self.text});
+        let content = if self.text.is_empty() && !self.calls.is_empty() {
+            Value::Null
+        } else {
+            Value::String(self.text)
+        };
+        let mut message = json!({"role":"assistant","content":content});
+        if !self.refusal.is_empty() {
+            message["refusal"] = Value::String(self.refusal);
+        }
         if !self.calls.is_empty() {
-            message["tool_calls"]=Value::Array(self.calls.into_iter().map(|call|json!({
-                "id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}
-            })).collect());
+            message["tool_calls"] = Value::Array(
+                self.calls
+                    .into_iter()
+                    .map(|call| {
+                        json!({
+                            "id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}
+                        })
+                    })
+                    .collect(),
+            );
         }
         Ok(
             json!({"choices":[{"message":message,"finish_reason":self.stop.context("Incomplete provider stream")?}],"usage":self.usage}),

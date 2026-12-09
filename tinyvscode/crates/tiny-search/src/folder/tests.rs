@@ -80,10 +80,40 @@ fn utf16_files_with_a_byte_order_mark_are_searched() {
             .flat_map(u16::to_le_bytes),
     );
     std::fs::write(dir.path().join("wide.txt"), bytes).unwrap();
-    assert_eq!(
-        run(dir.path(), &query("needle")),
-        ["wide.txt:2:wide [needle]"]
+
+    let mut be_bytes = vec![0xFE, 0xFF];
+    be_bytes.extend(
+        "header\n🦀 big-endian needle\n"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes),
     );
+    std::fs::write(dir.path().join("wide_be.txt"), be_bytes).unwrap();
+
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice(b"needle at start\r\n");
+    std::fs::write(dir.path().join("bom8.txt"), utf8_bom).unwrap();
+
+    let anchored = Query {
+        regex: true,
+        ..query("(?:^needle at start$)|(?:needle$)")
+    };
+    assert_eq!(
+        run(dir.path(), &anchored),
+        [
+            "bom8.txt:1:[needle at start]",
+            "wide.txt:2:wide [needle]",
+            "wide_be.txt:2:🦀 big-endian [needle]",
+        ]
+    );
+
+    // Empty-line regex `^$` matches only real empty lines, never a phantom line after trailing `\n`.
+    let blank_dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(blank_dir.path().join("blanks.txt"), "one\n\nthree\n").unwrap();
+    let empty_line = Query {
+        regex: true,
+        ..query("^$")
+    };
+    assert_eq!(run(blank_dir.path(), &empty_line), ["blanks.txt:2:[]"]);
 }
 
 #[test]

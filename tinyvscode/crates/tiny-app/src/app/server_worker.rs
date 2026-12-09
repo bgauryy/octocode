@@ -319,65 +319,15 @@ impl Worker {
             let _ = reply.0.send(Err(err));
             return;
         }
-        let pos = tiny_core::lsp::Position {
-            line: line.saturating_sub(1),
-            character: column.saturating_sub(1),
+        let req = tiny_core::agent::window::LspQuery {
+            action,
+            query: query.map(str::to_owned),
+            path: None,
+            line: Some(line as usize),
+            column: Some(column as usize),
+            limit,
         };
-        let tx = reply.0.clone();
-        let sent = match action {
-            LspAction::Hover => self.server.hover(path, pos, move |res| {
-                let _ = tx.send(res.map(|opt| match opt {
-                    Some(h) => json!({ "contents": h.markdown }),
-                    None => Value::Null,
-                }));
-            }),
-            LspAction::Definition => self.server.definition_with(path, pos, move |res| {
-                let _ = tx.send(res.map(|opt| match opt {
-                    Some(loc) => json!({
-                        "path": loc.path.to_string_lossy(),
-                        "line": loc.line,
-                        "column": loc.column,
-                    }),
-                    None => Value::Null,
-                }));
-            }),
-            LspAction::References => self.server.references(path, pos, move |res| {
-                let _ = tx.send(res.map(|locs| {
-                    let arr: Vec<Value> = locs
-                        .into_iter()
-                        .take(limit)
-                        .map(|loc| {
-                            json!({
-                                "path": loc.path.to_string_lossy(),
-                                "line": loc.line,
-                                "column": loc.column,
-                            })
-                        })
-                        .collect();
-                    json!(arr)
-                }));
-            }),
-            LspAction::DocumentSymbols => self.server.document_symbols(path, move |res| {
-                let _ = tx.send(res.map(|syms| {
-                    let arr: Vec<Value> = syms
-                        .into_iter()
-                        .take(limit)
-                        .map(|sym| {
-                            json!({
-                                "name": sym.name,
-                                "kind": sym.kind,
-                                "line": sym.line,
-                            })
-                        })
-                        .collect();
-                    json!(arr)
-                }));
-            }),
-            LspAction::Symbols => unreachable!("handled above"),
-        };
-        if let Err(err) = sent {
-            let _ = reply.0.send(Err(err));
-        }
+        tiny_core::bridge::send_lsp_request(&mut self.server, path, &req, &reply.0);
     }
 }
 

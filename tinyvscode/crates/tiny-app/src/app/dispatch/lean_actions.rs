@@ -127,6 +127,10 @@ impl App {
                 self.config.sticky_scroll ^= true;
                 self.notify_editor_toggle("Sticky Scroll", self.config.sticky_scroll);
             }
+            Action::ToggleInlayHints => {
+                self.config.inlay_hints ^= true;
+                self.notify_editor_toggle("Inlay Hints", self.config.inlay_hints);
+            }
             Action::ToggleErrorLens => {
                 self.config.error_lens ^= true;
                 self.notify_editor_toggle("Inline Error Lens", self.config.error_lens);

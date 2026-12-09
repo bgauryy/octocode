@@ -19,9 +19,11 @@ pub use types::{
     sanitize_plugin_id,
 };
 
-use types::{MenuDeclRaw, check_confined_relative_asset, is_valid_semver, parse_v1_menus};
+use types::{
+    MenuDeclRaw, check_confined_relative_asset, decode_toml_table, is_valid_semver, parse_v1_menus,
+};
 
-use crate::data::{LanguageDecl, ServerDecl};
+use crate::data::{LanguageDecl, ServerDecl, SnippetDecl};
 use crate::{Permission, Placement, PluginCommand, PluginMenu, PluginView};
 
 pub const MANIFEST_V1: u32 = 1;
@@ -82,6 +84,8 @@ struct RawManifestV1 {
     #[serde(default)]
     language: Vec<LanguageDecl>,
     #[serde(default)]
+    snippet: Vec<SnippetDecl>,
+    #[serde(default)]
     server: Vec<ServerDecl>,
     #[serde(default)]
     agent: Option<AgentDecl>,
@@ -111,6 +115,7 @@ pub struct PluginManifest {
     pub menu_targets: Vec<Option<String>>,
     pub subscriptions: Vec<OnDecl>,
     pub languages: Vec<LanguageDecl>,
+    pub snippets: Vec<SnippetDecl>,
     pub servers: Vec<ServerDecl>,
     pub agent: AgentDecl,
 }
@@ -120,7 +125,7 @@ impl PluginManifest {
     pub fn parse_any(text: &str, dir_hint: Option<&str>) -> Result<Self> {
         let probe: toml::Table = toml::from_str(text).map_err(|err| anyhow!("{err}"))?;
         if probe.contains_key("manifest_version") {
-            Self::parse_v1(text)
+            Self::parse_v1_table(probe)
         } else {
             legacy::LegacyManifest::parse(text)?.into_plugin_manifest(dir_hint)
         }
@@ -128,7 +133,12 @@ impl PluginManifest {
 
     /// Parses a `manifest_version = 1` `TOML` string and enforces all cross-field invariants.
     pub fn parse_v1(text: &str) -> Result<Self> {
-        let raw: RawManifestV1 = toml::from_str(text).map_err(|err| anyhow!("{err}"))?;
+        let table: toml::Table = toml::from_str(text).map_err(|err| anyhow!("{err}"))?;
+        Self::parse_v1_table(table)
+    }
+
+    fn parse_v1_table(table: toml::Table) -> Result<Self> {
+        let raw: RawManifestV1 = decode_toml_table(table)?;
         validate_identity(&raw)?;
         let permissions = parse_v1_permissions(&raw)?;
         let cmd_ids = validate_commands_and_views(&raw)?;
@@ -157,6 +167,7 @@ impl PluginManifest {
             menu_targets,
             subscriptions: raw.on,
             languages: raw.language,
+            snippets: raw.snippet,
             servers: raw.server,
             agent,
         })

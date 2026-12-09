@@ -143,3 +143,28 @@ fn whole_viewer_is_a_scoped_reference_and_chip_fits_compact_composer() {
         }
     }
 }
+
+#[test]
+fn viewer_image_and_pdf_attachments_stage_native_multimodal_blocks() {
+    let (_fixture, mut app) = workspace();
+    let png_path = app.root.join("chart.png");
+    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    std::fs::write(&png_path, png_bytes).unwrap();
+    let crate::editor::files::Opened::Viewer(viewer) =
+        crate::editor::files::open(&png_path, None).unwrap()
+    else {
+        panic!("PNG opens as read-only Viewer");
+    };
+    app.open_tab(Tab::Viewer(viewer));
+    app.attach_editor_context();
+    assert!(app.contextual_prompt("Inspect chart").unwrap().is_none());
+    let (blocks, preview) = app
+        .contextual_media_blocks("Inspect chart")
+        .unwrap()
+        .unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["type"], "image");
+    assert_eq!(blocks[0]["mimeType"], "image/png");
+    assert_eq!(blocks[1]["text"], "Inspect chart");
+    assert_eq!(preview.as_deref(), Some(png_bytes));
+}

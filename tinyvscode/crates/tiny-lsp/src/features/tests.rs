@@ -63,3 +63,17 @@ fn formatting_is_negotiated_and_its_edits_apply_in_order() {
     assert_eq!(apply_text_edits("  a\nb\n", &edits), "a\n    b\n");
     assert!(text_edits_of(&Value::Null).is_empty());
 }
+
+#[test]
+fn extended_navigation_and_inlay_capabilities_are_negotiated() {
+    let parsed = capabilities_of(&json!({ "capabilities": {
+        "inlayHintProvider": { "resolveProvider": false },
+        "typeDefinitionProvider": true,
+        "implementationProvider": { "id": "impl" },
+        "declarationProvider": true
+    }}));
+    assert!(parsed.inlay_hint);
+    assert!(parsed.refactor.supports_nav(NavTarget::TypeDefinition));
+    assert!(parsed.refactor.supports_nav(NavTarget::Implementation));
+    assert!(parsed.refactor.supports_nav(NavTarget::Declaration));
+}

@@ -151,6 +151,18 @@ export const LanguageDeclSchema = z.strictObject({
   keywords: z.array(z.string().min(1)).default([]),
 });
 
+export const SnippetExtSchema = z.union([
+  z.literal('*'),
+  z.string().regex(EXT_REGEX, 'lowercase extension without dot or "*"'),
+]);
+
+export const SnippetDeclSchema = z.strictObject({
+  extensions: z.array(SnippetExtSchema).min(1),
+  prefix: z.string().min(1).max(48).regex(/^\S+$/, 'prefix must contain no whitespace'),
+  body: z.string().min(1).max(16384),
+  description: z.string().trim().min(1).optional(),
+});
+
 export const ServerRuntimeSchema = z.enum([
   'none',
   'node',
@@ -209,6 +221,7 @@ export const ManifestV1Schema = z
     menu: z.array(MenuDeclSchema).default([]),
     on: z.array(OnDeclSchema).default([]),
     language: z.array(LanguageDeclSchema).default([]),
+    snippet: z.array(SnippetDeclSchema).default([]),
     server: z.array(ServerDeclSchema).default([]),
     agent: AgentDeclSchema.optional(),
   })

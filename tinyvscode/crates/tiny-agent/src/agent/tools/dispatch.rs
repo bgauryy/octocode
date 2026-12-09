@@ -20,6 +20,26 @@ pub(super) fn execute(
     state: &Mutex<State>,
     request: &Request,
 ) -> Result<Value> {
+    let unstated = super::intent::Intent::default();
+    execute_stated(
+        scope,
+        connector,
+        external,
+        (call, &unstated),
+        state,
+        request,
+    )
+}
+
+/// [`execute`] for a call the model made with a goal and a reason (see [`super::intent`]).
+pub(super) fn execute_stated(
+    scope: &mut ToolScope,
+    connector: &mut Option<BufReader<LocalStream>>,
+    external: &mut Catalog,
+    (call, intent): (&ToolCall<'_>, &super::intent::Intent),
+    state: &Mutex<State>,
+    request: &Request,
+) -> Result<Value> {
     ensure_active(state)?;
     // `plan` updates the live `Tasks` checklist directly via `_tinyeditor/session/plan` without a tool card.
     if call.name == super::plan_tool::NAME {
@@ -39,7 +59,7 @@ pub(super) fn execute(
         }
         update
     };
-    let update = |status: &str| label(display::tool(call, status));
+    let update = |status: &str| intent.decorate(label(display::tool(call, status)));
     (scope.update)(update("pending"))?;
     let result = if call.name == crate::direct::ask::NAME {
         crate::direct::ask::execute(scope, call.id, &call.args, request.secret.as_deref(), state)
@@ -54,7 +74,7 @@ pub(super) fn execute(
             scope,
             connector,
             external,
-            call,
+            (call, intent),
             state,
             request.secret.as_deref(),
             &update,
@@ -72,7 +92,7 @@ pub(super) fn execute(
             update["_meta"][RECEIPT] = receipt;
         }
     }
-    (scope.update)(label(update))?;
+    (scope.update)(intent.decorate(label(update)))?;
     result
 }
 
@@ -80,7 +100,7 @@ fn run_governed(
     scope: &mut ToolScope,
     connector: &mut Option<BufReader<LocalStream>>,
     external: &mut Catalog,
-    call: &ToolCall<'_>,
+    (call, intent): (&ToolCall<'_>, &super::intent::Intent),
     state: &Mutex<State>,
     secret: Option<&str>,
     update: &dyn Fn(&str) -> Value,
@@ -91,7 +111,7 @@ fn run_governed(
         proposal(call, scope, state)?
     };
     let (_, action) = display::presentation(call);
-    let title = format!("{action} · {target}");
+    let title = intent.consent(format!("{action} · {target}"));
     permissions::authorize_call(
         &scope.permissions,
         &mut scope.host_request,
@@ -224,9 +244,9 @@ fn bash_proposal(
         }
         _ => {
             let command = cmd_opt.unwrap_or_default();
-            let shell = super::resolve_posix_shell().unwrap_or("/bin/sh");
+            let (shell, flag) = super::resolve_shell_runner().unwrap_or(("/bin/sh", "-c"));
             Ok((
-                format!("{shell} -c {} in {}", json!(command), scope.cwd),
+                format!("{shell} {flag} {} in {}", json!(command), scope.cwd),
                 PermissionScope::Bash {
                     cwd: scope.cwd.clone(),
                     command,

@@ -30,12 +30,12 @@ fn points(count: usize) -> f32 {
 
 /// Why a viewer's file is read-only, when it is text.
 const NOT_EDITABLE: &str = "Read-only: too large to edit here, or not UTF-8 text";
-/// Why the outline of a `WebAssembly` module is.
-const MODULE_OUTLINE: &str =
-    "Read-only: the imports, exports and custom sections of this WebAssembly module";
+/// Why the listing of a `WebAssembly` module is.
+const MODULE_LISTING: &str =
+    "Read-only: a listing of this WebAssembly module's sections and instructions";
 
 /// A file open read-only: one too large to edit, one that is not valid UTF-8 text, or a
-/// `WebAssembly` module shown as its interface.
+/// `WebAssembly` module shown as a listing.
 #[derive(Debug)]
 pub struct Viewer {
     pub path: PathBuf,
@@ -73,12 +73,11 @@ impl Viewer {
         }
     }
 
-    /// The interface of the `WebAssembly` module at `path`, as `tiny_core::plugin::outline`
-    /// wrote it.
-    pub(super) fn module_outline(path: &Path, outline: String) -> Self {
+    /// The `WebAssembly` module at `path` as `tiny_core::plugin::listing` wrote it.
+    pub(super) fn module_listing(path: &Path, listing: String) -> Self {
         Self {
-            note: MODULE_OUTLINE,
-            ..Self::new(path, outline, None)
+            note: MODULE_LISTING,
+            ..Self::new(path, listing, None)
         }
     }
 

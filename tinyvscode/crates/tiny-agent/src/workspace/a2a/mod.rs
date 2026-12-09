@@ -24,7 +24,7 @@ pub use dag::{DagTask, TaskBoard, TaskStatus, task_item_schema};
 use messages::extract_strings;
 pub use scope::{coordination_root, worktree_label};
 use store::{load_board, oldest_peer, prune_expired_peers, save_board};
-pub use types::{A2AMessage, MessageKind, PeerCard, PeerStatus, ReplyOutcome, schema};
+pub use types::{A2AMessage, MessageKind, PeerCard, PeerStatus, ReplyOutcome, peer_schema, schema};
 
 const PEERS: TableDefinition<&str, &[u8]> = TableDefinition::new("a2a_peers_v1");
 const MESSAGES: TableDefinition<u64, &[u8]> = TableDefinition::new("a2a_messages_v1");

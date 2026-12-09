@@ -15,6 +15,7 @@ pub(crate) use tiny_core::fs::imports;
 pub(crate) mod linked_tags;
 pub(crate) mod multi_cursor;
 pub(crate) mod prefs;
+pub(crate) mod selection_expand;
 pub(crate) mod sticky;
 pub(crate) use tiny_core::fs::undo;
 pub(crate) use tiny_core::timeline;

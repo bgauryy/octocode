@@ -201,6 +201,7 @@ pub struct Config {
     /// Typing an opening bracket or quote adds its closer, and wraps a selection.
     pub auto_closing_brackets: bool,
     pub sticky_scroll: bool,
+    pub inlay_hints: bool,
     pub error_lens: bool,
     pub error_lens_max_problems: usize,
     pub update_imports_on_rename: bool,
@@ -219,7 +220,7 @@ pub struct Config {
 impl Config {
     pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
     pub const MAX_WARM_LSP_SLOTS: usize = 8;
-    const KEYS: [&str; 26] = [
+    const KEYS: [&str; 27] = [
         "theme",
         "font_size",
         "shell",
@@ -236,6 +237,7 @@ impl Config {
         "linked_editing",
         "auto_closing_brackets",
         "sticky_scroll",
+        "inlay_hints",
         "error_lens",
         "error_lens_max_problems",
         "update_imports_on_rename",
@@ -259,9 +261,8 @@ impl Config {
             .filter(|key| !Self::KEYS.contains(&key.as_str()))
             .cloned()
             .collect();
-        let mut config: Self = table.try_into().map_err(|err: toml::de::Error| {
+        let mut config: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
             // Compute a source span only on the diagnostic path. Never echo a credential line.
-            let err = toml::from_str::<Self>(text).err().unwrap_or(err);
             let line = settings_error_line(text, &err);
             let key = text
                 .lines()
@@ -319,6 +320,7 @@ impl Default for Config {
             linked_editing: true,
             auto_closing_brackets: true,
             sticky_scroll: true,
+            inlay_hints: true,
             error_lens: true,
             error_lens_max_problems: 25,
             update_imports_on_rename: true,

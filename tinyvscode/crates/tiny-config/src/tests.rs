@@ -136,6 +136,7 @@ fn parses_menu_welcome_and_workspace_pool_settings() {
     let text = r#"
         menu_bar = "compact"
         startup_welcome = false
+        inlay_hints = false
         workspace_warm_lsp = 99
         workspace_lsp_idle_secs = 5
     "#;
@@ -143,6 +144,7 @@ fn parses_menu_welcome_and_workspace_pool_settings() {
     assert!(unknown.is_empty(), "{unknown:?}");
     assert_eq!(config.menu_bar, MenuBarMode::Compact);
     assert!(!config.startup_welcome);
+    assert!(!config.inlay_hints);
     assert_eq!(config.workspace_warm_lsp, Config::MAX_WARM_LSP_SLOTS);
     assert_eq!(config.workspace_lsp_idle_secs, 30);
 }

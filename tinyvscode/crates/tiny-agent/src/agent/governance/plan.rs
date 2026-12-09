@@ -88,7 +88,7 @@ pub(in crate::agent) fn ended(history: &[Message], outcome: &str) -> Option<Valu
     let mut event = history
         .iter()
         .rev()
-        .take_while(|message| !matches!(message, Message::User(_)))
+        .take_while(|message| !message.is_user())
         .find_map(in_message)?
         .clone();
     event["_meta"][OUTCOME] = json!(outcome);

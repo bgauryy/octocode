@@ -1,48 +1,67 @@
 # Features and workflows
 
-User reference for editing, workspaces, Git, search, terminals, language servers, previews, and `config.toml` settings in `tinyeditor`.
+Editing, workspaces, Git, search, terminals, language servers, previews, and `config.toml`.
 
 ## Editor, viewer, and file operations
 
-- **Smart editing aids:** Table-driven syntax coloring (~30 built-in languages plus declarative plugin languages), rainbow `bracket_colorization`, indent `bracket_guides`, `sticky_scroll` scope headers, inline `error_lens` diagnostics, HTML/JSX `linked_editing`, multi-cursor selection (`Cmd/Ctrl+D`), soft word wrap (`Alt+Z`), and side-by-side editor splits (`Cmd/Ctrl+Alt+\`).
-- **Editing operations (`editor/edit_ops/`):** Tab and Shift+Tab indent and outdent the selected lines in the file's detected style (tabs or `2`/`4`/`8` spaces); Enter keeps the line's indentation and opens a level after `{`, `[`, `(` (and `:` in Python); `Cmd/Ctrl+/` and `Alt+Shift+A` toggle line and block comments; `Alt+⏶/⏷` move, `Alt+Shift+⏶/⏷` copy and `Cmd/Ctrl+Shift+K` delete lines; brackets and quotes close themselves and wrap a selection (`auto_closing_brackets`); **Format Document** (`Alt+Shift+F`) and **Format Selection** apply the language server's edits as one undo step, and only to the text they were computed for. Each operation is one undo step in files of any editable size.
-- **Folding, blame, cursors and screen readers:** **Fold** / **Unfold** (`Cmd/Ctrl+Alt+[` / `]`), **Fold All** and **Unfold All** fold indentation regions in files up to `2,000` lines (the caret entering a fold opens it); the status footer shows who last changed the caret's line and when (`git blame`, clean files in trusted folders, after the caret rests `300 ms`); Alt+click adds a cursor; and screen readers (VoiceOver, NVDA, Orca) read the editor through `accesskit`.
-- **Keyboard and motion:** focused buttons, rows, tabs and status items show a focus ring; `Shift+F10` opens the focused item's context menu; Source Control and Search lists keep the arrow keys after a click and scroll the cursor into view; dialogs start on their answer, or on Cancel when the answer destroys work (drawn in the error color); a toast stays while the pointer is on it; reduced motion (`TINYEDITOR_REDUCE_MOTION` or the OS setting) also stops egui's own animations and the progress spinner; and every list, editor and panel stops at its first and last row, with no rubber-band overscroll on a trackpad.
-- **Merge conflict controls:** Files containing Git conflict markers display one-click **Current**, **Incoming**, and **Both** actions above the buffer; each click records a single undo step.
-- **Large-file viewer:** UTF-8 files up to `16 MiB` open as editable tabs (enforced on open and across paste, Find/Replace, and plugin edits; above `2,000` lines through a viewport-windowed widget); files from `16 MiB` to `64 MiB` (and text that is not UTF-8) open in a read-only virtualized viewer with line-range selection and `1 MiB`-bounded copy. A `.wasm` module opens there as its interface (imports, exports, custom sections; function bodies are not listed); other binary files are refused.
-- **Safe saving, Timeline, and Trash:** Autosave stages atomic writes (`autosave_ms = 1000`; `0` for manual save only) and pauses on external disk edits (**Keep mine** vs **Reload from disk**). **View: Show File Timeline** unifies local save snapshots (`~/.tinyeditor/timeline/`) with `git log --follow`. File tree operations (`New`, `Rename`, `Duplicate`, `Delete`) undo with `Cmd/Ctrl+Z`, and deleted items stay recoverable for `7` days (`<= 1 GiB`) with **File: Restore Deleted...**.
-- **Web and media previews (`WebTab`):** Markdown, HTML, and SVG open as text with a **Preview** button above the editor; the button, `Cmd/Ctrl+Shift+V`, or **Open Preview** in the tab's menu shows the rendered page beside the text (Markdown theme-styled and script-free; HTML and SVG in trusted folders only); opening `.png`, `.jpg`, `.gif`, `.webp`, `.ico`, `.bmp`, or `.pdf` renders natively through `WKWebView` (macOS) or `WebView2` (Windows), and **Browser: New Tab** opens an ephemeral `http`/`https` session.
-- **Files view and the empty editor:** Expanding any root or subfolder reads directory entries on a background worker (`Msg::FolderChildrenLoaded`) so slow volumes never stall frames. Files and folders hidden by `.gitignore`, `.ignore`, `.rgignore`, or global Git excludes render faded. An empty editor area displays the app mark and common commands.
+Syntax coloring covers the built-in languages and languages added by plugins, plus declarative `[[snippet]]` packs. Rainbow brackets, indent guides, sticky scope headers, viewport LSP inlay hints, and inline diagnostics are on by default (`bracket_colorization`, `bracket_guides`, `sticky_scroll`, `inlay_hints`, `error_lens`). `Alt+Shift+⏵` and `Alt+Shift+⏴` expand and shrink structural selections across words, paths, strings, brackets, and blocks; `Cmd/Ctrl+Shift+\` jumps to the matching bracket. `Cmd/Ctrl+D` adds the next match. Alt+click adds a cursor. `Alt+Z` wraps lines. `Cmd/Ctrl+\` splits the editor. Linked editing joins an HTML or JSX tag pair.
+
+Tab and Shift+Tab indent the selection in the file's own style: tabs, or 2, 4, or 8 spaces. Enter keeps that indent and opens a level after `{`, `[`, `(`, and `:` in Python. `Cmd/Ctrl+/` toggles a line comment. `Alt+Shift+A` toggles a block comment. Alt+Up and Alt+Down move a line. Alt+Shift+Up and Alt+Shift+Down copy it. `Cmd/Ctrl+Shift+K` deletes it. Brackets and quotes close themselves and wrap a selection (`auto_closing_brackets`). **Format Document** (`Alt+Shift+F`) and **Format Selection** apply the language server's edits as one undo step, and only where those edits were computed.
+**Fold** and **Unfold** are `Cmd/Ctrl+Alt+[` and `]`. **Fold All** and **Unfold All** apply to indentation regions in files up to 2,000 lines. The caret entering a fold opens it. On a clean file in a trusted folder, the status line shows who last changed the caret's line, after the caret rests 300 ms. VoiceOver, NVDA, and Orca read the editor.
+
+A focused button, row, tab, or status item shows a focus ring. `Shift+F10` opens its menu. Dialogs start on the answer, or on Cancel when the answer destroys work. A toast stays while the pointer is on it. `TINYEDITOR_REDUCE_MOTION`, or the OS setting, stops the animations. Lists, the editor, and panels stop at the first and last row.
+
+A file with Git conflict markers shows **Current**, **Incoming**, and **Both**. Each choice is one undo step.
+
+UTF-8 files up to 16 MiB open for editing, including after paste, find and replace, and plugin edits. Above 2,000 lines the editor draws the visible lines. From 16 MiB to 64 MiB, and text that is not UTF-8, open in a read-only viewer. Copy from that viewer stops at 1 MiB. A `.wasm` file lists its sections and instructions, and stops the listing after 8 MiB of text. Other binary files are refused.
+
+Autosave writes a temp file and renames it into place (`autosave_ms`, default 1000; `0` saves only when you ask). An outside change asks **Keep mine** or **Reload from disk**. **View: Show File Timeline** joins saves under `~/.tinyeditor/timeline/` with `git log --follow`. New, rename, duplicate, and delete undo with `Cmd/Ctrl+Z`. Deleted files stay in trash for 7 days, up to 1 GiB. **File: Restore Deleted...** brings one back.
+
+Markdown, HTML, and SVG stay as text until you choose **Preview** (`Cmd/Ctrl+Shift+V`). HTML and SVG preview only in a trusted folder. PNG, JPEG, GIF, WebP, ICO, BMP, and PDF use the system web view (WKWebView on macOS, WebView2 on Windows). **Browser: New Tab** opens a short-lived `http` or `https` page.
+
+Each folder in the file tree loads off the UI thread. Ignored files are faded. An empty editor shows the mark and the common commands.
 
 ## Workspaces, roots, and profiles
 
-- **Single-folder and multi-root (`.code-workspace`):** Open a folder or a JSONC `.code-workspace` file (up to `16` roots). Use **File: Add Folder to Workspace...**, **File: Save Workspace As...**, and **File: Duplicate Workspace** to manage roots live.
-- **Fast project switching:** `Ctrl+R` (**File: Open Recent…**) switches workspaces in the current window while keeping up to `8` recent workspaces warm in memory (`Cmd/Ctrl+Enter` opens in a new window). **Go: Back** and **Go: Forward** (`Ctrl+−` / `Ctrl+Shift+−` on macOS, `Alt+Left` / `Alt+Right` elsewhere) jump back and forward across files and workspaces.
-- **Stack profiles:** Bind a workspace to a named profile under `~/.tinyeditor/profiles/<name>/` to load only that stack's `[lsp]`, `[tasks]`, and `plugins/` (recommended cap: `5` plugins per profile).
-- **Restricted mode:** Untrusted roots disable Git hooks, `core.fsmonitor`, `gpg.program`, filters, commit/push/pull, automatic shells, tasks, language servers, local web previews, and mutating plugin tools until trusted (`--trust` or **Trust This Folder**).
+Open a folder, or a `.code-workspace` file with up to 16 roots. **File: Add Folder to Workspace...**, **File: Save Workspace As...**, and **File: Duplicate Workspace** change the roots while the window is open.
 
-## Source Control and diffs
+`Ctrl+R` (**File: Open Recent…**) switches project in this window and keeps up to 8 workspaces warm. `Cmd/Ctrl+Enter` opens the choice in a new window. **Go: Back** and **Go: Forward** are `Ctrl+−` and `Ctrl+Shift+−` on macOS, and Alt+Left and Alt+Right elsewhere.
 
-- **Literal-path safety:** Every single-file Git operation (`diff`, `stage`, `unstage`, `discard`, `file_log`, `show_file_diff`) passes `--literal-pathspecs`, so filenames containing `[1]`, `*`, or `?` never affect sibling files.
-- **Line, hunk, and multi-file review:** Inspect unified or side-by-side diffs, step across hunks and files with `Alt+F5` / `Alt+Shift+F5`, and stage, unstage, or discard individual selected lines, whole hunks, or entire files.
-- **Repository actions:** Commit, amend, "stage all and commit", switch or create branches, stash and pop, fetch, fast-forward pull (`--ff-only`), push with ahead/behind counts, and inspect the last `30` commits as read-only diffs.
+A named profile under `~/.tinyeditor/profiles/<name>/` loads only that stack's `[lsp]`, `[tasks]`, and `plugins/`. Five plugins per profile is the useful cap.
+
+An untrusted root blocks Git hooks, `core.fsmonitor`, `gpg.program`, filters, commit, push, pull, automatic shells, tasks, language servers, local web previews, and mutating plugin tools. `--trust` or **Trust This Folder** lifts that.
+
+## Source control and diffs
+
+A single-file Git action uses `--literal-pathspecs`, so a name with `[1]`, `*`, or `?` does not touch a sibling.
+
+Unified or side-by-side diff. `Alt+F5` and `Alt+Shift+F5` step through hunks and files. Stage, unstage, or discard a line, a hunk, or a file.
+
+Commit, amend, or stage everything and commit. Switch or create a branch. Stash and pop. Fetch. Pull with `--ff-only`. Push, with ahead and behind counts. The last 30 commits open as read-only diffs.
 
 ## Search and navigation
 
-- **In-process `ripgrep` search (`Cmd/Ctrl+Shift+F` / `Cmd/Ctrl+Shift+H`):** Streams matches across all workspace roots and unsaved open buffers with smart case, whole-word, and regular-expression toggles; skips `.git`, binaries, symlinks, and `exclude_globs` (`node_modules`, `target`, `.venv`, `dist`, caches) even without `.gitignore`.
-- **Quick Open and symbols:** `Cmd/Ctrl+P` opens files (`app.rs:120` jumps to line `120`), `Cmd/Ctrl+Shift+O` (`@` in Quick Open) jumps to document symbols, and `Cmd/Ctrl+T` searches symbols across the workspace even before a language server starts.
+`Cmd/Ctrl+Shift+F` searches every root and every unsaved tab. `Cmd/Ctrl+Shift+H` replaces. Smart case, whole word, and regular expressions are toggles. The search skips `.git`, binaries, symlinks, and `exclude_globs` (`node_modules`, `target`, `.venv`, `dist`, caches) even when the folder has no `.gitignore`.
+
+`Cmd/Ctrl+P` opens a file. `app.rs:120` jumps to line 120. `Cmd/Ctrl+Shift+O` (`@` in Quick Open) jumps to a symbol in the file. `Cmd/Ctrl+T` searches symbols in the workspace before a language server has started.
 
 ## Persistent terminals and tasks
 
-- **Crash- and restart-proof shells:** Terminals run inside a detached `tinyeditor --pty-daemon` session (`setsid`) and snapshot scrollback into `state.redb`, preserving running processes and split layouts when the window closes and reopens. Explicit tab close escalates `SIGHUP` to `SIGKILL` if a shell ignores hangup, while a tab whose session is attached by another window shows a disconnect banner and closes without terminating the new owner's shell.
-- **Rich rendering:** Smooth sub-line pixel trackpad scrolling, true color, bold/italic/underline/strikethrough, CJK/RTL/emoji/IME input, pixel-aligned box-drawing/Braille/Powerline glyphs, Kitty and iTerm2 inline images, `OSC 8` clickable links, Kitty keyboard protocol, and terminal find (`Cmd/Ctrl+F`).
-- **Tasks and test runner:** `Cmd/Ctrl+Shift+B` runs commands from `[tasks]`, `.vscode/tasks.json`, or auto-detected Cargo/npm/pytest/Go tasks; **Testing: Run Tests** (`Cmd+; A`, `Ctrl+; A`) runs tests for the active file or workspace.
+Shells run in a detached `tinyeditor --pty-daemon`. Closing the window keeps the process, the scrollback, and the split. Closing the tab sends `SIGHUP`, then `SIGKILL` if the shell stays up. A tab another window already owns shows a disconnect banner and does not stop that shell.
+
+Text on the terminal's own background stays at a 4.5:1 contrast, so a dark-terminal color still reads on a light theme. Cells with a program-set background, and box-drawing or Powerline glyphs, keep the program's colors.
+
+Trackpad scroll is by the pixel. The grid draws true color, bold, italic, underline, strikethrough, CJK, RTL, emoji, and IME. Kitty and iTerm2 images, clickable links, and the Kitty keyboard protocol are on. Find in the terminal is `Cmd/Ctrl+F`.
+
+`Cmd/Ctrl+Shift+B` runs a command from `[tasks]`, `.vscode/tasks.json`, or a detected Cargo, npm, pytest, or Go task. **Testing: Run Tests** (`Cmd+; A`, `Ctrl+; A`) runs tests for the file or the workspace.
 
 ## Language servers, themes, and notifications
 
-- **Language servers (`tiny-lsp`):** Automatic server detection and one-click installation into `~/.tinyeditor/servers/`; provides diagnostics, go to definition (`F12`), references (`Shift+F12`), hold-pointer docs, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates on file rename (`update_imports_on_rename`).
-- **Themes:** Thirteen built-in palettes, live preview in **Preferences: Color Theme**, custom `~/.tinyeditor/themes/*.toml` palettes, and VS Code theme import (`tinyeditor --install <ext-or.vsix>`).
-- **Notifications:** Up to three concurrent toasts above the footer with progress indicators, action buttons, **"Don't ask again"** persistence, and unread bell history.
+The editor detects a language server and can install it under `~/.tinyeditor/servers/`. You get diagnostics, go to definition (`F12`), go to declaration, go to type definition, go to implementation (`Cmd/Ctrl+F12`), references (`Shift+F12`), viewport inlay hints (`inlay_hints`), documentation on the symbol under the pointer, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates when you rename a file (`update_imports_on_rename`).
+
+Thirteen built-in themes, a live preview in **Preferences: Color Theme**, your own `~/.tinyeditor/themes/*.toml` files, and colors imported from a VS Code theme (`tinyeditor --install`).
+
+Up to three toasts sit above the footer, with progress, buttons, **Don't ask again**, and a bell for the ones you missed.
 
 On short windows, the project's language-server setup prompt is available from the notification bell. Opening the Command Palette temporarily hides floating notifications.
 
@@ -58,10 +77,10 @@ Edit `~/.tinyeditor/config.toml` (`Cmd/Ctrl+,`); saving applies changes immediat
 | `shell` · `scrollback` | login shell · `10000` | Terminal shell executable and retained scrollback lines per tab. |
 | `autosave_ms` · `refresh_min_secs` | `1000` · `2` | Autosave delay (`0` = manual only) and minimum Git working-tree poll interval. |
 | `startup_welcome` | `true` | Show the Welcome screen when launched without a target path. |
-| `bracket_colorization` · `bracket_guides` · `linked_editing` · `sticky_scroll` · `auto_closing_brackets` | `true` | Editor visual and structural editing aids; `auto_closing_brackets` closes brackets and the language's quotes as you type. |
+| `bracket_colorization` · `bracket_guides` · `linked_editing` · `sticky_scroll` · `inlay_hints` · `auto_closing_brackets` | `true` | Editor visual and structural editing aids; `inlay_hints` renders viewport-bounded LSP type/parameter pills without reflowing text; `auto_closing_brackets` closes brackets and the language's quotes as you type. |
 | `error_lens` · `error_lens_max_problems` | `true` · `25` | Inline end-of-line diagnostic text and per-file cap (`1..=200`). |
 | `update_imports_on_rename` | `true` | Request LSP `workspace/willRenameFiles` edits when renaming files. |
 | `workspace_warm_lsp` · `workspace_lsp_idle_secs` · `lsp_max_rss_mb` | `2` · `600` · `4096` | Warm parked LSP slot cap (`0..=8`), idle stop timeout (`>= 30 s`), and per-server RSS ceiling (`256..=65536 MiB`). |
 | `exclude_globs` | 16 build/cache globs | Glob patterns excluded from search, Quick Open, and indexing. |
 | `[tasks]` · `[lsp]` · `[keys]` | `{}` | Named shell tasks, extension-to-server overrides, and shortcut overrides: a command title as the palette shows it (`"Edit: Toggle Line Comment" = "ctrl+shift+7"`, two presses as `"cmd+k cmd+s"`, `"none"` unbinds) or `"<plugin_id>.<command>"`. A user shortcut takes its chord from the command that had it; unknown names, unreadable chords and clashes are listed when the settings apply. **Preferences: Open Keyboard Shortcuts** lists every command and writes this table for you: click a command and press its new keys. |
-| `[agent]` · `[mcp.servers.<name>]` · `[plugins]` | enabled | Coding-agent mode/build slots, external MCP servers, and plugin catalog/settings (see [Coding agents](AGENTS.md) and [Plugins](PLUGINS.md)). |
+| `[agent]` · `[agent.profiles.<id>]` · `[mcp.servers.<name>]` · `[plugins]` | enabled | Coding-agent mode/build slots, personal API/CLI profiles (including `adaptive_thinking`, `anthropic_cache_one_hour`, `max_turn_input_tokens`, `max_turn_requests`), external MCP servers, and plugin catalog/settings (see [Coding agents](AGENTS.md) and [Plugins](PLUGINS.md)). |

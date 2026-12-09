@@ -64,7 +64,11 @@ impl Catalog {
 
     /// Parses and checks a catalog.
     pub fn parse(text: &str) -> Result<Self> {
-        let catalog: Self = toml::from_str(text).context("the server catalog is not valid")?;
+        let table: toml::Table = toml::from_str(text).context("the server catalog is not valid")?;
+        let json = toml_value_to_json(toml::Value::Table(table))
+            .context("the server catalog is not valid")?;
+        let catalog: Self =
+            serde_json::from_value(json).context("the server catalog is not valid")?;
         catalog.check()?;
         Ok(catalog)
     }
@@ -93,8 +97,9 @@ impl Catalog {
 
     /// The catalog with one more server, checked.
     fn add(&self, table: toml::Table) -> Result<Self> {
-        let server: ServerEntry = toml::Value::Table(table)
-            .try_into()
+        let json = toml_value_to_json(toml::Value::Table(table))
+            .context("the `[[server]]` table is not in the catalog's shape")?;
+        let server: ServerEntry = serde_json::from_value(json)
             .context("the `[[server]]` table is not in the catalog's shape")?;
         if server
             .install
@@ -199,6 +204,31 @@ fn is_musl() -> bool {
 /// The folder servers install into, under the editor's home folder (`~/.tinyeditor`).
 pub fn servers_dir(editor_home: &Path) -> PathBuf {
     editor_home.join("servers")
+}
+
+fn toml_value_to_json(val: toml::Value) -> Result<serde_json::Value> {
+    Ok(match val {
+        toml::Value::String(s) => serde_json::Value::String(s),
+        toml::Value::Integer(n) => serde_json::Value::Number(n.into()),
+        toml::Value::Float(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .context("non-finite float in TOML")?,
+        toml::Value::Boolean(b) => serde_json::Value::Bool(b),
+        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        toml::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(toml_value_to_json)
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        toml::Value::Table(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k, toml_value_to_json(v)?);
+            }
+            serde_json::Value::Object(out)
+        }
+    })
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
         "mcp" => ("other", "Call MCP tool"),
         "codemod" => ("execute", "Run codemod"),
         "read" => ("read", "Read file"),
+        "context" => ("read", "Inspect workspace context"),
         "edit" => ("edit", "Edit file"),
         "write" => ("edit", "Write file"),
         "search" => ("search", "Search workspace"),
@@ -79,9 +80,16 @@ pub(super) fn finished(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
-                .map(|text| json!({"type":"content","content":{"type":"text","text":text}}))
+                .filter_map(|part| match part["type"].as_str() {
+                    Some("text") => part["text"]
+                        .as_str()
+                        .map(|text| json!({"type":"content","content":{"type":"text","text":text}})),
+                    Some("image") => {
+                        let mime = part["mimeType"].as_str().unwrap_or("image");
+                        Some(json!({"type":"content","content":{"type":"text","text":format!("[Image output · {mime}]")}}))
+                    }
+                    _ => None,
+                })
                 .collect();
             if !blocks.is_empty() {
                 update["content"] = Value::Array(blocks);

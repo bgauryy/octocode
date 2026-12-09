@@ -34,6 +34,7 @@ enum Event {
     Round(String, Vec<Value>, bool, SyncSender<Result<()>>),
     ToolUpdate(String, Value),
     Delta(String, String),
+    Thought(String, String),
 }
 
 struct Pending {
@@ -56,8 +57,11 @@ struct Session {
     cache_policy: super::CachePolicy,
 }
 
+#[derive(Default)]
 pub struct HarnessConfig {
     pub anthropic_cache_one_hour: bool,
+    pub max_turn_input_tokens: Option<u64>,
+    pub max_turn_requests: Option<u32>,
     pub http_servers: Vec<String>,
     pub default_model: String,
     pub models: Vec<String>,
@@ -114,6 +118,18 @@ fn chunk(id: &str, message: &Message) -> Result<()> {
             emit_update(id, update)?;
         }
         return Ok(());
+    }
+    if let Message::UserMedia { text, parts } = message {
+        for part in parts.iter() {
+            if let crate::direct::context::multimodal::MediaPart::Image { mime_type, data } = part {
+                emit(
+                    &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":mime_type,"data":data}}}}),
+                )?;
+            }
+        }
+        return emit(
+            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}}}}),
+        );
     }
     let (role, text) = message.parts();
     let kind = if role == "user" {
@@ -330,6 +346,7 @@ pub fn serve(
             }
             Event::ToolRequest(request) => host.forward_tool(request)?,
             Event::Delta(sid, text) => host.delta(&sid, text)?,
+            Event::Thought(sid, text) => host.thought(&sid, &text)?,
             Event::ToolUpdate(sid, update) => host.tool_update(&sid, update)?,
             Event::Input(Incoming::Response(response)) => host.tool_response(&response),
             Event::Input(Incoming::Request { id, method, params }) => {

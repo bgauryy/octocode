@@ -273,6 +273,8 @@ pub(super) fn set_entry(
             "default_model",
             "adaptive_thinking",
             "anthropic_cache_one_hour",
+            "max_turn_input_tokens",
+            "max_turn_requests",
             "mcp_servers",
             "approved_executable",
         ][..],

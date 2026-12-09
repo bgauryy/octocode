@@ -114,8 +114,27 @@ pub(super) fn shell_integration_enabled() -> bool {
     )
 }
 
+/// Extracts the normalized shell/command basename across `/` and `\` separators, stripping `.exe`.
+pub fn shell_basename(program: &str) -> &str {
+    let file = program
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &file[..file.len() - 4]
+    } else {
+        file
+    }
+}
+
+fn is_integrated_shell(name: &str) -> bool {
+    matches!(name, "zsh" | "bash" | "fish")
+}
+
 /// Applies non-invasive `OSC 133` + `OSC 7` integration shims to `(program, args, env_vec)` when
-/// launching the user's default interactive shell (`explicit_program == false`).
+/// launching an interactive shell.
 pub(super) fn apply_shell_integration(
     home: &Path,
     program: &str,
@@ -125,10 +144,7 @@ pub(super) fn apply_shell_integration(
     if !shell_integration_enabled() {
         return;
     }
-    let shell_name = Path::new(program)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let shell_name = shell_basename(program);
     let root = home.join("shell-integration");
 
     match shell_name {
@@ -177,15 +193,22 @@ pub(super) fn apply_shell_integration(
 
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "returns None on non-Unix platforms"
+    reason = "returns None on non-Unix platforms when no explicit shell is supplied"
 )]
 pub(super) fn resolve_shell(
     home: &Path,
     program: Option<(String, Vec<String>)>,
     env_vec: &mut Vec<(String, String)>,
 ) -> Option<(String, Vec<String>)> {
-    if let Some(explicit) = program {
-        return Some(explicit);
+    if let Some((prog, mut args)) = program {
+        let base = shell_basename(&prog);
+        if args.is_empty() && is_integrated_shell(base) {
+            if base != "bash" {
+                args.push("-l".to_owned());
+            }
+            apply_shell_integration(home, &prog, &mut args, env_vec);
+        }
+        return Some((prog, args));
     }
     #[cfg(unix)]
     {
@@ -210,4 +233,69 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_basename_normalizes_unix_and_windows_executables() {
+        assert_eq!(shell_basename("/bin/zsh"), "zsh");
+        assert_eq!(shell_basename("/opt/homebrew/bin/fish"), "fish");
+        assert_eq!(
+            shell_basename(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            "powershell"
+        );
+        assert_eq!(shell_basename(r"C:\Program Files\Git\bin\bash.EXE"), "bash");
+    }
+
+    #[test]
+    fn configured_interactive_shells_receive_integration_while_commands_stay_untouched() {
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-shim-tests");
+        std::fs::create_dir_all(&base).unwrap();
+        let home = tempfile::tempdir_in(base).unwrap();
+
+        let mut zsh_env = Vec::new();
+        let (zprog, zargs) = resolve_shell(
+            home.path(),
+            Some(("/bin/zsh".into(), Vec::new())),
+            &mut zsh_env,
+        )
+        .unwrap();
+        assert_eq!(zprog, "/bin/zsh");
+        assert_eq!(zargs, vec!["-l"]);
+        assert!(zsh_env.iter().any(|(k, _)| k == "ZDOTDIR"));
+
+        let mut bash_env = Vec::new();
+        let (_, bargs) = resolve_shell(
+            home.path(),
+            Some(("/bin/bash".into(), Vec::new())),
+            &mut bash_env,
+        )
+        .unwrap();
+        assert_eq!(bargs.first().map(String::as_str), Some("--rcfile"));
+
+        let mut cmd_env = Vec::new();
+        let (_, cargs) = resolve_shell(
+            home.path(),
+            Some(("/bin/zsh".into(), vec!["-c".into(), "echo hi".into()])),
+            &mut cmd_env,
+        )
+        .unwrap();
+        assert_eq!(cargs, vec!["-c", "echo hi"]);
+        assert!(cmd_env.is_empty());
+
+        let mut cli_env = Vec::new();
+        let (aprog, aargs) = resolve_shell(
+            home.path(),
+            Some(("claude".into(), Vec::new())),
+            &mut cli_env,
+        )
+        .unwrap();
+        assert_eq!(aprog, "claude");
+        assert!(aargs.is_empty());
+        assert!(cli_env.is_empty());
+    }
 }

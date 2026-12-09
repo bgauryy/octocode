@@ -4,10 +4,10 @@ use std::path::Path;
 
 use anyhow::Result;
 use grep_matcher::Matcher as _;
-use grep_searcher::SearcherBuilder;
 
-use crate::matcher::{Lines, matcher};
+use crate::matcher::matcher;
 use crate::query::{MAX_MATCHES, Match, Query};
+use crate::scan::scan_slice;
 
 /// Searches text held in memory, such as an editor tab with unsaved edits, with the same
 /// matcher and line shaping as [`search`](crate::search); `path` is what each [`Match`]
@@ -23,18 +23,11 @@ pub fn search_text_bounded(path: &Path, text: &str, query: &Query) -> Result<(Ve
         return Ok((Vec::new(), false));
     }
     let matcher = matcher(query)?;
-    let mut lines = Lines {
-        matcher: &matcher,
-        path,
-        found: Vec::new(),
-    };
-    SearcherBuilder::new()
-        .line_number(true)
-        .build()
-        .search_slice(&matcher, text.as_bytes(), &mut lines)?;
-    let more = lines.found.len() > MAX_MATCHES;
-    lines.found.truncate(MAX_MATCHES);
-    Ok((lines.found, more))
+    let mut found = Vec::new();
+    scan_slice(&matcher, path, text.as_bytes(), &mut found)?;
+    let more = found.len() > MAX_MATCHES;
+    found.truncate(MAX_MATCHES);
+    Ok((found, more))
 }
 
 /// Returns up to [`MAX_MATCHES`] non-empty `(byte_start, byte_end)` match spans inside `text`

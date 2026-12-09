@@ -8,6 +8,40 @@ pub(in crate::acp::codex) fn notify(thread: &str, update: &Value) -> (To, Value)
     )
 }
 
+pub(super) fn prompt_input(blocks: &[Value], secret: &str) -> Result<Vec<Value>, &'static str> {
+    if blocks.is_empty() {
+        return Err("Only text and image prompts are supported");
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        match b["type"].as_str() {
+            Some("text") => {
+                let t = b["text"].as_str().ok_or("Missing text field")?;
+                if t.contains(secret) {
+                    return Err("The prompt contains the provider credential");
+                }
+                out.push(json!({"type": "text", "text": t}));
+            }
+            Some("image") => {
+                let mime = b["mimeType"].as_str().ok_or("Image requires mimeType")?;
+                let data = b["data"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Image requires data")?;
+                if !matches!(
+                    mime,
+                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                ) {
+                    return Err("Unsupported image mimeType");
+                }
+                out.push(json!({"type": "image", "url": format!("data:{mime};base64,{data}")}));
+            }
+            _ => return Err("Only text and image prompts are supported"),
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn live(method: &str, p: &Value, secret: &str) -> Option<Value> {
     let kind = match method {
         "turn/plan/updated" => return turn_plan(p, secret),

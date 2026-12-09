@@ -269,6 +269,7 @@ impl LegacyManifest {
             menu_targets,
             subscriptions,
             languages: self.languages,
+            snippets: Vec::new(),
             servers: self.servers,
             agent: AgentDecl::default(),
         })

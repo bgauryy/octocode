@@ -47,6 +47,11 @@ pub enum OverlayKind {
     GotoLine,
     /// `Shift+F12` LSP references picker.
     References(Vec<tiny_core::lsp::Location>),
+    /// Extended LSP jump picker (`TypeDefinition`, `Implementation`, `Declaration`).
+    Locations {
+        target: tiny_core::lsp::NavTarget,
+        locations: Vec<tiny_core::lsp::Location>,
+    },
     /// `Cmd/Ctrl+.` LSP quick fixes / code actions picker.
     CodeActions(Vec<tiny_core::lsp::CodeActionItem>),
     /// `Cmd/Ctrl+Shift+B` (`Tasks: Run Task…`).
@@ -239,6 +244,10 @@ impl Overlay {
             OverlayKind::References(locs) => {
                 let locs = locs.clone();
                 self.show_references(ctx, app, &locs)
+            }
+            OverlayKind::Locations { target, locations } => {
+                let (target, locations) = (*target, locations.clone());
+                self.show_nav_locations(ctx, app, target, &locations)
             }
             OverlayKind::CodeActions(items) => {
                 let items = items.clone();

@@ -112,6 +112,15 @@ impl App {
             .filter(|p| p.is_enabled())
             .flat_map(|p| &p.manifest.languages);
         self.languages = Arc::new(Registry::new(langs));
+        let snippets = self
+            .plugins
+            .iter()
+            .filter(|p| p.is_enabled())
+            .flat_map(|p| &p.manifest.snippets);
+        crate::lsp::snippets::publish(
+            &self.ctx,
+            Arc::new(tiny_core::grammar::SnippetRegistry::new(snippets)),
+        );
         self.recolor_tabs();
 
         let servers = self

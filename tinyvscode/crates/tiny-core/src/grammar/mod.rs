@@ -2,6 +2,7 @@
 //! catalog, and `.vsix` theme archive reader.
 
 mod registry;
+pub mod snippets;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -13,10 +14,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use serde::Deserialize as _;
 use tiny_plugin::LanguageDecl;
 
 pub use registry::Registry;
+pub use snippets::SnippetRegistry;
 use table::LANGUAGES;
 
 /// What a stretch of a line is.
@@ -196,16 +197,21 @@ pub fn grammar_for(path: &Path) -> Option<(&'static Grammar, &'static str)> {
 }
 
 pub fn parse_grammars(text: &str) -> anyhow::Result<Vec<Grammar>> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct File {
-        #[serde(rename = "language")]
-        languages: Vec<toml::Table>,
+    let mut root: toml::Table = toml::from_str(text)?;
+    let raw_langs = match root.remove("language") {
+        Some(toml::Value::Array(items)) => items,
+        None => Vec::new(),
+        Some(_) => anyhow::bail!("`language` must be an array of tables"),
+    };
+    if let Some((extra, _)) = root.into_iter().next() {
+        anyhow::bail!("unknown field `{extra}`, expected `language`");
     }
-    let file: File = toml::from_str(text)?;
-    file.languages
+    raw_langs
         .into_iter()
-        .map(|mut table| {
+        .map(|item| {
+            let toml::Value::Table(mut table) = item else {
+                anyhow::bail!("each `[[language]]` entry must be a table");
+            };
             let mut take = |key: &str| match table.remove(key) {
                 Some(toml::Value::String(value)) if !value.is_empty() => Ok(value),
                 _ => Err(anyhow::anyhow!("a grammar has no `{key}`")),
@@ -217,7 +223,9 @@ pub fn parse_grammars(text: &str) -> anyhow::Result<Vec<Grammar>> {
             {
                 anyhow::bail!("grammar `{name}`: a name is lowercase letters, digits and `-`");
             }
-            let language = LanguageDecl::deserialize(toml::Value::Table(table))
+            let json = grammar_toml_to_json(toml::Value::Table(table))
+                .map_err(|err| anyhow::anyhow!("grammar `{name}`: {err}"))?;
+            let language: LanguageDecl = serde_json::from_value(json)
                 .map_err(|err| anyhow::anyhow!("grammar `{name}`: {err}"))?;
             Ok(Grammar {
                 name,
@@ -226,6 +234,31 @@ pub fn parse_grammars(text: &str) -> anyhow::Result<Vec<Grammar>> {
             })
         })
         .collect()
+}
+
+fn grammar_toml_to_json(val: toml::Value) -> anyhow::Result<serde_json::Value> {
+    Ok(match val {
+        toml::Value::String(s) => serde_json::Value::String(s),
+        toml::Value::Integer(n) => serde_json::Value::Number(n.into()),
+        toml::Value::Float(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| anyhow::anyhow!("non-finite float"))?,
+        toml::Value::Boolean(b) => serde_json::Value::Bool(b),
+        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        toml::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(grammar_toml_to_json)
+                .collect::<anyhow::Result<Vec<_>>>()?,
+        ),
+        toml::Value::Table(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k, grammar_toml_to_json(v)?);
+            }
+            serde_json::Value::Object(out)
+        }
+    })
 }
 
 impl Grammar {

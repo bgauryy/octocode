@@ -1,23 +1,10 @@
-# Comparing `tinyeditor` and Visual Studio Code
+# Comparing `tinyeditor`, Zed, and Visual Studio Code
 
-Use this runbook to measure `tinyeditor` (`--headless`, desktop GUI + `--pty-daemon`, and `--mcp`) against Visual Studio Code (`Code.app` and `code` CLI) on the same host with identical inputs, isolated state, and repeatable metrics. For measured results and release gates, see [`benchmark/README.md`](./README.md) and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
-
-## Benchmark workflow
-
-```mermaid
-flowchart LR
-  P["1. Preflight & Host Baseline"] --> I["2. Isolated Profiles & ZDOTDIR"]
-  I --> M["3. Memory & VM Attribution"]
-  M --> W["4. Alternating A/B Workloads"]
-  W --> T["5. Multi-Terminal & Process Storms"]
-  T --> L["6. Frame Latency, Cycles & Cleanup"]
-```
+Measure `tinyeditor` (`--headless`, the window, and `--mcp`) against Zed and Visual Studio Code on one machine, with the same files and a clean shell. Results: [benchmark](./README.md). Bounds: [architecture](../docs/ARCHITECTURE.md).
 
 ## 1. Prerequisites and safety rules
 
-Before running any benchmark, verify the binary, record background host activity, and lock down process isolation so live developer sessions on the machine are never touched.
-
-1. **Build or verify the release binary.** Run commands from the `octocode` repository root. Always measure an optimized `release` binary (`./build.sh`: `opt-level = "z"` on `tiny-app` and `tiny-agent`, `opt-level = "s"` on dependencies, `lto = "fat"`, `codegen-units = 1`, stripped symbols) and record its byte size and SHA-256 digest:
+1. **Build the release binary** from the repository root. Record its size and digest:
    ```bash
    ./tinyvscode/build.sh
    shasum -a 256 tinyvscode/target/release/tinyeditor
@@ -38,14 +25,15 @@ Before running any benchmark, verify the binary, record background host activity
 
 ## 2. Fairness controls (apples-to-apples setup)
 
-Without explicit controls, editor benchmarks measure user extensions, shell prompt daemons, or double-counted shared libraries instead of the editors themselves. Apply all four controls on every run:
+Apply every control on every run:
 
-| Control | `tinyeditor` configuration | Visual Studio Code configuration | Why this matters |
-|---|---|---|---|
-| **Isolated state** | Fresh `0700` `TINYEDITOR_HOME` per run (`--trust <ws>`) | Fresh `--user-data-dir`, `--extensions-dir`, `--disable-extensions`, `--new-window`, `--disable-workspace-trust`, `--skip-welcome`, `--skip-release-notes` | Prevents user extensions, cached indexes, or restored tabs from polluting either editor. |
-| **Built-in AI separation** | Native binary includes MCP/ACP bridge in-process (`0` background Node/Copilot runtimes) | Measure **two** configs: `chat.disableAIFeatures: true` (core workbench baseline) and default settings (`copilot-runtime` active) | Separates core Electron/workbench overhead from VS Code's default built-in AI helpers (`~440 MiB` delta). |
-| **Shell startup parity (`ZDOTDIR`)** | `ZDOTDIR=<clean>` + `SHELL=/bin/zsh` | `ZDOTDIR=<clean>` + `SHELL=/bin/zsh` | Interactive Powerlevel10k / `gitstatusd -t 28` / `nvm` setups in `~/.zshrc` spawn `4–5` processes and `28+` threads per tab; `unsetopt GLOBAL_RCS` in `.zshenv` isolates editor + PTY multiplexer cost. |
-| **Physical footprint vs summed RSS** | `host-usage.mjs` `memoryBytes` (`footprint`) + `rssBytes` | `host-usage.mjs` `memoryBytes` (`footprint`) + `rssBytes` | Electron maps `Electron Framework` and `dyld` shared pages into `7–10` helper processes, inflating summed `ps rss` (`~1.4–2.0 GiB`). macOS **physical footprint** (`top` MEM / `vmmap`) counts private dirty + anonymous memory without shared double-counting. Report both. |
+| Control | `tinyeditor` configuration | Zed configuration | Visual Studio Code configuration | Why this matters |
+|---|---|---|---|---|
+| **APFS binary parity** | Native binary or `Tinyeditor.app` (`scripts/bundle-mac`) on APFS | Copy `Zed.app` out of `Zed-aarch64.dmg` onto APFS (`xattr -cr`) before launching | `/Applications/Visual Studio Code.app` on APFS | Running directly off a compressed UDZO `.dmg` mount inflates page-in latency and block cache on macOS. |
+| **Isolated state** | Fresh `0700` `TINYEDITOR_HOME` per run (`--trust <ws>`) | Fresh `--user-data-dir <ud>` + isolated `HOME` (`.config/zed/settings.json` with `auto_update: false`, `telemetry` off, `enable_language_server: false`, `trust_all_worktrees: true`) | Fresh `--user-data-dir`, `--extensions-dir`, `--disable-extensions`, `--new-window`, `--disable-workspace-trust`, `--skip-welcome`, `--skip-release-notes` | Prevents user extensions, background `rust-analyzer` downloads (`~1.2 GiB`), cached indexes, or restored tabs from polluting any editor. |
+| **Built-in AI separation** | Native binary includes MCP/ACP bridge in-process (`0` background Node/Copilot runtimes) | Core GPUI workbench with telemetry/auto-update disabled | Measure **two** configs: `chat.disableAIFeatures: true` (core workbench baseline) and default settings (`copilot-runtime` active) | Separates core workbench overhead from background AI helper processes. |
+| **Shell startup parity (`ZDOTDIR`)** | `ZDOTDIR=<clean>` + `SHELL=/bin/zsh` | `ZDOTDIR=<clean>` + `SHELL=/bin/zsh` | `ZDOTDIR=<clean>` + `SHELL=/bin/zsh` | Interactive Powerlevel10k / `gitstatusd -t 28` / `nvm` setups in `~/.zshrc` spawn `4–5` processes and `28+` threads per tab; `unsetopt GLOBAL_RCS` in `.zshenv` isolates editor + PTY multiplexer cost. |
+| **Physical footprint vs summed RSS** | `/usr/bin/vmmap --summary` `Physical footprint` + `ps rss` | `/usr/bin/vmmap --summary` `Physical footprint` + `ps rss` | `/usr/bin/vmmap --summary` `Physical footprint` + `ps rss` | Electron maps `Electron Framework` and `dyld` shared pages into `9–18` helper processes, inflating summed `ps rss` (`~1.7–2.2 GiB`), while Zed maps `~90 MiB` of `__TEXT` from its `174 MiB` binary. macOS **physical footprint** counts private dirty + anonymous memory without shared double-counting. Report both alongside `DefaultMallocZone` vs `IOSurface`. |
 
 ### Minimal clean `ZDOTDIR` fixture
 
@@ -54,6 +42,17 @@ mkdir -p "$BENCH_DIR/zdot"
 printf 'unsetopt GLOBAL_RCS\n' > "$BENCH_DIR/zdot/.zshenv"
 : > "$BENCH_DIR/zdot/.zprofile"
 printf 'PROMPT="bench%%%% "\n' > "$BENCH_DIR/zdot/.zshrc"
+```
+
+### Minimal Zed `.config/zed/settings.json` (isolated `HOME`)
+
+```json
+{
+  "telemetry": { "diagnostics": false, "metrics": false },
+  "auto_update": false,
+  "enable_language_server": false,
+  "session": { "trust_all_worktrees": true }
+}
 ```
 
 ### Minimal VS Code `User/settings.json` (core workbench baseline)

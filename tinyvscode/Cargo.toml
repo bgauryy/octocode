@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-terminal", "crates/tiny-agent", "crates/tiny-core", "crates/tiny-ui", "crates/tiny-app"]
-exclude = ["examples/plugin-summary", "examples/plugin-todo", "examples/plugin-panel", "examples/plugin-radar"]
+exclude = ["examples/plugin-summary", "examples/plugin-todo", "examples/plugin-panel", "examples/plugin-radar", "examples/plugin-workbench"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,7 +15,9 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 egui = { version = "0.38.0", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 hex = "0.4.3"
+memchr = "2.8.4"
 png = "0.18.1"
+redb = "5.0.1"
 rustix = { version = "1.1.6", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -56,10 +58,11 @@ must_use_candidate = "allow"      # noise on getters; `#[must_use]` stays on Res
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
-strip = true
+strip = "symbols"
 panic = "abort"
 
-# Favor size when compiling the application and agent. Keep dependency profiles at -Os.
+# Favor size when compiling the application, workspace crates, and cold non-frame
+# dependencies. Keep hot rendering, text shaping, regex, and terminal engines at -Os.
 # Explicit stripping on the binary keeps local symbol names out of the linked release.
 [profile.release.package.tiny-app]
 opt-level = "z"
@@ -91,4 +94,56 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.release.package.tiny-lsp]
+opt-level = "z"
+
+# Cold external crates (startup/config/background workers only; never on 60-120 Hz UI frames).
+[profile.release.package.toml]
+opt-level = "z"
+
+[profile.release.package.toml_edit]
+opt-level = "z"
+
+[profile.release.package.toml_parser]
+opt-level = "z"
+
+[profile.release.package.toml_datetime]
+opt-level = "z"
+
+[profile.release.package.yaml-rust2]
+opt-level = "z"
+
+[profile.release.package.egui-mermaid]
+opt-level = "z"
+
+[profile.release.package.pulldown-cmark]
+opt-level = "z"
+
+[profile.release.package.wasmparser]
+opt-level = "z"
+
+[profile.release.package.redb]
+opt-level = "z"
+
+[profile.release.package.url]
+opt-level = "z"
+
+[profile.release.package.idna]
+opt-level = "z"
+
+[profile.release.package.zip]
+opt-level = "z"
+
+[profile.release.package.wry]
+opt-level = "z"
+
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+
+[profile.release.package.accesskit_macos]
+opt-level = "z"
+
+[profile.release.package.image]
+opt-level = "z"
+
+[profile.release.package.png]
 opt-level = "z"

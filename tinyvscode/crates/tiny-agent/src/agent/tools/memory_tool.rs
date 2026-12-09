@@ -47,7 +47,7 @@ pub(in crate::agent) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Repo memory: search(query, opt kind/path/limit; verify/update citationStatus=stale), upsert(id, kind, topic, fact, path:line citations; reusable invariants only, no secrets), delete(id), or list(opt kind/offset/limit).",
+            "description": "Durable repo memory (transient peer mail -> `a2a`): search(query, opt kind/path/limit; verify/update citationStatus=stale), upsert(id, kind, topic, fact, path:line citations; no secrets), delete(id), or list(opt kind/offset/limit).",
             "parameters": schema()
         }
     })

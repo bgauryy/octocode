@@ -56,7 +56,7 @@ pub enum Opened {
 
 /// Opens a file the way its size and content allow: text up to [`MAX_EDITOR_BYTES`] for
 /// editing, anything else up to [`MAX_VIEWER_BYTES`] read-only. A `WebAssembly` module opens
-/// as its interface (imports, exports, custom sections); any other binary file is refused.
+/// as a listing of its sections and instructions; any other binary file is refused.
 /// Reads the whole file, so call it off the UI thread. `language` colors it (the app's
 /// [`crate::editor::highlight::Registry::shared`] for the path).
 pub fn open(path: &Path, language: Option<Arc<Language>>) -> Result<Opened> {
@@ -77,11 +77,11 @@ pub fn open(path: &Path, language: Option<Arc<Language>>) -> Result<Opened> {
         .and_then(|mut file| file.read_exact(&mut magic))
         .is_ok_and(|()| tiny_core::plugin::is_wasm(&magic));
     if starts_as_module {
-        let outline = std::fs::read(path)
+        let listing = std::fs::read(path)
             .map_err(anyhow::Error::from)
-            .and_then(|bytes| tiny_core::plugin::outline(&bytes))
+            .and_then(|bytes| tiny_core::plugin::listing(&bytes))
             .with_context(|| format!("{} is not a valid WebAssembly module", path.display()))?;
-        return Ok(Opened::Viewer(Viewer::module_outline(path, outline)));
+        return Ok(Opened::Viewer(Viewer::module_listing(path, listing)));
     }
     if size <= MAX_EDITOR_BYTES
         && let Ok(mut editor) = Editor::open(path)

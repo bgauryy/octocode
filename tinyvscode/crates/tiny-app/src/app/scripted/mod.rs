@@ -35,6 +35,11 @@ impl App {
         let (lines, type_text) = (std::mem::take(&mut smoke.lines), smoke.type_text.take());
         let (view, menu) = (smoke.view.take(), smoke.menu.take());
         self.split = split;
+        if crate::shell::smoke::gallery_requested() {
+            // The page is the picture: it gets the room of the side bar and the terminal.
+            self.show_sidebar = false;
+            self.show_terminal = false;
+        }
         if let Some(spec) = menu {
             self.open_scripted_menu(&spec);
         }

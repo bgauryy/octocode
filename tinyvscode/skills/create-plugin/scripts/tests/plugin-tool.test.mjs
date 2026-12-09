@@ -209,6 +209,14 @@ test('validates ViewNode JSON, Registry index TOML, JSON Schema export, and all 
     }
     const agentToml = readFileSync(join(root, 'tpl-agent', 'plugin.toml'), 'utf8');
     assert.match(agentToml, /"ui"/, 'agent template must grant "ui" for its scaffolded view/status/ui.notify');
+
+    const snipDir = join(root, 'snip-pack');
+    mkdirSync(snipDir, { recursive: true });
+    writeFileSync(
+      join(snipDir, 'plugin.toml'),
+      'manifest_version = 1\nid = "snip-pack"\nname = "Snippets"\nversion = "1.0.0"\ndescription = "Zero-Wasm snippet pack"\n\n[[snippet]]\nextensions = ["rs", "*"]\nprefix = "tmod"\nbody = "mod ${1:tests} { $0 }"\ndescription = "Test module"\n',
+    );
+    assert.equal(run(['validate', '--dir', snipDir]).status, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

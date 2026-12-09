@@ -4,9 +4,9 @@
 
 ## What `tinyeditor` optimizes for
 
-- **Immediate UI thread:** Renders `egui` frames and handles input only; Git commands, `ripgrep` walks, LSP framing, WebAssembly calls, network requests, and `redb` session commits run on background workers and report back with typed `Msg` values.
-- **Strict isolation:** Five zero-sibling foundation crates (`tiny-config`, `tiny-git`, `tiny-search`, `tiny-lsp`, `tiny-plugin`) and two UI-free engines (`tiny-terminal`, `tiny-agent`) compose inside `tiny-core` (`6` downward layers); `tiny-ui` isolates the `egui` design system (`0` `tiny-*` or `eframe` deps); `tiny-app` wires `tiny-core` and `tiny-ui` under a view-side Clippy deny-list.
-- **Agent-native state:** Coding agents read unsaved buffers, live LSP diagnostics, and symbols directly from the open window instead of spawning duplicate language servers or overwriting unsaved edits on disk.
+- The UI thread draws frames and takes input. Git, search, language-server I/O, WebAssembly, network, and session writes run on workers and return a `Msg`.
+- `tiny-config`, `tiny-git`, `tiny-search`, `tiny-lsp`, and `tiny-plugin` do not depend on each other. `tiny-terminal` and `tiny-agent` have no UI. `tiny-core` composes them. `tiny-ui` is egui only. `tiny-app` connects the two.
+- An agent reads unsaved buffers, live diagnostics, and symbols from the open window.
 
 ```mermaid
 flowchart TB
@@ -25,6 +25,7 @@ flowchart TB
   core --> mcp
   term --> cfg
   mcp --> cfg
+  mcp --> git
   app <-->|"0700 socket"| mcp
   app <-->|"binary frames"| term
 ```
@@ -38,7 +39,7 @@ Every window or parked slot holds a `WorkspaceSpec`:
 
 Path confinement and isolation across roots:
 - **Per-root confinement (`WorkspaceRoots` + `fileops::confined`):** Canonicalizes each root, rejects `..`, `.git/` writes, case-collision overwrites, and escaping symlinks, and tracks trust (`restricted`) per root.
-- **Warm workspace pool (`WorkspacePool`):** Switching projects in place (**File: Open Recent…**, `Ctrl+R`) parks the previous workspace in memory (up to `8` warm workspaces). Up to `workspace_warm_lsp` (`2` by default, max `8`) parked workspaces keep their language servers alive until `workspace_lsp_idle_secs` (`600 s` by default); parked MCP sockets stay reachable, background Git status updates apply in place, active and parked workspaces share one window-wide `BuildSemaphore`, plugin workers retire and rebind to the active workspace's `AppHost`, and `Go: Back / Forward` steps up to `64` locations across workspaces.
+- **Warm pool:** `Ctrl+R` (**File: Open Recent…**) parks the previous workspace. Up to 8 stay in memory. `workspace_warm_lsp` of them (default 2, max 8) keep language servers until `workspace_lsp_idle_secs` (default 600 s). Parked MCP sockets stay open. Git status still updates. Every workspace in the window shares one build limit. Plugin workers rebind to the workspace in front. **Go: Back** and **Go: Forward** cover 64 locations.
 - **Stack profiles (`~/.tinyeditor/profiles/<name>/`):** Each named profile isolates its own `config.toml` (`[lsp]`, `[tasks]`, `[plugins]`), `plugins/` folder, and `state.redb` grants so unrelated language servers and extensions stay unloaded.
 - **Long socket path fallback:** Window MCP sockets and `--pty-daemon` sockets live under `~/.tinyeditor/run/` (`0700`), automatically falling back to deterministic hashed `/tmp` user-only directories when `$TINYEDITOR_HOME` exceeds Unix `SUN_LEN`.
 
@@ -64,7 +65,7 @@ sequenceDiagram
 | **Edit, Save, and Save As** | Edits record one undo step and increment `Editor.revision`. Autosave stages bytes into a sibling temp file, syncs, and renames atomically; write or rename errors never fall back to truncating the original file. `Save As` writes once, then updates the path, disk stamp, built-in/plugin syntax language, view cache, and LSP registration in one step. |
 | **Session persistence** | A background `SessionSaveQueue` serializes `state.redb` writes per `(home, WorkspaceSpec)`, coalesces rapid changes, retries failed commits even when the snapshot is unchanged, and flushes synchronously on window exit. |
 | **LSP sync and queries** | Sends incremental UTF-16 range deltas without re-hashing full documents on the worker; `seq`-tagged `textDocument/hover`, completion, and signature requests cancel superseded queries automatically. |
-| **Search** | Walks roots in parallel (`<= 4` threads, `16 MiB` line-buffer heap cap per worker) using `ripgrep` crates, overlays unsaved open tabs with `search_text`, caps merged hits at `5,000`, and carries `unreadBeyond` through the final MCP page when hit `5,001` exists. |
+| **Search** | Walks roots in parallel (`<= 4` threads, `64 KiB` SIMD chunked scanner with `16 MiB` line-buffer cap, NUL binary quit, and UTF-8/UTF-16 BOM decoding) using `ripgrep`'s `ignore` and `grep-regex` crates, overlays unsaved open tabs with `search_text`, caps merged hits at `5,000`, and carries `unreadBeyond` through the final MCP page when hit `5,001` exists. |
 | **Terminals** | Shells run inside a detached `tinyeditor --pty-daemon` process (`setsid` + reaped launcher handle) so processes survive window restarts; explicit closes guard against PID reuse and escalate `SIGHUP` to `SIGKILL` after `200 ms`, and cold scrollback plus split `group_id` layouts snapshot into `state.redb`. |
 | **Plugins** | Triggers compile `plugin.wasm` lazily against a shared `LazyTranslation` `wasmi` `Engine`/`Linker` and `16`-entry `SHA-256` module LRU cache on a per-plugin `PluginWorker` (`64`-slot queue + coalesced snapshots); retiring a generation on reload or workspace switch drops stale replies. |
 
@@ -78,4 +79,4 @@ sequenceDiagram
 | Bounded caches | `4 MiB` `redb` · `32 MiB` terminal images · `256` emoji glyphs · `4 MiB` undo/file · `16`-entry Wasm `Module` LRU | Prevents unbounded heap growth across long-lived multi-tab and multi-workspace sessions; OS fallback fonts stream directly into one single-face buffer without intermediate table copies. |
 | Language-server memory guard | `lsp_max_rss_mb` (`4,096 MiB` default) + idle warm eviction | Reclaims runaway or idle background language servers automatically; `Process Explorer` runs `ps` and daemon queries off the UI thread. |
 | Agent build governor | Window-wide `max_concurrent_builds = 2` + OS background QoS | Shares one `BuildSemaphore` across active and warm parked workspaces plus parallel ACP worktree slots, running `cargo`/`npm`/`pytest` jobs (direct or `sh -c`-wrapped) on efficiency cores (`taskpolicy -b` on macOS, `ionice`/`nice` on Linux). |
-| Single release binary | `<= 10.5 MiB` (`10.18 MiB` observed; `opt-level = "z"` across all 10 workspace crates, full LTO, stripped) | Starts in `<= 200 ms` to Frame 1 (`130–181 ms` observed) and stays within `104–118 MiB` (`<= 150 MiB` budget) RSS with an active shell ([benchmarks](../benchmark/README.md)). |
+| Single release binary | `<= 10.5 MiB` (`9.71 MiB` observed; `opt-level = "z"` across all 10 workspace and cold crates, `-Os` on hot UI/shaping/regex/terminal engines, full LTO, `strip = "symbols"`) | Starts in `<= 200 ms` to Frame 1 (`105–148 ms` observed) and stays within `108–127 MiB` (`<= 150 MiB` budget) RSS with an active shell ([benchmarks](../benchmark/README.md)). |

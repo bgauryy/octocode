@@ -159,3 +159,68 @@ impl TryFrom<toml::Table> for ServerDecl {
         })
     }
 }
+
+const MAX_SNIPPET_PREFIX_BYTES: usize = 48;
+const MAX_SNIPPET_BODY_BYTES: usize = 16_384;
+
+/// A declarative `[[snippet]]` entry in a `manifest_version = 1` plugin (`0 B` Wasm overhead).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "SnippetEntry")]
+pub struct SnippetDecl {
+    /// Lowercase file extensions without dot, or `["*"]` for global scope.
+    pub extensions: Vec<String>,
+    /// Trigger word (`1..=48` non-whitespace bytes).
+    pub prefix: String,
+    /// LSP snippet body (`$1`, `${1:default}`, `$0`, `$TM_FILENAME_BASE`, …).
+    pub body: String,
+    /// Optional single-line description displayed beside the trigger in completions.
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnippetEntry {
+    extensions: Vec<String>,
+    prefix: String,
+    body: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl TryFrom<SnippetEntry> for SnippetDecl {
+    type Error = String;
+
+    fn try_from(entry: SnippetEntry) -> Result<Self, String> {
+        let context = |err: String| format!("`[[snippet]]`: {err}");
+        if entry.extensions.is_empty() {
+            return Err(context("`extensions` is empty".to_owned()));
+        }
+        for ext in &entry.extensions {
+            if ext != "*" {
+                check_extension(ext).map_err(context)?;
+            }
+        }
+        let prefix = entry.prefix.trim();
+        if prefix.is_empty()
+            || prefix.len() > MAX_SNIPPET_PREFIX_BYTES
+            || prefix.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(context(
+                "`prefix` must be 1..=48 non-whitespace characters".to_owned(),
+            ));
+        }
+        if entry.body.is_empty() || entry.body.len() > MAX_SNIPPET_BODY_BYTES {
+            return Err(context("`body` must be 1..=16384 bytes".to_owned()));
+        }
+        let description = entry
+            .description
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty() && !d.chars().any(char::is_control));
+        Ok(Self {
+            extensions: entry.extensions,
+            prefix: prefix.to_owned(),
+            body: entry.body,
+            description,
+        })
+    }
+}

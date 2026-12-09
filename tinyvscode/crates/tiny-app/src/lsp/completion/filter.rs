@@ -54,6 +54,8 @@ pub(crate) struct List {
     pub(crate) docs: Option<(usize, Option<String>)>,
     /// Items already sent to `completionItem/resolve`.
     pub(crate) resolved: Vec<bool>,
+    /// Whether plugin `[[snippet]]` completions have been merged into `items`.
+    pub(crate) snippets_merged: bool,
 }
 
 impl List {
@@ -76,6 +78,7 @@ impl List {
             offset: 0.0,
             docs: None,
             resolved,
+            snippets_merged: false,
         };
         list.filter(prefix, true);
         list

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read};
 use std::path::Path;
 
-use tiny_lsp::{Location, Range, RequestId, Server, position_of};
+use tiny_lsp::{Location, NavTarget, Position, Range, RequestId, Server, position_of};
 
 use super::message::{Answer, Ask, Request};
 
@@ -22,6 +22,8 @@ pub enum Kind {
     Resolve,
     Signature,
     References,
+    Navigate(NavTarget),
+    InlayHints,
     Rename,
     CodeAction,
     DocumentSymbols,
@@ -37,6 +39,8 @@ fn kind_of(ask: &Ask) -> Kind {
         Ask::Resolve(_) => Kind::Resolve,
         Ask::Signature { .. } => Kind::Signature,
         Ask::References { .. } => Kind::References,
+        Ask::Navigate { target, .. } => Kind::Navigate(*target),
+        Ask::InlayHints { .. } => Kind::InlayHints,
         Ask::Rename { .. } => Kind::Rename,
         Ask::CodeAction { .. } => Kind::CodeAction,
         Ask::DocumentSymbols => Kind::DocumentSymbols,
@@ -79,22 +83,7 @@ pub fn serve<S: std::hash::BuildHasher>(
         })?,
         // The preview's lines come from the text asked about in memory; a cross-file target
         // is read off the reader thread so slow disk I/O never stalls incoming LSP messages.
-        Ask::Preview { at } => {
-            let (asked_path, at) = (path.to_owned(), position(at));
-            server.definition_with(path, at, move |found| {
-                let Some(location) = found.ok().flatten() else {
-                    reply(seq, Answer::Preview(None));
-                    return;
-                };
-                if location.path == asked_path {
-                    reply(seq, Answer::Preview(preview(&asked_path, &text, &location)));
-                } else {
-                    std::thread::spawn(move || {
-                        reply(seq, Answer::Preview(preview(&asked_path, "", &location)));
-                    });
-                }
-            })?
-        }
+        Ask::Preview { at } => serve_preview(server, path, position(at), seq, text, reply)?,
         Ask::Hover { at } => server.hover(path, position(at), move |answer| {
             reply(seq, Answer::Hover(answer.ok().flatten()));
         })?,
@@ -115,6 +104,21 @@ pub fn serve<S: std::hash::BuildHasher>(
         Ask::References { at } => server.references(path, position(at), move |answer| {
             reply(seq, Answer::References(answer.unwrap_or_default()));
         })?,
+        Ask::Navigate { target, at } => {
+            server.navigate(target, path, position(at), move |answer| {
+                reply(
+                    seq,
+                    Answer::Locations {
+                        target,
+                        locations: answer.unwrap_or_default(),
+                    },
+                );
+            })?
+        }
+        Ask::InlayHints {
+            start_line,
+            end_line,
+        } => serve_inlays(server, path, (start_line, end_line), seq, reply)?,
         Ask::Rename { at, new_name } => {
             server.rename(path, position(at), &new_name, move |answer| {
                 reply(seq, Answer::Rename(answer));
@@ -142,6 +146,52 @@ pub fn serve<S: std::hash::BuildHasher>(
     };
     outstanding.insert(kind, id);
     Ok(())
+}
+
+fn serve_preview(
+    server: &mut Server,
+    path: &Path,
+    at: Position,
+    seq: u64,
+    text: std::sync::Arc<str>,
+    reply: impl FnOnce(u64, Answer) + Send + 'static,
+) -> anyhow::Result<RequestId> {
+    let asked_path = path.to_owned();
+    server.definition_with(path, at, move |found| {
+        let Some(location) = found.ok().flatten() else {
+            reply(seq, Answer::Preview(None));
+            return;
+        };
+        if location.path == asked_path {
+            reply(seq, Answer::Preview(preview(&asked_path, &text, &location)));
+        } else {
+            std::thread::spawn(move || {
+                reply(seq, Answer::Preview(preview(&asked_path, "", &location)));
+            });
+        }
+    })
+}
+
+fn serve_inlays(
+    server: &mut Server,
+    path: &Path,
+    (start_line, end_line): (u32, u32),
+    seq: u64,
+    reply: impl FnOnce(u64, Answer) + Send + 'static,
+) -> anyhow::Result<RequestId> {
+    let range = Range {
+        start: Position {
+            line: start_line,
+            character: 0,
+        },
+        end: Position {
+            line: end_line,
+            character: u32::MAX,
+        },
+    };
+    server.inlay_hints(path, range, move |answer| {
+        reply(seq, Answer::InlayHints(answer.unwrap_or_default()));
+    })
 }
 
 /// The most bytes read from a file for a definition preview, so a huge one-line file cannot

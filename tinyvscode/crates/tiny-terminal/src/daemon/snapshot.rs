@@ -12,8 +12,10 @@ pub fn encode_cold_snapshot(text: &str, max_bytes: usize) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     let start = bytes.len() - max_bytes;
-    let next_nl = bytes[start..].iter().position(|&b| b == b'\n')?;
-    let tail = &bytes[start + next_nl + 1..];
+    let tail = match bytes[start..].iter().position(|&b| b == b'\n') {
+        Some(next_nl) => &bytes[start + next_nl + 1..],
+        None => &bytes[trimmed.ceil_char_boundary(start)..],
+    };
     (!tail.is_empty()).then(|| tail.to_vec())
 }
 
@@ -37,5 +39,11 @@ mod tests {
         assert!(compressed.len() <= 512);
         let restored = decode_cold_snapshot(&compressed).unwrap();
         assert!(restored.contains("line 3 日本語"));
+
+        // A single long UTF-8 line without trailing `\n` still preserves its UTF-8 tail.
+        let single_long = "🚀".repeat(200);
+        let tail_bytes = encode_cold_snapshot(&single_long, 64).unwrap();
+        assert!(tail_bytes.len() <= 64);
+        assert!(decode_cold_snapshot(&tail_bytes).unwrap().starts_with('🚀'));
     }
 }

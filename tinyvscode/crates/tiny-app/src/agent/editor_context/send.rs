@@ -43,16 +43,19 @@ impl App {
             }
             return;
         }
-        let prompt = if slot == 0 {
-            match self.contextual_prompt(trimmed) {
-                Ok(prompt) => prompt,
-                Err(error) => {
+        let (prompt, media_blocks) = if slot == 0 {
+            match (
+                self.contextual_prompt(trimmed),
+                self.contextual_media_blocks(trimmed),
+            ) {
+                (Ok(p), Ok(m)) => (p, m),
+                (Err(error), _) | (_, Err(error)) => {
                     trimmed.clone_into(&mut self.agent.acp.draft);
                     return self.fail(error);
                 }
             }
         } else {
-            None
+            (None, None)
         };
         let res = {
             let Some(mut s) = self.agent.acp.slot_mut(slot) else {
@@ -91,10 +94,17 @@ impl App {
                 }
                 return;
             }
-            let out = client.prompt(&sid, prompt.as_deref().unwrap_or(trimmed));
+            let out = if let Some((blocks, _)) = &media_blocks {
+                client.prompt_blocks(&sid, blocks)
+            } else {
+                client.prompt(&sid, prompt.as_deref().unwrap_or(trimmed))
+            };
             if out.is_ok() {
                 if let Some(context) = s.context.as_mut() {
                     context.current = None;
+                }
+                if let Some((_, Some(img_bytes))) = media_blocks {
+                    s.append_image(Some(img_bytes.into()));
                 }
                 s.start_user(prompt.as_deref().unwrap_or(trimmed));
                 *s.phase = AcpPhase::Busy;

@@ -170,6 +170,38 @@ impl Overlay {
         app: &mut App,
         locs: &[tiny_core::lsp::Location],
     ) -> bool {
+        self.show_location_picker(
+            ctx,
+            app,
+            locs,
+            "ref",
+            "Filter references across workspace…",
+            "No references found",
+        )
+    }
+
+    pub(super) fn show_nav_locations(
+        &mut self,
+        ctx: &Context,
+        app: &mut App,
+        target: tiny_core::lsp::NavTarget,
+        locs: &[tiny_core::lsp::Location],
+    ) -> bool {
+        let lower = target.title().to_ascii_lowercase();
+        let hint = format!("Filter {lower} across workspace…");
+        let empty = format!("No {lower} found");
+        self.show_location_picker(ctx, app, locs, target.badge(), &hint, &empty)
+    }
+
+    fn show_location_picker(
+        &mut self,
+        ctx: &Context,
+        app: &mut App,
+        locs: &[tiny_core::lsp::Location],
+        badge: &str,
+        hint: &str,
+        empty: &str,
+    ) -> bool {
         let rows: Vec<ModalRow> = locs
             .iter()
             .map(|loc| {
@@ -179,18 +211,12 @@ impl Overlay {
                     key: format!("{label}:{}", loc.line),
                     primary: label,
                     secondary: format!("{}:{}", loc.line, loc.column),
-                    badge: "ref".into(),
+                    badge: badge.into(),
                 }
             })
             .collect();
-        let (open, chosen) = self.draw_modal_picker(
-            ctx,
-            app,
-            "overlay-references",
-            "Filter references across workspace…",
-            "No references found",
-            &rows,
-        );
+        let (open, chosen) =
+            self.draw_modal_picker(ctx, app, "overlay-references", hint, empty, &rows);
         if let Some(idx) = chosen
             && let Some(loc) = locs.get(idx)
         {

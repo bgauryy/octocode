@@ -13,6 +13,9 @@ pub(super) fn write_png(path: &Path, image: &ColorImage) -> Result<(), Box<dyn s
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // A picture is read once and thrown away: an unoptimized build spends seconds on the
+    // default compression of one window, and a burst takes several.
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header()?;
     writer.write_image_data(image.as_raw())?;
     writer.finish()?;

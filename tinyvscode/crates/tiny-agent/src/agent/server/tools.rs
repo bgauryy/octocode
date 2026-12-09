@@ -54,7 +54,7 @@ impl Host {
             .map(|(_, socket)| socket.clone());
         let can_bash = socket.is_some()
             && self.terminal_capability
-            && crate::direct::workspace_tools::resolve_posix_shell().is_some();
+            && crate::direct::workspace_tools::resolve_shell_runner().is_some();
         let hot_mcp = self.pinned_hot_mcp.get(sid).cloned().unwrap_or_default();
         let sid = sid.to_owned();
         let update_id = sid.clone();

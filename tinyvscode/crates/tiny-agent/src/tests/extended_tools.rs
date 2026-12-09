@@ -234,15 +234,15 @@ fn wasm_eval_validates_mutually_exclusive_inputs_paths_defaults_and_dispatch() {
     let mut session = Session::default();
     let mut win = RecordingWindow::default();
 
-    // Neither wasmBase64 nor wasmPath -> error.
+    // Neither wasmBase64 nor wasmPath -> schema `oneOf` rejects with INVALID_PARAMS.
     let neither = call_on(
         &mut session,
         &mut win,
         &json!({ "name": "wasm_eval", "arguments": {} }),
     );
-    assert_eq!(neither["result"]["isError"], true);
+    assert_eq!(neither["error"]["code"], INVALID_PARAMS);
 
-    // Both wasmBase64 and wasmPath -> error.
+    // Both wasmBase64 and wasmPath -> schema `oneOf` XOR rejects with INVALID_PARAMS.
     let both = call_on(
         &mut session,
         &mut win,
@@ -251,7 +251,7 @@ fn wasm_eval_validates_mutually_exclusive_inputs_paths_defaults_and_dispatch() {
             "arguments": { "wasmBase64": "AGFzbQEAAAA=", "wasmPath": "mod.wasm" }
         }),
     );
-    assert_eq!(both["result"]["isError"], true);
+    assert_eq!(both["error"]["code"], INVALID_PARAMS);
 
     // Empty wasmBase64 -> INVALID_PARAMS.
     let empty_b64 = call_on(
@@ -320,4 +320,55 @@ fn wasm_eval_validates_mutually_exclusive_inputs_paths_defaults_and_dispatch() {
     );
     assert_eq!(unavailable["result"]["isError"], true);
     assert!(result_texts(&unavailable)[0].contains("wasm_eval is not available"));
+}
+
+#[test]
+fn lsp_supports_type_def_implementation_declaration_and_inlay_hints() {
+    let mut session = Session::default();
+    let mut win = RecordingWindow::default();
+
+    for (name, expected) in [
+        ("typeDefinition", LspAction::TypeDefinition),
+        ("implementation", LspAction::Implementation),
+        ("declaration", LspAction::Declaration),
+    ] {
+        let missing = call_on(
+            &mut session,
+            &mut win,
+            &json!({ "name": "lsp", "arguments": { "action": name, "path": "src/lib.rs" } }),
+        );
+        assert_eq!(missing["result"]["isError"], true, "{name}");
+
+        let ok = call_on(
+            &mut session,
+            &mut win,
+            &json!({
+                "name": "lsp",
+                "arguments": { "action": name, "path": "src/lib.rs", "line": 7, "column": 12 }
+            }),
+        );
+        assert_eq!(ok["result"]["isError"], false, "{name}");
+        assert_eq!(win.lsp.as_ref().map(|q| q.action), Some(expected));
+    }
+
+    let inlays = call_on(
+        &mut session,
+        &mut win,
+        &json!({
+            "name": "lsp",
+            "arguments": { "action": "inlayHints", "path": "src/lib.rs", "line": 1, "limit": 80 }
+        }),
+    );
+    assert_eq!(inlays["result"]["isError"], false);
+    assert_eq!(
+        win.lsp,
+        Some(LspQuery {
+            action: LspAction::InlayHints,
+            query: None,
+            path: Some("src/lib.rs".to_owned()),
+            line: Some(1),
+            column: None,
+            limit: 80,
+        })
+    );
 }

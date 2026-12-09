@@ -10,6 +10,8 @@ use super::{IconButton, TabKind, glyphs, loader, logo, toolbar};
 use crate::icons;
 use crate::theme::Theme;
 
+mod extra;
+
 /// The side of a color or radius specimen.
 const SWATCH: f32 = 2.0 * super::BUTTON;
 
@@ -29,18 +31,27 @@ pub fn show(ui: &mut Ui, theme: &Theme) {
                 type_scale(&mut columns[first]);
                 colors(&mut columns[first], theme);
                 radii(&mut columns[first]);
+                section(&mut columns[first], "Mark");
+                let (rect, _) =
+                    columns[first].allocate_exact_size(Vec2::splat(super::LOGO), Sense::hover());
+                logo::mark(
+                    columns[first].painter(),
+                    rect,
+                    theme.watermark(),
+                    theme.background,
+                );
                 buttons(&mut columns[second], theme);
                 small_controls(&mut columns[second]);
+                extra::states(&mut columns[second]);
                 counts(&mut columns[second]);
+                extra::menus(&mut columns[second]);
                 rows_and_tabs(&mut columns[third], theme);
                 surfaces(&mut columns[third], theme);
+                extra::overlay(&mut columns[third], theme);
                 loaders(&mut columns[third]);
             });
             section(ui, "Glyphs");
             glyphs::gallery_specimens(ui);
-            section(ui, "Mark");
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(super::LOGO), Sense::hover());
-            logo::mark(ui.painter(), rect, theme.watermark(), theme.background);
             section(ui, "Icons");
             ui.horizontal_wrapped(|ui| {
                 for icon in icons::ALL {
@@ -138,10 +149,13 @@ fn swatch(ui: &mut Ui, name: &str, paint: impl FnOnce(&Ui, Rect)) {
         Vec2::splat(SWATCH),
     );
     paint(ui, square);
+    // The names of a row share a baseline: a word is placed by its line, where
+    // `paint_centered` would place it by its ink and lift every name with a descender.
     let ink = ui.visuals().weak_text_color();
     let label = super::label_galley(ui, name, super::BADGE, ink, rect.width());
-    let center = Pos2::new(rect.center().x, rect.bottom() - super::ROW / 2.0);
-    super::paint_centered(ui, center, label, ink);
+    let line = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - super::ROW), rect.max);
+    let pos = line.center() - label.size() / 2.0;
+    ui.painter().galley(pos, label, ink);
 }
 
 fn buttons(ui: &mut Ui, theme: &Theme) {

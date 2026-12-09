@@ -22,7 +22,8 @@ pub(super) fn show(
     let ink = mix(muted, text, 0.36);
     let font = TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
-    let indent = design::ROW;
+    let indent = super::GUTTER;
+    ui.spacing_mut().indent = indent;
     let size = Vec2::new(
         (galley.size().x + indent + 2.0 * design::UNIT).min(ui.available_width()),
         galley.size().y.max(design::ROW),

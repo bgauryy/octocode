@@ -25,6 +25,17 @@ impl App {
         }
     }
 
+    /// Invalidates cached inlay hints on tabs served by `server` after `workspace/inlayHint/refresh`.
+    pub(super) fn on_lsp_inlay_refresh(&mut self, server: &ServerId) {
+        for tab in &mut self.tabs {
+            if let Tab::Editor(ed) = tab
+                && self.lsp.documents.get(&ed.path) == Some(server)
+            {
+                ed.view.lsp.inlays.bump_refresh();
+            }
+        }
+    }
+
     /// A server of generation `generation` started (or did not). One no longer wanted (a
     /// restart or a settings change replaced it, or no open file uses it) is dropped; else
     /// each open document it serves is sent to it once.
@@ -65,6 +76,12 @@ impl App {
                 generation,
             });
             ctx.request_repaint();
+        }));
+        let (refresh_tx, refresh_ctx, refresh_srv) =
+            (self.tx.clone(), self.ctx.clone(), server.clone());
+        started.on_inlay_refresh(Arc::new(move || {
+            let _ = refresh_tx.send(Msg::LspInlayRefresh(refresh_srv.clone()));
+            refresh_ctx.request_repaint();
         }));
         let pid = started.pid();
         let capabilities = Arc::new(started.capabilities().clone());
@@ -199,6 +216,9 @@ impl App {
             }
             crate::lsp::Event::Answer { seq, answer } => match answer {
                 crate::lsp::Answer::References(locs) => self.on_lsp_references(locs),
+                crate::lsp::Answer::Locations { target, locations } => {
+                    self.on_lsp_locations(target, locations);
+                }
                 crate::lsp::Answer::Rename(res) => self.on_lsp_rename(res),
                 crate::lsp::Answer::CodeAction(items) => self.on_lsp_code_actions(items),
                 crate::lsp::Answer::Format(result) => self.on_lsp_format(&path, seq, result),

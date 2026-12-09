@@ -196,8 +196,8 @@ pub fn verify_directory(
     }
     let text = std::fs::read_to_string(&sig_path)
         .with_context(|| format!("could not read {}", sig_path.display()))?;
-    let sig: PluginSig =
-        toml::from_str(&text).map_err(|err| anyhow!("invalid `plugin.sig`: {err}"))?;
+    let sig: PluginSig = crate::manifest::types::decode_toml_str(&text)
+        .map_err(|err| anyhow!("invalid `plugin.sig`: {err}"))?;
     if sig.sig_version != 1 {
         bail!(
             "unsupported `plugin.sig` sig_version {} (expected 1)",

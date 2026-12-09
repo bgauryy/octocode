@@ -28,6 +28,10 @@ mod tool;
 
 type Target = (String, Option<u32>, bool);
 
+/// The column an activity row (reasoning, the plan, a tool) keeps for its mark: one row
+/// wide, so the three share a left edge, and what a row discloses hangs under its label.
+const GUTTER: f32 = design::ROW;
+
 pub(super) enum PromptReply {
     Select(u64, String),
     Custom(u64, String),
@@ -115,7 +119,15 @@ pub(super) fn draw_entries(
             });
         } else if let ChatEntry::Tool(activity) = &entries[index] {
             ui.push_id(("chat-entry", entry_id), |ui| {
-                tool::show(ui, activity, phase, turn.scroll_id, colors, clicked_target);
+                let live = phase == AcpPhase::Busy && turn.can_animate_thought;
+                tool::show(
+                    ui,
+                    activity,
+                    (phase, live),
+                    turn.scroll_id,
+                    colors,
+                    clicked_target,
+                );
             });
         } else {
             draw_chat_entry(ui, entry_id, &mut entries[index], language_of, colors, chat);

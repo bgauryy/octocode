@@ -21,7 +21,7 @@ pub(super) struct SessionBrowser {
 }
 
 pub(super) const SESSIONS_LABEL: &str = "Sessions";
-const SIDE_BY_SIDE: f32 = 580.0;
+pub(super) const SIDE_BY_SIDE: f32 = 580.0;
 
 impl App {
     pub(crate) fn connect_chat_in_place(&mut self) {

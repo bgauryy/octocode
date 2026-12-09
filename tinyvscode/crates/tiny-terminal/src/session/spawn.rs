@@ -12,16 +12,14 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty;
 use anyhow::{Context, Result};
 
-#[cfg(unix)]
-use super::local_pty::default_shell_command;
 use super::local_pty::{
-    inject_cold_history, pty_shell_pid, report_spawn_failure, shell_env, spawn_local_pty_threads,
+    default_shell_command, inject_cold_history, pty_shell_pid, report_spawn_failure, shell_env,
+    spawn_local_pty_threads,
 };
 use super::{
     BackendMsg, GridSize, InternalEvent, Listener, SessionState, Shared, Terminal, Waker,
     window_size,
 };
-#[cfg(unix)]
 use crate::daemon;
 use crate::image::TerminalImageStore;
 
@@ -195,22 +193,18 @@ impl Terminal {
 
         // 1. Try instant daemon reattach (`<0.2 ms`) if a daemon socket is already listening,
         // or spawn `--pty-daemon` asynchronously on a background thread so frame 1 takes `0 ms`.
-        #[cfg(unix)]
         if let Some(home) = daemon_home {
             if let Some(attached) = try_attach(home, saved_id, launch.size) {
                 return Ok(Self::adopt(home, attached, parts, launch));
             }
             return Ok(Self::boot_daemon(home, parts, launch, env));
         }
-        #[cfg(not(unix))]
-        let _ = (daemon_home, saved_id);
 
-        // 2. Direct in-process PTY fallback (tests, non-Unix, or one-shot task commands).
+        // 2. Direct in-process PTY fallback (tests or one-shot task commands).
         Self::spawn_local(parts, launch, env)
     }
 
     /// Serves a live daemon session that `try_attach` found.
-    #[cfg(unix)]
     fn adopt(
         home: &Path,
         attached: daemon::AttachedDaemonPty,
@@ -242,7 +236,6 @@ impl Terminal {
 
     /// Starts a daemon session on a background thread, or an in-process PTY when the daemon
     /// cannot start (e.g. a test binary). The handle is usable at once.
-    #[cfg(unix)]
     fn boot_daemon(
         home: &Path,
         parts: Parts,
@@ -320,6 +313,8 @@ impl Terminal {
                     working_directory: Some(cwd_bg),
                     drain_on_exit: true,
                     env: env_map,
+                    #[cfg(target_os = "windows")]
+                    escape_args: true,
                 };
                 match tty::new(&options, window_size(size, (8, 16)), 0) {
                     Ok(pty) => {
@@ -386,7 +381,6 @@ impl Terminal {
 }
 
 /// The live daemon session `saved_id`, when a daemon is already listening and still has it.
-#[cfg(unix)]
 fn try_attach(home: &Path, saved_id: u64, size: GridSize) -> Option<daemon::AttachedDaemonPty> {
     if saved_id == 0 {
         return None;

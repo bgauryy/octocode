@@ -295,9 +295,14 @@ impl AcpClient {
 
     /// Sends a user prompt turn (`session/prompt`) on `session_id`.
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<()> {
+        self.prompt_blocks(session_id, &[json!({ "type": "text", "text": text })])
+    }
+
+    /// Sends structured content blocks (`text`, `image`, `document`, `resource`) on `session_id`.
+    pub fn prompt_blocks(&self, session_id: &str, blocks: &[Value]) -> Result<()> {
         let params = json!({
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": text }],
+            "prompt": blocks,
         });
         let ok = self.shared.lock().ok().is_some_and(|mut g| {
             g.send_request(

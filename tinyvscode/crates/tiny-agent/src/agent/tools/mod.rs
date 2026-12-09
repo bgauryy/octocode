@@ -7,22 +7,27 @@ use std::{collections::BTreeSet, io::BufReader, path::PathBuf, sync::Mutex};
 
 pub(in crate::agent) mod a2a_tool;
 pub(in crate::agent) mod ask;
+mod auto_compact;
 pub(in crate::agent) mod codemod;
 pub(in crate::agent) mod connector;
 mod dispatch;
 mod display;
 pub(in crate::agent) mod external;
 pub(in crate::agent) mod facade;
+mod guardrails;
 pub(in crate::agent) mod memory_tool;
 pub(in crate::agent) mod plan_tool;
 pub(in crate::agent) mod swarm_tool;
+use auto_compact::{ContextGate, maybe_auto_compact};
 use dispatch::execute;
 use external::Catalog;
+use guardrails::{LoopGuard, check_turn_budget, maybe_inject_context_pressure, spill_if_oversized};
 pub(in crate::agent) mod prefix;
 mod terminal;
-pub(in crate::agent) use terminal::resolve_posix_shell;
+pub(in crate::agent) use terminal::resolve_shell_runner;
 use terminal::{bash, cleanup_bg_terminals, effective_action as bash_action, validate_bash_args};
 mod extensions;
+mod intent;
 pub(in crate::agent) use extensions::selected_id;
 pub use extensions::{LocalSkill, local_skill_catalog, serve_workspace_skills};
 mod selected_skill;
@@ -31,7 +36,6 @@ mod round_history;
 use display::contains_secret;
 
 const MAX_MODEL_REQUESTS: usize = 64;
-const DUPLICATE_READ_LIMIT: usize = 3;
 
 pub(in crate::agent) type HostRequest =
     Box<dyn FnMut(&str, Value, &Mutex<State>) -> Result<Value> + Send>;
@@ -122,12 +126,23 @@ fn run_loop(
     )?;
     register_tools(scope, request, &mut body, trusted);
     let mut used = BTreeSet::new();
-    let mut loop_guard = DuplicateReadGuard::default();
+    let mut loop_guard = LoopGuard::default();
+    let mut ctx_gate = ContextGate::default();
     let mut exchange = Vec::new();
     let writer = state.lock().expect("turn state mutex").round_writer.clone();
     for round in 0..MAX_MODEL_REQUESTS {
+        check_turn_budget(scope, state, round)?;
         let reply = transport::send_tool_step(request, &mut body, state)?;
         let Some(batch) = wire.batch(&reply, round)? else {
+            if matches!(wire, crate::direct::Wire::AnthropicMessages { .. })
+                && reply["stop_reason"] == "pause_turn"
+                && round + 1 < MAX_MODEL_REQUESTS
+            {
+                if let Some(rows) = body[wire.rows_key()].as_array_mut() {
+                    rows.push(json!({ "role": "assistant", "content": reply["content"] }));
+                }
+                continue;
+            }
             let text = wire.decode(&reply)?;
             return Ok((redact(&text, request.secret.as_deref()), exchange));
         };
@@ -135,6 +150,7 @@ fn run_loop(
             round + 1 < MAX_MODEL_REQUESTS,
             "The turn reached its model request limit"
         );
+        check_turn_budget(scope, state, round + 1)?;
         let secret = request.secret.as_deref();
         ensure!(
             !contains_secret(&batch.assistant, secret),
@@ -170,6 +186,25 @@ fn run_loop(
             writer.is_none().then_some(&mut exchange),
         );
         a2a_tool::inject_between_round_inbox(scope, trusted, wire, &mut body);
+        let round_in = reply["usage"]["input_tokens"]
+            .as_u64()
+            .or_else(|| reply["usage"]["prompt_tokens"].as_u64());
+        let _ = maybe_auto_compact(
+            scope,
+            request,
+            &mut prefix,
+            &mut body,
+            state,
+            round_in,
+            &mut ctx_gate,
+        );
+        maybe_inject_context_pressure(
+            scope,
+            wire,
+            &mut body,
+            round_in,
+            &mut ctx_gate.warned_pressure,
+        );
     }
     bail!("The turn reached its model request limit")
 }
@@ -183,7 +218,7 @@ fn execute_batch(
     connector: &mut Option<BufReader<LocalStream>>,
     external: &mut Catalog,
     prefix: &mut super::compact::Prefix,
-    loop_guard: &mut DuplicateReadGuard,
+    loop_guard: &mut LoopGuard,
     body: &mut Value,
     batch: &super::tool_wire::Batch,
     prepared: Vec<ToolCall<'_>>,
@@ -201,12 +236,24 @@ fn execute_batch(
             remaining > 0,
             "Tool conversation exceeds context byte limit"
         );
+        let intent = intent::Intent::of(&call.args);
         let result = facade::route(&call, scope, trusted)
             .and_then(|routed| {
-                if let Some(repeat_err) = loop_guard.observe(&routed, external) {
+                if let Some(repeat_err) = loop_guard.check_before(&routed, external) {
                     return Ok(repeat_err);
                 }
-                execute(scope, connector, external, &routed, state, request)
+                let stated = (&routed, &intent);
+                let out =
+                    dispatch::execute_stated(scope, connector, external, stated, state, request)
+                        .map(|val| spill_if_oversized(val, routed.id, &scope.cwd, trusted));
+                match &out {
+                    Ok(v) => loop_guard.record_outcome(&routed, external, v),
+                    Err(e) => {
+                        let as_err = tools::error_result(&e.to_string());
+                        loop_guard.record_outcome(&routed, external, &as_err);
+                    }
+                }
+                out
             })
             .unwrap_or_else(|error| {
                 safe_tool_output(
@@ -297,29 +344,6 @@ fn scrub(value: &mut Value, key: &str) {
 
 fn redact(text: &str, secret: Option<&str>) -> String {
     secret.map_or_else(|| text.to_owned(), |key| text.replace(key, "[redacted]"))
-}
-
-#[derive(Default)]
-struct DuplicateReadGuard {
-    counts: std::collections::BTreeMap<(String, String), usize>,
-}
-
-impl DuplicateReadGuard {
-    fn observe(&mut self, call: &ToolCall<'_>, external: &Catalog) -> Option<Value> {
-        if !facade::is_idempotent_read(call, external) {
-            self.counts.clear();
-            return None;
-        }
-        let key = (call.name.to_owned(), call.args.to_string());
-        let count = self.counts.entry(key).or_insert(0);
-        *count += 1;
-        if *count < DUPLICATE_READ_LIMIT {
-            return None;
-        }
-        Some(tools::error_result(
-            "Duplicate read-only tool call with identical arguments and no intervening state change. Reuse the evidence already in context, change parameters (e.g. `line`/`offset`), or conclude.",
-        ))
-    }
 }
 
 pub(in crate::agent) fn ensure_active(state: &Mutex<State>) -> Result<()> {

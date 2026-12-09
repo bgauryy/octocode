@@ -43,11 +43,7 @@ impl Session {
         summary: &str,
         pending: bool,
     ) -> Result<Value> {
-        let covered = self
-            .history
-            .iter()
-            .rposition(|m| matches!(m, Message::User(_)))
-            .unwrap_or(0);
+        let covered = self.history.iter().rposition(Message::is_user).unwrap_or(0);
         let bytes = |history: &[Message]| {
             wire.body(&self.model, &compact::projection(history))[wire.rows_key()]
                 .to_string()

@@ -55,7 +55,7 @@ Key manifest rules (enforced in both Zod and Rust):
 - Requires every `[[keybinding]]` and `[[menu]]` to reference a declared `[[command]]`.
 - Requires `"events"` for `[[on]]`, `"agent"` for `[agent]` / `[[agent.tool]]`, and `"write:editor"` with `where = "editor"` for `result = "replace"`.
 - Caps each plugin at one `placement = "rail"` view and two `[[status]]` items.
-- Data-only plugins omit `plugin.wasm` and declare `[[language]]` highlighting rules or `[[server]]` entries (`runtime` plus at least one `[[server.install]]` recipe).
+- Data-only plugins omit `plugin.wasm` and declare `[[language]]` highlighting rules, `[[snippet]]` completion templates (`extensions`, `prefix`, `body`, optional `description`), or `[[server]]` entries (`runtime` plus at least one `[[server.install]]` recipe).
 - Runtime plugins must export `memory`, `tiny_alloc: (i32) -> i32`, `tiny_view: (i32, i32) -> i64` when `[[view]]` or `[[status]]` is declared, and `tiny_event` (or `tiny_run` / `tiny_agent_tool`) with `(i32, i32, i32, i32) -> i64`.
 
 ## Install, signing, consent, and lifecycle CLI

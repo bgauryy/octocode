@@ -128,6 +128,8 @@ pub enum Msg {
     LspRss(Vec<(u64, String, u64)>),
     /// A language server missed an edit to this file: send it the whole text again.
     LspResync(PathBuf),
+    /// A language server requested `workspace/inlayHint/refresh`.
+    LspInlayRefresh(super::servers::ServerId),
     /// An editor's question for its file's language server, or the server's answer.
     Lsp(PathBuf, crate::lsp::Event),
     /// A file read from disk, to show in a tab.

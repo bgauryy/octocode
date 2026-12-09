@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use tiny_lsp::{
-    CodeActionItem, Completion, Completions, DocumentSymbolItem, FormatOptions, Hover, Location,
-    Position, Signatures, TextEdit, WorkspaceEdit,
+    CodeActionItem, Completion, Completions, DocumentSymbolItem, FormatOptions, Hover,
+    InlayHintItem, Location, NavTarget, Position, Signatures, TextEdit, WorkspaceEdit,
 };
 
 /// What the editor asks a language server about. Each `at` is a character index into the
@@ -25,6 +25,10 @@ pub enum Ask {
     Signature { at: usize, trigger: Option<String> },
     /// All references to the symbol at `at` (`Shift+F12`).
     References { at: usize },
+    /// Extended semantic jump (`TypeDefinition`, `Implementation`, `Declaration`) at `at`.
+    Navigate { target: NavTarget, at: usize },
+    /// Viewport-bounded `textDocument/inlayHint` query across `[start_line..end_line]`.
+    InlayHints { start_line: u32, end_line: u32 },
     /// Rename the symbol at `at` to `new_name`.
     Rename { at: usize, new_name: String },
     /// Code actions / quick fixes overlapping `start..end` (`Cmd/Ctrl+.`).
@@ -92,13 +96,17 @@ impl Ask {
             | Self::Completion { at, .. }
             | Self::Signature { at, .. }
             | Self::References { at }
+            | Self::Navigate { at, .. }
             | Self::Rename { at, .. } => Some((pos_of(at), None)),
             Self::CodeAction { start, end }
             | Self::Format {
                 range: Some((start, end)),
                 ..
             } => Some((pos_of(start), Some(pos_of(end)))),
-            Self::Resolve(_) | Self::DocumentSymbols | Self::Format { range: None, .. } => None,
+            Self::Resolve(_)
+            | Self::DocumentSymbols
+            | Self::InlayHints { .. }
+            | Self::Format { range: None, .. } => None,
         }
     }
 }
@@ -116,6 +124,11 @@ pub enum Answer {
     Resolved(Option<Completion>),
     Signature(Option<Signatures>),
     References(Vec<Location>),
+    Locations {
+        target: NavTarget,
+        locations: Vec<Location>,
+    },
+    InlayHints(Vec<InlayHintItem>),
     Rename(anyhow::Result<Option<WorkspaceEdit>>),
     CodeAction(Vec<CodeActionItem>),
     DocumentSymbols(Vec<DocumentSymbolItem>),

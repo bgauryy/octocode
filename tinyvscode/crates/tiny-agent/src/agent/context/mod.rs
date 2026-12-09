@@ -6,6 +6,7 @@ mod cache_usage;
 pub(in crate::agent) mod compact;
 pub mod envelope;
 pub(in crate::agent) mod instructions;
+pub mod multimodal;
 pub(in crate::agent) mod warm_follow;
 
 pub(in crate::agent) use crate::agent::{

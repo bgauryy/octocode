@@ -8,6 +8,8 @@ pub(crate) mod chat_plan;
 mod composer;
 pub(crate) mod connections;
 mod context_files;
+#[cfg(any(test, feature = "scripted"))]
+mod demo;
 mod editor_context;
 mod empty_chat;
 mod inline_review;

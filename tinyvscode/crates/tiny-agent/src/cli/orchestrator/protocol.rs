@@ -18,7 +18,7 @@ pub(super) enum Command {
     A2A(Value),
     SetModel { session: String, model: String },
     TranscriptPage(String),
-    Prompt { session: String, text: String },
+    Prompt { session: String, blocks: Vec<Value> },
     Cancel(String),
 }
 
@@ -95,7 +95,7 @@ impl Command {
             ),
             "agent_a2a" => {
                 crate::tools::validate(
-                    &crate::a2a::schema(),
+                    &crate::a2a::peer_schema(),
                     &Value::Object(args.clone()),
                     "arguments",
                 )
@@ -103,11 +103,8 @@ impl Command {
                 return Ok(Self::A2A(Value::Object(args.clone())));
             }
             "agent_prompt" => (
-                Self::Prompt {
-                    session: text("sessionId")?,
-                    text: text("text")?,
-                },
-                &["sessionId", "text"],
+                parse_prompt_cmd(args, text("sessionId")?, text("text")?)?,
+                &["sessionId", "text", "images"],
             ),
             "agent_cancel" => (Self::Cancel(text("sessionId")?), &["sessionId"]),
             _ => return Err(RpcError::invalid_params("Unknown agent tool")),
@@ -117,6 +114,34 @@ impl Command {
         }
         Ok(command)
     }
+}
+
+fn parse_prompt_cmd(
+    args: &Map<String, Value>,
+    session: String,
+    prompt_text: String,
+) -> Result<Command, RpcError> {
+    let mut blocks = Vec::new();
+    if let Some(imgs) = args.get("images") {
+        let arr = imgs
+            .as_array()
+            .ok_or_else(|| RpcError::invalid_params("`images` must be an array"))?;
+        for img in arr {
+            let mime = img
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| RpcError::invalid_params("Image requires `mimeType`"))?;
+            let data = img
+                .get("data")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| RpcError::invalid_params("Image requires base64 `data`"))?;
+            blocks.push(json!({"type": "image", "mimeType": mime, "data": data}));
+        }
+    }
+    blocks.push(json!({"type": "text", "text": Value::String(prompt_text)}));
+    Ok(Command::Prompt { session, blocks })
 }
 
 pub(super) fn describe(method: &str, result: &mut Value) {
@@ -139,7 +164,12 @@ pub(super) fn describe(method: &str, result: &mut Value) {
 
 fn tools_list() -> Value {
     json!([
-        tool("agent_profile", "Bound profile metadata.", &[], true),
+        tool(
+            "agent_profile",
+            "Bound profile metadata and configured models.",
+            &[],
+            true
+        ),
         tool("agent_session_new", "New workspace session.", &[], false),
         tool(
             "agent_session_fork",
@@ -196,16 +226,17 @@ fn tools_list() -> Value {
         ),
         json!({
             "name": "agent_tasks",
-            "description": "Shared persistent repo task DAG (`set`, `claim`, `update`, `changed`, `status`, `clear`), writer-conflict check, and `stale` propagation.",
+            "description": "Shared persistent repo task DAG: `set`(tasks[]), `claim`(taskId, owner), `update`(taskId, status, opt summary), `changed`(path), `status`, or `clear`.",
             "inputSchema": {
                 "type": "object",
+                "required": ["action"],
                 "properties": {
                     "action": {"type": "string", "enum": ["set", "claim", "update", "changed", "status", "clear"]},
                     "tasks": {"type": "array", "maxItems": 64, "items": crate::a2a::task_item_schema()},
                     "taskId": {"type": "string", "minLength": 1},
                     "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "failed", "stale"]},
-                    "owner": {"type": "string"},
-                    "path": {"type": "string"},
+                    "owner": {"type": "string", "minLength": 1},
+                    "path": {"type": "string", "minLength": 1},
                     "summary": {"type": "string"}
                 },
                 "additionalProperties": false
@@ -214,16 +245,11 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "agent_a2a",
-            "description": "Shared repo A2A hub: `peers`, `send` (request requires `goals`+`kpis`), `inbox`, `reply`, or `tasks`.",
-            "inputSchema": crate::a2a::schema(),
+            "description": "Shared repo A2A peer hub: `peers`(opt status/task/paths), `send`(to|'*', kind, summary; request needs goals+kpis), `inbox`(opt ack/after), or `reply` (DAG ops -> `agent_tasks`).",
+            "inputSchema": crate::a2a::peer_schema(),
             "annotations": {"readOnlyHint": false}
         }),
-        tool(
-            "agent_prompt",
-            "Run `text` prompt on loaded `sessionId` (returns reply + usage).",
-            &["sessionId", "text"],
-            false
-        ),
+        prompt_tool_spec(),
         tool(
             "agent_cancel",
             "Cancel active prompt.",
@@ -231,6 +257,36 @@ fn tools_list() -> Value {
             false
         ),
     ])
+}
+
+fn prompt_tool_spec() -> Value {
+    json!({
+        "name": "agent_prompt",
+        "description": "Run `text` prompt (plus optional `images`) on loaded `sessionId` (returns reply + usage).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["sessionId", "text"],
+            "additionalProperties": false,
+            "properties": {
+                "sessionId": {"type": "string", "minLength": 1},
+                "text": {"type": "string", "minLength": 1},
+                "images": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "required": ["mimeType", "data"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "mimeType": {"type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"]},
+                            "data": {"type": "string", "minLength": 1}
+                        }
+                    }
+                }
+            }
+        },
+        "annotations": {"readOnlyHint": false}
+    })
 }
 
 fn tool(name: &str, description: &str, fields: &[&str], read_only: bool) -> Value {

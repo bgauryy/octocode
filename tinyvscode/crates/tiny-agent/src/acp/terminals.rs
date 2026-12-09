@@ -157,17 +157,24 @@ fn serve_create(
         .get("outputByteLimit")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
-
-    let tid = gov
-        .create(ExecSpec {
-            command,
-            args,
-            cwd,
-            env,
-            output_byte_limit,
-            wall_timeout: None,
-        })
-        .map_err(|e| RpcError::new(INVALID_PARAMS, e.to_string()))?;
+    let background = map
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let spec = ExecSpec {
+        command,
+        args,
+        cwd,
+        env,
+        output_byte_limit,
+        wall_timeout: None,
+    };
+    let created = if background {
+        gov.create_background(spec)
+    } else {
+        gov.create(spec)
+    };
+    let tid = created.map_err(|e| RpcError::new(INVALID_PARAMS, e.to_string()))?;
     Ok(json!({ "terminalId": tid }))
 }
 

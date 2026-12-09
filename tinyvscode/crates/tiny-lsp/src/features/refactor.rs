@@ -11,10 +11,52 @@ use super::position::{Range, char_index_of, position, range};
 use super::{provided, uint};
 use crate::client::{Location, path_of};
 
+/// Semantic jump target beyond `textDocument/definition`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavTarget {
+    TypeDefinition,
+    Implementation,
+    Declaration,
+}
+
+impl NavTarget {
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::TypeDefinition => "textDocument/typeDefinition",
+            Self::Implementation => "textDocument/implementation",
+            Self::Declaration => "textDocument/declaration",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::TypeDefinition => "type",
+            Self::Implementation => "impl",
+            Self::Declaration => "decl",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::TypeDefinition => "Type Definitions",
+            Self::Implementation => "Implementations",
+            Self::Declaration => "Declarations",
+        }
+    }
+
+    pub const fn command_label(self) -> &'static str {
+        match self {
+            Self::TypeDefinition => "Go to Type Definition",
+            Self::Implementation => "Go to Implementation",
+            Self::Declaration => "Go to Declaration",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent LSP initialize server capability flags"
+    reason = "independent LSP initialize server capability flags"
 )]
 pub struct RefactorCapabilities {
     pub references: bool,
@@ -25,6 +67,22 @@ pub struct RefactorCapabilities {
     pub formatting: bool,
     /// `textDocument/rangeFormatting`.
     pub range_formatting: bool,
+    /// `textDocument/typeDefinition`.
+    pub type_definition: bool,
+    /// `textDocument/implementation`.
+    pub implementation: bool,
+    /// `textDocument/declaration`.
+    pub declaration: bool,
+}
+
+impl RefactorCapabilities {
+    pub const fn supports_nav(self, target: NavTarget) -> bool {
+        match target {
+            NavTarget::TypeDefinition => self.type_definition,
+            NavTarget::Implementation => self.implementation,
+            NavTarget::Declaration => self.declaration,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +115,9 @@ pub(crate) fn refactor_capabilities_of(capabilities: &Value) -> RefactorCapabili
         document_symbol: provided(capabilities.get("documentSymbolProvider")),
         formatting: provided(capabilities.get("documentFormattingProvider")),
         range_formatting: provided(capabilities.get("documentRangeFormattingProvider")),
+        type_definition: provided(capabilities.get("typeDefinitionProvider")),
+        implementation: provided(capabilities.get("implementationProvider")),
+        declaration: provided(capabilities.get("declarationProvider")),
     }
 }
 

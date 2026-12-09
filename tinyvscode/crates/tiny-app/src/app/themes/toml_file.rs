@@ -25,7 +25,7 @@ pub fn from_toml(text: &str, fallback_name: &str) -> Result<Theme> {
         #[serde(default)]
         terminal: std::collections::BTreeMap<String, String>,
     }
-    let file: File = tiny_core::codec::parse_toml(text)?;
+    let file: File = parse_theme_toml(text)?;
     let color = |value: &Option<String>, name: &str, under: Color32| match value {
         None => Ok(None),
         Some(text) => parse_color(text, under)
@@ -95,3 +95,36 @@ const ANSI_NAMES: [&str; 16] = [
     "bright_cyan",
     "bright_white",
 ];
+
+fn parse_theme_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    let table: tiny_core::codec::TomlTable =
+        tiny_core::codec::parse_toml(text).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let json = toml_to_json(tiny_core::codec::TomlValue::Table(table))?;
+    serde_json::from_value(json).map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+fn toml_to_json(val: tiny_core::codec::TomlValue) -> Result<serde_json::Value> {
+    use tiny_core::codec::TomlValue;
+    Ok(match val {
+        TomlValue::String(s) => serde_json::Value::String(s),
+        TomlValue::Integer(n) => serde_json::Value::Number(n.into()),
+        TomlValue::Float(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .context("non-finite float")?,
+        TomlValue::Boolean(b) => serde_json::Value::Bool(b),
+        TomlValue::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        TomlValue::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(toml_to_json)
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        TomlValue::Table(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k, toml_to_json(v)?);
+            }
+            serde_json::Value::Object(out)
+        }
+    })
+}

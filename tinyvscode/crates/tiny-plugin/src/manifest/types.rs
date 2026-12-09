@@ -334,3 +334,38 @@ pub(super) fn parse_v1_menus(
     }
     Ok((menus, targets))
 }
+
+pub(crate) fn decode_toml_str<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    let table: toml::Table = toml::from_str(text).map_err(|err| anyhow::anyhow!("{err}"))?;
+    decode_toml_table(table)
+}
+
+pub(crate) fn decode_toml_table<T: serde::de::DeserializeOwned>(table: toml::Table) -> Result<T> {
+    let json = toml_to_json(toml::Value::Table(table))?;
+    serde_json::from_value(json).map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+fn toml_to_json(val: toml::Value) -> Result<serde_json::Value> {
+    Ok(match val {
+        toml::Value::String(s) => serde_json::Value::String(s),
+        toml::Value::Integer(n) => serde_json::Value::Number(n.into()),
+        toml::Value::Float(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| anyhow::anyhow!("non-finite float in TOML"))?,
+        toml::Value::Boolean(b) => serde_json::Value::Bool(b),
+        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        toml::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(toml_to_json)
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        toml::Value::Table(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k, toml_to_json(v)?);
+            }
+            serde_json::Value::Object(out)
+        }
+    })
+}

@@ -1,4 +1,5 @@
-//! Provider-reported per-turn token counts. Missing counters and observed zeroes are distinct.
+//! Provider-reported per-turn token counts, cache-tier breakdowns, latency, and rate-limit telemetry.
+//! Missing counters and observed zeroes are distinct.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -14,6 +15,11 @@ pub struct Count {
 }
 
 impl Count {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.tokens.is_none() && self.reports == 0 && self.complete_reports == 0
+    }
+
     pub(crate) fn add(&mut self, value: Option<u64>, complete: bool) {
         if let Some(value) = value {
             let sum = self.tokens.unwrap_or(0).checked_add(value);
@@ -45,6 +51,27 @@ impl Count {
     }
 }
 
+/// Provider HTTP response telemetry (remaining quota & request trace ID) captured with zero token cost.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProviderRateLimit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_remaining: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_remaining: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+impl ProviderRateLimit {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.requests_remaining.is_none()
+            && self.tokens_remaining.is_none()
+            && self.request_id.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TurnUsage {
@@ -55,6 +82,16 @@ pub struct TurnUsage {
     pub output: Count,
     pub cache_read: Count,
     pub cache_write: Count,
+    #[serde(default, skip_serializing_if = "Count::is_empty")]
+    pub reasoning: Count,
+    #[serde(default, skip_serializing_if = "Count::is_empty")]
+    pub cache_write_1h: Count,
+    #[serde(default, skip_serializing_if = "Count::is_empty")]
+    pub cache_write_5m: Count,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<ProviderRateLimit>,
     pub partial_turn: bool,
 }
 
@@ -83,6 +120,10 @@ impl TurnUsage {
             self.cache_read.display(expected),
             self.cache_write.display(expected)
         );
+        if let Some(r) = self.reasoning.tokens.filter(|&n| n > 0) {
+            use std::fmt::Write as _;
+            let _ = write!(text, " · {r} reasoning");
+        }
         if let Some(g) = self.context {
             use std::fmt::Write as _;
             let _ = write!(text, " · context {} / {}", g.used, g.size);
@@ -103,6 +144,9 @@ impl TurnUsage {
                     report.output,
                     report.cache_read,
                     report.cache_write,
+                    report.reasoning,
+                    report.cache_write_1h,
+                    report.cache_write_5m,
                 ]
                 .iter()
                 .all(|c| {
@@ -112,7 +156,6 @@ impl TurnUsage {
                 }))
             .then_some(report);
         }
-        // Compatibility with Tinyeditor workers that only published prompt-cache statistics.
         let old = &result["_meta"]["tinyeditor/cacheUsage"];
         let responses = old["responses"].as_u64().filter(|n| *n > 0)?;
         let counter = |tokens: &str, reports: &str| {
@@ -139,10 +182,15 @@ impl TurnUsage {
 
     pub fn cache_metadata(&self) -> Option<Value> {
         let responses = self.responses?;
-        (self.cache_read.tokens.is_some() || self.cache_write.tokens.is_some()).then(||json!({
-            "responses":responses,"reportedReadTokens":self.cache_read.tokens,"readReports":self.cache_read.reports,
-            "reportedWriteTokens":self.cache_write.tokens,"writeReports":self.cache_write.reports
-        }))
+        (self.cache_read.tokens.is_some() || self.cache_write.tokens.is_some()).then(|| {
+            json!({
+                "responses": responses,
+                "reportedReadTokens": self.cache_read.tokens,
+                "readReports": self.cache_read.reports,
+                "reportedWriteTokens": self.cache_write.tokens,
+                "writeReports": self.cache_write.reports,
+            })
+        })
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -153,6 +201,15 @@ impl TurnUsage {
         self.output.merge(other.output);
         self.cache_read.merge(other.cache_read);
         self.cache_write.merge(other.cache_write);
+        self.reasoning.merge(other.reasoning);
+        self.cache_write_1h.merge(other.cache_write_1h);
+        self.cache_write_5m.merge(other.cache_write_5m);
+        if let Some(ms) = other.latency_ms {
+            self.latency_ms = Some(self.latency_ms.unwrap_or(0).saturating_add(ms));
+        }
+        if other.rate_limit.is_some() {
+            self.rate_limit.clone_from(&other.rate_limit);
+        }
         self.partial_turn |= other.partial_turn;
     }
 

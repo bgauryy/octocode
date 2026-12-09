@@ -1,19 +1,9 @@
 use super::{Event, Host, Message, Pending};
-use crate::direct::{MAX_CONTEXT_BYTES, Request, compact, start_inner};
+use crate::direct::{
+    MAX_CONTEXT_BYTES, Request, compact, context::multimodal, start_inner_with_thoughts,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-fn extract_prompt_text(p: &Value) -> Result<String> {
-    let mut text = String::new();
-    for block in p["prompt"]
-        .as_array()
-        .context("Prompt must contain text blocks")?
-    {
-        ensure!(block["type"] == "text", "Only text prompts are supported");
-        text.push_str(block["text"].as_str().context("Missing text")?);
-    }
-    ensure!(!text.trim().is_empty(), "Empty prompt");
-    Ok(text)
-}
 
 impl Host {
     pub(super) fn prompt(&mut self, sid: &str, id: &Value, p: &Value) -> Result<()> {
@@ -25,7 +15,12 @@ impl Host {
         let round_writer = self.round_writer(sid);
         let session = self.sessions.get_mut(sid).context("Unknown session")?;
         ensure!(session.pending.is_none(), "Session has an active turn");
-        let text = extract_prompt_text(p)?;
+        let blocks = p["prompt"]
+            .as_array()
+            .context("Prompt must contain content blocks")?;
+        let user_msg =
+            multimodal::parse_prompt_blocks(blocks, self.secret.as_deref().map(String::as_str))?;
+        let text = user_msg.parts().1.to_owned();
         if let Some(skill) = crate::direct::workspace_tools::selected_id(
             std::path::Path::new(&session.cwd),
             &self.harness.personal_home,
@@ -40,24 +35,27 @@ impl Host {
                 skill.to_owned(),
             ));
         }
-        ensure!(
-            self.secret
-                .as_deref()
-                .is_none_or(|key| !text.contains(key.as_str())),
-            "The prompt contains the provider credential"
-        );
-        let advisor = advisor_input(&text)?;
-        let warm_subagent = crate::direct::warm_follow::parse_subagent_slash(&text)?;
+        let is_plain_user = matches!(user_msg, Message::User(_));
+        let advisor = if is_plain_user {
+            advisor_input(&text)?
+        } else {
+            None
+        };
+        let warm_subagent = if is_plain_user {
+            crate::direct::warm_follow::parse_subagent_slash(&text)?
+        } else {
+            None
+        };
         let extra_bytes = warm_subagent
             .as_ref()
             .map_or(0, |s| s.len().saturating_sub(text.len()));
         // Persist the user's raw `/subagent ...` message in the journal so subsequent normal
         // turns never inherit `SUBAGENT_DIRECTIVE` ("do NOT call any tools").
-        let (write_lock, mut messages) = session.begin(
+        let (write_lock, mut messages) = session.begin_msg(
             &self.journal,
             sid,
             &self.harness.default_model,
-            text,
+            user_msg,
             extra_bytes,
         )?;
         let advisory = advisor.is_some();
@@ -71,9 +69,8 @@ impl Host {
         let cache_policy = session.cache_policy;
         let events = self.events.clone();
         let key = sid.to_owned();
-        let live = self.events.clone();
-        let live_id = sid.to_owned();
-        let turn = start_inner(
+        let (pub_sink, thought_sink) = stream_sinks(&self.events, sid);
+        let turn = start_inner_with_thoughts(
             Request {
                 options: super::super::TurnOptions {
                     role: if advisory {
@@ -95,10 +92,8 @@ impl Host {
             },
             scope,
             Some(self.binding.clone()),
-            Some(std::sync::Arc::new(move |text| {
-                live.send(Event::Delta(live_id.clone(), text))
-                    .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
-            })),
+            Some(pub_sink),
+            Some(thought_sink),
             Some(round_writer),
             move |result| {
                 let _ = events.send(Event::Done(key, result));
@@ -115,6 +110,24 @@ impl Host {
         });
         Ok(())
     }
+}
+
+fn stream_sinks(
+    tx: &std::sync::mpsc::SyncSender<Event>,
+    sid: &str,
+) -> (crate::agent::PublicDelta, crate::agent::PublicDelta) {
+    let (live, live_id) = (tx.clone(), sid.to_owned());
+    let (th, th_id) = (tx.clone(), sid.to_owned());
+    (
+        std::sync::Arc::new(move |delta| {
+            live.send(Event::Delta(live_id.clone(), delta))
+                .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
+        }),
+        std::sync::Arc::new(move |thought| {
+            th.send(Event::Thought(th_id.clone(), thought))
+                .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
+        }),
+    )
 }
 
 /// Only material in the user's current submission crosses the advisory boundary.
@@ -154,12 +167,30 @@ fn apply_ephemeral_subagent(messages: &mut [Message], history: &[Message], sub_p
 }
 
 impl super::Session {
+    #[cfg(test)]
     fn begin(
         &mut self,
         journal: &crate::direct::history::History,
         sid: &str,
         default_model: &str,
         text: String,
+        extra_bytes: usize,
+    ) -> Result<(std::fs::File, Vec<Message>)> {
+        self.begin_msg(
+            journal,
+            sid,
+            default_model,
+            Message::User(text),
+            extra_bytes,
+        )
+    }
+
+    fn begin_msg(
+        &mut self,
+        journal: &crate::direct::history::History,
+        sid: &str,
+        default_model: &str,
+        user_msg: Message,
         extra_bytes: usize,
     ) -> Result<(std::fs::File, Vec<Message>)> {
         let write_lock = journal.lock(sid)?;
@@ -177,7 +208,9 @@ impl super::Session {
                 .iter()
                 .rev()
                 .find_map(|m| match m {
-                    Message::User(_) | Message::Checkpoint { .. } => Some(true),
+                    Message::User(_) | Message::UserMedia { .. } | Message::Checkpoint { .. } => {
+                        Some(true)
+                    }
                     Message::Assistant(_) => Some(false),
                     Message::ToolExchange { rows, .. } if !rows.is_empty() => Some(true),
                     Message::ToolExchange { .. } => None,
@@ -187,11 +220,11 @@ impl super::Session {
             self.history
                 .push(Message::Assistant(compact::INTERRUPTED.to_owned()));
         }
-        self.history.push(Message::User(text));
+        self.history.push(user_msg);
         let mut messages = compact::projection(&self.history);
         if interrupted
             && previous == 0
-            && let Some(Message::User(text)) = messages.last_mut()
+            && let Some(Message::User(text) | Message::UserMedia { text, .. }) = messages.last_mut()
         {
             text.insert_str(0, &format!("{}\n\n", compact::INTERRUPTED));
         }

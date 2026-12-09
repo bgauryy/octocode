@@ -1,78 +1,275 @@
-# `tinyeditor`
+# tinyeditor
 
-Native `10.18 MiB` single-binary Rust code editor: line/hunk Git staging, persistent `--pty-daemon` terminals, in-process `ripgrep` search, language-server client, signed WebAssembly plugins, and built-in MCP/ACP coding-agent runtime—with zero Electron, Node.js, or bundled browser engine.
+**An agentic code editor. The editor and the agent are one 9.67 MiB binary.**
 
-| Guide | Covers |
-|---|---|
-| [Documentation index](docs/README.md) | All user, plugin, agent, and architecture guides |
-| [Features and workflows](docs/FEATURES.md) | Editing aids, multi-root workspaces, Git, search, terminals, LSP, and `config.toml` |
-| [Coding agents](docs/AGENTS.md) | Direct-API Tiny Agent, ACP/MCP setup, 11 built-in tools, build QoS, and CoW sandboxes |
-| [Plugin platform](docs/PLUGINS.md) · [`create-plugin`](skills/create-plugin/SKILL.md) | `manifest_version = 1` packages, Ed25519 signing, `wasmi` ABI, UI slots, and host calls |
-| [Architecture and efficiency](docs/ARCHITECTURE.md) | 10-crate boundaries, warm workspace pool, runtime flows, and memory/CPU bounds |
-| [Benchmarks vs VS Code](benchmark/README.md) | Head-to-head numbers, microbenchmarks, `budget.sh` gates, and [methodology](benchmark/VSCODE_COMPARISSON.md) |
-| [Release tinyeditor](docs/RELEASING.md) · [Engineering rules](AGENTS.md) | Desktop installers, CI release tags, and contributor/agent rules |
+Edit, stage diffs, run shells, use language servers, install plugins, and run a coding agent. macOS, Linux, and Windows. The macOS app on disk is 10.07 MiB.
 
-## Summary — `tinyeditor` vs Visual Studio Code `1.149.0`
+<table>
+<tr>
+<td align="center"><strong>10.07 MiB</strong><br>macOS app on disk</td>
+<td align="center"><strong>9.67 MiB</strong><br>binary, editor and agent</td>
+<td align="center"><strong>6.18 MiB</strong><br>disk image</td>
+<td align="center"><strong>105–148 ms</strong><br>first frame</td>
+</tr>
+<tr>
+<td align="center"><strong>0%</strong><br>CPU when idle</td>
+<td align="center"><strong>141.6 MiB</strong><br>desktop, one shell</td>
+<td align="center"><strong>170 MiB</strong><br>10 shells, 0.20% CPU</td>
+<td align="center"><strong>2.66 MiB</strong><br>headless, no window</td>
+</tr>
+</table>
 
-Measured on Apple silicon (`Darwin 25.6.0`, 14 CPUs, isolated profiles and clean `ZDOTDIR`, `0` swap) comparing `tinyeditor` (`6c429712`, `10.18 MiB` V3 10-crate build) against Visual Studio Code `1.149.0` (`fd90a6de`, `1.54 GiB` bundle, `--disable-extensions`):
+Rust core. WebAssembly plugins. The agent is already in the binary. [Under the hood](#under-the-hood).
 
-![tinyeditor vs Visual Studio Code 1.149.0 all-workload candlestick benchmark](./benchmark/assets/vscode-comparison-candles.svg)
+## Benchmarks
 
-| Metric | `tinyeditor` (`6c429712`) | VS Code `1.149.0` (`fd90a6de`) | Advantage |
-|---|---:|---:|---|
-| **Release size on disk** | **`10.18 MiB`** (`1` binary, `0` extra `.dylib`s) | `1,580.85 MiB` (`1.54 GiB` `.app`) | **`155×` smaller** |
-| **Headless MCP server (`--headless`)** | **`2.69 MiB`** footprint (`12.39 MiB` RSS, `2` threads, `8` FDs) | Requires GUI / tunnel host | **`241 KiB` live `malloc`** |
-| **Settled GUI + 1 PTY (`130 ms` Frame 1)** | **`134.89 MiB`** footprint (`118.52 MiB` RSS, `14` threads, `0.0%` CPU) | `990.03 MiB` AI-off / `1,060.19 MiB` default AI (`1,540–2,043 MiB` RSS) | **`7.3×–7.9×` lower footprint (`13×–17×` lower RSS)** |
-| **Runtime heap (`vmmap --summary`)** | **`14.6 MiB`** live (`21.1 MiB` dirty) Rust `malloc` | `195.4 MiB` V8 + `146.9 MiB` PartitionAlloc (`Renderer` alone) | **`16.2×` smaller dirty heap** |
-| **Cold CLI (`--keys` vs `code --version`)** | **`17.74 ms`** wall · **`5 ms` CPU** | `96.58 ms` wall · `75 ms` CPU | **`5.4×` faster · `15×` lower CPU** |
-| **`20` live `/dev/ttys*` `zsh` PTYs** | **`102.77 MiB`** footprint (`182.59 MiB` RSS, **`0.0%` CPU**) | `1,192.34 MiB` footprint (`1,729.45 MiB` RSS, `10.2%` CPU) | **`11.6×` lower footprint · `9.5×` lower RSS** |
-| **`8 × 100k` 24-bit ANSI RGB flood** | **`+50.06 MiB`** retained (`184.09 MiB` RSS, `5.55 s` CPU) | `+1,299.52 MiB` retained (`2,885.13 MiB` RSS, `9.45 s` CPU) | **`26×` less flood RAM retained** |
-| **Typing `50` keys under PTY flood (`100k` lines)** | **`5.14 ms` median · `12.28 ms` p95** (`1.02 ms` whole-frame avg) | — | **100% inside `16.67 ms` (`60 Hz`) budget** |
+tinyeditor 0.1.0, Zed 1.32.0, and Visual Studio Code 1.149.0 on one Apple M4 Pro (14 cores, 48 GiB, macOS 25.6), same 1,500-file repository. Zed's desktop figure is with no shell. The tinyeditor figure beside it includes one zsh. VS Code is shown with AI features off and with the default install. Bars are a log scale: shorter is smaller. Heap leaves out the macOS window surface, about 80 MiB.
 
-Details and reproduction commands: [Benchmark hub](benchmark/README.md) · [Methodology](benchmark/VSCODE_COMPARISSON.md) · [`scripts/budget.sh`](scripts/budget.sh).
+```text
+App on disk
+  tinyeditor   ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░  10.07 MiB
+  Zed          ███████████████████████░░░░░░░░░░░░░░  181.82 MiB     18.1×
+  VS Code      ████████████████████████████████░░░░░  1,580.85 MiB   157×
 
-## Build and run
+Live heap
+  tinyeditor   ████████████░░░░░░░░░░░░░░░░░░░░░░░░░  15.1 MiB
+  Zed          █████████████████░░░░░░░░░░░░░░░░░░░░  55.1 MiB        3.6×
+  VS Code      ███████████████████████████░░░░░░░░░░  545 MiB         36×
 
-Prerequisites: Rust `1.95` or newer and `git` on `PATH`.
-
-```bash
-./build.sh                                       # build release binary (target/release/tinyeditor)
-./build.sh --dev                                 # build incremental debug binary
-./build.sh --app                                 # build release + dist/Tinyeditor.app & DMG (macOS)
-
-./start.sh [--trust] [FOLDER | .code-workspace]  # open workspace (or --welcome / -r PATH / -d detached)
+Desktop RAM
+  tinyeditor   █████████████████████░░░░░░░░░░░░░░░░  141.6 MiB     1 shell
+  Zed          ██████████████████████░░░░░░░░░░░░░░░  176.7 MiB     0 shells
+  VS Code      ███████████████████████████████░░░░░░  1,239 MiB     AI off
+  VS Code      ████████████████████████████████░░░░░  1,403 MiB     default
 ```
 
-Direct CLI modes:
+| | tinyeditor 0.1.0 | Zed 1.32.0 | VS Code 1.149.0 |
+|---|---:|---:|---:|
+| App on disk | 10.07 MiB | 181.82 MiB | 1,580.85 MiB |
+| Live heap | 15.1 MiB | 55.1 MiB | 545 MiB |
+| Desktop RAM | 141.6 MiB, 1 zsh | 176.7 MiB, 0 shells | 1,239 MiB AI off, 1,403 MiB default |
+| 10 shells, idle | 170 MiB, 0.20% CPU | — | 1,131 MiB, 19.8% CPU |
+| Headless server | 2.66 MiB, 0% CPU | — | — |
+| Cold `--version` | 15.4 ms | 16.0 ms | 86.5 ms |
 
-```bash
-target/release/tinyeditor [--trust] [FOLDER]     # open desktop window (-r reuses active window; --welcome opens Welcome)
-target/release/tinyeditor --headless [FOLDER]    # zero-GUI workspace MCP + LSP + v1 plugin host
-target/release/tinyeditor --mcp [FOLDER]         # stdio MCP proxy to active/warm window or --headless
-target/release/tinyeditor --agents <subcommand>  # list | use | save-profile | save-server | set-key | import-pi
-target/release/tinyeditor --agent-api <ID>       # serve named API or Codex profile over ACP v1 stdio
-target/release/tinyeditor --agent-mcp <ID>       # expose named profile chat operations over MCP stdio
-target/release/tinyeditor --share-skills <DIR>   # serve skill bundles as MCP skill:// resources
-target/release/tinyeditor --pty-daemon           # background PTY persistence host
-target/release/tinyeditor --plugin <subcommand>  # list | install | uninstall | keygen | sign | check
-target/release/tinyeditor --sandbox <subcommand> # create [--name ID] | list | remove <ID>
-target/release/tinyeditor --install <PATH>       # import color themes from VS Code folder or .vsix
+Scrolling a 4,000-line Rust file averaged 0.89 ms (1.50 ms at the 95th percentile), inside an 8.33 ms frame at 120 Hz.
+
+[Full benchmark](benchmark/README.md) · [Method](benchmark/VSCODE_COMPARISSON.md)
+
+## Workbench
+
+The window is a rail, a sidebar, the editor, a right panel, and a bottom panel. A plugin uses the same slots.
+
+```text
+┌──────────────────┐ ┌────────────────┐ ┌────────────────────┐ ┌────────────────┐
+│ RAIL             │ │ SIDE           │ │ EDITOR             │ │ RIGHT          │
+│ Files            │ │ file tree      │ │ tabs and code      │ │ Agent          │
+│ Search           │ │ search         │ │ split diff         │ │ Activity       │
+│ Source Control   │ │ changes        │ │ diagnostics        │ │                │
+│ Plugins          │ │ plugins        │ │                    │ │ plugin panel   │
+│ plugin icon      │ │                │ │ plugin panel       │ │                │
+│ Settings         │ │                │ │                    │ │                │
+└──────────────────┘ └────────────────┘ └────────────────────┘ └────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────┐
+│ Terminal · Problems                                                           │
+└───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Capabilities at a glance
+The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctrl+Shift+G` Source Control, `Cmd+Shift+X` Plugins. Agent is `Ctrl+Cmd+I` (`Ctrl+Alt+I` on Windows and Linux). Terminal is `Ctrl` and backtick. On Windows and Linux, Command is Control.
 
-| Area | Highlights |
+![tinyeditor workbench with the Files sidebar, a Rust file, the Marker Radar plugin on the right, Plugin Events under the editor, and a terminal](./benchmark/assets/tinyeditor-bench-ws.png)
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<strong>Editor</strong>
+<p>Syntax highlighting, rainbow brackets, indent guides, sticky scroll, folds, multi-cursor, linked tags, inline diagnostics. Edit UTF-8 up to 16 MiB. A virtualized viewer up to 64 MiB. Autosave renames a temp file into place and leaves the original intact if the write fails. Deleted files stay in trash for 7 days. Markdown, HTML, SVG, image, and PDF preview on macOS and Windows.</p>
+</td>
+<td width="50%" valign="top">
+<strong>Agent</strong>
+<p>Claude Code, Codex, Gemini, or Cursor in a terminal tab. <a href="#agent-client-protocol">Agent Client Protocol</a> chat in the right panel: streaming Markdown, plans, approvals. A direct API for Anthropic, OpenAI, Gemini, or a loopback model. Reads unsaved tabs and live diagnostics. An edit must carry the revision from the read. Copy-on-write Git worktrees, up to four per repository. Revert undoes one agent's writes.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Git</strong>
+<p>Stage, unstage, or discard a line, a hunk, or a file. Unified or side-by-side diff. Blame on the status line. Branch, stash, fast-forward pull, push. File Timeline joins local saves and commits.</p>
+</td>
+<td valign="top">
+<strong>Terminal</strong>
+<p>Each shell runs in <code>tinyeditor --pty-daemon</code> and keeps running after the window closes, scrollback included. True color, Kitty and iTerm2 images, clickable links. With 10 live shells, the desktop is 170 MiB at 0.20% CPU.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Language servers</strong>
+<p>Detected for the folder and installed under <code>~/.tinyeditor/servers/</code>. Definition, declaration, type definition, implementation, references, viewport inlay hints, completion, signature help, quick fixes. Renaming a file can update imports.</p>
+</td>
+<td valign="top">
+<strong>Plugins</strong>
+<p>Ed25519-signed WebAssembly on <code>wasmi</code>. A rail icon, and panels on the side, the right, or the bottom. Status items, menus, and agent tools. 200 million fuel and 64 MiB of memory. 13 built-in themes. <code>tinyeditor --install</code> copies colors out of a VS Code theme. <a href="#plugin-mechanics">How a plugin runs</a>.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Workspaces</strong>
+<p>One folder, or a <code>.code-workspace</code> with up to 16 roots. <code>Ctrl+R</code> switches project in this window and keeps 8 workspaces warm. An untrusted folder stays restricted: no Git hooks, no commit, no tasks, no language server, and no mutating plugin tools until you trust it.</p>
+</td>
+<td valign="top">
+<strong>Headless</strong>
+<p><code>tinyeditor --headless</code> serves the workspace, language servers, and plugins with no window: 2.66 MiB, 0% CPU. <code>tinyeditor --mcp</code> connects Claude or Codex to the window that is already open.</p>
+</td>
+</tr>
+</table>
+
+![Side-by-side diff of a Rust file with line staging, Source Control, and the right-hand plugin panel](./benchmark/assets/tinyeditor-typing-under-load.png)
+
+## Under the hood
+
+A Rust microkernel, WebAssembly guests, and the agent in the same link. The release size gate is 10.5 MiB.
+
+```mermaid
+flowchart TB
+  bin["tinyeditor · 9.67 MiB"]
+  bin --> window["egui window"]
+  bin --> pty["PTY daemon"]
+  bin --> mcp["--mcp / --headless"]
+  window --> core["tiny-core"]
+  core --> workers["git · search · lsp · agent"]
+  core --> wasm["signed Wasm on wasmi"]
+  window <--> pty
+  window <--> mcp
+```
+
+### Rust core
+
+`tiny-core` owns workspace roots, the piece-table buffer, syntax, the plugin host, and the bridge to the window. Git, search, language servers, the terminal, and the agent are engines behind that core. They run on workers. The window paints and takes input, and applies a worker result only when the workspace and the file revision still match. Idle repaint is off.
+
+The release build uses link-time optimization across the whole binary, one codegen unit, `panic = abort`, stripped symbols, and `opt-level = "z"` on the app, the agent, and the core. Hot drawing, text shaping, regular expressions, and the terminal stay at `-Os`. Nine library crates forbid `unsafe` code.
+
+### Plugin mechanics
+
+A plugin is a folder under `~/.tinyeditor/plugins/<id>/`. The runtime (`wasmi`) is in the binary. The module is not.
+
+```text
+plugin.toml     manifest_version = 1
+plugin.sig      Ed25519 signature over the file tree
+plugin.wasm     optional wasm32-unknown-unknown module
+```
+
+`wasmi` caps each call at 200 million fuel and 64 MiB. A data-only plugin omits `plugin.wasm` and ships a language or a language-server recipe.
+
+```mermaid
+sequenceDiagram
+  participant UI as Window
+  participant W as Worker
+  participant G as Wasm guest
+  UI->>W: trigger matched
+  W->>G: tiny_view or tiny_event
+  G->>W: tiny.call
+  W->>W: grant and path check
+  W-->>UI: ViewNode or JSON envelope
+```
+
+| Step | What happens |
 |---|---|
-| **Editor & files** | ~30 built-in + plugin languages, `<= 16 MiB` `PieceBuffer` (`ChunkedLayout` below `2,000` lines, viewport-windowed above), `<= 64 MiB` virtualized viewer, multi-cursor, folding, inline `error_lens`, one-click merge conflicts, Markdown/HTML/SVG/image/PDF `WebTab` previews, and `.code-workspace` multi-root (`<= 16` roots, `8` warm workspaces). |
-| **Source Control & search** | Literal-path stage, unstage, and discard per file, hunk, or selected lines (`Alt+F5` / `Alt+Shift+F5`); commit, amend, branches, stash/pop, `--ff-only` pull, push; streaming in-process `ripgrep` search across roots and unsaved buffers (`5,000`-hit cap with overflow disclosure). |
-| **Persistent terminals** | Restart-proof `--pty-daemon` shells + `TGZ1` gzip scrollback in `state.redb`, splits, sub-line pixel scrolling, procedural box/Braille/Powerline glyphs, Kitty & iTerm2 inline graphics, `OSC 7/8/133/7501` shell integration, and terminal find. |
-| **LSP & plugins** | Auto-detected language servers (`F12`, `Shift+F12`, hold-pointer docs, completions, signature help, `Cmd/Ctrl+.` code actions, one-click installs into `~/.tinyeditor/servers/`); Ed25519-signed `manifest_version = 1` `wasmi` plugins with scoped `PLUGIN_KV`, `ViewNode` panels, CSP forms, DNS-pinned `net.fetch`, and MCP tools. |
-| **Coding agents** | Built-in Direct-API Tiny Agent (OpenAI, Anthropic, Gemini, loopback local models), ACP v1 right-panel/tab chat, `tinyeditor --mcp` (`read`, `search`, `edit`, `write`, `context`, `diagnostics`, `lsp`, `open`, `ask`, `wasm_eval`, `plugin__*`), `expectedRevision` CAS guards, one-click changeset **Revert**, `ExecGovernor` build throttling, and CoW `--sandbox` worktrees. See [Coding agents](docs/AGENTS.md). |
-| **Trust, saving & undo** | Untrusted roots open in **restricted mode** (disables Git hooks/filters/push, shells, tasks, LSP, local HTML/SVG/PDF previews, and mutating plugin tools until `--trust` or **Trust This Folder**). Atomic sibling-temp saves never truncate on write failure; dirty tabs prompt **Keep mine** vs **Reload from disk**; file tree ops undo with `Cmd/Ctrl+Z` (`7`-day / `1 GiB` `~/.tinyeditor/trash/`). |
+| Install | The host checks the Ed25519 signature, then stores consent. A new permission or a new signing key pauses the plugin until you approve it. |
+| Wake | A trigger (`startup`, `language`, `file_glob`, `command`, `view`, `agent_tool`) compiles the module on a worker. |
+| Draw | The host calls `tiny_view`. The guest returns a `ViewNode` tree (`heading`, `markdown`, `row`, `button`, `toggle`, `input`, `select`, `badge`, `code`). The window paints it on the rail, the side, the right, or the bottom. One rail view. Two status items. |
+| Call | The guest calls `tiny.call`. The host checks the grant, confines the path (`..`, escaping symlinks, and `.git/` are refused), and returns `{"ok":true}` or `{"ok":false,"error":{...}}`. Reads, Git, storage, diagnostics, and HTTP are separate permissions. |
+| Events | The active editor, the selection, and Git status coalesce. File, command, and UI events wait in a 64-slot queue. A stale generation is dropped on reload or workspace switch. |
+| Agent | Each `[[agent.tool]]` is served as `plugin__<id>__<tool>` on `--mcp` and on `--headless`. |
+
+Host operations include `fs.read`, `fs.list`, `editor.read`, `editor.apply_edit` (the edit must carry the buffer revision), `git.status`, `git.diff`, `storage.get`, `storage.set`, `editor.set_diagnostics`, and `net.fetch`. HTTP is DNS-pinned, size-capped, and limited to the hosts named in the manifest.
+
+[Plugin platform](docs/PLUGINS.md) · [Manifest and permissions](skills/create-plugin/references/manifest-and-permissions.md) · [UI and events](skills/create-plugin/references/data-ui-and-events.md) · [WebAssembly ABI](skills/create-plugin/references/wasm-and-abi.md) · [Agent tools and signing](skills/create-plugin/references/agent-and-publishing.md) · [create-plugin](skills/create-plugin/SKILL.md)
+
+Examples: [plugin-radar](examples/plugin-radar) (rail and right panels, inline diagnostics), [plugin-workbench](examples/plugin-workbench) (every slot, a form, storage, two agent tools), [plugin-polyglot](examples/plugin-polyglot) (languages and language servers, no Wasm).
+
+### The agent is in the binary
+
+`tiny-agent` is linked into `tinyeditor`. It reads unsaved tabs, diagnostics, and symbols from the open window. `--mcp` exposes those tools over the Model Context Protocol. `--headless` serves them with no window, at 2.66 MiB and 0% CPU. A write must present the revision from the read. Copy-on-write worktrees isolate parallel agents.
+
+### Agent Client Protocol
+
+ACP version 1 is the chat session. The Model Context Protocol is the tool list that session receives. A terminal is the third path: the vendor CLI in a PTY, with `TINYEDITOR_SOCKET` set.
+
+Set `protocol = "acp"` (Cursor, Gemini `gemini --acp`, Antigravity, FreeHand). The editor starts that command as a child and speaks JSON-RPC 2.0 on its stdin and stdout. The transcript is the right panel.
+
+```mermaid
+sequenceDiagram
+  participant P as Right panel
+  participant E as tinyeditor
+  participant A as ACP agent
+  P->>E: prompt
+  E->>A: initialize
+  E->>A: session/new with tinyeditor --mcp
+  E->>A: session/prompt
+  A->>E: session/update
+  A->>E: permission, fs, or terminal
+  E-->>P: Markdown, plan, approval
+```
+
+| Step | What happens |
+|---|---|
+| Handshake | `initialize` sends `protocolVersion: 1` and what this window can do: `fs/read_text_file`, `fs/write_text_file`, and `terminal/*` when the folder is trusted. |
+| Session | `session/new` or `session/load` passes the workspace directory and the MCP servers. The first server is `tinyeditor --mcp`, so the agent can read unsaved tabs, diagnostics, and symbols. `session/list` resumes an earlier chat. |
+| Turn | `session/prompt` sends text, image, document, or resource blocks. `session/update` streams Markdown, plans, and tool calls back into the panel. |
+| Approval | `session/request_permission` waits on the panel. The turn continues with the option you choose, or it stops if you cancel. |
+| Files and shells | The agent calls `fs/read_text_file` and `fs/write_text_file` on the editor. `terminal/create`, `terminal/output`, `terminal/kill`, `terminal/release`, and `terminal/wait_for_exit` run under the build governor: two heavy builds at a time by default, and a silent command is stopped after the idle timeout. A restricted folder offers no terminal. |
+| Other direction | `tinyeditor --agent-api ID` is the agent. Another ACP client drives a saved API profile or Codex on stdin and stdout. |
+
+[Coding agents](docs/AGENTS.md) · [Tiny Agent](crates/tiny-agent/TINY_AGENT.md) · [Architecture](docs/ARCHITECTURE.md)
+
+## Install
+
+### Install a release
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bgauryy/octocode/main/tinyvscode/scripts/install.sh | sh
+```
+
+Windows `.zip`, macOS `.dmg`, and Linux `.tar.gz` archives are on [GitHub Releases](docs/RELEASING.md). The script does not install the Windows zip.
+
+### Build from source
+
+Rust 1.95 or newer, and `git` on `PATH`.
+
+```bash
+./build.sh
+./build.sh --app
+./start.sh --trust /path/to/project
+```
+
+`./build.sh` builds the release binary. `./build.sh --app` also builds `Tinyeditor.app` and the disk image. `./start.sh --trust` opens a folder or a `.code-workspace` and trusts it.
+
+## Command line
+
+`tinyeditor --help` lists every flag.
+
+| Command | What it does |
+|---|---|
+| `tinyeditor [--trust] [PATH]` | Open a folder, a file, or a `.code-workspace`. `-r` reuses the open window. `--welcome` opens Welcome. |
+| `tinyeditor --headless [FOLDER]` | Workspace tools, language servers, and plugins, with no window. |
+| `tinyeditor --mcp [FOLDER]` | MCP server for the open window, or for a headless workspace. |
+| `tinyeditor --agent-api ID` | Speak ACP version 1 on stdin and stdout for a saved API or Codex profile. |
+| `tinyeditor --agent-mcp ID` | Serve session, prompt, model, task DAG, and A2A tools over MCP for a saved profile. |
+| `tinyeditor --agents …` | Profiles, API keys, MCP servers, and Pi model import. |
+| `tinyeditor --plugin …` | List, install, uninstall, sign, or check plugins. |
+| `tinyeditor --sandbox …` | Create, list, or remove a copy-on-write worktree. |
+| `tinyeditor --install PATH` | Copy colors from a VS Code theme folder or `.vsix`. |
+| `tinyeditor --keys` | Print the shortcut table. |
 
 ## Keys
 
-Run `tinyeditor --keys` or open the Command Palette (`Cmd+Shift+P` on macOS, `Ctrl+Shift+P` on Windows and Linux). Customize bindings in **Preferences: Open Keyboard Shortcuts** (`[keys]` in `~/.tinyeditor/config.toml`).
+Open the Command Palette with `Cmd+Shift+P` (`Ctrl+Shift+P` on Windows and Linux). Rebind any command in **Preferences: Open Keyboard Shortcuts** (`Cmd+K Cmd+S`, or `Ctrl+K Ctrl+S` on Windows and Linux).
+
+<details>
+<summary>Shortcut table</summary>
 
 | Action | macOS | Windows / Linux |
 |---|---|---|
@@ -81,6 +278,9 @@ Run `tinyeditor --keys` or open the Command Palette (`Cmd+Shift+P` on macOS, `Ct
 | Go to symbol in workspace | Cmd+T | Ctrl+T |
 | Open recent: switch project or `.code-workspace` in this window | Ctrl+R | Ctrl+R |
 | Select word or add next matching occurrence | Cmd+D | Ctrl+D |
+| Expand structural selection | Alt+Shift+⏵ | Alt+Shift+⏵ |
+| Shrink structural selection | Alt+Shift+⏴ | Alt+Shift+⏴ |
+| Go to matching or enclosing bracket | Cmd+Shift+\ | Ctrl+Shift+\ |
 | Indent / outdent the selected lines (one level at the caret with no selection) | Tab / Shift+Tab | Tab / Shift+Tab |
 | Indent line | Cmd+] | Ctrl+] |
 | Outdent line | Cmd+[ | Ctrl+[ |
@@ -132,6 +332,7 @@ Run `tinyeditor --keys` or open the Command Palette (`Cmd+Shift+P` on macOS, `Ct
 | Next change (diff hunk) | Alt+F5 | Alt+F5 |
 | Previous change | Alt+Shift+F5 | Alt+Shift+F5 |
 | Go to definition | F12 | F12 |
+| Go to implementation | Cmd+F12 | Ctrl+F12 |
 | Find references | Shift+F12 | Shift+F12 |
 | Quick fixes and code actions | Cmd+. | Ctrl+. |
 | Toggle soft word wrap | Alt+Z | Alt+Z |
@@ -158,26 +359,37 @@ Run `tinyeditor --keys` or open the Command Palette (`Cmd+Shift+P` on macOS, `Ct
 | Zoom out | Cmd+− | Ctrl+− |
 | Reset zoom | Cmd+0 | Ctrl+0 |
 
-Palette file and tab commands without default shortcuts: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, and `File: Copy Relative Path`.
+Palette commands without a default shortcut: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, and `File: Copy Relative Path`.
 
-## Home folder (`~/.tinyeditor`)
+</details>
 
-Override with `TINYEDITOR_HOME` (plus `TINYEDITOR_THEME` and `TINYEDITOR_PLUGINS`):
-- `config.toml` · `state.redb`: live user settings ([reference](docs/FEATURES.md#configtoml-settings-reference)) and ACID store (`TRUST`, `SESSION`, `TERMINAL_STATE`, `CHOICES`, `PLUGIN_GRANTS`, `PLUGIN_KV`, `RECENT`).
-- `themes/` · `plugins/` · `profiles/` · `servers/`: themes, signed plugins ([examples](examples)), stack profiles, and installed LSP binaries.
-- `agent-history/` · `timeline/` · `run/` · `trash/` · `recovery/`: private chat journals, save snapshots, `0700` IPC sockets, undoable trash, and crash-recovery drafts.
+## Configuration
 
-## Workspace crates (`10` crates)
+Settings live in `~/.tinyeditor` (`TINYEDITOR_HOME`, `TINYEDITOR_THEME`, `TINYEDITOR_PLUGINS`).
 
-| Crate | Role |
+- `config.toml` holds the theme, font size, shell, scrollback, autosave, `[tasks]`, `[lsp]`, `[agent]`, `[plugins]`, and `[keys]`. The [settings table](docs/FEATURES.md#configtoml-settings-reference) lists every key.
+- `themes/`, `plugins/`, `profiles/`, and `servers/` hold themes, plugins, stack profiles, and language-server binaries.
+- `state.redb`, `agent-history/`, `timeline/`, and `trash/` hold the session, chat journals, save history, and the 7-day trash.
+
+## Documentation
+
+| Guide | Covers |
 |---|---|
-| [`crates/tiny-app`](crates/tiny-app) | `tinyeditor` executable: `egui` views, editor panes, diff UI, `TermView`, web tabs, and chat UI (depends only on `tiny-core` and `tiny-ui`; Clippy view denylist enforced). |
-| [`crates/tiny-ui`](crates/tiny-ui) | Design system & renderer layer (`egui` only, zero `tiny-*` or `eframe` deps): tokens, surfaces, controls, loaders, motion, `ChunkedLayout`, virtual `list`, vector `glyphs`, `Theme`, and SFNT fonts. |
-| [`crates/tiny-core`](crates/tiny-core) | 6-layer UI-free core: `codec` & `notify`, confined `fs`, `PieceBuffer`/`History`, `grammar` tokenizer & `.vsix` reader, `SymbolIndex`, `timeline`, `lsp_offer`, unified `plugin_host`, `Bridge`, and `--headless`. |
-| [`crates/tiny-terminal`](crates/tiny-terminal) | UI-free `alacritty_terminal` session (`AnsiPalette`), `--pty-daemon`, and Kitty/iTerm2/`OSC 133`/`OSC 7501`/`DEC 2026` escape scanner. |
-| [`crates/tiny-agent`](crates/tiny-agent) | 7-layer Direct-API Tiny Agent, MCP server/proxy, `--share-skills` server, ACP v1 client, `ChangesetTracker`, and `ExecGovernor`. |
-| [`crates/tiny-lsp`](crates/tiny-lsp) | Stdio JSON-RPC LSP client, server catalog, detection, and contained installer (`#![forbid(unsafe_code)]`). |
-| [`crates/tiny-plugin`](crates/tiny-plugin) | `Manifest` v1 + legacy `api = 2..4`, Ed25519 verification, `wasmi` sandbox, `ViewNode`, and DNS-pinned `net.fetch`. |
-| [`crates/tiny-config`](crates/tiny-config) | `config.toml`, stack profiles, `state.redb` store, OS keychain, and zero-`unsafe` local `0600`/loopback `ipc`. |
-| [`crates/tiny-git`](crates/tiny-git) | Literal-pathspec `git` runner, hunk/line patch staging, restricted mode, and CoW `AgentSandbox`. |
-| [`crates/tiny-search`](crates/tiny-search) | Streaming in-process `ripgrep` search and file walk. |
+| [Documentation index](docs/README.md) | The same set, from `docs/` |
+| [Features and workflows](docs/FEATURES.md) | Editing, Git, search, terminals, language servers, `config.toml` |
+| [Coding agents](docs/AGENTS.md) | Model Context Protocol, Agent Client Protocol, permissions, copy-on-write worktrees |
+| [Plugin platform](docs/PLUGINS.md) | Package layout, signing, `tiny.call`, panels |
+| [Release tinyeditor](docs/RELEASING.md) | `.dmg`, `.tar.gz`, `.zip` |
+| [Architecture](docs/ARCHITECTURE.md) | Crates, workers, warm workspaces, bounds |
+| [Engineering rules](AGENTS.md) | Crate ownership, release ceilings, code rules |
+| [Tiny Agent](crates/tiny-agent/TINY_AGENT.md) | Agent graph, trust, providers, tool extension |
+| [Benchmarks](benchmark/README.md) | Measured size, memory, and frames |
+| [Comparison method](benchmark/VSCODE_COMPARISSON.md) | How the Zed and VS Code runs were taken |
+| [create-plugin](skills/create-plugin/SKILL.md) | Scaffold, validate, sign, and pack a plugin |
+| [create-plugin toolkit](skills/create-plugin/README.md) | The `plugin-tool.mjs` commands |
+| [Manifest and permissions](skills/create-plugin/references/manifest-and-permissions.md) | `plugin.toml`, grants, data packs |
+| [UI, storage, and events](skills/create-plugin/references/data-ui-and-events.md) | Panels, forms, `PLUGIN_KV`, triggers |
+| [WebAssembly ABI](skills/create-plugin/references/wasm-and-abi.md) | `tiny_alloc`, `tiny_view`, `tiny_event`, `tiny.call` |
+| [Agent tools and publishing](skills/create-plugin/references/agent-and-publishing.md) | `[[agent.tool]]`, Ed25519, the catalog |
+| [Bundled themes](crates/tiny-app/themes/README.md) | The 13 theme files |
+| [Bundled fonts](crates/tiny-ui/assets/fonts/README.md) | Inter, Hack, and the icon font |

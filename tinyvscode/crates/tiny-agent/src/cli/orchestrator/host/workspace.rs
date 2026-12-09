@@ -23,6 +23,37 @@ pub(super) fn socket_for(home: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
     }))
 }
 
+pub(super) fn is_trusted_workspace(socket: &Path, cwd: &Path) -> bool {
+    let Ok(mut stream) = LocalStream::connect(socket) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "context", "arguments": {} }
+    });
+    if rpc::write_message(&mut stream, &req).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    let Ok(Some(line)) = rpc::read_line(&mut reader) else {
+        return false;
+    };
+    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        return false;
+    };
+    let Some(text) = msg["result"]["content"][0]["text"].as_str() else {
+        return false;
+    };
+    let Ok(ctx) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    ctx["restricted"] == false && ctx["root"].as_str().map(Path::new) == Some(cwd)
+}
+
 pub(super) fn prompt_window(
     mut stream: LocalStream,
     profile: &str,
@@ -200,5 +231,57 @@ impl crate::acp::FsAccess for ConnectorOnly {
 
     fn write_text_file(&mut self, _path: &str, _content: &str) -> Result<()> {
         anyhow::bail!("Use the workspace editor connector")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalListener;
+
+    fn serve_context_once(sock: &Path, payload: Value) -> std::thread::JoinHandle<()> {
+        let listener = LocalListener::bind(sock).expect("bind test socket");
+        std::thread::spawn(move || {
+            if let Ok(mut stream) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let _ = rpc::read_line(&mut reader);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [{ "type": "text", "text": payload.to_string() }]
+                    }
+                });
+                let _ = rpc::write_message(&mut stream, &reply);
+            }
+        })
+    }
+
+    #[test]
+    fn is_trusted_workspace_requires_unrestricted_matching_root() {
+        let raw_base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/ws");
+        std::fs::create_dir_all(&raw_base).unwrap();
+        let base = raw_base.canonicalize().unwrap();
+        let tmp = tempfile::tempdir_in(base).unwrap();
+        let root = tmp.path().join("r");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ok_sock = tmp.path().join("ok.s");
+        let h1 = serve_context_once(&ok_sock, json!({ "root": root, "restricted": false }));
+        assert!(is_trusted_workspace(&ok_sock, &root));
+        h1.join().unwrap();
+
+        let rest_sock = tmp.path().join("no.s");
+        let h2 = serve_context_once(&rest_sock, json!({ "root": root, "restricted": true }));
+        assert!(!is_trusted_workspace(&rest_sock, &root));
+        h2.join().unwrap();
+
+        let other_sock = tmp.path().join("ot.s");
+        let h3 = serve_context_once(
+            &other_sock,
+            json!({ "root": tmp.path().join("other"), "restricted": false }),
+        );
+        assert!(!is_trusted_workspace(&other_sock, &root));
+        h3.join().unwrap();
     }
 }

@@ -199,6 +199,16 @@ impl ExecGovernor {
 
     /// Spawns a non-interactive command in its own process group and returns its `terminalId`.
     pub fn create(&self, spec: ExecSpec) -> Result<String> {
+        self.create_inner(spec, false)
+    }
+
+    /// Spawns a background (`action: "start"`) command with OS background `QoS` without holding
+    /// a foreground [`BuildSemaphore`] slot across the session lifetime.
+    pub fn create_background(&self, spec: ExecSpec) -> Result<String> {
+        self.create_inner(spec, true)
+    }
+
+    fn create_inner(&self, spec: ExecSpec, background: bool) -> Result<String> {
         if self.inner.stopped.load(Ordering::Acquire) {
             bail!("exec governor is stopped");
         }
@@ -256,7 +266,7 @@ impl ExecGovernor {
             .spawn(move || {
                 // Waiters can start more work as soon as we publish completion.
                 // Returning from the runner releases its build permit first.
-                let exit = run_session(&inner, &session, &spec);
+                let exit = run_session(&inner, &session, &spec, background);
                 session.finish(exit);
             })
         {

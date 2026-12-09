@@ -224,14 +224,31 @@ fn decode(folder: &Folder, source: &Source) -> Option<ColorImage> {
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     let decoded = reader.decode().ok()?;
-    let small = if decoded.width() > 720 || decoded.height() > 360 {
-        decoded.thumbnail(720, 360)
+    let rgba = decoded.into_rgba8();
+    let pixels = if rgba.width() > 720 || rgba.height() > 360 {
+        let (nw, nh) = fit_within(rgba.width(), rgba.height(), 720, 360);
+        image::imageops::thumbnail(&rgba, nw, nh)
     } else {
-        decoded
+        rgba
     };
-    let pixels = small.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [pixels.width() as usize, pixels.height() as usize],
         pixels.as_raw(),
     ))
+}
+
+fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let (w, h, mw, mh) = (
+        u64::from(width.max(1)),
+        u64::from(height.max(1)),
+        u64::from(max_w),
+        u64::from(max_h),
+    );
+    if w * mh >= mw * h {
+        let nh = u32::try_from((h * mw + w / 2) / w).unwrap_or(1).max(1);
+        (max_w, nh)
+    } else {
+        let nw = u32::try_from((w * mh + h / 2) / h).unwrap_or(1).max(1);
+        (nw, max_h)
+    }
 }

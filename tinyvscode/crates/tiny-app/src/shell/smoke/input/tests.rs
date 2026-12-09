@@ -21,6 +21,7 @@ fn script() -> Smoke {
         started: Instant::now().checked_sub(STEP * 10).unwrap(),
         step: Step::Applied,
         saved: std::sync::Arc::default(),
+        pictures: crate::shell::smoke::burst::Pictures::from_env(&|_| None),
         input: std::collections::VecDeque::default(),
         last_input_frame: None,
         probe: None,

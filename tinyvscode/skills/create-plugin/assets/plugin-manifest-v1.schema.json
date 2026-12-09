@@ -509,6 +509,52 @@
         "additionalProperties": false
       }
     },
+    "snippet": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "extensions": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "*"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                }
+              ]
+            }
+          },
+          "prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "^\\S+$"
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "extensions",
+          "prefix",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
     "server": {
       "default": [],
       "type": "array",
@@ -651,6 +697,7 @@
     "menu",
     "on",
     "language",
+    "snippet",
     "server"
   ],
   "additionalProperties": false

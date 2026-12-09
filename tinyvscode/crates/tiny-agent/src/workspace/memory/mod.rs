@@ -239,7 +239,9 @@ impl RepoMemoryStore {
     pub fn search(&self, input: &SearchInput<'_>) -> Result<Value> {
         let q = input.query.trim();
         if q.is_empty() {
-            bail!("Provide a non-empty `query` for memory search");
+            bail!(
+                "Provide a non-empty `query` on `memory` `action: \"search\"` (or use `action: \"list\"`)"
+            );
         }
         let mut chunks = self.load_all()?;
         if let Some(k) = input.kind {
@@ -274,6 +276,7 @@ impl RepoMemoryStore {
             .collect();
 
         let ranked = hybrid::hybrid_rank(q, &docs);
+        let total_ranked = ranked.len();
         let cap = input.limit.clamp(1, 50);
         let top: Vec<(usize, f64)> = ranked.into_iter().take(cap).collect();
         if !top.is_empty() {
@@ -287,7 +290,12 @@ impl RepoMemoryStore {
             .into_iter()
             .map(|(idx, score)| self.render_chunk(&chunks[idx], Some(score)))
             .collect();
-        Ok(json!({ "chunks": rows, "matched": rows.len() }))
+        Ok(json!({
+            "chunks": rows,
+            "matched": rows.len(),
+            "totalRanked": total_ranked,
+            "hasMore": total_ranked > rows.len(),
+        }))
     }
 
     fn load_all(&self) -> Result<Vec<MemoryChunk>> {

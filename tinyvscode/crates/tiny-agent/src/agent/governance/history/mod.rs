@@ -65,7 +65,7 @@ impl History {
             .tempfile_in(&self.0)?;
         let mut listing =
             json!({"cwd":cwd, "model":model, "messages":rows.len(), "pending":pending});
-        if pending && matches!(rows.last(), Some(Message::User(_))) {
+        if pending && rows.last().is_some_and(Message::is_user) {
             listing["generation"] = json!(
                 temp.path()
                     .file_name()
@@ -77,7 +77,7 @@ impl History {
         let title = rows
             .iter()
             .find_map(|message| match message {
-                Message::User(text) => Some(text.as_str()),
+                Message::User(text) | Message::UserMedia { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .unwrap_or("New chat")
@@ -183,7 +183,19 @@ impl History {
                     .context("Invalid chat message")?
                     .to_owned();
                 match row.get(0).and_then(Value::as_str) {
-                    Some("user") => Ok(Message::User(text)),
+                    Some("user") => {
+                        if let Some(raw_parts) = row.get(2).filter(|v| v.is_array()) {
+                            let parts: Vec<crate::direct::context::multimodal::MediaPart> =
+                                serde_json::from_value(raw_parts.clone())
+                                    .context("Invalid multimodal attachments in chat journal")?;
+                            Ok(Message::UserMedia {
+                                text,
+                                parts: parts.into(),
+                            })
+                        } else {
+                            Ok(Message::User(text))
+                        }
+                    }
                     Some("assistant") => Ok(Message::Assistant(text)),
                     _ => anyhow::bail!("Invalid journal role"),
                 }
@@ -319,6 +331,9 @@ fn write_rows(mut writer: impl Write, rows: &[Message]) -> Result<()> {
             Message::ToolExchange { rows, display } => {
                 // Legacy readers decode only the first two tuple elements.
                 serde_json::to_writer(&mut writer, &("exchange", rows, display.as_ref()))?;
+            }
+            Message::UserMedia { text, parts } => {
+                serde_json::to_writer(&mut writer, &("user", text, parts.as_ref()))?;
             }
             row => serde_json::to_writer(&mut writer, &row.parts())?,
         }

@@ -41,6 +41,10 @@ pub enum Wire {
 #[derive(Clone, Debug)]
 pub enum Message {
     User(String),
+    UserMedia {
+        text: String,
+        parts: Arc<[context::multimodal::MediaPart]>,
+    },
     Checkpoint {
         covered: usize,
         summary: String,
@@ -54,11 +58,16 @@ pub enum Message {
 }
 
 impl Message {
+    #[must_use]
+    pub(in crate::agent) const fn is_user(&self) -> bool {
+        matches!(self, Self::User(_) | Self::UserMedia { .. })
+    }
+
     /// Trust/authority level of this conversation item.
     #[must_use]
     pub const fn level(&self) -> MessageLevel {
         match self {
-            Self::User(_) => MessageLevel::User,
+            Self::User(_) | Self::UserMedia { .. } => MessageLevel::User,
             Self::Assistant(_) => MessageLevel::Assistant,
             Self::Checkpoint { .. } | Self::ToolExchange { .. } => MessageLevel::Untrusted,
         }
@@ -69,12 +78,19 @@ impl Message {
             Self::ToolExchange { rows, .. } => rows.iter().map(|row| row.to_string().len()).sum(),
             Self::Checkpoint { summary, .. } => envelope::wrap_untrusted_summary(summary).len(),
             Self::User(text) | Self::Assistant(text) => text.len(),
+            Self::UserMedia { text, parts } => {
+                text.len()
+                    + parts
+                        .iter()
+                        .map(context::multimodal::MediaPart::context_bytes)
+                        .sum::<usize>()
+            }
         }
     }
 
     pub(in crate::agent) fn parts(&self) -> (&str, &str) {
         match self {
-            Self::User(text) => ("user", text),
+            Self::User(text) | Self::UserMedia { text, .. } => ("user", text),
             Self::Assistant(text) => ("assistant", text),
             Self::ToolExchange { .. } | Self::Checkpoint { .. } => ("exchange", ""),
         }
@@ -117,6 +133,7 @@ pub(in crate::agent) type PublicDelta = Arc<dyn Fn(String) -> Result<()> + Send 
 pub(in crate::agent) struct State {
     pub(in crate::agent) cancelled: bool,
     pub(in crate::agent) public_delta: Option<PublicDelta>,
+    pub(in crate::agent) thought_delta: Option<PublicDelta>,
     pub(in crate::agent) round_writer: Option<RoundWriter>,
     pub(in crate::agent) cache: crate::usage::TurnUsage,
     pub(in crate::agent) child: Option<Child>,
@@ -124,6 +141,7 @@ pub(in crate::agent) struct State {
     pub(in crate::agent) binding: Option<Arc<binding::Binding>>,
     pub(in crate::agent) bg_terminals: std::collections::BTreeSet<String>,
     pub(in crate::agent) swarm_workers: Vec<Arc<Mutex<State>>>,
+    pub(in crate::agent) swarm_calls: usize,
 }
 
 pub struct Turn(pub(in crate::agent) Arc<Mutex<State>>);
@@ -167,8 +185,29 @@ pub(in crate::agent) fn start_inner(
     round_writer: Option<RoundWriter>,
     done: impl FnOnce(Result<(String, Vec<Value>)>) + Send + 'static,
 ) -> Result<Turn> {
+    start_inner_with_thoughts(
+        request,
+        tools,
+        binding,
+        public_delta,
+        None,
+        round_writer,
+        done,
+    )
+}
+
+pub(in crate::agent) fn start_inner_with_thoughts(
+    request: Request,
+    tools: Option<workspace_tools::ToolScope>,
+    binding: Option<Arc<binding::Binding>>,
+    public_delta: Option<PublicDelta>,
+    thought_delta: Option<PublicDelta>,
+    round_writer: Option<RoundWriter>,
+    done: impl FnOnce(Result<(String, Vec<Value>)>) + Send + 'static,
+) -> Result<Turn> {
     let state = Arc::new(Mutex::new(State {
         public_delta,
+        thought_delta,
         round_writer,
         binding,
         ..State::default()
@@ -239,6 +278,10 @@ impl Wire {
                         rows.push(row.clone());
                     }
                 }
+                continue;
+            }
+            if let Message::UserMedia { text, parts } = message {
+                rows.push(context::multimodal::encode_user_media(self, text, parts));
                 continue;
             }
             let (role, text) = message.parts();

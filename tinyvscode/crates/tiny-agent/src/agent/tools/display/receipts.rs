@@ -30,12 +30,20 @@ pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
         "ask" => &["title", "question"],
         "mcp" => &["type", "server", "tool"],
         "codemod" => &["runtime", "wasmPath"],
+        "bash" => &["action", "terminalId"],
+        "memory" => &["action", "id", "kind", "topic", "query", "path"],
+        "a2a" => &["action", "to", "kind", "taskAction", "taskId", "outcome"],
         _ => &[],
     };
     for key in fields {
         if let Some(text) = label(&args[key]) {
             lines.push(format!("{key}  {text}"));
         }
+    }
+    if call.name == "swarm"
+        && let Some(workers) = args["workers"].as_array()
+    {
+        lines.push(format!("workers  {}", workers.len()));
     }
     if call.name.starts_with("skl__") {
         for key in ["uri", "resource"] {
@@ -45,7 +53,7 @@ pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
         }
     }
     if !call.name.starts_with("mcp__") && !call.name.starts_with("plugin__") {
-        for key in ["line", "column", "offset", "limit"] {
+        for key in ["line", "column", "offset", "limit", "waitMs"] {
             if let Some(n) = args[key].as_u64() {
                 lines.push(format!("{key}  {n}"));
             }
@@ -142,7 +150,13 @@ pub(super) fn structured(call: &ToolCall<'_>, value: &Value) -> Option<Value> {
                 sections.push(format!("Terminated by {signal}"));
             }
             if sections.is_empty() {
-                sections.push("Command exit status unavailable".into());
+                match (label(&value["status"]), label(&value["terminalId"])) {
+                    (Some("running"), Some(tid)) => sections.push(format!("Running ({tid})")),
+                    (Some("running"), None) => sections.push("Running".to_owned()),
+                    (Some("killed"), Some(tid)) => sections.push(format!("Stopped ({tid})")),
+                    (Some("killed"), None) => sections.push("Stopped".to_owned()),
+                    _ => sections.push("Command exit status unavailable".into()),
+                }
             }
             if value["truncated"] == true {
                 sections.push("Terminal output was truncated".to_owned());
@@ -259,5 +273,48 @@ mod tests {
                 && public.contains("truncated")
                 && public.contains("fixture error")
         );
+    }
+
+    #[test]
+    fn async_bash_receipts_report_running_and_stopped_without_unavailable_status() {
+        let poll_call = ToolCall {
+            id: "p1",
+            name: "bash",
+            args: json!({"action":"poll","terminalId":"term-7","waitMs":2500}),
+        };
+        let pending = tool(&poll_call, "pending");
+        let req_text = pending["_meta"][crate::acp::PUBLIC_TOOL_REQUEST]
+            .as_str()
+            .unwrap();
+        assert!(req_text.contains("action  poll"));
+        assert!(req_text.contains("terminalId  term-7"));
+        assert!(req_text.contains("waitMs  2500"));
+
+        let running_ev = finished(
+            &poll_call,
+            &Ok(json!({"terminalId":"term-7","status":"running","output":"building..."})),
+            true,
+            None,
+        );
+        let running_txt = running_ev["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(running_txt.contains("Running (term-7)"));
+        assert!(running_txt.contains("building..."));
+        assert!(!running_txt.contains("unavailable"));
+
+        let kill_call = ToolCall {
+            id: "k1",
+            name: "bash",
+            args: json!({"action":"kill","terminalId":"term-7"}),
+        };
+        let killed_ev = finished(
+            &kill_call,
+            &Ok(json!({"terminalId":"term-7","status":"killed","output":""})),
+            true,
+            None,
+        );
+        let killed_txt = killed_ev["content"][0]["content"]["text"].as_str().unwrap();
+        assert_eq!(killed_txt, "Stopped (term-7)");
     }
 }

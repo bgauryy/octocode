@@ -14,9 +14,10 @@ const OMEGA: f32 = 34.0;
 const EPSILON_POS: f32 = 0.5;
 const EPSILON_VEL: f32 = 2.0;
 
-/// The frame pitch of ambient motion (loaders, a running step's pulse): 15 frames a second,
-/// smooth enough for a slow cue and a quarter of the cost of the display's own rate.
-pub const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+/// The frame pitch of ambient motion (loaders, a running step's pulse): 30 frames a second.
+/// At 15 a band of light crossing a status line moved a dozen points a frame and read as a
+/// stutter; this is half the cost of the display's own rate, paid only while something runs.
+pub const AMBIENT_FRAME: Duration = Duration::from_millis(33);
 /// How long a confirmation stays ("Copied" after a copy).
 pub const FLASH: Duration = Duration::from_millis(1200);
 

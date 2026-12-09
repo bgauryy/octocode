@@ -55,7 +55,9 @@ impl Host {
                 .iter()
                 .rev()
                 .find_map(|m| match m {
-                    Message::User(_) | Message::Checkpoint { .. } => Some(true),
+                    Message::User(_) | Message::UserMedia { .. } | Message::Checkpoint { .. } => {
+                        Some(true)
+                    }
                     Message::Assistant(_) => Some(false),
                     Message::ToolExchange { rows, .. } if !rows.is_empty() => Some(true),
                     Message::ToolExchange { .. } => None,
@@ -277,6 +279,7 @@ mod tests {
                 default_model: "m1".into(),
                 models: vec!["m1".into(), "m2".into()],
                 personal_home: dir.path().to_owned(),
+                ..HarnessConfig::default()
             }),
             wire: crate::direct::Wire::OpenAiChat,
             base_url: "http://127.0.0.1".into(),

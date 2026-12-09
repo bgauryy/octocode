@@ -35,13 +35,13 @@ mod process;
 mod test_dir;
 
 pub use client::{
-    Diagnostic, EditDelta, FormatOptions, Location, OnDiagnostics, OnExit, REQUEST_TIMEOUT,
-    RequestId, START_TIMEOUT, Server, Severity, join_command, path_of, quote_word, split_command,
-    uri,
+    Diagnostic, EditDelta, FormatOptions, Location, OnDiagnostics, OnExit, OnRefresh,
+    REQUEST_TIMEOUT, RequestId, START_TIMEOUT, Server, Severity, join_command, path_of, quote_word,
+    split_command, uri,
 };
 pub use features::{
     Capabilities, ChangeKind, CodeActionItem, Completion, CompletionOptions, Completions,
-    DocumentSymbolItem, Hover, Insert, Position, Range, RefactorCapabilities, SaveOptions,
-    Signature, SignatureOptions, Signatures, TextEdit, TextSync, WorkspaceEdit,
-    WorkspaceSymbolInfo, apply_text_edits, char_index_of, position_of, utf16_column,
+    DocumentSymbolItem, Hover, InlayHintItem, InlayHintKind, Insert, NavTarget, Position, Range,
+    RefactorCapabilities, SaveOptions, Signature, SignatureOptions, Signatures, TextEdit, TextSync,
+    WorkspaceEdit, WorkspaceSymbolInfo, apply_text_edits, char_index_of, position_of, utf16_column,
 };

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::server_requests::reply_to;
 use super::transport::{Frame, MAX_MESSAGE_BYTES, Outbox, read_frame};
-use super::{Diagnostic, OnDiagnostics, OnExit, Severity, path_of};
+use super::{Diagnostic, OnDiagnostics, OnExit, OnRefresh, Severity, path_of};
 use crate::features;
 
 /// A raw answer: the `result`, or the error's message.
@@ -42,6 +42,7 @@ impl Waiter {
 pub(super) struct Live {
     pub(super) requests: HashMap<u64, Waiter>,
     pub(super) exits: Vec<OnExit>,
+    pub(super) inlay_refreshes: Vec<OnRefresh>,
 }
 
 /// The connection's waiters; `None` once it has ended, so a new request fails at once
@@ -145,6 +146,16 @@ pub(super) fn read_loop(
                     message.get("params"),
                     workspace_folders,
                 ));
+                if method == "workspace/inlayHint/refresh" {
+                    let hooks: Vec<OnRefresh> = pending
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| Some(g.as_mut()?.inlay_refreshes.clone()))
+                        .unwrap_or_default();
+                    for hook in hooks {
+                        hook();
+                    }
+                }
             }
             (None, Some("textDocument/publishDiagnostics")) => {
                 let params = message.get("params");

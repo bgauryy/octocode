@@ -6,6 +6,7 @@ pub mod bridge_impl;
 pub mod fs_access;
 pub mod listen;
 pub mod locks;
+pub mod lsp_queries;
 pub mod lsp_tools;
 pub mod roots;
 
@@ -23,10 +24,8 @@ use tiny_agent::window::{CancelToken, DiagnosticsQuery, Edit, LspQuery, Notice};
 pub use bridge_impl::{Bridge, no_answer, shown};
 pub use listen::ListenerHandle;
 pub use locks::FileLocks;
-pub use lsp_tools::{
-    LspPlan, decode_base64, execute_lsp_plan, format_diagnostics_page, send_lsp_request,
-    send_workspace_symbols,
-};
+pub use lsp_queries::{format_diagnostics_page, send_lsp_request, send_workspace_symbols};
+pub use lsp_tools::{LspPlan, decode_base64, execute_lsp_plan};
 pub use roots::{ResolvedPath, RootEntry, WorkspaceRoots};
 
 use crate::plugin_host::tool_call::ToolCall;

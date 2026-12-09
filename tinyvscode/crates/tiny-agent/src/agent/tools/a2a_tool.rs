@@ -21,7 +21,7 @@ pub(in crate::agent) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Repo A2A hub: peers(opt status/task/paths), send(to|'*', kind, summary; request needs goals+kpis, opt plan/references), inbox(opt ack), reply(replyTo, outcome, summary, opt kpis/references), or tasks(taskAction: status|set|claim|update|changed|clear).",
+            "description": "Cross-session A2A hub (parallel in-process subagents -> `swarm`; durable facts -> `memory`): peers(opt status/task/paths), send(to|'*', kind, summary; request needs goals+kpis), inbox(opt ack), reply(replyTo, outcome, summary), or tasks(taskAction: status|set|claim|update|changed|clear).",
             "parameters": schema()
         }
     })
@@ -64,7 +64,7 @@ pub(in crate::agent) fn validate_args(args: &Value) -> Result<()> {
             "`a2a` reply requires `replyTo`, `outcome`, and `summary`"
         ),
         Some("peers" | "inbox" | "tasks") => {}
-        _ => anyhow::bail!("Choose a valid `a2a` action"),
+        _ => anyhow::bail!("Choose a valid `a2a` action: peers, send, inbox, reply, or tasks"),
     }
     Ok(())
 }

@@ -35,10 +35,14 @@ fn one_hour_anthropic_cache_is_opt_in_and_profile_scoped() {
     );
     profile.anthropic_cache_one_hour = true;
     profile.adaptive_thinking = true;
+    profile.max_turn_input_tokens = Some(250_000);
+    profile.max_turn_requests = Some(24);
     profile.validate().unwrap();
     let restored: AgentProfile =
         serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
     assert!(restored.anthropic_cache_one_hour && restored.adaptive_thinking);
+    assert_eq!(restored.max_turn_input_tokens, Some(250_000));
+    assert_eq!(restored.max_turn_requests, Some(24));
 
     let dir = scratch();
     let mut settings = PersonalSettings::load(dir.path()).unwrap();
@@ -46,6 +50,8 @@ fn one_hour_anthropic_cache_is_opt_in_and_profile_scoped() {
     let reloaded = PersonalSettings::load(dir.path()).unwrap();
     let saved = &reloaded.config.agent.profiles["claude"];
     assert!(saved.anthropic_cache_one_hour && saved.adaptive_thinking);
+    assert_eq!(saved.max_turn_input_tokens, Some(250_000));
+    assert_eq!(saved.max_turn_requests, Some(24));
 
     profile.wire = Some(ApiWire::OpenAiChat);
     assert!(profile.validate().is_err());

@@ -46,9 +46,11 @@ impl State {
             // The app opens it.
             Answer::GoTo(_)
             | Answer::References(_)
+            | Answer::Locations { .. }
             | Answer::Rename(_)
             | Answer::CodeAction(_)
             | Answer::Format(_) => {}
+            Answer::InlayHints(items) => self.inlays.on_answer(seq, items),
             Answer::Completion(completions) => {
                 let Some(asked) = self.waiting.completion.take_if(|asked| asked.seq == seq) else {
                     return;
@@ -130,7 +132,8 @@ impl State {
             self.origin = Some(drawn.origin);
         }
         let prefs = crate::editor::prefs::EditorPrefs::current(ui);
-        self.suggest_paths(drawn);
+        self.suggest_paths(drawn, &ctx);
+        super::snippets::merge_into_list(&ctx, drawn, &mut self.list);
         if self.server.is_none() {
             self.outbox.clear();
             if !self.diagnostics.is_empty() {
@@ -152,6 +155,7 @@ impl State {
             paint_link(ui, drawn, &open.word);
         }
         self.send_due(&ctx, drawn, now);
+        self.step_inlays(ui, drawn, &prefs, now);
         self.paint_waves(ui, drawn);
         if prefs.error_lens && !self.diagnostics.is_empty() {
             self.paint_error_lens_cached(ui, drawn, prefs.error_lens_max_problems);
@@ -233,10 +237,10 @@ impl State {
         }
     }
 
-    /// Suggests files and folders while a relative path is typed in a string.
-    fn suggest_paths(&mut self, drawn: &Drawn<'_>) {
-        let try_path = std::mem::take(&mut self.path_suggest_due)
-            || (drawn.changed && !drawn.typed.is_empty());
+    /// Suggests relative file paths in strings, or local `[[snippet]]` items without a server.
+    fn suggest_paths(&mut self, drawn: &Drawn<'_>, ctx: &Context) {
+        let explicit = std::mem::take(&mut self.path_suggest_due);
+        let try_path = explicit || (drawn.changed && !drawn.typed.is_empty());
         if try_path
             && let Some(caret) = drawn.caret
             && let Some((seg_start, partial, items)) = super::path_complete::complete_relative_paths(
@@ -249,7 +253,11 @@ impl State {
             let list = List::new(items, seg_start, caret, &partial);
             if !list.shown.is_empty() {
                 self.list = Some(list);
+                return;
             }
+        }
+        if self.completion_options().is_none() {
+            super::snippets::suggest_without_server(ctx, drawn, explicit, &mut self.list);
         }
     }
 

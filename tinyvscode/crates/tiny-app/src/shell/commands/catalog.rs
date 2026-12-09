@@ -55,6 +55,24 @@ pub(super) const EDITING: &[Command] = &[
         shell_first(COMMAND, Key::D),
         || Action::AddNextOccurrence,
     ),
+    scoped(
+        "Selection: Expand Selection",
+        keys(SHIFT_ALT, Key::ArrowRight),
+        Scope::Editor,
+        || Action::SelectionStep { expand: true },
+    ),
+    scoped(
+        "Selection: Shrink Selection",
+        keys(SHIFT_ALT, Key::ArrowLeft),
+        Scope::Editor,
+        || Action::SelectionStep { expand: false },
+    ),
+    scoped(
+        "Go to Bracket",
+        keys(COMMAND_SHIFT, Key::Backslash),
+        Scope::Editor,
+        || Action::GoToBracket,
+    ),
     command(
         "Edit: Toggle Line Comment",
         keys(COMMAND, Key::Slash),

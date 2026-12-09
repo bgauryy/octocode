@@ -103,7 +103,7 @@ pub(in crate::agent) fn definitions(scope: &ToolScope, trusted: bool) -> Vec<Val
         direct::ask::definition(),
     ]);
     if scope.socket.is_some() {
-        definitions.push(function("search", "Workspace read/search/context (path or <root>/<path>): read(path, line=nextLine) -> 1-based lines + CAS revision; search(text, opt path, offset=nextOffset; narrow on unreadBeyond, read unsavedNotSearched); context({}) -> roots, tabs, diff, tasks, leases, a2a peers, trust.", union(&SEARCH)));
+        definitions.push(function("search", "Workspace text/bytes/context (symbols/refs/hover -> `lsp`): read(path, line=nextLine) -> 1-based lines + CAS revision; search(text, opt path, offset=nextOffset; narrow on unreadBeyond, read unsavedNotSearched); context({}) -> read-only roots, tabs, diff, tasks, leases, a2a peers, trust.", union(&SEARCH)));
         definitions.push(function("edit", "Edit or write file -> new `revision`: replace(path, unique oldText, newText, expectedRevision); write(path, whole content; omit expectedRevision to create, pass it to overwrite).", union(&EDIT)));
         let lsp = tools::find("lsp").expect("registered editor LSP tool");
         definitions.push(function(lsp.name, lsp.description, (lsp.schema)()));
@@ -111,6 +111,7 @@ pub(in crate::agent) fn definitions(scope: &ToolScope, trusted: bool) -> Vec<Val
     if trusted {
         definitions.push(super::codemod::definition());
     }
+    super::intent::advertise(&mut definitions);
     definitions
 }
 
@@ -120,6 +121,8 @@ pub(super) fn route<'a>(
     scope: &ToolScope,
     trusted: bool,
 ) -> Result<ToolCall<'a>> {
+    // What the model says about a call is for the person watching, never for the tool.
+    let call = &super::intent::without(call);
     match call.name {
         "search" if scope.socket.is_some() => editor_call(call, &SEARCH),
         "edit" if scope.socket.is_some() => editor_call(call, &EDIT),
@@ -141,7 +144,9 @@ pub(super) fn route<'a>(
         "bash" if scope.can_bash => checked(call, &super::terminal::schema()),
         "codemod" if trusted => Ok(call.clone()),
         "ask" | "compact" | super::plan_tool::NAME => Ok(call.clone()),
-        _ => bail!("Tool is unavailable in this turn"),
+        other => bail!(
+            "Tool `{other}` is unavailable in this turn (requires an attached trusted workspace or terminal capability)"
+        ),
     }
 }
 

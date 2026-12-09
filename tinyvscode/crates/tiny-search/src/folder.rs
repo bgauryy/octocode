@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use grep_regex::RegexMatcher;
-use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::WalkState;
 
-use crate::matcher::{Lines, matcher};
+use crate::matcher::matcher;
 use crate::query::{MAX_MATCHES, Match, Query, SearchMetrics, Summary};
+use crate::scan::scan_reader;
 use crate::walk::{BATCH_SIZE, regular_file, walker_with_excludes};
 
 /// Matches are handed over when the search has been quiet this long, and whenever
@@ -236,16 +236,11 @@ fn walk_and_search(
     visits: &VisitCounters,
     files: &SyncSender<Vec<Match>>,
 ) {
-    let searcher = SearcherBuilder::new()
-        .binary_detection(BinaryDetection::quit(0))
-        .line_number(true)
-        .heap_limit(Some(16 << 20))
-        .build();
     walker_with_excludes(root, exclude_globs)
         .build_parallel()
         .run(|| {
             let _worker = WorkerGuard::enter();
-            let (matcher, mut searcher, files) = (matcher.clone(), searcher.clone(), files.clone());
+            let (matcher, files) = (matcher.clone(), files.clone());
             Box::new(move |entry| {
                 if is_stopped(stop, external_cancel) {
                     return WalkState::Quit;
@@ -268,19 +263,15 @@ fn walk_and_search(
                     return WalkState::Quit;
                 }
                 visits.before_cancel.fetch_add(1, Ordering::Relaxed);
-                let mut lines = Lines {
-                    matcher: &matcher,
-                    path: &path,
-                    found: Vec::new(),
-                };
+                let mut found = Vec::new();
                 // A read error ends this file only; what it matched before still counts.
                 let reader = Stoppable {
                     file,
                     stop,
                     external_cancel,
                 };
-                let _ = searcher.search_reader(&matcher, reader, &mut lines);
-                if !lines.found.is_empty() && files.send(lines.found).is_err() {
+                let _ = scan_reader(&matcher, &path, reader, &mut found);
+                if !found.is_empty() && files.send(found).is_err() {
                     // The search returned: nobody wants more.
                     return WalkState::Quit;
                 }

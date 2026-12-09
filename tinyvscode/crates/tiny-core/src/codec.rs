@@ -63,6 +63,13 @@ pub fn decompress_zlib_bounded(data: &[u8], max_bytes: usize) -> Option<Vec<u8>>
     (out.len() <= max_bytes).then_some(out)
 }
 
+/// Encodes `bytes` as standard padded Base64.
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 /// Bounded Base64 (standard + URL-safe, indifferent padding) decoder rejecting oversized inputs before allocating.
 pub fn decode_base64_bounded(
     input: &[u8],

@@ -42,6 +42,15 @@ pub(super) const WORKBENCH: &[Command] = &[
     command("Go to Definition", keys(Modifiers::NONE, Key::F12), || {
         Action::GoToDefinition
     }),
+    command("Go to Declaration", NONE, || {
+        Action::LspNavigate(tiny_core::lsp::NavTarget::Declaration)
+    }),
+    command("Go to Type Definition", NONE, || {
+        Action::LspNavigate(tiny_core::lsp::NavTarget::TypeDefinition)
+    }),
+    command("Go to Implementation", keys(COMMAND, Key::F12), || {
+        Action::LspNavigate(tiny_core::lsp::NavTarget::Implementation)
+    }),
     command("Go to References", keys(Modifiers::SHIFT, Key::F12), || {
         Action::FindReferences
     }),
@@ -91,6 +100,9 @@ pub(super) const WORKBENCH: &[Command] = &[
     ),
     command("View: Toggle Sticky Scroll", NONE, || {
         Action::ToggleStickyScroll
+    }),
+    command("View: Toggle Inlay Hints", NONE, || {
+        Action::ToggleInlayHints
     }),
     command("View: Toggle Inline Error Lens", NONE, || {
         Action::ToggleErrorLens

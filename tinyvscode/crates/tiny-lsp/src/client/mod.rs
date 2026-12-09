@@ -4,6 +4,7 @@
 
 mod command;
 mod documents;
+mod nav;
 mod reader;
 mod requests;
 mod server;
@@ -74,6 +75,9 @@ pub type OnDiagnostics = Box<dyn Fn(PathBuf, Option<i32>, Vec<Diagnostic>) + Sen
 /// Called once when the connection to the server ends: its output ended or could not be
 /// read, or its input could not be written. See [`Server::on_exit`].
 pub type OnExit = Box<dyn FnOnce() + Send>;
+
+/// Called on the reader thread whenever the server sends `workspace/inlayHint/refresh`.
+pub type OnRefresh = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// A request sent with a callback, for [`Server::cancel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

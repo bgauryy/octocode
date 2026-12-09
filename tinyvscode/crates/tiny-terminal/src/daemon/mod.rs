@@ -33,18 +33,10 @@ mod wire;
 
 use std::path::{Path, PathBuf};
 
-pub use client::reap_orphaned_sessions;
-#[cfg_attr(
-    not(unix),
-    expect(
-        unused_imports,
-        reason = "re-exported for cross-platform daemon clients; Windows session wiring consumes progressively"
-    )
-)]
 pub use client::{
     AttachedDaemonPty, DaemonFrame, DaemonWriter, attach_via_socket, connect_or_spawn,
-    kill_session, list_sessions, read_daemon_frame, spawn_session_reconcile, spawn_via_socket,
-    try_connect,
+    kill_session, list_sessions, read_daemon_frame, reap_orphaned_sessions,
+    spawn_session_reconcile, spawn_via_socket, try_connect,
 };
 #[cfg_attr(
     not(unix),
@@ -59,13 +51,6 @@ pub use foreground::{
 pub use server::run_daemon;
 pub use snapshot::{decode_cold_snapshot, encode_cold_snapshot};
 
-#[cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "used by daemon::spawn_via_socket; Windows session wiring consumes progressively"
-    )
-)]
 pub struct SpawnSpec {
     pub cwd: PathBuf,
     pub program: String,

@@ -17,8 +17,9 @@ struct Block {
     args: String,
 }
 impl Blocks {
-    pub(super) fn push(&mut self, v: &Value) -> Result<String> {
+    pub(super) fn push(&mut self, v: &Value) -> Result<(String, String)> {
         let mut visible = String::new();
+        let mut thought = String::new();
         match field(v, "type")? {
             "message_start" => {
                 ensure!(!self.started, "Repeated message start");
@@ -45,6 +46,8 @@ impl Blocks {
                 .to_owned();
                 if kind == "text" {
                     visible.clone_from(&text);
+                } else if kind == "thinking" {
+                    thought.clone_from(&text);
                 }
                 let signature = native["signature"].as_str().unwrap_or_default().to_owned();
                 self.current = Some(Block {
@@ -63,7 +66,7 @@ impl Blocks {
                     .current
                     .as_mut()
                     .context("Missing streamed content block")?;
-                visible = b.apply(&v["delta"])?;
+                (visible, thought) = b.apply(&v["delta"])?;
             }
             "content_block_stop" => {
                 ensure!(
@@ -105,7 +108,7 @@ impl Blocks {
             "error" => bail!("Provider stream failed"),
             _ => {}
         }
-        Ok(visible)
+        Ok((visible, thought))
     }
     pub(super) fn finish(self) -> Result<Value> {
         ensure!(self.done, "Incomplete provider stream");
@@ -116,14 +119,18 @@ impl Blocks {
 }
 
 impl Block {
-    fn apply(&mut self, d: &Value) -> Result<String> {
+    fn apply(&mut self, d: &Value) -> Result<(String, String)> {
         let mut visible = String::new();
+        let mut thought = String::new();
         match (field(&self.native, "type")?, field(d, "type")?) {
             ("text", "text_delta") => {
                 visible.push_str(field(d, "text")?);
                 self.text.push_str(&visible);
             }
-            ("thinking", "thinking_delta") => self.text.push_str(field(d, "thinking")?),
+            ("thinking", "thinking_delta") => {
+                thought.push_str(field(d, "thinking")?);
+                self.text.push_str(&thought);
+            }
             ("thinking", "signature_delta") => self.signature.push_str(field(d, "signature")?),
             ("redacted_thinking", _) => {}
             ("tool_use", "input_json_delta") => self.args.push_str(field(d, "partial_json")?),
@@ -138,7 +145,6 @@ impl Block {
             }
             _ => bail!("Unsupported provider content delta"),
         }
-
-        Ok(visible)
+        Ok((visible, thought))
     }
 }

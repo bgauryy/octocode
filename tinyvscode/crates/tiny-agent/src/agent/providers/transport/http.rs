@@ -1,23 +1,40 @@
-//! Curl's body pipe. Inspect status and content type before delivering any bytes to chat.
+//! Curl's body pipe. Inspect status, provider telemetry headers, and content type before delivering bytes.
 use crate::direct::{MAX_RESPONSE_BYTES, State, binding};
+use crate::usage::ProviderRateLimit;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Instant;
 
 #[derive(Debug)]
 pub(super) struct HttpStatus {
     pub status: u16,
     pub stream_unsupported: bool,
     pub cache_param_unsupported: bool,
+    pub retry_after_ms: Option<u64>,
 }
+
 impl std::fmt::Display for HttpStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Provider returned HTTP {}", self.status)
+        if self.status == 0 {
+            f.write_str("Invalid provider status")
+        } else {
+            write!(f, "Provider returned HTTP {}", self.status)
+        }
     }
 }
+
 impl std::error::Error for HttpStatus {}
+
+#[derive(Default)]
+struct WireHeaders {
+    status: u16,
+    sse: bool,
+    retry_after_ms: Option<u64>,
+    rate_limit: ProviderRateLimit,
+}
 
 pub(super) fn json(input: impl Read) -> Result<Value> {
     serde_json::from_reader(input).map_err(|_| anyhow!("Provider returned invalid JSON"))
@@ -27,8 +44,9 @@ pub(super) fn exchange<T>(
     config: &str,
     shared: &Mutex<State>,
     decode: impl FnOnce(&mut dyn BufRead, bool) -> Result<T>,
-) -> Result<T> {
+) -> Result<(T, u64, ProviderRateLimit)> {
     binding::authorize(shared)?;
+    let started = Instant::now();
     let mut state = shared.lock().expect("turn state mutex");
     ensure!(!state.cancelled, "Turn cancelled");
     #[cfg(windows)]
@@ -70,25 +88,26 @@ pub(super) fn exchange<T>(
             .context("Cannot write provider request")?;
         drop(stdin);
         let mut wire = BufReader::new(stdout);
-        let (status, event_stream) =
-            headers(&mut (&mut wire).take((MAX_RESPONSE_BYTES + 1) as u64))?;
+        let hdrs = headers(&mut (&mut wire).take((MAX_RESPONSE_BYTES + 1) as u64))?;
         let mut reader = wire.take((MAX_RESPONSE_BYTES + 1) as u64);
-        if !(200..300).contains(&status) {
-            let err_body = matches!(status, 400 | 422)
+        if !(200..300).contains(&hdrs.status) {
+            let err_body = matches!(hdrs.status, 400 | 422)
                 .then(|| json(&mut reader).ok())
                 .flatten();
             let stream_unsupported = err_body.as_ref().is_some_and(rejected_stream);
             let cache_param_unsupported = err_body.as_ref().is_some_and(rejected_cache_param);
             return Err(HttpStatus {
-                status,
+                status: hdrs.status,
                 stream_unsupported,
                 cache_param_unsupported,
+                retry_after_ms: hdrs.retry_after_ms,
             }
             .into());
         }
-        let response = decode(&mut reader, event_stream);
+        let response = decode(&mut reader, hdrs.sse)?;
         ensure!(reader.limit() > 0, "Provider response exceeds byte limit");
-        response
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok((response, elapsed_ms, hdrs.rate_limit))
     })();
     let mut state = shared.lock().expect("turn state mutex");
     let mut child = state.child.take().expect("turn owns its child");
@@ -103,18 +122,29 @@ pub(super) fn exchange<T>(
     result
 }
 
-fn headers(reader: &mut impl BufRead) -> Result<(u16, bool)> {
+fn headers(reader: &mut impl BufRead) -> Result<WireHeaders> {
     let mut line = String::new();
     loop {
         line.clear();
-        reader.read_line(&mut line)?;
+        if reader.read_line(&mut line)? == 0 {
+            return Err(HttpStatus {
+                status: 0,
+                stream_unsupported: false,
+                cache_param_unsupported: false,
+                retry_after_ms: None,
+            }
+            .into());
+        }
         ensure!(line.starts_with("HTTP/"), "Invalid provider status");
         let status: u16 = line
             .split_ascii_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
             .context("Invalid provider status")?;
-        let mut sse = false;
+        let mut out = WireHeaders {
+            status,
+            ..WireHeaders::default()
+        };
         loop {
             line.clear();
             ensure!(
@@ -124,18 +154,43 @@ fn headers(reader: &mut impl BufRead) -> Result<(u16, bool)> {
             if line == "\r\n" || line == "\n" {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-type")
-            {
-                sse = value
-                    .split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+            if let Some((name, value)) = line.split_once(':') {
+                record_header(&mut out, name.trim(), value.trim());
             }
         }
         if !(100..200).contains(&status) {
-            return Ok((status, sse));
+            return Ok(out);
         }
+    }
+}
+
+fn record_header(out: &mut WireHeaders, name: &str, val: &str) {
+    if name.eq_ignore_ascii_case("content-type") {
+        out.sse = val
+            .split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    } else if name.eq_ignore_ascii_case("retry-after-ms") {
+        out.retry_after_ms = val.parse::<u64>().ok();
+    } else if name.eq_ignore_ascii_case("retry-after") {
+        out.retry_after_ms = val.parse::<u64>().ok().map(|s| s.saturating_mul(1_000));
+    } else if name.eq_ignore_ascii_case("x-ratelimit-remaining-requests")
+        || name.eq_ignore_ascii_case("anthropic-ratelimit-requests-remaining")
+    {
+        out.rate_limit.requests_remaining = val.parse::<u64>().ok();
+    } else if name.eq_ignore_ascii_case("x-ratelimit-remaining-tokens")
+        || name.eq_ignore_ascii_case("anthropic-ratelimit-tokens-remaining")
+    {
+        out.rate_limit.tokens_remaining = val.parse::<u64>().ok();
+    } else if (name.eq_ignore_ascii_case("request-id")
+        || name.eq_ignore_ascii_case("x-request-id")
+        || name.eq_ignore_ascii_case("anthropic-request-id"))
+        && out.rate_limit.request_id.is_none()
+        && !val.is_empty()
+        && val.len() <= 128
+        && val.bytes().all(|b| b.is_ascii_graphic())
+    {
+        out.rate_limit.request_id = Some(val.to_owned());
     }
 }
 

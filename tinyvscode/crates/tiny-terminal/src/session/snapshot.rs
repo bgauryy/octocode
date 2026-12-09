@@ -32,6 +32,9 @@ struct Paint<'a> {
     colors: &'a Colors,
     selection: Option<SelectionRange>,
     palette: &'a AnsiPalette,
+    /// The last color asked of [`Paint::readable`] and its answer: cells next to each other
+    /// mostly share one.
+    readable: std::cell::Cell<Option<(Rgb, Rgb)>>,
 }
 
 impl Paint<'_> {
@@ -44,6 +47,19 @@ impl Paint<'_> {
                 self.colors[name].unwrap_or_else(|| palette::named(self.palette, name))
             }
         }
+    }
+
+    /// `color` as text on the terminal's own background, at the contrast floor
+    /// ([`palette::readable`]).
+    fn readable(&self, color: Rgb) -> Rgb {
+        if let Some((asked, answer)) = self.readable.get()
+            && asked == color
+        {
+            return answer;
+        }
+        let answer = palette::readable(self.palette, color);
+        self.readable.set(Some((color, answer)));
+        answer
     }
 
     /// Foreground and background of a cell, swapped when it is inverse or selected (not both).
@@ -75,6 +91,7 @@ impl Terminal {
             colors: content.colors,
             selection: content.selection,
             palette,
+            readable: std::cell::Cell::new(None),
         };
 
         for cell in content.display_iter {
@@ -238,6 +255,13 @@ fn add_cell(runs: &mut Vec<Run>, cell: &Indexed<&Cell>, paint: &Paint) {
     } else {
         cell.c
     };
+    // Text on the terminal's own background is held to the contrast floor: a program's
+    // colors are picked for one kind of theme. A cell with a background of its own keeps the
+    // program's pair, and a glyph drawn as a shape (a box line, a Powerline edge) its color,
+    // which has to meet its neighbour's.
+    if bg.is_none() && !is_procedural_glyph(ch) {
+        fg = paint.readable(fg);
+    }
     let has_extra = cell.extra.is_some();
     let hyperlink = if has_extra { cell.hyperlink() } else { None };
     let link_uri = hyperlink
@@ -310,4 +334,56 @@ fn is_cursive_joining_script(ch: char) -> bool {
         u32::from(ch),
         0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::palette::{MIN_CONTRAST, contrast, indexed, light};
+
+    /// The runs of one cell holding `ch` in the prompt green of a dark terminal (color 76),
+    /// on the terminal's own background or on one of the cell's own.
+    fn green_cell(palette: &AnsiPalette, ch: char, own_background: bool) -> Vec<Run> {
+        let mut cell = Cell {
+            c: ch,
+            fg: Color::Indexed(76),
+            ..Cell::default()
+        };
+        if own_background {
+            cell.bg = Color::Indexed(236);
+        }
+        let colors = Colors::default();
+        let paint = Paint {
+            colors: &colors,
+            selection: None,
+            palette,
+            readable: std::cell::Cell::new(None),
+        };
+        let mut runs = Vec::new();
+        let at = Indexed {
+            point: Point::new(Line(0), Column(0)),
+            cell: &cell,
+        };
+        add_cell(&mut runs, &at, &paint);
+        runs
+    }
+
+    /// A program's text reads on the terminal's own background in a light theme; where the
+    /// program set the background too, and for a glyph drawn as a shape, its colors stay.
+    #[test]
+    fn text_on_the_terminals_background_is_held_to_the_contrast_floor() {
+        let palette = light();
+        let green = indexed(&palette, 76);
+        assert!(contrast(green, palette.background) < MIN_CONTRAST);
+
+        let text = &green_cell(&palette, 'm', false)[0];
+        assert!(contrast(text.fg, palette.background) >= MIN_CONTRAST);
+        assert_eq!(green_cell(&palette, 'm', true)[0].fg, green);
+        assert_eq!(green_cell(&palette, '\u{e0b0}', false)[0].fg, green);
+        assert_eq!(green_cell(&palette, '\u{2502}', false)[0].fg, green);
+
+        // On a dark ground the same green reads, and is left alone.
+        let dark = AnsiPalette::default_dark();
+        assert_eq!(green_cell(&dark, 'm', false)[0].fg, indexed(&dark, 76));
+    }
 }

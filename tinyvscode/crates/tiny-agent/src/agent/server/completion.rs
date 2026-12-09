@@ -109,6 +109,25 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn thought(&mut self, sid: &str, text: &str) -> Result<()> {
+        if let Some(p) = self.sessions.get_mut(sid).and_then(|s| s.pending.as_mut())
+            && !p.cancelled
+            && !text.is_empty()
+        {
+            let ev = json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}});
+            super::emit_update(sid, &ev)?;
+            if let Some(last) = p.display.last_mut()
+                && last["sessionUpdate"] == "agent_thought_chunk"
+                && let Some(prev) = last["content"]["text"].as_str()
+            {
+                last["content"]["text"] = Value::String(format!("{prev}{text}"));
+            } else {
+                p.display.push(ev);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn tool_update(&mut self, sid: &str, mut update: Value) -> Result<()> {
         if let Some(session) = self.sessions.get_mut(sid)
             && let Some(pending) = session.pending.as_mut()

@@ -14,7 +14,8 @@ use super::reader::{Answer, Live, Pending, RawDiagnostics, STOPPED, Waiter, end,
 use super::server_requests::{VSCODE_WEB_SERVERS, build_initialize_params};
 use super::transport::{Outbox, Queue, write_loop};
 use super::{
-    OnDiagnostics, OnExit, RequestId, SHUTDOWN_GRACE, START_TIMEOUT, Server, split_command,
+    OnDiagnostics, OnExit, OnRefresh, RequestId, SHUTDOWN_GRACE, START_TIMEOUT, Server,
+    split_command,
 };
 use crate::detect::{resolve_launch_program, runtime_search_path};
 use crate::features::{self, Capabilities};
@@ -137,6 +138,13 @@ impl Server {
             _ => callback,
         };
         callback();
+    }
+
+    /// Registers a listener invoked whenever the server requests `workspace/inlayHint/refresh`.
+    pub fn on_inlay_refresh(&self, callback: OnRefresh) {
+        if let Ok(Some(live)) = self.pending.lock().as_deref_mut() {
+            live.inlay_refreshes.push(callback);
+        }
     }
 
     /// Sends a request and waits for its answer. The request is only queued, so `within`

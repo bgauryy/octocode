@@ -294,6 +294,7 @@ impl App {
             | OverlayKind::FileSymbols
             | OverlayKind::GotoLine
             | OverlayKind::References(_)
+            | OverlayKind::Locations { .. }
             | OverlayKind::CodeActions(_)
             | OverlayKind::Tasks
             | OverlayKind::Timeline

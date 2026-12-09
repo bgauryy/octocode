@@ -5,16 +5,19 @@ use http::HttpStatus;
 use std::sync::Mutex;
 use url::{Host, Url};
 
-pub(in crate::agent) fn base_url(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).map_err(|_| anyhow!("Invalid provider URL"))?;
-    let local = match url.host() {
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         Some(Host::Domain("localhost")) => true,
         _ => false,
-    };
+    }
+}
+
+pub(in crate::agent) fn base_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| anyhow!("Invalid provider URL"))?;
     ensure!(
-        url.scheme() == "https" || (url.scheme() == "http" && local),
+        url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url)),
         "Provider requires HTTPS or loopback HTTP"
     );
     ensure!(
@@ -127,13 +130,7 @@ pub(in crate::agent) fn send_prewarm_step(
 pub(in crate::agent) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<String> {
     let mut config = String::new();
     option(&mut config, "url", url.as_str());
-    let loopback = match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain("localhost")) => true,
-        _ => false,
-    };
-    if loopback {
+    if is_loopback(url) {
         option(&mut config, "noproxy", "*");
     }
     option(&mut config, "header", "Content-Type: application/json");
@@ -186,6 +183,21 @@ pub(in crate::agent) fn send(request: &Request, shared: &Mutex<State>) -> Result
         .map_or_else(|| text.clone(), |key| text.replace(key, "[redacted]")))
 }
 
+fn emit_stream_part(
+    sink: Option<&crate::agent::PublicDelta>,
+    shared: &Mutex<State>,
+    part: String,
+) -> Result<()> {
+    if let Some(cb) = sink {
+        ensure!(
+            !shared.lock().expect("turn state mutex").cancelled,
+            "Turn cancelled"
+        );
+        cb(part)?;
+    }
+    Ok(())
+}
+
 fn inference(
     request: &Request,
     body: &mut serde_json::Value,
@@ -193,36 +205,27 @@ fn inference(
     allow_stream: bool,
 ) -> Result<serde_json::Value> {
     super::instructions::conversation_cache(request, body);
-    let sink = allow_stream
-        .then(|| {
-            shared
-                .lock()
-                .expect("turn state mutex")
-                .public_delta
-                .clone()
-        })
-        .flatten();
-    let streaming = sink.is_some();
-    let attempt = |payload: &serde_json::Value, streaming| -> Result<serde_json::Value> {
+    let (sink, thought_sink) = if allow_stream {
+        let st = shared.lock().expect("turn state mutex");
+        (st.public_delta.clone(), st.thought_delta.clone())
+    } else {
+        (None, None)
+    };
+    let streaming = sink.is_some() || thought_sink.is_some();
+    let attempt = |payload: &serde_json::Value,
+                   streaming|
+     -> Result<(serde_json::Value, u64, crate::usage::ProviderRateLimit)> {
         http::exchange(
             &body_config(request, payload, streaming)?,
             shared,
             |input, event_stream| {
                 if event_stream {
-                    super::stream::decode(
+                    super::stream::decode_with_thoughts(
                         input,
                         request.wire,
                         request.secret.as_deref(),
-                        &mut |text| {
-                            if let Some(sink) = &sink {
-                                ensure!(
-                                    !shared.lock().expect("turn state mutex").cancelled,
-                                    "Turn cancelled"
-                                );
-                                sink(text)?;
-                            }
-                            Ok(())
-                        },
+                        &mut |t| emit_stream_part(sink.as_ref(), shared, t),
+                        &mut |th| emit_stream_part(thought_sink.as_ref(), shared, th),
                     )
                 } else {
                     http::json(input)
@@ -243,7 +246,27 @@ fn inference(
             break;
         }
     }
-    let response = match response {
+    for delay_ms in [300_u64, 900] {
+        let retry_wait = response.as_ref().err().and_then(|err| {
+            let st = err.downcast_ref::<HttpStatus>()?;
+            matches!(st.status, 0 | 429 | 502 | 503 | 504 | 529).then(|| {
+                st.retry_after_ms
+                    .map_or(delay_ms, |ms| ms.clamp(delay_ms, 5_000))
+            })
+        });
+        let Some(wait_ms) = retry_wait else {
+            break;
+        };
+        if shared.lock().expect("turn state mutex").cancelled {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+        if shared.lock().expect("turn state mutex").cancelled {
+            break;
+        }
+        response = attempt(body, streaming);
+    }
+    let (response, latency_ms, rate_limit) = match response {
         Err(err)
             if streaming
                 && err.downcast_ref::<HttpStatus>().is_some_and(|s| {
@@ -254,45 +277,35 @@ fn inference(
         {
             attempt(body, false)
         }
-        Err(err)
-            if err
-                .downcast_ref::<HttpStatus>()
-                .is_some_and(|s| matches!(s.status, 429 | 503)) =>
-        {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            attempt(body, streaming)
-        }
         other => other,
     }?;
-    shared
-        .lock()
-        .expect("turn state mutex")
-        .cache
-        .observe(request.wire, &response);
+    {
+        let mut st = shared.lock().expect("turn state mutex");
+        st.cache.observe(request.wire, &response);
+        st.cache.observe_transport(latency_ms, rate_limit);
+    }
     Ok(response)
 }
 
 pub(in crate::agent) fn exchange(config: &str, shared: &Mutex<State>) -> Result<serde_json::Value> {
-    http::exchange(config, shared, |input, _| http::json(input))
+    http::exchange(config, shared, |input, _| http::json(input)).map(|(v, _, _)| v)
 }
 
 fn strip_cache_extension(body: &mut serde_json::Value) -> bool {
     let Some(map) = body.as_object_mut() else {
         return false;
     };
-    if map.remove("prompt_cache_retention").is_some() {
+    if map.remove("prompt_cache_retention").is_some() || map.remove("prompt_cache_key").is_some() {
         return true;
     }
-    if map.remove("prompt_cache_key").is_some() {
+    if visit_anthropic_cache_targets(map, |obj| {
+        obj.get_mut("cache_control")
+            .and_then(serde_json::Value::as_object_mut)
+            .is_some_and(|cc| cc.remove("ttl").is_some())
+    }) {
         return true;
     }
-    // Pass 1: downgrade 1h `ttl` extensions to baseline `{"type":"ephemeral"}` across all four
-    // Anthropic breakpoint tiers (top-level, `system`, `tools`, and `messages[*].content[*]`).
-    if downgrade_anthropic_ttl(map) {
-        return true;
-    }
-    // Pass 2: remove `cache_control` completely from every tier for non-caching gateways.
-    strip_all_cache_control(map)
+    visit_anthropic_cache_targets(map, |obj| obj.remove("cache_control").is_some())
 }
 
 fn visit_anthropic_cache_targets(
@@ -329,18 +342,6 @@ fn visit_anthropic_cache_targets(
     changed
 }
 
-fn downgrade_anthropic_ttl(map: &mut serde_json::Map<String, serde_json::Value>) -> bool {
-    visit_anthropic_cache_targets(map, |obj| {
-        obj.get_mut("cache_control")
-            .and_then(serde_json::Value::as_object_mut)
-            .is_some_and(|cc| cc.remove("ttl").is_some())
-    })
-}
-
-fn strip_all_cache_control(map: &mut serde_json::Map<String, serde_json::Value>) -> bool {
-    visit_anthropic_cache_targets(map, |obj| obj.remove("cache_control").is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +370,25 @@ mod tests {
         assert!(strip_cache_extension(&mut body));
         assert!(!body.to_string().contains("cache_control"));
         assert!(!strip_cache_extension(&mut body));
+    }
+
+    #[test]
+    fn transient_eof_before_headers_retries_and_recovers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let req = crate::direct::tests::request(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            Wire::OpenAiChat,
+        );
+        let srv = std::thread::spawn(move || {
+            drop(listener.accept().unwrap()); // Simulate transient connection reset before HTTP status
+            let ok =
+                json!({"choices":[{"finish_reason":"stop","message":{"content":"recovered"}}]});
+            crate::direct::tests::model_turn(&listener, &ok);
+        });
+        assert_eq!(
+            send(&req, &Mutex::new(State::default())).unwrap(),
+            "recovered"
+        );
+        srv.join().unwrap();
     }
 }

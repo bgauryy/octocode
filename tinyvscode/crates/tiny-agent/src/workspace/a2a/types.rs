@@ -208,3 +208,17 @@ pub fn schema() -> Value {
         }
     })
 }
+
+/// Peer-only A2A schema (`peers`, `send`, `inbox`, `reply`) for surfaces like `--agent-mcp` that
+/// expose a dedicated `agent_tasks` tool, saving ~1.1 KB of duplicate `tasks[]` schema.
+#[must_use]
+pub fn peer_schema() -> Value {
+    let mut full = schema();
+    if let Some(props) = full["properties"].as_object_mut() {
+        props["action"] = json!({"type": "string", "enum": ["peers", "send", "inbox", "reply"]});
+        for k in ["taskAction", "taskStatus", "owner", "path", "tasks"] {
+            props.remove(k);
+        }
+    }
+    full
+}

@@ -116,24 +116,10 @@ impl Bridge {
                 let Some(blocks) = p["prompt"].as_array() else {
                     return Ok(fail(id, "Missing text prompt"));
                 };
-                if blocks.is_empty()
-                    || blocks
-                        .iter()
-                        .any(|b| b["type"] != "text" || !b["text"].is_string())
-                {
-                    return Ok(fail(id, "Only text prompts are supported"));
-                }
-                if blocks
-                    .iter()
-                    .filter_map(|b| b["text"].as_str())
-                    .any(|text| text.contains(self.secret.as_str()))
-                {
-                    return Ok(fail(id, "The prompt contains the provider credential"));
-                }
-                let input: Vec<_> = blocks
-                    .iter()
-                    .map(|b| json!({"type":"text","text":b["text"]}))
-                    .collect();
+                let input = match display::prompt_input(blocks, &self.secret) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(fail(id, msg)),
+                };
                 self.turns.insert(
                     thread.into(),
                     Turn {

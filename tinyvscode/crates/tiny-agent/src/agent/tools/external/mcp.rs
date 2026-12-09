@@ -13,9 +13,25 @@ impl Catalog {
             .is_some_and(|id| self.workspace.disconnected().any(|pending| pending == id))
     }
 
+    fn canonical_server<'a>(&self, raw: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.connected_servers.contains(raw) || raw == EDITOR || raw.starts_with("workspace/") {
+            std::borrow::Cow::Borrowed(raw)
+        } else if self.workspace.available.contains_key(raw) {
+            std::borrow::Cow::Owned(format!("workspace/{raw}"))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        }
+    }
+
     fn workspace_server_id<'a>(&self, args: &'a Value) -> Option<&'a str> {
-        let id = args["server"].as_str()?.strip_prefix("workspace/")?;
-        self.workspace.available.contains_key(id).then_some(id)
+        let raw = args["server"].as_str()?;
+        if let Some(id) = raw.strip_prefix("workspace/") {
+            return self.workspace.available.contains_key(id).then_some(id);
+        }
+        (!self.connected_servers.contains(raw)
+            && raw != EDITOR
+            && self.workspace.available.contains_key(raw))
+        .then_some(raw)
     }
 
     pub(in crate::agent) fn mcp_connect_args(&self, args: &Value) -> Option<Value> {
@@ -38,7 +54,9 @@ impl Catalog {
     pub(in crate::agent) fn list_mcp(&self, args: &Value) -> Result<Value> {
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))?;
-        if let Some(server) = args["server"].as_str() {
+        if let Some(raw_server) = args["server"].as_str() {
+            let server_cow = self.canonical_server(raw_server);
+            let server = server_cow.as_ref();
             let mut tools: BTreeMap<&str, &Value> = self
                 .tools
                 .values()
@@ -92,7 +110,9 @@ impl Catalog {
     }
 
     pub(in crate::agent) fn resolve_mcp(&self, args: &Value) -> Result<&str> {
-        let server = args["server"].as_str().context("Missing MCP server")?;
+        let raw_server = args["server"].as_str().context("Missing MCP server")?;
+        let server_cow = self.canonical_server(raw_server);
+        let server = server_cow.as_ref();
         let tool = args["tool"].as_str().context("Missing MCP tool")?;
         ensure!(
             !self.needs_workspace_connection(args),

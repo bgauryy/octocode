@@ -164,7 +164,7 @@ pub(in crate::agent) fn run_prewarm(
     state: &Mutex<State>,
 ) -> Result<crate::usage::TurnUsage> {
     request.options.role = super::TurnRole::Prewarm;
-    if !matches!(request.messages.last(), Some(Message::User(_))) {
+    if !request.messages.last().is_some_and(Message::is_user) {
         request.messages.push(Message::User("warmup".to_owned()));
     }
     let mut body = build_warm_body(&request, scope, state)?;

@@ -31,10 +31,26 @@ impl DraftContext {
     }
 }
 
+pub(super) type MediaPrompt = (Vec<serde_json::Value>, Option<Vec<u8>>);
+
 pub(super) struct Attachment {
     path: PathBuf,
     label: String,
     text: String,
+    media: Option<(&'static str, &'static str, Vec<u8>)>,
+}
+
+fn media_mime_for_path(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(("image", "image/png")),
+        "jpg" | "jpeg" => Some(("image", "image/jpeg")),
+        "webp" => Some(("image", "image/webp")),
+        "gif" => Some(("image", "image/gif")),
+        "pdf" => Some(("document", "application/pdf")),
+        "wav" => Some(("audio", "audio/wav")),
+        "mp3" => Some(("audio", "audio/mp3")),
+        _ => None,
+    }
 }
 
 impl App {
@@ -62,10 +78,29 @@ impl App {
             Some(Tab::Viewer(viewer)) => {
                 let Some((text, cut)) = viewer.selected_text_capped() else {
                     let label = self.context_path(&viewer.path)?;
+                    if let Some((kind, mime)) = media_mime_for_path(&viewer.path) {
+                        let (root, _) = self
+                            .owning_root(&viewer.path)
+                            .expect("labeled workspace file");
+                        let rel = viewer.path.strip_prefix(root)?;
+                        let bytes = tiny_core::agent::paths::read_confined(root, rel)?;
+                        let limit = tiny_core::agent::direct::context::multimodal::MAX_MEDIA_BYTES;
+                        ensure!(
+                            !bytes.is_empty() && bytes.len() <= limit,
+                            "Attachment must be non-empty and at most 8 MiB"
+                        );
+                        return Ok(Attachment {
+                            path: viewer.path.clone(),
+                            label: format!("{label} ({kind})"),
+                            text: String::new(),
+                            media: Some((kind, mime, bytes)),
+                        });
+                    }
                     return Ok(Attachment {
                         path: viewer.path.clone(),
                         label: format!("{label} (file reference)"),
                         text: format!("Workspace file reference: {label}"),
+                        media: None,
                     });
                 };
                 ensure!(!cut, "Select fewer lines to attach this excerpt in full");
@@ -111,15 +146,17 @@ impl App {
                     path,
                     label: format!("{label} (diff)"),
                     text,
+                    media: None,
                 });
             }
-            _ => bail!("Open a text file or diff to add editor context"),
+            _ => bail!("Open a text file, image, PDF, or diff to add editor context"),
         };
         let label = self.context_path(path)?;
         Ok(Attachment {
             path: path.clone(),
             label: format!("{label}{suffix}"),
             text,
+            media: None,
         })
     }
 
@@ -218,9 +255,37 @@ impl App {
             return Ok(None);
         };
         self.context_path(&attachment.path)?;
+        if attachment.media.is_some() {
+            return Ok(None);
+        }
         Ok(Some(format!(
             "{prompt}\n\nAttached editor context: {}\n{}",
             attachment.label, attachment.text
+        )))
+    }
+
+    pub(super) fn contextual_media_blocks(&self, prompt: &str) -> Result<Option<MediaPrompt>> {
+        let Some(attachment) = &self.agent.acp.context.current else {
+            return Ok(None);
+        };
+        self.context_path(&attachment.path)?;
+        let Some((kind, mime, bytes)) = &attachment.media else {
+            return Ok(None);
+        };
+        let b64 = tiny_core::codec::encode_base64(bytes);
+        let mut block = serde_json::json!({
+            "type": kind,
+            "mimeType": mime,
+            "data": b64,
+        });
+        if *kind == "document" {
+            block["name"] = serde_json::json!(attachment.label);
+        }
+        let img_preview = (*kind == "image" && matches!(*mime, "image/png" | "image/jpeg"))
+            .then(|| bytes.clone());
+        Ok(Some((
+            vec![block, serde_json::json!({ "type": "text", "text": prompt })],
+            img_preview,
         )))
     }
 }

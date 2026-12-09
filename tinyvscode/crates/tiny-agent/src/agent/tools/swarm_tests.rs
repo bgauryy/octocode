@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::direct::{HarnessConfig, TurnOptions, Wire};
+use crate::direct::{HarnessConfig, Message, TurnOptions, Wire};
 use crate::rpc;
 
 fn temp_ws() -> tempfile::TempDir {
@@ -45,7 +45,10 @@ fn write_http_json(stream: &mut std::net::TcpStream, payload: &Value) {
 }
 
 fn spawn_editor_mock(root: &Path) -> PathBuf {
-    let sock_path = root.join("editor.sock");
+    let sock_path = root.parent().unwrap_or(root).join(format!(
+        "editor-{}.sock",
+        root.file_name().and_then(|s| s.to_str()).unwrap_or("ws")
+    ));
     let ws_listener = crate::LocalListener::bind_loopback_token(&sock_path).unwrap();
     let host_root = root.to_string_lossy().into_owned();
     let _ = std::thread::spawn(move || {
@@ -159,7 +162,7 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
     let sock_path = spawn_editor_mock(&root);
     let (base_url, llm_server) = spawn_llm_mock();
 
-    let scope = ToolScope {
+    let mut scope = ToolScope {
         client_name: "Tiny Agent · lead".into(),
         selected_skill: None,
         harness: Some(Arc::new(HarnessConfig {
@@ -168,6 +171,7 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
             models: vec!["fixture".into()],
             personal_home: root.clone(),
             anthropic_cache_one_hour: false,
+            ..HarnessConfig::default()
         })),
         cwd: root.to_string_lossy().into_owned(),
         socket: Some(sock_path),
@@ -212,7 +216,7 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
         ]
     });
 
-    let res = execute(&scope, &mut conn, &args, &req, &state).unwrap();
+    let res = execute(&mut scope, &mut conn, &args, &req, &state).unwrap();
     llm_server.join().unwrap();
     let body: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["total"], 2);
@@ -226,4 +230,133 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
     assert_eq!(usage.input.tokens, Some(190));
     assert_eq!(usage.output.tokens, Some(45));
     assert_eq!(usage.cache_read.tokens, Some(145));
+
+    // Unconfigured model override is deterministically rejected!
+    let bad_model = json!({
+        "workers": [{
+            "model": "unlisted-model",
+            "plan": "p",
+            "goals": "g",
+            "kpis": ["k"],
+            "references": ["src/lib.rs:1"]
+        }]
+    });
+    assert!(execute(&mut scope, &mut conn, &bad_model, &req, &state).is_err());
+}
+
+fn spawn_wt_llm_mock(rev: String) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        for step in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_json(&mut s);
+            let reply = if step == 0 {
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+                    {"id":"c1","type":"function","function":{"name":"edit","arguments":json!({"action":"replace","path":"src/lib.rs","oldText":"a - b","newText":"a + b","expectedRevision":rev}).to_string()}},
+                    {"id":"c2","type":"function","function":{"name":"edit","arguments":json!({"action":"write","path":"src/extra.rs","content":"pub const OK: bool = true;\n"}).to_string()}}
+                ]}}],"usage":{"prompt_tokens":80,"completion_tokens":20}})
+            } else {
+                json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Patched add() and added extra.rs"}}],"usage":{"prompt_tokens":90,"completion_tokens":15}})
+            };
+            write_http_json(&mut s, &reply);
+        }
+    });
+    (base_url, handle)
+}
+
+#[test]
+fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_clean() {
+    use std::process::Command;
+    let dir = temp_ws();
+    let repo = dir.path().join("repo");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let orig = "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n";
+    std::fs::write(repo.join("src/lib.rs"), orig).unwrap();
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "t@t.local"],
+        &["config", "user.name", "t"],
+        &["add", "."],
+        &["commit", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let (base_url, mock) = spawn_wt_llm_mock(crate::window::file_revision(orig.as_bytes()));
+    let repo = repo.canonicalize().unwrap();
+    let home = home.canonicalize().unwrap();
+    let sock_path = spawn_editor_mock(&repo);
+    let perms = Arc::new(Mutex::new(SessionPermissions::default()));
+    perms.lock().unwrap().set_mode(PermissionMode::AutoEdit);
+    let mut scope = ToolScope {
+        client_name: "Tiny Agent".into(),
+        selected_skill: None,
+        harness: Some(Arc::new(HarnessConfig {
+            default_model: "fixture".into(),
+            models: vec!["fixture".into()],
+            personal_home: home.clone(),
+            ..HarnessConfig::default()
+        })),
+        cwd: repo.to_string_lossy().into_owned(),
+        socket: Some(sock_path),
+        external: vec![],
+        hot_mcp: std::collections::BTreeMap::new(),
+        can_bash: false,
+        permissions: perms.clone(),
+        host_request: Box::new(|_, _, _| bail!("unexpected prompt in auto_edit")),
+        update: Box::new(|_| Ok(())),
+    };
+    let req = Request {
+        options: TurnOptions::default(),
+        wire: Wire::OpenAiChat,
+        base_url,
+        model: "fixture".into(),
+        secret: None,
+        messages: vec![Message::User("Fix add in worktree".into())],
+    };
+    let state = Mutex::new(State::default());
+    let mut conn = None;
+    let wt_args = json!({
+        "workers": [{
+            "id": "wt-fix",
+            "mode": "worktree",
+            "plan": "Fix add() in src/lib.rs and add src/extra.rs",
+            "goals": "Return clean patch",
+            "kpis": ["Parent untouched", "Patch has both files"],
+            "references": ["src/lib.rs:1"]
+        }]
+    });
+    let res = execute(&mut scope, &mut conn, &wt_args, &req, &state).unwrap();
+    mock.join().unwrap();
+    let parsed: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["completed"], 1);
+    let w = &parsed["workers"][0];
+    assert_eq!(w["mode"], "worktree");
+    assert_eq!(w["changedFiles"], json!(["src/extra.rs", "src/lib.rs"]));
+    let patch = w["patch"].as_str().unwrap();
+    assert!(patch.contains("+    a + b") && patch.contains("+pub const OK: bool = true;"));
+    // Parent repo stays 100% clean & RAII guard removed the sandbox!
+    assert_eq!(
+        std::fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
+        orig
+    );
+    assert!(!repo.join("src/extra.rs").exists());
+    assert!(
+        tiny_git::AgentSandbox::list(&home, &repo)
+            .unwrap()
+            .is_empty()
+    );
+
+    // ReadOnly mode blocks `mode: "worktree"` before creating any sandbox!
+    perms.lock().unwrap().set_mode(PermissionMode::ReadOnly);
+    assert!(execute(&mut scope, &mut conn, &wt_args, &req, &state).is_err());
 }

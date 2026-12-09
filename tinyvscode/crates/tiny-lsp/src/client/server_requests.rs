@@ -53,11 +53,16 @@ pub(super) fn build_initialize_params(
             "workspace": {
                 "workspaceFolders": true,
                 "workspaceEdit": { "documentChanges": true },
-                "symbol": {}
+                "symbol": {},
+                "inlayHint": { "refreshSupport": true }
             },
             "textDocument": {
                 "publishDiagnostics": {},
+                "declaration": {},
                 "definition": {},
+                "typeDefinition": {},
+                "implementation": {},
+                "inlayHint": {},
                 "references": {},
                 "rename": { "prepareSupport": true },
                 "codeAction": {},

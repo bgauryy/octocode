@@ -10,18 +10,31 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::io::BufRead;
 
+#[cfg(test)]
 pub(in crate::agent) fn decode(
     reader: &mut (impl BufRead + ?Sized),
     wire: Wire,
     key: Option<&str>,
     emit: &mut dyn FnMut(String) -> Result<()>,
 ) -> Result<Value> {
+    decode_with_thoughts(reader, wire, key, emit, &mut |_| Ok(()))
+}
+
+pub(in crate::agent) fn decode_with_thoughts(
+    reader: &mut (impl BufRead + ?Sized),
+    wire: Wire,
+    key: Option<&str>,
+    emit: &mut dyn FnMut(String) -> Result<()>,
+    emit_thought: &mut dyn FnMut(String) -> Result<()>,
+) -> Result<Value> {
     let mut response = match wire {
         Wire::OpenAiChat => Response::OpenAi(openai::Chunks::default()),
         Wire::AnthropicMessages { .. } => Response::Anthropic(anthropic::Blocks::default()),
         Wire::GeminiGenerateContent => Response::Gemini(gemini::Candidates::default()),
     };
-    let mut visible = Redaction::new(key.unwrap_or_default());
+    let secret = key.unwrap_or_default();
+    let mut visible = Redaction::new(secret);
+    let mut thoughts = Redaction::new(secret);
     let mut line = String::new();
     let mut data = String::new();
     let mut terminated = false;
@@ -46,12 +59,13 @@ pub(in crate::agent) fn decode(
                     let chunk: Value = serde_json::from_str(payload)
                         .map_err(|_| anyhow::anyhow!("Invalid provider stream event"))?;
                     ensure!(chunk.get("error").is_none(), "Provider stream failed");
-                    let text = match &mut response {
+                    let (text, thought) = match &mut response {
                         Response::OpenAi(state) => state.push(&chunk)?,
                         Response::Anthropic(state) => state.push(&chunk)?,
                         Response::Gemini(state) => state.push(&chunk)?,
                     };
                     visible.push(&text, emit)?;
+                    thoughts.push(&thought, emit_thought)?;
                 }
                 data.clear();
             }
@@ -71,6 +85,9 @@ pub(in crate::agent) fn decode(
     wire.check_stop(&native)?;
     if visible.matched > 0 {
         emit(visible.key[..visible.matched].to_owned())?;
+    }
+    if thoughts.matched > 0 {
+        emit_thought(thoughts.key[..thoughts.matched].to_owned())?;
     }
     Ok(native)
 }

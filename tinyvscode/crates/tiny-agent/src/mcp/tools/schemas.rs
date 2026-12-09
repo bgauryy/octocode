@@ -36,7 +36,7 @@ pub const TOOLS: [ToolSpec; 11] = [
     },
     ToolSpec {
         name: "search",
-        description: "Search files/unsaved tabs; page offset=nextOffset, narrow on unreadBeyond, read unsavedNotSearched.",
+        description: "Search files/unsaved tabs (text, opt path); page offset=nextOffset, narrow on unreadBeyond, read unsavedNotSearched.",
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -90,7 +90,7 @@ pub const TOOLS: [ToolSpec; 11] = [
     },
     ToolSpec {
         name: "diagnostics",
-        description: "Live LSP/plugin diagnostics without building (paged).",
+        description: "Live workspace/file LSP & plugin diagnostics without building (paged; or use `lsp` action `diagnostics`).",
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -99,7 +99,7 @@ pub const TOOLS: [ToolSpec; 11] = [
     },
     ToolSpec {
         name: "lsp",
-        description: "LSP: symbols(query), documentSymbols(path), diagnostics(opt path/severity), or definition/hover/references(path, 1-based line, UTF-16 column).",
+        description: "LSP: symbols(query), documentSymbols/inlayHints(path), diagnostics, or definition/typeDefinition/implementation/declaration/hover/references(1-based pos).",
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -108,7 +108,7 @@ pub const TOOLS: [ToolSpec; 11] = [
     },
     ToolSpec {
         name: "wasm_eval",
-        description: "Run sandboxed Wasm (`wasmBase64` XOR `wasmPath`) on `inputJson` (default `\"{}\"`).",
+        description: "Run sandboxed precompiled WebAssembly (`wasmBase64` XOR `wasmPath`, not raw JS) on `inputJson` (default `\"{}\"`).",
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -117,7 +117,7 @@ pub const TOOLS: [ToolSpec; 11] = [
     },
     ToolSpec {
         name: "a2a",
-        description: "A2A hub: peers(opt status/task/paths), send(to, kind, summary, opt plan/goals/kpis/references), inbox(opt ack), reply(replyTo, outcome, summary), or tasks.",
+        description: "A2A hub: peers(opt status/task/paths), send(to|'*', kind, summary; request needs goals+kpis), inbox(opt ack/after), reply, or tasks(taskAction: set|claim).",
         read_only: false,
         destructive: false,
         idempotent: false,
@@ -271,9 +271,13 @@ fn lsp_schema() -> Value {
                 "enum": [
                     "symbols",
                     "definition",
+                    "typeDefinition",
+                    "implementation",
+                    "declaration",
                     "hover",
                     "references",
                     "documentSymbols",
+                    "inlayHints",
                     "diagnostics"
                 ]
             },
@@ -291,12 +295,17 @@ fn lsp_schema() -> Value {
 }
 
 fn wasm_eval_schema() -> Value {
-    object(
+    let mut s = object(
         json!({
             "wasmBase64": nonempty_str(),
             "wasmPath": nonempty_str(),
             "inputJson": { "type": "string" },
         }),
         &[],
-    )
+    );
+    s["oneOf"] = json!([
+        { "required": ["wasmBase64"] },
+        { "required": ["wasmPath"] },
+    ]);
+    s
 }

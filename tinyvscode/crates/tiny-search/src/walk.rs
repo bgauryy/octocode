@@ -119,12 +119,12 @@ mod tests {
     use std::fs;
     use std::time::Instant;
 
-    use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::UTF8};
     use ignore::WalkState;
 
     use super::*;
     use crate::matcher::matcher;
     use crate::query::Query;
+    use crate::scan::scan_reader;
 
     fn populate_tree(root: &Path, total_files: usize) {
         let payload = "fn alpha() -> usize {\n    let value = 42;\n    value + 1\n}\n".repeat(16);
@@ -144,18 +144,15 @@ mod tests {
             ..Query::default()
         };
         let rx = matcher(&query).unwrap();
-        let searcher = SearcherBuilder::new()
-            .binary_detection(BinaryDetection::quit(0))
-            .line_number(true)
-            .build();
         let t0 = Instant::now();
         walker_threads(root, threads).build_parallel().run(|| {
-            let (rx, mut searcher) = (rx.clone(), searcher.clone());
+            let rx = rx.clone();
             Box::new(move |entry| {
                 if let Some(rel) = entry.ok().as_ref().and_then(|e| regular_file(e, root))
-                    && let Ok(file) = fs::File::open(root.join(rel))
+                    && let Ok(file) = fs::File::open(root.join(&rel))
                 {
-                    let _ = searcher.search_file(&rx, &file, UTF8(|_, _| Ok(true)));
+                    let mut found = Vec::new();
+                    let _ = scan_reader(&rx, &rel, file, &mut found);
                 }
                 WalkState::Continue
             })

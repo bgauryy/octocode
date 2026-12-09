@@ -78,6 +78,12 @@ pub struct AgentProfile {
     /// Opt-in longer writes on the first-party Anthropic Messages API.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub anthropic_cache_one_hour: bool,
+    /// Optional per-turn cumulative input-token circuit breaker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turn_input_tokens: Option<u64>,
+    /// Optional per-turn model-request circuit breaker (`1..=64`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turn_requests: Option<u32>,
     /// Non-secret source identity. Only the linked personal file can supply this field.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub pi_source_id: Option<String>,
@@ -107,6 +113,16 @@ impl AgentProfile {
             && (self.kind != AgentKind::Api || self.wire != Some(ApiWire::AnthropicMessages))
         {
             bail!("adaptive thinking requires the Anthropic Messages dialect");
+        }
+        if self.max_turn_input_tokens == Some(0)
+            || self.max_turn_requests.is_some_and(|n| n == 0 || n > 64)
+        {
+            bail!("turn budget limits must be positive (and max_turn_requests <= 64)");
+        }
+        if self.kind != AgentKind::Api
+            && (self.max_turn_input_tokens.is_some() || self.max_turn_requests.is_some())
+        {
+            bail!("turn token/request budgets apply only to API profiles");
         }
         let mut selected = BTreeSet::new();
         for id in &self.mcp_servers {

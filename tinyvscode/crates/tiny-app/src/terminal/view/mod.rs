@@ -40,7 +40,7 @@ const LEFT_GUTTER: f32 = 14.0;
 const RIGHT_GUTTER: f32 = 10.0;
 const MAX_RUN_GALLEYS: usize = 512;
 
-type RunGalleyKey = (u64, u32, Color32);
+type RunGalleyKey = (u64, u32, Color32, bool);
 
 /// The OS color-emoji font, opened once.
 static SYSTEM_EMOJI: OnceLock<Option<ColorEmojiFont>> = OnceLock::new();

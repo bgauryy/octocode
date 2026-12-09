@@ -42,23 +42,80 @@ const SHELL_AND_ENV_WRAPPERS: &[&str] = &[
     "taskpolicy",
 ];
 
-fn contains_heavy_token(text: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-        .any(|tok| HEAVY_PREFIXES.contains(&tok))
+fn exe_stem(token: &str) -> &str {
+    let trimmed = token.trim_matches(['"', '\'']);
+    let file = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    if file.len() > 4
+        && (file[file.len() - 4..].eq_ignore_ascii_case(".exe")
+            || file[file.len() - 4..].eq_ignore_ascii_case(".cmd"))
+    {
+        &file[..file.len() - 4]
+    } else {
+        file
+    }
 }
 
-fn is_heavy_build(command: &str, args: Option<&[String]>) -> bool {
-    let first = Path::new(command.split_whitespace().next().unwrap_or(""))
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+fn is_env_assignment(token: &str) -> bool {
+    let Some((lhs, _)) = token.split_once('=') else {
+        return false;
+    };
+    !lhs.is_empty()
+        && lhs
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+}
+
+/// Checks command-position tokens in shell pipelines/lists (plus `# <tool>` test directives) so
+/// prose arguments (`echo "let's go next"`) or directory segments (`/Users/me/go/src`) do not
+/// falsely acquire heavy build slots.
+pub(crate) fn script_invokes_heavy_tool(text: &str) -> bool {
+    for segment in text.split(['\n', ';', '|', '&', '(', '`']) {
+        let trimmed = segment.trim_start();
+        if let Some(comment) = trimmed.strip_prefix('#') {
+            if comment
+                .split_whitespace()
+                .next()
+                .is_some_and(|w| HEAVY_PREFIXES.contains(&exe_stem(w)))
+            {
+                return true;
+            }
+            continue;
+        }
+        let mut words = trimmed.split_whitespace().peekable();
+        while let Some(&word) = words.peek() {
+            if is_env_assignment(word) {
+                words.next();
+                continue;
+            }
+            let stem = exe_stem(word);
+            if SHELL_AND_ENV_WRAPPERS.contains(&stem) {
+                words.next();
+                while words.peek().is_some_and(|w| w.starts_with('-')) {
+                    words.next();
+                }
+                continue;
+            }
+            break;
+        }
+        if let Some(cmd_word) = words.next()
+            && HEAVY_PREFIXES.contains(&exe_stem(cmd_word))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_heavy_build(command: &str, args: Option<&[String]>) -> bool {
+    let first = exe_stem(command.split_whitespace().next().unwrap_or(""));
     if HEAVY_PREFIXES.contains(&first) {
         return true;
     }
     match args {
-        None => contains_heavy_token(command),
+        None => script_invokes_heavy_tool(command),
         Some(explicit) if SHELL_AND_ENV_WRAPPERS.contains(&first) => {
-            explicit.iter().any(|arg| contains_heavy_token(arg))
+            explicit.iter().any(|arg| script_invokes_heavy_tool(arg))
         }
         Some(_) => false,
     }
@@ -170,9 +227,10 @@ pub(crate) fn run_session(
     inner: &GovernorInner,
     session: &Arc<ManagedSession>,
     spec: &ExecSpec,
+    background: bool,
 ) -> ExitOutcome {
     let heavy = is_heavy_build(&spec.command, spec.args.as_deref());
-    let _permit = if heavy {
+    let _permit = if heavy && !background {
         let Some(p) = inner.build_sem.acquire(&session.cancelled) else {
             return ExitOutcome {
                 exit_code: None,

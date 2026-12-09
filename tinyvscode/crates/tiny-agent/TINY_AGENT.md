@@ -33,26 +33,28 @@ One binary (`tinyeditor`) exposes `tiny-agent` and `tiny-core` across eight stdi
 
 ```mermaid
 flowchart LR
-  Prefix["Prefix assembly\n1. Core tools + cache breakpoint\n2. System AGENT prompt\n3. 1h tier: skill_index + AGENTS.md + mcp:catalog\n4. Rolling tier: 1h-recency mcp:hot_schemas\n5. <untrusted_content> checkpoint + history + user turn"] --> Stream["Provider SSE / JSON\nOpenAI · Anthropic · Gemini\n+ KMP secret redaction"]
-  Stream -->|"tool batch"| Guard["DuplicateReadGuard\n(readOnlyHint & idempotentHint)"]
+  Prefix["Prefix assembly\n1. 13 Core tools + cache breakpoint\n2. System AGENT prompt\n3. 1h tier: skill_index + AGENTS.md + mcp:catalog\n4. Rolling tier: 1h-recency mcp:hot_schemas\n5. <untrusted_content> checkpoint + history + user turn"] --> Budget["Turn Circuit Breaker\nmax_turn_requests / max_turn_input_tokens"]
+  Budget --> Stream["Provider SSE / JSON\nOpenAI · Anthropic · Gemini\n+ KMP secret redaction + pause_turn"]
+  Stream -->|"tool batch"| Guard["Two-Tier LoopGuard\n3x reads OR 3x failing calls"]
   Guard --> Perm["SessionPermissions\nprompt · auto_edit · read_only\n+ dot/key guard + globset"]
-  Perm -->|"allow / ask"| Exec["Dispatch\nworkspace · bash · skill · MCP · codemod"]
-  Exec --> Commit["round_history\natomic journal write + _envelope stamp"]
-  Commit --> Stream
+  Perm -->|"allow / ask"| Exec["Dispatch + >48 KiB Spill\nworkspace · bash · swarm · a2a · memory · MCP"]
+  Exec --> Commit["round_history + Auto-Compact (>=75%)\natomic journal write + _envelope stamp"]
+  Commit --> Budget
   Stream -->|"final text"| Done["Turn commit + TurnUsage receipt"]
 ```
 
-Key execution invariants in [`src/agent/tools/mod.rs`](src/agent/tools/mod.rs) and [`src/agent/server/mod.rs`](src/agent/server/mod.rs):
+Key execution invariants in [`src/agent/tools/mod.rs`](src/agent/tools/mod.rs), [`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs), [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs), and [`src/agent/server/mod.rs`](src/agent/server/mod.rs):
 
-- **Prompt-cache stability & tiered TTLs (`short` · `hybrid` · `long`):** Direct tool declarations (`11` static tools), `AGENT` system instructions, `<context_envelope>` workspace notes (`skill_index` + `AGENTS.md`), and the deferred `mcp:catalog` sit at byte-identical prefix offsets across turns and restarts ([`src/agent/context/instructions.rs`](src/agent/context/instructions.rs), [`src/agent/context/cache_policy.rs`](src/agent/context/cache_policy.rs)):
+- **Prompt-cache stability & tiered TTLs (`short` · `hybrid` · `long`):** Direct tool declarations (`13` static tools), `AGENT` system instructions (`<= 2,400 B`), `<context_envelope>` workspace notes (`skill_index` + `AGENTS.md`), and the deferred `mcp:catalog` sit at byte-identical prefix offsets across turns and restarts ([`src/agent/context/instructions.rs`](src/agent/context/instructions.rs), [`src/agent/context/cache_policy.rs`](src/agent/context/cache_policy.rs)):
   - **Anthropic (`https://api.anthropic.com`):** `short` uses `5m` `ephemeral`; `hybrid` pins `1h` on `tools`, `system`, and `skill_index` + `AGENTS.md` + `mcp:catalog` before `mcp:hot_schemas` and a `5m` rolling top-level `cache_control`; `long` uses `1h` everywhere.
   - **OpenAI (`https://api.openai.com`):** Binds a deterministic SHA-256 `prompt_cache_key` per `(account, workspace)` and adds `prompt_cache_retention: "24h"` in `hybrid`/`long` mode, falling back if rejected by a model.
   - **Google Gemini:** Preserves deterministic key order across `systemInstruction`, `tools`, and `contents` to hit Gemini's two-tier caches.
 - **Zero-output prefix pre-warm & warm-follow subagents ([`src/agent/context/warm_follow.rs`](src/agent/context/warm_follow.rs)):** `_tinyeditor/session/warm` primes the exact `tools + system + workspace + mcp` prefix without mutating history. `/subagent <task>` and `_tinyeditor/session/subagent` fork from the parent's byte-identical prefix while deterministically blocking tool execution.
 - **Smart deferred MCP catalog & segment-pinned 1-hour hot schema promotion:** The provider keeps one static `mcp` declaration (`type: "list" | "call"`), so listing or calling an MCP server never mutates `body["tools"]`. Connected server `instructions` and deferred tool `(name, description)` entries sit in the 1h-cached `mcp:catalog`; tools invoked within the last hour (`3,600 s`) promote their `inputSchema` into `mcp:hot_schemas` in canonical `(server, tool)` order, pinned per uncompacted session segment (refreshing on new/loaded sessions and `compact` boundaries so mid-chat KV caches never churn) ([`src/agent/tools/external/prompt_catalog.rs`](src/agent/tools/external/prompt_catalog.rs), [`src/agent/tools/external/mcp.rs`](src/agent/tools/external/mcp.rs)).
-- **Crash-safe round journaling:** Each tool result is atomically persisted to `~/.tinyeditor/agent-history/` before the next call starts; unexecuted calls in an interrupted batch carry an explicit unknown-outcome error ([`src/agent/tools/round_history.rs`](src/agent/tools/round_history.rs), [`src/agent/governance/history/recovery.rs`](src/agent/governance/history/recovery.rs)).
-- **Annotation-driven loop guard:** `DuplicateReadGuard` inspects `readOnlyHint && idempotentHint` across built-in, plugin, and external MCP tools, stopping three identical consecutive reads when no intervening state change occurred.
-- **In-turn compaction:** Calling `compact` splices completed earlier turns into an `<untrusted_content>` checkpoint and recomputes remaining context bytes against the `4 MiB` ceiling ([`src/agent/context/compact.rs`](src/agent/context/compact.rs)).
+- **Crash-safe round journaling & `pause_turn` continuation:** Each tool result is atomically persisted to `~/.tinyeditor/agent-history/` before the next call starts; unexecuted calls in an interrupted batch carry an explicit unknown-outcome error ([`src/agent/tools/round_history.rs`](src/agent/tools/round_history.rs), [`src/agent/governance/history/recovery.rs`](src/agent/governance/history/recovery.rs)). Anthropic `pause_turn` responses append partial assistant blocks and continue seamlessly within the round cap.
+- **Hard turn circuit breaker (`max_turn_input_tokens` / `max_turn_requests`):** API profiles in `config.toml` can set optional per-turn request (`1..=64`, alongside `MAX_MODEL_REQUESTS = 64`) and cumulative input-token caps enforced across both parent rounds and `swarm` worker spend ([`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs)).
+- **Two-tier loop/stagnation guard & `> 48 KiB` reference-first spillover:** `LoopGuard` blocks both 3× identical idempotent reads (`readOnlyHint && idempotentHint`) and 3× identical failing tool calls, resetting only when a non-read call succeeds. Text tool outputs `> 48 KiB` (`<= 2 MiB`) spill losslessly to `.octocode/tmp/tool-outputs/<id>.txt` (`0700`/`0600`) returning `headPreview`, `tailPreview`, and an executable `search(action="read")` continuation ([`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs)).
+- **In-turn & `>= 75%` automatic compaction fallback:** Calling `compact` splices completed earlier turns into an `<untrusted_content>` checkpoint (anchoring unfinished `plan` steps) and recomputes remaining context bytes against the `4 MiB` ceiling ([`src/agent/context/compact.rs`](src/agent/context/compact.rs)). At `>= 512 KiB` or `>= 120k` input tokens, `harness:context_budget` prompts a clean `compact`; if a subsequent round exceeds `75%` of the model's context window (`150k`/`200k` or `750k`/`1M`, or `768 KiB` wire bytes), [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs) commits a server-side checkpoint and prunes older in-turn tool outputs while keeping recent rounds and tool-call IDs paired.
 
 ## Message authority levels and envelopes
 
@@ -100,9 +102,9 @@ External agents access these `11` operations over `tinyeditor --mcp` (`notify` i
 | `open` | `false` | `true` | `path`, `line`, `diff` -> opens file or Git diff in a background tab without stealing focus. |
 | `ask` | `true` | `false` | `question`, `title`, `options[{ id, label, description }]` (`>= 2`) -> structured user decision; returns `answered` (`selectedId` or custom free-text `__custom__`) or `cancelled` at `user` trust level. |
 | `diagnostics` | `true` | `true` | `path`, `severity`, `waitForDiagnosticsMs` (`0..=5000`), `offset`, `limit` -> live LSP and plugin diagnostics without running a compiler. |
-| `lsp` | `true` | `true` | `action` (`symbols`, `documentSymbols`, `diagnostics`, `definition`, `hover`, `references`), `query`, `path`, `line`, 1-based UTF-16 `column`, `severity`, `waitForDiagnosticsMs`, `offset`, `limit`. |
-| `wasm_eval` | `true` | `true` | `wasmBase64` XOR `wasmPath`, `inputJson` -> zero-import `wasmi` sandbox (`<= 2 MiB` module, `64 MiB` RAM, `200M` fuel). |
-| `a2a` | `false` | `false` | Shared repo-scoped `redb` A2A hub across main checkout + linked `git worktree` sandboxes: `peers`, `send` (`request` requires `goals`+`kpis`), `inbox`, `reply`, and `tasks`. |
+| `lsp` | `true` | `true` | `action` (`symbols`, `documentSymbols`, `inlayHints`, `diagnostics`, `definition`, `typeDefinition`, `implementation`, `declaration`, `hover`, `references`), `query`, `path`, 1-based `line` & UTF-16 `column`, `severity`, `waitForDiagnosticsMs`, `offset`, `limit`. |
+| `wasm_eval` | `true` | `true` | Schema-enforced `oneOf` (`wasmBase64` XOR `wasmPath`), `inputJson` -> zero-import `wasmi` sandbox (`<= 2 MiB` module, `64 MiB` RAM, `200M` fuel). |
+| `a2a` | `false` | `false` | Shared repo-scoped `redb` A2A hub across main checkout + linked `git worktree` sandboxes: `peers`, `send` (`request` requires `goals`+`kpis`), `inbox`, `reply`, and `tasks` (`tasks[].status` defaults to `"pending"`). |
 
 ### Direct-agent tools
 
@@ -115,22 +117,22 @@ Thirteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.
 | `a2a` | Trusted workspace | Shared repo-scoped `redb` A2A hub (`peers`, `send`, `inbox`, `reply`, `tasks`) with automatic turn-presence heartbeats and once-only between-round unread inbox delivery. |
 | `mcp` | Every Direct turn | Use `type: "list"` to list servers or name a `server` to list its tool schemas. Use `type: "call"` with `server`, `tool`, and `arguments`. |
 | `bash` | Trusted workspace and ACP `terminal` | Run synchronous (`run`) or async background (`start` -> `terminalId`, `poll`, `kill`) shell commands through `ExecGovernor`. |
-| `swarm` | Every Direct turn | Run `1..=4` parallel read-only subagents (`mode`: `research` `<= 6` read/lsp/memory rounds or 1-step warm-KV `context`) enforcing structured `{plan, goals, kpis, references}` briefs and folding usage into `TurnUsage`. |
+| `swarm` | Every Direct turn | Run `1..=4` parallel subagents (`<= 4` calls/turn; optional profile `model`; `mode`: `research` `<= 6` read/lsp/memory rounds, 1-step warm-KV `context`, or consent-gated CoW `worktree` `<= 8` rounds returning `changedFiles` + unified `patch`) enforcing `{plan, goals, kpis, references}` briefs and folding usage into `TurnUsage`. |
 | `plan` | Every Direct turn | Publish or update the turn's live `Tasks` checklist (`entries[{id?, content, priority?, status}]`, 3+ step work, no tool card). |
 | `compact` | Every Direct turn | Replace completed earlier turns in the active model context with a checkpoint (preserving active unfinished `plan` steps). |
 | `ask` | Every Direct turn | Sole user-communication tool: present a structured decision (`>= 2` options plus custom free-text). |
 | `search` | Attached workspace | Unified read/search/context (`read`, `search`, `context` including `[tasks]`, active path `leases`, and `a2a` peer digest). |
 | `edit` | Attached workspace | Merged `replace` (`oldText` + `newText` + `expectedRevision`) and whole-file `write`. |
-| `lsp` | Attached workspace | Query `symbols`, `documentSymbols`, `diagnostics`, `definition`, `references`, or `hover`. |
+| `lsp` | Attached workspace | Query `symbols`, `documentSymbols`, `inlayHints`, `diagnostics`, `definition`, `typeDefinition`, `implementation`, `declaration`, `references`, or `hover`. |
 | `codemod` | Trusted workspace | Transform supplied JSON/text in an isolated no-network, no-filesystem sandbox (`wasm`, `python`, or `node`) and apply results through `edit`. |
 
 ### Orchestrator MCP tools (`tinyeditor --agent-mcp ID`)
 
-`agent_profile`, `agent_session_new`, `agent_session_fork`, `agent_session_list`, `agent_session_load`, `agent_session_models`, `agent_session_set_model`, `agent_session_compact`, `agent_session_permissions`, `agent_transcript_page`, `agent_tasks`, `agent_a2a`, `agent_prompt`, and `agent_cancel` ([`src/cli/orchestrator/protocol.rs`](src/cli/orchestrator/protocol.rs), [`src/workspace/a2a/mod.rs`](src/workspace/a2a/mod.rs)).
+`agent_profile` (includes `models`, `maxTurnInputTokens`, `maxTurnRequests`), `agent_session_new`, `agent_session_fork`, `agent_session_list`, `agent_session_load`, `agent_session_models`, `agent_session_set_model`, `agent_session_compact`, `agent_session_permissions`, `agent_transcript_page`, `agent_tasks` (`set`, `claim`, `update`, `changed`, `status`, `clear`), `agent_a2a` (peer-only schema: `peers`, `send`, `inbox`, `reply`), `agent_prompt`, and `agent_cancel` ([`src/cli/orchestrator/protocol.rs`](src/cli/orchestrator/protocol.rs), [`src/workspace/a2a/mod.rs`](src/workspace/a2a/mod.rs)).
 
 ## Providers, wire protocols, and credential safety
 
-- **Direct wires ([`src/agent/mod.rs`](src/agent/mod.rs), [`src/agent/providers/stream/mod.rs`](src/agent/providers/stream/mod.rs), [`src/agent/providers/tool_wire.rs`](src/agent/providers/tool_wire.rs)):** `OpenAiChat`, `AnthropicMessages`, and `GeminiGenerateContent`.
+- **Direct wires, multimodal blocks, and telemetry ([`src/agent/mod.rs`](src/agent/mod.rs), [`src/agent/context/multimodal.rs`](src/agent/context/multimodal.rs), [`src/agent/providers/stream/mod.rs`](src/agent/providers/stream/mod.rs), [`src/agent/providers/tool_wire.rs`](src/agent/providers/tool_wire.rs), [`src/workspace/usage.rs`](src/workspace/usage.rs)):** `OpenAiChat`, `AnthropicMessages`, and `GeminiGenerateContent` encode native `text`, `image` (`png`/`jpeg`/`webp`/`gif`), `document` (`pdf`), `audio` (`wav`/`mp3`), `resource`, and `resource_link` blocks (plus native Vision blocks for MCP tool-output images), stream KMP-redacted `agent_thought_chunk` reasoning, and record `reasoning`, `cacheWrite1h`/`cacheWrite5m`, `latencyMs`, `Retry-After`, and `rateLimit` (`requestId`, `requestsRemaining`, `tokensRemaining`).
 - **MCP revisions ([`src/mcp/server.rs`](src/mcp/server.rs), [`src/mcp/version.rs`](src/mcp/version.rs)):** Negotiates stateful `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05` through `initialize`, plus stateless `2026-07-28` through `server/discover` and per-request `_meta`.
 - **Secret isolation:** Remote endpoints require HTTPS (plain HTTP is restricted to loopback). Secrets live in `zeroize::Zeroizing<String>`, never enter `config.toml` or journal paths, and are scrubbed from streamed deltas with linear-time KMP matching (`Redaction` in [`src/agent/providers/stream/mod.rs`](src/agent/providers/stream/mod.rs)).
 

@@ -157,9 +157,13 @@ pub struct DiagnosticsQuery {
 pub enum LspAction {
     Symbols,
     Definition,
+    TypeDefinition,
+    Implementation,
+    Declaration,
     Hover,
     References,
     DocumentSymbols,
+    InlayHints,
 }
 
 /// Query arguments for the read-only `lsp` tool.

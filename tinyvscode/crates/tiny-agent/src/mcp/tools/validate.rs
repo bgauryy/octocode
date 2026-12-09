@@ -46,6 +46,32 @@ pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
     if let Some(obj) = value.as_object() {
         validate_object(schema, obj, at)?;
     }
+    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        validate_one_of(branches, value, at)?;
+    }
+    Ok(())
+}
+
+fn validate_one_of(branches: &[Value], value: &Value, at: &str) -> Result<(), String> {
+    let mut matched = 0usize;
+    let mut errors = Vec::new();
+    for branch in branches {
+        match validate(branch, value, at) {
+            Ok(()) => matched += 1,
+            Err(err) => errors.push(err),
+        }
+    }
+    if matched == 0 {
+        return Err(format!(
+            "{at} must satisfy one of: {}",
+            errors.join("; or ")
+        ));
+    }
+    if matched > 1 {
+        return Err(format!(
+            "{at} matched {matched} mutually exclusive `oneOf` options; pass exactly one"
+        ));
+    }
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 
 GitHub Releases on [bgauryy/octocode](https://github.com/bgauryy/octocode) hold one file per desktop. The monorepo workflow is `.github/workflows/tinyeditor-release.yml`, and it runs on the tag `tinyeditor-v0.1.0`. A standalone repository uses `tinyvscode/.github/workflows/release.yml` and tags `v*`; set `TINYEDITOR_REPO` and `TINYEDITOR_TAG_PREFIX=v` in `scripts/install.sh` before that first tag.
 
-This page is the install and publish guide. It renders on GitHub with the rest of `docs/`. Homebrew, winget, Snap, and Flatpak are later links to the same files. Source builds use [Build and run](../README.md#build-and-run).
+Homebrew, winget, Snap, and Flatpak are later links to these same files. Source builds use [Build from source](../README.md#build-from-source).
 
 `git` must be on `PATH`. Web, image, SVG, and PDF tabs use the system web view on macOS (WKWebView) and Windows (WebView2). The Linux build includes the editor, Git, terminals, search, language servers, plugins, and MCP.
 

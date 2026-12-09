@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 
-use crate::data::{LanguageDecl, ServerDecl};
+use crate::data::{LanguageDecl, ServerDecl, SnippetDecl};
 use crate::manifest::PluginManifest;
 pub(crate) use crate::running::wasm_error;
 use crate::running::{PairExport, Running};
@@ -150,6 +150,10 @@ impl Plugin {
 
     pub fn languages(&self) -> &[LanguageDecl] {
         &self.manifest.languages
+    }
+
+    pub fn snippets(&self) -> &[SnippetDecl] {
+        &self.manifest.snippets
     }
 
     pub fn servers(&self) -> &[ServerDecl] {

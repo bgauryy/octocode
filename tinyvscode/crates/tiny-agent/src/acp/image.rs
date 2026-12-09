@@ -8,7 +8,7 @@ pub(super) fn parse(session_id: String, content: &Value) -> AcpEvent {
         .as_str()
         .filter(|data| data.len() <= LIMIT.div_ceil(3) * 4)
         .and_then(|s| match content["mimeType"].as_str()? {
-            "image/png" | "image/jpeg" => STANDARD.decode(s).ok(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" => STANDARD.decode(s).ok(),
             _ => None,
         })
         .filter(|b| b.len() <= LIMIT && !b.is_empty())

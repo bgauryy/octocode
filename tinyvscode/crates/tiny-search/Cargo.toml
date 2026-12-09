@@ -13,10 +13,10 @@ rust-version.workspace = true
 anyhow.workspace = true
 # The regular-expression matcher: literal or regex text, smart case, whole words.
 grep-regex = "0.1.14"
-# Reads files line by line around the matcher: binary detection, BOM-sniffed UTF-16.
-grep-searcher = "0.1.17"
 # The `Matcher` trait, to find where on a line the match is.
 grep-matcher = "0.1.9"
+# SIMD byte search for line breaks and NUL binary detection.
+memchr.workspace = true
 # The parallel directory walk with ripgrep's ignore rules (.gitignore, .ignore, .rgignore).
 ignore = "0.4.35"
 

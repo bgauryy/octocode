@@ -20,9 +20,11 @@ mod editor;
 pub(crate) mod error_lens;
 mod frame;
 mod hover;
+pub(crate) mod inlay_hints;
 pub(crate) mod path_complete;
 mod place;
 mod signature;
+pub(crate) mod snippets;
 pub(crate) mod text;
 mod typing;
 mod waves;
@@ -131,6 +133,8 @@ pub struct State {
     waves: Option<(u64, u64, usize, Vec<Wave>)>,
     /// Cached inline Error Lens `(end_char, severity, summary)` entries for `(text_hash, generation, max_problems)`.
     error_lens: Option<ErrorLensCache>,
+    /// Viewport-bounded LSP inlay hints state and rendered pill cache.
+    pub(crate) inlays: inlay_hints::InlayState,
     outbox: Vec<Request>,
     /// The format request waiting for its answer, and the text revision it was asked at.
     pending_format: Option<(u64, u64)>,
@@ -228,6 +232,7 @@ impl State {
     /// The server stopped: its pop-ups and problems go.
     pub fn detach(&mut self) {
         self.server = None;
+        self.inlays.clear();
         self.set_diagnostics(Arc::default());
         self.close_all();
     }
@@ -361,6 +366,8 @@ impl State {
         };
         let supported = match &ask {
             Ask::References { .. } => server.capabilities.refactor.references,
+            Ask::Navigate { target, .. } => server.capabilities.refactor.supports_nav(*target),
+            Ask::InlayHints { .. } => server.capabilities.inlay_hint,
             Ask::Rename { .. } => server.capabilities.refactor.rename,
             Ask::CodeAction { .. } => server.capabilities.refactor.code_action,
             Ask::DocumentSymbols => server.capabilities.refactor.document_symbol,

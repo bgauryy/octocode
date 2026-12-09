@@ -18,6 +18,43 @@ pub(super) struct ToolRecord {
 }
 
 impl super::Pending {
+    pub(super) fn turn(&self) -> Option<&str> {
+        match &self.command {
+            super::Command::Prompt { session, .. } => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(super) fn chunk(&mut self, session: &str, role: &'static str, text: String) {
+        let wanted = self.turn() == Some(session)
+            || matches!(&self.command, super::Command::Load(id) if id == session);
+        if !wanted || self.cancelled {
+            return;
+        }
+        if role == "user" && matches!(&self.command, super::Command::Load(_)) {
+            self.close_tools();
+        }
+        if role == "assistant"
+            && let Some(last) = self.transcript.last_mut()
+            && last.role == "assistant"
+            && last.usage.is_none()
+        {
+            last.text.push_str(&text);
+            return;
+        }
+        self.transcript.push(Message {
+            role,
+            text,
+            usage: None,
+        });
+    }
+
+    pub(super) fn result(mut self, summary: Value, transcripts: &mut Transcripts) -> Value {
+        self.close_tools();
+        self.reply
+            .send(transcripts.first(summary, self.transcript), false)
+    }
+
     pub(super) fn close_tools(&mut self) {
         for record in std::mem::take(&mut self.updates).into_values() {
             if record.receipt.is_some() {
@@ -250,18 +287,15 @@ mod tests {
     #[test]
     fn continuations_reconstruct_all_unicode_rows_and_can_be_read_again() {
         let original = "a🔍\t繁体字\u{0000}b".repeat(100);
+        let row = |role: &'static str, text: String| Message {
+            role,
+            usage: None,
+            text,
+        };
         let pages = build_pages(
             vec![
-                Message {
-                    role: "user",
-                    usage: None,
-                    text: "prompt".into(),
-                },
-                Message {
-                    role: "assistant",
-                    usage: None,
-                    text: original.clone(),
-                },
+                row("user", "prompt".into()),
+                row("assistant", original.clone()),
             ],
             160,
         );

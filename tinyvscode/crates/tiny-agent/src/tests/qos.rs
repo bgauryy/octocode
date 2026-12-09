@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::acp::{ExternalMcpServer, SpawnOptions, build_mcp_servers};
 use crate::exec::{BuildSemaphore, ExecGovernor, ExecSpec};
-use crate::exec_runner::wrap_heavy_qos_command;
+use crate::exec_runner::{is_heavy_build, wrap_heavy_qos_command};
 
 struct ScratchDir(PathBuf);
 
@@ -317,4 +317,68 @@ fn explicit_args_shell_wrapper_is_throttled_by_build_semaphore() {
         max_concurrent, 1,
         "explicit-args shell wrapper bypassed BuildSemaphore(1): {lines:?}"
     );
+}
+
+#[test]
+fn heavy_classifier_matches_command_positions_and_ignores_prose_or_path_segments() {
+    assert!(is_heavy_build("cargo", Some(&["test".into()])));
+    assert!(is_heavy_build(
+        "/bin/bash",
+        Some(&["-c".into(), "FOO=1 /usr/local/bin/cargo check".into()])
+    ));
+    assert!(is_heavy_build(
+        "/bin/sh",
+        Some(&["-c".into(), "cd web && npm run build".into()])
+    ));
+    assert!(is_heavy_build("# next build\necho ok", None));
+
+    // Prose words ("go", "next") and directory path components must not consume build slots.
+    assert!(!is_heavy_build(
+        "/bin/bash",
+        Some(&["-c".into(), "echo \"let's go to the next step\"".into()])
+    ));
+    assert!(!is_heavy_build(
+        "/bin/sh",
+        Some(&["-c".into(), "ls /Users/dev/go/next/src".into()])
+    ));
+    assert!(!is_heavy_build("rg next crates/", None));
+}
+
+#[cfg(unix)]
+#[test]
+fn background_heavy_session_does_not_starve_foreground_build_slot() {
+    let scratch = ScratchDir::new("bg-no-starve");
+    let sem = BuildSemaphore::new(1);
+    let gov = ExecGovernor::with_semaphore(std::sync::Arc::clone(&sem), Duration::from_secs(10));
+
+    let bg_tid = gov
+        .create_background(ExecSpec {
+            command: "/bin/sh".to_owned(),
+            args: Some(vec!["-c".into(), "# next dev\nsleep 5".into()]),
+            cwd: scratch.0.clone(),
+            env: vec![],
+            output_byte_limit: None,
+            wall_timeout: None,
+        })
+        .expect("start background watcher");
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(sem.in_use_count(), 0);
+
+    let fg_tid = gov
+        .create(ExecSpec {
+            command: "/bin/sh".to_owned(),
+            args: Some(vec!["-c".into(), "# cargo test\nprintf 'fg-ok'".into()]),
+            cwd: scratch.0.clone(),
+            env: vec![],
+            output_byte_limit: None,
+            wall_timeout: None,
+        })
+        .expect("start foreground build");
+    let exit = gov
+        .wait_for_exit(&fg_tid, Duration::from_secs(3))
+        .expect("foreground build must not deadlock behind background watcher");
+    assert_eq!(exit.exit_code, Some(0));
+    assert_eq!(gov.output(&fg_tid).unwrap().output, "fg-ok");
+    gov.release(&fg_tid).unwrap();
+    gov.release(&bg_tid).unwrap();
 }

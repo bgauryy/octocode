@@ -2,8 +2,8 @@
 //!
 //! The crates are ripgrep's own: `ignore` walks the folder on several threads with ripgrep's
 //! default rules (`.gitignore` inside a repository, `.ignore`, `.rgignore`, the global git
-//! excludes; hidden files are searched, `.git` never), and `grep-searcher` with a
-//! `grep-regex` matcher reads each regular file line by line. Binary files are skipped at
+//! excludes; hidden files are searched, `.git` never), and `scan` with a
+//! `grep-regex` matcher reads each regular file in `64 KiB` SIMD chunks. Binary files are skipped at
 //! their first NUL byte, as ripgrep does; symbolic links are not followed, so a link loop
 //! cannot trap the walk; FIFOs, sockets and devices are never opened.
 //!
@@ -26,6 +26,7 @@ mod files;
 mod folder;
 mod matcher;
 mod query;
+mod scan;
 mod shape;
 mod text;
 mod walk;

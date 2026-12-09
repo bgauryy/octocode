@@ -7,9 +7,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
+    #[default]
     Pending,
     InProgress,
     Completed,
@@ -34,6 +35,7 @@ pub struct DagTask {
     pub kpis: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    #[serde(default)]
     pub status: TaskStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -45,7 +47,7 @@ pub fn task_item_schema() -> Value {
     let str_list = |max: usize| json!({"type": "array", "maxItems": max, "items": {"type": "string", "minLength": 1}});
     json!({
         "type": "object",
-        "required": ["id", "title", "status"],
+        "required": ["id", "title"],
         "additionalProperties": false,
         "properties": {
             "id": {"type": "string", "minLength": 1},
@@ -291,7 +293,9 @@ fn validate_no_new_conflict(tasks: &BTreeMap<String, DagTask>, id: &str) -> Resu
         .into_iter()
         .find(|(a, b, _)| a == id || b == id)
     {
-        bail!("Writer conflict on `{p}` between `{a}` and `{b}`");
+        bail!(
+            "Writer conflict on `{p}` between `{a}` and `{b}`; inspect `status`, add `dependsOn`, or claim a disjoint task"
+        );
     }
     Ok(())
 }

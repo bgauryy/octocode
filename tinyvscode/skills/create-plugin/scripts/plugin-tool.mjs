@@ -19880,6 +19880,16 @@ var LanguageDeclSchema = external_exports.strictObject({
   long_strings: external_exports.array(external_exports.tuple([external_exports.string().min(1), external_exports.string().min(1)])).default([]),
   keywords: external_exports.array(external_exports.string().min(1)).default([])
 });
+var SnippetExtSchema = external_exports.union([
+  external_exports.literal("*"),
+  external_exports.string().regex(EXT_REGEX, 'lowercase extension without dot or "*"')
+]);
+var SnippetDeclSchema = external_exports.strictObject({
+  extensions: external_exports.array(SnippetExtSchema).min(1),
+  prefix: external_exports.string().min(1).max(48).regex(/^\S+$/, "prefix must contain no whitespace"),
+  body: external_exports.string().min(1).max(16384),
+  description: external_exports.string().trim().min(1).optional()
+});
 var ServerRuntimeSchema = external_exports.enum([
   "none",
   "node",
@@ -19931,6 +19941,7 @@ var ManifestV1Schema = external_exports.strictObject({
   menu: external_exports.array(MenuDeclSchema).default([]),
   on: external_exports.array(OnDeclSchema).default([]),
   language: external_exports.array(LanguageDeclSchema).default([]),
+  snippet: external_exports.array(SnippetDeclSchema).default([]),
   server: external_exports.array(ServerDeclSchema).default([]),
   agent: AgentDeclSchema.optional()
 }).superRefine((m, ctx) => {

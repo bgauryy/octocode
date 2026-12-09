@@ -254,6 +254,28 @@ impl App {
             out.push(Action::Clipboard(Clip::SelectAll));
             ui.close();
         }
+        cmd_item(
+            ui,
+            "Selection: Expand Selection",
+            "Expand Selection",
+            has_editor,
+            out,
+        );
+        cmd_item(
+            ui,
+            "Selection: Shrink Selection",
+            "Shrink Selection",
+            has_editor,
+            out,
+        );
+        design::menu_separator(ui);
+        cmd_item(
+            ui,
+            "Selection: Add Next Occurrence",
+            "Add Next Occurrence",
+            has_editor,
+            out,
+        );
         cmd_item(ui, "Trigger Suggest", "Trigger Suggest", has_editor, out);
     }
 }

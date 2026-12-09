@@ -39,7 +39,7 @@ pub(in crate::agent) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Replace live checklist (3+ step work only; skip simple tasks; mark all completed or prune before finishing).",
+            "description": "Replace this session's UI checklist (3+ step work only; shared repo DAG -> `a2a` `tasks`; mark all completed or prune before finishing).",
             "parameters": schema()
         }
     })

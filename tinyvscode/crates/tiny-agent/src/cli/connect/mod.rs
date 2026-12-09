@@ -192,6 +192,8 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
         p.base_url.clone().context("Missing base URL")?,
         crate::direct::HarnessConfig {
             anthropic_cache_one_hour: p.anthropic_cache_one_hour,
+            max_turn_input_tokens: p.max_turn_input_tokens,
+            max_turn_requests: p.max_turn_requests,
             http_servers,
             default_model: p
                 .default_model

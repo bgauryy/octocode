@@ -32,6 +32,9 @@ impl App {
                 self.notify_editor_toggle_wrap(self.ui_state.word_wrap);
             }
             Action::FindReferences => self.lsp_find_references(),
+            Action::LspNavigate(target) => self.lsp_navigate(target),
+            Action::GoToBracket => self.go_to_bracket(),
+            Action::SelectionStep { expand } => self.selection_step(expand),
             Action::RenameSymbol => self.lsp_start_rename(),
             Action::QuickFix => self.lsp_code_action(),
             Action::ApplyWorkspaceEdit(edit) => self.apply_workspace_edit(edit),
@@ -145,6 +148,48 @@ impl App {
         }
     }
 
+    pub(super) fn lsp_navigate(&mut self, target: tiny_core::lsp::NavTarget) {
+        let idx = self.focused_tab_index();
+        let Some(Tab::Editor(ed)) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        let at = ed.cursor.unwrap_or(0);
+        if !ed
+            .view
+            .lsp
+            .send_now(crate::lsp::Ask::Navigate { target, at }, &ed.text)
+        {
+            self.notify(
+                format!(
+                    "No active language server supports {} here",
+                    target.command_label()
+                ),
+                true,
+            );
+        }
+    }
+
+    fn go_to_bracket(&mut self) {
+        let before = self.current_jump_entry();
+        let idx = self.focused_tab_index();
+        let Some(Tab::Editor(ed)) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if let Some(landed) = crate::editor::selection_expand::apply_goto_bracket(&self.ctx, ed)
+            && let Some(cur) = before
+            && cur.line.abs_diff(landed) >= 15
+        {
+            self.jump_history.record(cur);
+        }
+    }
+
+    fn selection_step(&mut self, expand: bool) {
+        let idx = self.focused_tab_index();
+        if let Some(Tab::Editor(ed)) = self.tabs.get_mut(idx) {
+            let _ = crate::editor::selection_expand::apply_step(&self.ctx, ed, expand);
+        }
+    }
+
     pub(super) fn lsp_start_rename(&mut self) {
         let idx = self.focused_tab_index();
         let Some(Tab::Editor(ed)) = self.tabs.get(idx) else {
@@ -218,6 +263,23 @@ impl App {
             [only] => self.open_file_at(&only.path, Some(only.line), true),
             _ => self.replace_overlay(crate::shell::overlay::Overlay::new(
                 crate::shell::overlay::OverlayKind::References(locs),
+            )),
+        }
+    }
+
+    pub(crate) fn on_lsp_locations(
+        &mut self,
+        target: tiny_core::lsp::NavTarget,
+        locations: Vec<tiny_core::lsp::Location>,
+    ) {
+        match locations.as_slice() {
+            [] => self.notify(
+                format!("No {} found", target.title().to_ascii_lowercase()),
+                false,
+            ),
+            [only] => self.open_file_at(&only.path, Some(only.line), true),
+            _ => self.replace_overlay(crate::shell::overlay::Overlay::new(
+                crate::shell::overlay::OverlayKind::Locations { target, locations },
             )),
         }
     }

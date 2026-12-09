@@ -183,9 +183,13 @@ fn parse_lsp_query(args: &Args) -> Result<LspQuery> {
     let action = match args.string("action").as_str() {
         "symbols" => LspAction::Symbols,
         "definition" => LspAction::Definition,
+        "typeDefinition" => LspAction::TypeDefinition,
+        "implementation" => LspAction::Implementation,
+        "declaration" => LspAction::Declaration,
         "hover" => LspAction::Hover,
         "references" => LspAction::References,
         "documentSymbols" => LspAction::DocumentSymbols,
+        "inlayHints" => LspAction::InlayHints,
         other => bail!("unsupported `lsp` action `{other}`"),
     };
     let path = checked_opt_path(args, "path")?;
@@ -193,7 +197,12 @@ fn parse_lsp_query(args: &Args) -> Result<LspQuery> {
     let column = args.number("column");
     if matches!(
         action,
-        LspAction::Definition | LspAction::Hover | LspAction::References
+        LspAction::Definition
+            | LspAction::TypeDefinition
+            | LspAction::Implementation
+            | LspAction::Declaration
+            | LspAction::Hover
+            | LspAction::References
     ) && (path.is_none() || line.is_none_or(|n| n < 1) || column.is_none_or(|n| n < 1))
     {
         bail!(
@@ -201,8 +210,8 @@ fn parse_lsp_query(args: &Args) -> Result<LspQuery> {
             args.string("action")
         );
     }
-    if action == LspAction::DocumentSymbols && path.is_none() {
-        bail!("`lsp` action `documentSymbols` requires `path`");
+    if matches!(action, LspAction::DocumentSymbols | LspAction::InlayHints) && path.is_none() {
+        bail!("`lsp` action `{}` requires `path`", args.string("action"));
     }
     Ok(LspQuery {
         action,

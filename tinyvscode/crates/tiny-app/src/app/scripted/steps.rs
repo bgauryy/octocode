@@ -88,6 +88,10 @@ impl App {
                 }
                 Scripted::Done
             }
+            "chat-demo" => {
+                self.chat_demo(argument);
+                Scripted::Done
+            }
             "acp-prompt" => {
                 self.send_acp_prompt(argument);
                 Scripted::Done

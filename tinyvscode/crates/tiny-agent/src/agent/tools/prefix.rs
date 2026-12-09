@@ -132,6 +132,7 @@ mod tests {
                 default_model: "claude".into(),
                 models: vec!["claude".into()],
                 personal_home: root.join("personal"),
+                ..HarnessConfig::default()
             })),
             cwd: root.to_string_lossy().into_owned(),
             socket: None,

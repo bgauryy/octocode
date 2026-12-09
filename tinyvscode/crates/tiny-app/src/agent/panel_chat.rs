@@ -19,9 +19,18 @@ impl App {
         if self.restricted && ui.button("Review workspace trust in Settings").clicked() {
             self.actions.push(crate::app::Action::OpenSettings);
         }
-        self.pending_permissions(ui);
+        // A wide chat keeps its history beside the conversation: that panel takes its side
+        // first, so the cards stand in the column of the turns they ask about. A narrow one
+        // shows the history in place of the conversation, with the cards still above it.
+        let beside = ui.available_width() >= super::sessions_view::SIDE_BY_SIDE;
+        if !beside {
+            self.pending_permissions(ui);
+        }
         if self.session_navigation(ui) {
             return;
+        }
+        if beside {
+            self.pending_permissions(ui);
         }
         self.draw_slot_bar(ui);
 
@@ -145,18 +154,33 @@ impl App {
 
     fn pending_permissions(&mut self, ui: &mut Ui) {
         let slot = self.agent.acp.clamp_active_slot();
+        if self
+            .agent
+            .acp
+            .slot_mut(slot)
+            .is_none_or(|state| state.pending.is_empty())
+        {
+            return;
+        }
+        // The turn waits on these cards, so they may take all the room above the composer;
+        // the transcript gets what is left.
+        let bounds = ui.available_rect_before_wrap();
+        let footer = self.chat_footer_height(ui, slot, self.chat_scroll_id(ui, slot));
+        let (transcript, _) = chat_regions(bounds, footer);
         let Some(state) = self.agent.acp.slot_mut(slot) else {
             return;
         };
-        if state.pending.is_empty() {
-            return;
-        }
         let mut choice = None;
-        ScrollArea::vertical()
+        // The cards stand in the conversation's column: in a wide editor they are as wide
+        // as the turns they ask about, not as the window.
+        let top = (bounds.top() + f32::from(design::PAD)).min(bounds.bottom());
+        let column = egui::Rect::from_x_y_ranges(chat_column(bounds), top..=bounds.bottom());
+        let mut cards = ui.new_child(egui::UiBuilder::new().max_rect(column));
+        let shown = ScrollArea::vertical()
             .id_salt(("pending-permissions", slot))
-            .max_height(ui.available_height() * 0.45)
+            .max_height((transcript.bottom() - top).max(0.0))
             .min_scrolled_height(0.0)
-            .show(ui, |ui| {
+            .show(&mut cards, |ui| {
                 for request in state.pending.iter_mut() {
                     ui.push_id(request.request_id, |ui| {
                         super::transcript::draw_permission_card(
@@ -171,6 +195,12 @@ impl App {
                     });
                 }
             });
+        publish_button(ui.ctx(), "acp-cards", shown.inner_rect);
+        let used = cards.min_rect().bottom().max(top);
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            bounds.min,
+            egui::pos2(bounds.right(), used),
+        ));
         match choice {
             Some(super::transcript::PromptReply::Select(id, option)) => {
                 self.answer_active_acp_permission(id, &option);
@@ -274,10 +304,18 @@ fn set_chat_type(ui: &mut Ui, width: f32) {
     }
 }
 
-fn chat_regions(bounds: egui::Rect, composer_height: f32) -> (egui::Rect, egui::Rect) {
+/// The columns of the conversation in `bounds`: centered, a comfortable measure wide, with
+/// an edge kept at each side. The cards, the transcript and the composer all stand in it.
+fn chat_column(bounds: egui::Rect) -> egui::Rangef {
     let edge = if bounds.width() < 400.0 { 8.0 } else { 16.0 };
     let width = (bounds.width() - 2.0 * edge).clamp(0.0, CHAT_MEASURE);
     let left = bounds.center().x - width / 2.0;
+    egui::Rangef::new(left, left + width)
+}
+
+fn chat_regions(bounds: egui::Rect, composer_height: f32) -> (egui::Rect, egui::Rect) {
+    let column = chat_column(bounds);
+    let (left, width) = (column.min, column.span());
     let bottom = (bounds.bottom() - 8.0).max(bounds.top());
     let top = (bottom - composer_height).max(bounds.top());
     let composer =
@@ -291,78 +329,4 @@ fn chat_regions(bounds: egui::Rect, composer_height: f32) -> (egui::Rect, egui::
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn composer_stays_inside_the_dock_and_aligns_with_the_transcript() {
-        for (width, height) in [(220.0, 55.0), (300.0, 500.0), (1250.0, 800.0)] {
-            let bounds =
-                egui::Rect::from_min_size(egui::pos2(77.0, 30.0), egui::vec2(width, height));
-            let (stream, composer) = chat_regions(bounds, 62.0);
-            assert!(bounds.contains_rect(composer) && bounds.contains_rect(stream));
-            assert!(stream.bottom() <= composer.top());
-            assert_eq!(stream.x_range(), composer.x_range());
-            assert!((bounds.bottom() - composer.bottom() - 8.0).abs() < f32::EPSILON);
-            assert!(composer.width() <= CHAT_MEASURE);
-        }
-    }
-}
-
-#[cfg(test)]
-mod compact_tests {
-    use super::*;
-    use crate::shell::smoke::button_rect;
-    use tiny_core::agent::acp::ModelOptions;
-
-    #[test]
-    fn short_composer_fits_send_and_the_selected_model() {
-        let home = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let mut app = App::for_test(home.path().into(), root.path().into(), true);
-        app.agent.acp.models = Some(ModelOptions {
-            config_id: "model".into(),
-            current: "long".into(),
-            choices: vec![("long".into(), "Long model name ".repeat(32))],
-        });
-        app.config.agent.default_profile = Some("bound".into());
-        for (kind, direct) in [
-            (tiny_core::config::AgentKind::Api, true),
-            (tiny_core::config::AgentKind::Acp, false),
-            (tiny_core::config::AgentKind::Terminal, false),
-            (tiny_core::config::AgentKind::Codex, false),
-        ] {
-            app.config.agent.profiles.insert(
-                "bound".into(),
-                tiny_core::config::AgentProfile {
-                    kind,
-                    models: vec!["long".into()],
-                    ..Default::default()
-                },
-            );
-            for session in [None, Some("restored")] {
-                app.agent.acp.session_id = session.map(str::to_owned);
-                let ctx = tiny_ui::typeface::test_context();
-                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 55.0));
-                ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(bounds),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        app.agent_chat_body(ui);
-                    },
-                )
-                .textures_delta
-                .clear();
-                let send = button_rect(&ctx, "Send").unwrap();
-                let model = button_rect(&ctx, "Session model");
-                assert_eq!(model.is_some(), direct);
-                let Some(model) = model else { continue };
-                assert!(bounds.contains_rect(send), "{send:?}");
-                assert!(bounds.contains_rect(model), "{model:?}");
-                assert!(model.right() <= send.left(), "{model:?} overlaps {send:?}");
-            }
-        }
-    }
-}
+mod tests;

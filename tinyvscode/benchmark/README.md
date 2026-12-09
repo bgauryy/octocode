@@ -1,49 +1,100 @@
-# `tinyeditor` benchmarks
+# `tinyeditor` benchmarks — vs Zed & Visual Studio Code
 
-Measured on Apple silicon (`Darwin 25.6.0`, 14 CPUs, `16 KiB` pages, normal memory pressure, `0` swap) following [`VSCODE_COMPARISSON.md`](./VSCODE_COMPARISSON.md) with isolated profiles and a clean `ZDOTDIR` (`/bin/zsh -f -i`).
+Desktop and headless performance comparison across **`tinyeditor 0.1.0`** (`9.67 MiB` single binary / `10.07 MiB` `.app`), **Zed `1.32.0`** (`181.82 MiB` `.app`), and **Visual Studio Code `1.149.0`** (`1,580.85 MiB` `.app`) on **Apple M4 Pro** (`14` cores, `48 GiB` RAM, macOS `25.6.0`, `normal` memory pressure, `0` swap).
 
-## Summary — `tinyeditor` (`6c429712`, 10-crate V3) vs Visual Studio Code `1.149.0`
+---
 
-Tested against the 10-crate release executable (`10,674,160 B` / `10.18 MiB`, SHA-256 `6c4297127a3298e0870cd70df1d574b8aecb679f973b7a8005a8823502bea496`, `opt-level = "z"`, full LTO, stripped symbols) and Visual Studio Code `1.149.0` (`fd90a6deb021003d28f232fd2199a70348aa3d28`, `1,580.85 MiB` bundle, `--disable-extensions`).
+## Benchmark dashboard widget
 
-![tinyeditor vs Visual Studio Code 1.149.0 all-workload candlestick benchmark](./assets/vscode-comparison-candles.svg)
+| KPI | **`18.1× / 157×`** | **`3.6× / 36×`** | **`8.7×–9.9×`** | **`5.6× / 13.2×`** | **`0.68–0.93 ms`** | **`4.7–5.1 ms`** |
+|---|---|---|---|---|---|---|
+| **Metric** | Smaller `.app` bundle | Smaller live app heap | Lower desktop RAM | Faster CLI / less CPU | Whole scroll frame | Keystroke under flood |
+| **Measured** | `10.1` vs `181.8` / `1,581 MiB` | `15.1` vs `55.1` / `545 MiB` | `141.6` vs `1,239–1,403 MiB` | `15.4 ms` vs `86.5 ms` | **`> 9×`** inside `120 Hz` | **`3.3×`** inside `60 Hz` |
 
-| Metric | `tinyeditor` (`10.18 MiB`) | VS Code `1.149.0` (`1.54 GiB`) | Ratio / Advantage |
-|---|---:|---:|---|
-| **App size on disk** | **`10.18 MiB`** (`1` native binary, `0` extra `.dylib`s) | `1,580.85 MiB` (`Code.app` + helpers) | **`155×` smaller** |
-| **Headless MCP host (`--headless`)** | **`2.69 MiB`** footprint (`12.39 MiB` RSS, `2` threads, `8` FDs) | Requires GUI / tunnel host | **`241 KiB` live `malloc` heap** |
-| **Settled GUI + 1 PTY (`130 ms` Frame 1)** | **`134.89 MiB`** footprint (`118.52 MiB` RSS, `14` threads, `0.0%` CPU) | `990.03 MiB` AI-off / `1,060.19 MiB` default AI (`1,540–2,043 MiB` RSS) | **`7.3×–7.9×` lower footprint · `13×–17×` lower RSS** |
-| **Runtime heap (`vmmap --summary`)** | **`14.6 MiB`** live (`21.1 MiB` dirty) Rust `malloc` | `195.4 MiB` V8 + `146.9 MiB` PartitionAlloc (`Renderer` alone) | **`16.2×` smaller dirty runtime heap** |
-| **Cold CLI (`--keys` vs `code --version`, `5` rounds)** | **`17.74 ms`** wall · **`5 ms` CPU** | `96.58 ms` wall · `75 ms` CPU | **`5.4×` faster · `15×` lower CPU** |
-| **`1 → 20` live `/dev/ttys*` `zsh` PTYs (footprint)** | **`68.55 → 102.77 MiB`** (`0.0%` CPU, `+1.80 MiB/PTY`) | `755.99 → 1,192.34 MiB` (`10.2%` CPU, `+22.97 MiB/PTY`) | **`11.6×` lower footprint at 20 PTYs** |
-| **`1 → 20` live `/dev/ttys*` `zsh` PTYs (summed RSS)** | **`125.70 → 182.59 MiB`** (`+2.99 MiB/PTY`, `640 ms` CPU) | `1,566.55 → 1,729.45 MiB` (`+8.57 MiB/PTY`, `9,220 ms` CPU) | **`9.5×` lower RSS · `14.4×` less CPU** |
-| **`8 × 100k` 24-bit ANSI RGB + Unicode flood** | **`+50.06 MiB`** retained (`184.09 MiB` RSS, `5.55 s` CPU) | `+1,299.52 MiB` retained (`2,885.13 MiB` RSS, `9.45 s` CPU) | **`26×` less flood RAM retained (`15.7×` lower RSS)** |
-| **`64` ticking child workers / `1,600` spawns (`8` PTYs)** | **`439.27 MiB`** fp (`2.0%` CPU) · **`560 ms`** spawn CPU (`0` zombies) | `1,428.39 MiB` fp (`63.4%` CPU) · `1,810 ms` spawn CPU (`0` zombies) | **`3.25×` lower footprint · `31.7×` lower CPU** |
-| **`100,000`-file search (`50k` tracked + `50k` `venv/`)** | `50/50` hits in `1,294.2 ms` (live `--mcp` JSON-RPC round-trip) | `50/50` hits in `1,023.7 ms` (bare `@vscode/ripgrep` `rg --count`) | Exact hit & `.gitignore` parity in-process |
+### 1. Memory, heap & disk footprint (`log₁₀` scale — shorter is better)
 
-![Live tinyeditor release window on the benchmark Git repository](./assets/tinyeditor-bench-ws.png)
+```text
+Scale (log10 MiB):                      1M        10M       100M      1G    3.2G
+                                        ├─────────┼─────────┼─────────┼─────┤
+Headless MCP server (--headless)
+  tinyeditor 0.1.0                      ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    2.66 MiB (241 KiB heap · 0% CPU)
 
-## Frame, hot-path, and release gate checks
+Unpacked .app bundle on disk
+  tinyeditor 0.1.0                      ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░   10.07 MiB (9.67 MiB bin · 6.18 MiB DMG)
+  Zed 1.32.0                            ███████████████████████░░░░░░░░░░░░░░  181.82 MiB (18.1× larger · 86.75 MiB DMG)
+  VS Code 1.149.0                       ████████████████████████████████░░░░░ 1580.85 MiB (157× larger · 3,412 files)
 
-| Check | Result |
-|---|---|
-| Whole frame across 7 scenes (`App::ui` + tessellation + GPU submit) | **`0.49–3.59 ms`** avg (`0.31–1.00 ms` GPU/tessellation share; wheel scroll **`0.51–0.75 ms`** avg) |
-| Typing `50` keys under `51,749`-chunk PTY flood + `5` searches (`typing-load:50`) | **`6.95 ms`** median (`800` lines) · **`5.14 ms`** median / **`12.28 ms`** p95 (`100,000` lines) |
-| Tail-line MCP `edit` scaling (`1k → 100k` lines) & `PieceBuffer` middle edits (`8 MiB`) | **`exponent = 0.03`** (`O(1)`) · **`8.0 us/edit`** in-memory |
-| `6`-cycle GUI & `24`-cycle `--headless` (+ `v1` Wasm `workbench`) retention | GUI plateaus at `132,448 KiB` · `--headless` plateaus at **`23.80 → 23.89 MiB` RSS** (`8` FDs) |
-| [`scripts/budget.sh`](../scripts/budget.sh) release gate (`BUDGET_INPUT=isolated`) | **`10,674,160 B`** (`<= 11,010,048`) · **`138–180 ms`** Frame 1 (`<= 200`) · **`0 ms`** idle CPU (`<= 50`) · **`104–114 MiB`** RSS (`<= 150 MiB`) · **`0`** leaked procs |
+Application heap in use (vmmap, excluding ~80 MiB macOS Retina window IOSurface)
+  tinyeditor (+1 live zsh)              ████████████░░░░░░░░░░░░░░░░░░░░░░░░░   15.10 MiB live Rust malloc (22.0M dirty)
+  Zed 1.32.0 (0 shells)                 █████████████████░░░░░░░░░░░░░░░░░░░░   55.10 MiB live Rust malloc (3.6× higher)
+  VS Code 1.149.0 (1 Renderer)          ███████████████████████████░░░░░░░░░░  545.00 MiB dirty V8 + PartitionAlloc (36×)
 
-## Quick reproduction
+Settled desktop physical footprint (kernel phys_footprint across full process tree)
+  tinyeditor (+1 live zsh)              █████████████████████░░░░░░░░░░░░░░░░  141.61 MiB (126.83M RSS · 3 procs · 17 thr)
+  tinyeditor (+10 live zsh)             ██████████████████████░░░░░░░░░░░░░░░  170.14 MiB (+3.17 MiB/PTY · 0.20% CPU)
+  Zed 1.32.0 (0 shells)                 ██████████████████████░░░░░░░░░░░░░░░  176.70 MiB (215.66M RSS · 2 procs · 30 thr)
+  VS Code 1.149.0 (AI off, +1 zsh)      ███████████████████████████████░░░░░░ 1238.76 MiB (1,744M RSS · 9 procs · 184 thr)
+  VS Code 1.149.0 (default, +1 zsh)     ████████████████████████████████░░░░░ 1403.43 MiB (2,214M RSS · 12 procs · 247 thr)
 
-See [`VSCODE_COMPARISSON.md`](./VSCODE_COMPARISSON.md) for the full 9-stage methodology and fairness controls, and [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) for the architectural bounds.
-
-```bash
-./build.sh --locked
-mkdir -p ../.octocode/tmp/tinyeditor-budget
-BUDGET_TMP="$PWD/../.octocode/tmp/tinyeditor-budget" BUDGET_INPUT=isolated sh scripts/budget.sh target/release/tinyeditor
-
-node ../skills/octocode-debugging/scripts/compare-runs.mjs \
-  --rounds 5 --warmup 1 \
-  --old '"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --version' \
-  --new 'target/release/tinyeditor --keys'
+Settled RAM after 800,000-line 24-bit ANSI color flood (8 PTYs × 100k lines)
+  tinyeditor                            ███████████████████████░░░░░░░░░░░░░░  184.00 MiB (+50 MiB retained)
+  VS Code                               ███████████████████████████████████░░ 2885.00 MiB (+1,300 MiB retained · 26× more)
 ```
+
+### 2. Startup, CPU efficiency & frame latency (linear `%` of VS Code / `60 Hz` budget — shorter is better)
+
+```text
+Scale (% of VS Code / 16.67 ms 60 Hz):  0%       25%       50%       75%     100%
+                                        ├─────────┼─────────┼─────────┼─────────┤
+Cold CLI (--version, 5 rounds)    tiny  ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15.42 ms ·  5 ms CPU (main 9.67 MiB bin)
+                                  Zed   ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15.97 ms ·  4 ms CPU (2.66 MiB cli stub)
+                                  VSC   █████████████████████████████████████  86.52 ms · 66 ms CPU (5.6× slower)
+
+10-terminal idle CPU              tiny  ▏░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0.20% CPU ·  80 threads · 279 FDs
+                                  VSC   █████████████████████████████████████  19.78% CPU · 201 threads · 602 FDs (99×)
+
+64 active child workers (8 PTYs)  tiny  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2.00% CPU · 123 threads
+                                  VSC   █████████████████████████████████████  63.40% CPU · 264 threads (31.7×)
+
+2,000-file rewrite watcher CPU    tiny  ████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  50.00 ms CPU (+0.7 MiB RSS)
+                                  VSC   █████████████████████████████████████ 230.00 ms CPU (+25.8 MiB RSS · 4.6×)
+
+Scroll 4,000-line Rust (40 ticks) tiny  ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0.89 ms avg · 1.50 ms p95 (9.4× < 120 Hz)
+Keystroke under PTY flood (50×)   tiny  ███████████░░░░░░░░░░░░░░░░░░░░░░░░░░   4.71–5.14 ms median · 12.68 ms p95
+```
+
+---
+
+## Full measured matrix
+
+| Dimension | `tinyeditor 0.1.0` | `Zed 1.32.0` (`aarch64`) | `VS Code 1.149.0` (`arm64`) | Result |
+|---|---:|---:|---:|---|
+| **Editor binary** | **`9.67 MiB`** (`10,135,184 B`) | `174.03 MiB` (`zed`) + `2.66M` (`cli`) + `3.41M` (`git`) | `388.81 MiB` (`Electron Framework`) + `5` bins | **`18.0×` smaller than `zed`** |
+| **Unpacked `.app` (`du`)** | **`10.07 MiB`** (`9` files) | `181.82 MiB` (`8` files) | `1,580.85 MiB` (`3,412` files) | **`18.1×` vs Zed · `157×` vs VSC** |
+| **macOS `.dmg` archive** | **`6.18 MiB`** (`6,477,271 B`) | `86.75 MiB` (`90,961,234 B`) | ~`135+ MiB` | **`14.0×` smaller than Zed** |
+| **Helper `.app`s / large dylibs** | **`0` / `0`** | `0` / `0` | `4` helpers / `74` libs (`> 100 KiB`) | Pure macOS system frameworks |
+| **Headless MCP server (`--headless`)** | **`2.66 MiB`** (`1` proc, `2` thr, `8` FDs) | Not implemented | Requires GUI / tunnel host | **`241 KiB` live heap · `0%` CPU** |
+| **Desktop + workspace (`phys_footprint`)** | **`141.61 MiB`** (`+1` `zsh`) | `176.70 MiB` (`0` shells) | `1,238.76 MiB` (AI off) · `1,403.43 MiB` (default) | **`8.7×–9.9×` lower than VSC** |
+| **Desktop + workspace (summed `RSS`)** | **`126.83 MiB`** (`+1` `zsh`) | `215.66 MiB` (`0` shells) | `1,744.36 MiB` (AI off) · `2,213.84 MiB` (default) | **`1.70×` vs Zed · `13.8×–17.5×` vs VSC** |
+| **Live app heap (`vmmap`)** | **`15.1 MiB`** (`22.0 MiB` dirty, `36.7k` allocs) | `55.1 MiB` (`74.1 MiB` dirty, `166.7k` allocs) | `545.0 MiB` dirty in `1` Renderer (`300.7M` V8 + `244.3M` PA) | **`3.6×` vs Zed · `36×` vs VSC** |
+| **Desktop procs / threads / open FDs** | **`3` / `17` / `77`** (`+1` `zsh`) | `2` / `30` / `141` (`0` shells) | `9–12` / `184–247` / `496–634` (`+1` `zsh`) | **`1.8×` fewer threads vs Zed · `10.8×` vs VSC** |
+| **Desktop idle CPU (`6 s` settled)** | **`0.17%`** (`10 ms` / `6 s`) | `0.33%` (`20 ms` / `6 s`) | `7.66%` (`460 ms`) · `8.32%` (`500 ms`) | **`45×–49×` less idle CPU vs VSC** |
+| **`10` live interactive `zsh` PTYs** | **`170.14 MiB`** (`0.20%` CPU, `80` thr, `279` FDs) | — | `1,131.33 MiB` (`19.78%` CPU, `201` thr, `602` FDs) | **`+3.17 MiB`/PTY · `99×` less CPU** |
+| **`20` live interactive `zsh` PTYs** | **`103–195 MiB`** (`0%` idle CPU) | — | `1,192 MiB` (`10.2%` idle CPU) | **`up to 11.6×` less RAM** |
+| **Cold CLI (`--version`, `5` rounds)** | **`15.42 ms`** (`5 ms` CPU, main bin) | `15.97 ms` (`4 ms` CPU, `2.7M` `cli` stub) | `86.52–96.16 ms` (`66 ms` CPU) | **`5.6×` faster · `13.2×` less CPU vs VSC** |
+| **Cold CLI (`--keys` vs `cli --help`)** | **`18.34 ms`** (`5 ms` CPU) | `20.22 ms` (`4 ms` CPU) | — | Single binary matches dedicated stub |
+| **First rendered desktop frame** | **`105–148 ms`** (`3` launches) | — | Multi-second workbench boot | Instant cold window |
+| **Scroll `40` wheel notches (`800`–`4k` lines)** | **`0.68–0.93 ms` avg** (`1.00–1.56 ms` p95) | — | — | **`5.3×–8.3×` faster than `120 Hz` (`8.33 ms`)** |
+| **Scroll `1,500`-file tree / Split diff / `3k` PTY** | **`0.60–0.85 ms` avg** (`1.09–1.55 ms` p95) | — | — | **`5.4×–7.6×` faster than `120 Hz` (`8.33 ms`)** |
+| **Type `50` keys under PTY flood + search** | **`4.71–5.14 ms` median** (`12.28–12.96 ms` p95) | — | — | **100% inside `60 Hz` (`16.7 ms`)** |
+| **`100,000`-file workspace search (`50k` + `50k` ignored)** | **`50/50` hits** (in-process `ripgrep`) | `50/50` hits | `50/50` hits (external `rg` binary) | Exact `.gitignore` parity |
+
+Zed's RSS is 215.7 MiB and tinyeditor's is 126.8 MiB. Zed maps its 174 MiB binary and holds 55.1 MiB of heap before any shell. tinyeditor's binary is 9.67 MiB and its heap is 15.1 MiB with a shell. Both pay about 80 MiB for the macOS window surface, which the heap column leaves out.
+
+Apple M4 Pro, 14 cores, 48 GiB, macOS 25.6, no swap. Same 1,500-file repository and a clean shell. Isolated profiles. Zed's app was copied out of the disk image onto the local volume. VS Code was measured with AI features off and with the default install.
+
+## Reproduce locally
+
+- **Step-by-step runbook & fairness rules:** [`VSCODE_COMPARISSON.md`](./VSCODE_COMPARISSON.md)
+- **Automated release budget gate (`<= 10.5 MiB`, `<= 200 ms` 1st frame, `<= 50 ms` idle CPU, `<= 150 MiB` RSS, `0` leaks):** [`../scripts/budget.sh`](../scripts/budget.sh)
+- **Automated frame & typing-under-load profiler:** [`../scripts/frame-profile.sh`](../scripts/frame-profile.sh)

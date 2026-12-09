@@ -169,7 +169,8 @@ fn line_addr(grid: &Grid<Cell>, line: i32) -> usize {
 }
 
 /// Feeds `bytes` to the parser and shifts image placements and prompt marks by the lines the
-/// screen scrolled.
+/// screen scrolled. When overlays are tracked, sub-slices large bursts so `Grid`'s ring buffer
+/// can never wrap a full 360° back onto `line0_addr` in a single `parser.advance` call.
 fn advance_bytes(
     parser: &mut Processor,
     term_guard: &mut Term<Listener>,
@@ -181,20 +182,54 @@ fn advance_bytes(
     }
     let track_scroll = !term_guard.mode().contains(TermMode::ALT_SCREEN)
         && (!img_store.placements().is_empty() || !img_store.prompts().is_empty());
-    let (old_hist, line0_addr) = if track_scroll {
-        let grid = term_guard.grid();
-        (grid.history_size(), line_addr(grid, 0))
-    } else {
-        (0, 0)
-    };
-    parser.advance(term_guard, bytes);
-    if !track_scroll || term_guard.mode().contains(TermMode::ALT_SCREEN) {
+    if !track_scroll {
+        parser.advance(term_guard, bytes);
         return;
     }
-    let scrolled = scrolled_lines(term_guard.grid(), old_hist, line0_addr);
-    if scrolled > 0 {
-        img_store.on_grid_scrolled(scrolled, i64::from(term_guard.topmost_line().0));
+    let cols = term_guard.columns().max(1);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        if term_guard.mode().contains(TermMode::ALT_SCREEN)
+            || (img_store.placements().is_empty() && img_store.prompts().is_empty())
+        {
+            parser.advance(term_guard, rest);
+            return;
+        }
+        let ring = term_guard.grid().history_size() + term_guard.screen_lines();
+        let half_ring = (ring / 2).max(1);
+        let take = next_tracked_slice(rest, cols, half_ring);
+        let (head, tail) = rest.split_at(take);
+        rest = tail;
+        let grid = term_guard.grid();
+        let (old_hist, line0_addr) = (grid.history_size(), line_addr(grid, 0));
+        parser.advance(term_guard, head);
+        if term_guard.mode().contains(TermMode::ALT_SCREEN) {
+            continue;
+        }
+        let scrolled = scrolled_lines(term_guard.grid(), old_hist, line0_addr);
+        if scrolled > 0 {
+            img_store.on_grid_scrolled(scrolled, i64::from(term_guard.topmost_line().0));
+        }
     }
+}
+
+/// Picks a non-empty prefix of `bytes` whose vertical motion (linefeeds, soft wraps, or one CSI
+/// scroll sequence) stays strictly below `half_ring` rows so `line0_addr` cannot wrap onto itself.
+fn next_tracked_slice(bytes: &[u8], cols: usize, half_ring: usize) -> usize {
+    let mut lf = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == 0x1B && idx > 0 && (lf > 0 || idx >= cols) {
+            return idx;
+        }
+        if matches!(b, b'\n' | 0x0B | 0x0C) {
+            lf += 1;
+        }
+        let soft_wraps = (idx + 1) / cols;
+        if lf + soft_wraps >= half_ring {
+            return idx + 1;
+        }
+    }
+    bytes.len()
 }
 
 /// How many lines the screen scrolled since line 0 started at `line0_addr` with `old_hist`
@@ -211,5 +246,108 @@ fn scrolled_lines(grid: &Grid<Cell>, old_hist: usize, line0_addr: usize) -> i64 
             .map_or(i64::from(grid_i32(new_hist + grid.screen_lines())), |d| {
                 i64::from(grid_i32(d))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{GridSize, Waker, sync_gate};
+    use alacritty_terminal::sync::FairMutex;
+    use alacritty_terminal::term::Config;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn exact_ring_wrap_chunk_shifts_and_prunes_prompts_instead_of_aliasing_line0() {
+        let (events, _rx) = channel();
+        let wake: Waker = Arc::new(|| {});
+        let size = GridSize {
+            columns: 20,
+            lines: 6,
+        };
+        let listener = Listener {
+            events: events.clone(),
+            wake: Arc::clone(&wake),
+            visible: Arc::new(AtomicBool::new(true)),
+            output_seq: Arc::new(AtomicU64::new(0)),
+            unread_woke: Arc::new(AtomicBool::new(false)),
+            replaying: Arc::new(AtomicBool::new(false)),
+            sync_gate: sync_gate::SyncGate::new(),
+        };
+        let config = Config {
+            scrolling_history: 8,
+            ..Config::default()
+        };
+        let shared = Shared {
+            term: Arc::new(FairMutex::new(Term::new(config, &size, listener.clone()))),
+            images: Arc::new(Mutex::new(TerminalImageStore::new())),
+            cell_pixels: Arc::new(Mutex::new((8, 16))),
+            events,
+            visible: listener.visible,
+            unread_woke: listener.unread_woke,
+            replaying: listener.replaying,
+            output_seq: listener.output_seq,
+            sync_gate: listener.sync_gate,
+            wake,
+        };
+        let mut scanner = EscapeScanner::new();
+        let mut parser = Processor::new();
+
+        // Fill history completely (`8` scrollback + `6` screen = `14` ring slots), then place a prompt.
+        process_pty_chunk(
+            &"fill\r\n".repeat(20).into_bytes(),
+            &mut scanner,
+            &mut parser,
+            &shared,
+            &mut |_| {},
+        );
+        process_pty_chunk(
+            b"\x1b]133;A\x07anchored-prompt",
+            &mut scanner,
+            &mut parser,
+            &shared,
+            &mut |_| {},
+        );
+        assert_eq!(shared.images.lock().unwrap().prompts().len(), 1);
+
+        // Feed an exact multiple of the `14`-row ring (`14` newlines) in a single chunk.
+        process_pty_chunk(
+            &"\r\n".repeat(14).into_bytes(),
+            &mut scanner,
+            &mut parser,
+            &shared,
+            &mut |_| {},
+        );
+        assert!(
+            shared.images.lock().unwrap().prompts().is_empty(),
+            "prompt survived an exact 360-degree 14-row ring wrap"
+        );
+
+        // Verify exact soft-wrap tracking: `20 * 14` chars from `(line=5, col=0)` triggers `13`
+        // wraps (shifting `abs_line` `5 -> -8 == topmost_line`) with `WRAPNEXT` armed, and one
+        // more char triggers wrap #14 (`14`-slot ring wrap) pruning it cleanly off scrollback.
+        process_pty_chunk(
+            b"\x1b]133;A\x07",
+            &mut scanner,
+            &mut parser,
+            &shared,
+            &mut |_| {},
+        );
+        assert_eq!(shared.images.lock().unwrap().prompts()[0].abs_line, 5);
+        process_pty_chunk(
+            &vec![b'x'; 20 * 14],
+            &mut scanner,
+            &mut parser,
+            &shared,
+            &mut |_| {},
+        );
+        assert_eq!(shared.images.lock().unwrap().prompts()[0].abs_line, -8);
+        process_pty_chunk(b"x", &mut scanner, &mut parser, &shared, &mut |_| {});
+        assert!(
+            shared.images.lock().unwrap().prompts().is_empty(),
+            "prompt survived an exact 360-degree soft-wrap burst"
+        );
     }
 }

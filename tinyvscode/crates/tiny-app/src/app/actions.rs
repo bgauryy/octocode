@@ -228,61 +228,37 @@ pub enum Action {
     ToggleAgentPanel,
     /// Switch this window in place to `WorkspaceSpec` (`Active` -> `Warm`).
     SwitchWorkspace(tiny_core::config::WorkspaceSpec),
-    /// Open `WorkspaceSpec` in a separate native OS window.
     OpenWorkspaceNewWindow(tiny_core::config::WorkspaceSpec),
-    /// Spawn a new empty `tinyeditor --welcome` window.
     NewWindow,
-    /// Close the active folder/workspace back to `Tab::Welcome`.
     CloseWorkspace,
-    /// Request closing the window.
     CloseWindow,
-    /// Prompt to open a file, folder, or `.code-workspace`.
     PromptOpenFileOrFolder,
-    /// Prompt to open a folder.
     PromptOpenFolder,
-    /// Prompt to open a `.code-workspace` file.
     PromptOpenWorkspaceFile,
-    /// Prompt to add another root folder to the current workspace.
     PromptAddFolderToWorkspace,
-    /// Prompt to save the active editor buffer to a new path.
     PromptSaveAs,
-    /// Prompt to save the current workspace as a `.code-workspace` file.
     PromptSaveWorkspaceAs,
-    /// Remove a root folder from a multi-root workspace.
     RemoveFolderFromWorkspace(PathBuf),
-    /// Duplicate the active workspace in a new window.
     DuplicateWorkspace,
     /// Apply a path chosen from `OverlayKind::OpenPath` or the native OS dialog.
     PickedPath {
         purpose: super::workspace::PathPurpose,
         path: PathBuf,
     },
-    /// Pin or unpin an item in `RECENT`.
     SetRecentPinned {
         key: String,
         pinned: bool,
     },
-    /// Remove one entry from `RECENT`.
     RemoveRecent(String),
-    /// Clear all unpinned entries from `RECENT`.
     ClearRecent,
-    /// Save all open dirty tabs immediately.
     SaveAll,
-    /// Toggle `autosave_ms` between `1000` and `0`.
     ToggleAutoSave,
-    /// Revert the active editor tab from disk.
     RevertFile,
-    /// Open or focus `Tab::Welcome`.
     OpenWelcome,
-    /// Step backward in cross-workspace `JumpHistory`.
     JumpBack,
-    /// Step forward in cross-workspace `JumpHistory`.
     JumpForward,
-    /// Stop LSP servers of a parked warm workspace.
     StopParkedLsp(String),
-    /// Terminate shells of a parked warm workspace.
     KillParkedShells(String),
-    /// Evict and stop a parked warm workspace completely.
     CloseParkedWorkspace(String),
     /// `Cmd+D` (`Selection: Add Next Occurrence`): select word or add next match for multi-cursor edit.
     AddNextOccurrence,
@@ -322,6 +298,8 @@ pub enum Action {
     StopPluginBisect,
     /// Toggle Sticky Scroll (`sticky_scroll`).
     ToggleStickyScroll,
+    /// Toggle viewport LSP Inlay Hints (`inlay_hints`).
+    ToggleInlayHints,
     /// Toggle Capped Inline Error Lens (`error_lens`).
     ToggleErrorLens,
     /// Toggle Bracket Pair Colorization & Active Guides (`bracket_colorization` / `bracket_guides`).
@@ -347,6 +325,14 @@ pub enum Action {
     ToggleWordWrap,
     /// `Shift+F12`: Find all LSP references to the symbol at the cursor.
     FindReferences,
+    /// Extended LSP jump (`Go to Type Definition`, `Go to Implementation`, `Go to Declaration`).
+    LspNavigate(tiny_core::lsp::NavTarget),
+    /// Jump to matching or enclosing bracket (`Cmd/Ctrl+Shift+\`).
+    GoToBracket,
+    /// Structural `Expand Selection` (`expand = true`) or `Shrink Selection` (`expand = false`).
+    SelectionStep {
+        expand: bool,
+    },
     /// Rename the symbol at the cursor across workspace files via LSP `textDocument/rename`.
     RenameSymbol,
     /// `Cmd/Ctrl+.`: Request LSP code actions / quick fixes at the cursor.

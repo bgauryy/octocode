@@ -14,11 +14,10 @@ use tiny_config::Store;
 use tiny_lsp::catalog::Catalog;
 use tiny_lsp::{Diagnostic, Server};
 
-use crate::bridge::DiagPulse;
-use crate::bridge::lsp_tools::{
-    LspPlan, format_diagnostics_page, send_lsp_request, send_workspace_symbols,
-};
 use crate::bridge::roots::WorkspaceRoots;
+use crate::bridge::{
+    DiagPulse, LspPlan, format_diagnostics_page, send_lsp_request, send_workspace_symbols,
+};
 use crate::lsp_offer::{self as offer, ServerId};
 
 const MAX_SERVERS: usize = 2;

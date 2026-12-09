@@ -180,8 +180,11 @@ impl App {
             std::thread::spawn(move || watch_repo(&repo, &pokes, &focused, &pause, &tx, &ctx));
             poke
         });
-        // A scripted run's pictures must not catch a moving frame.
-        tiny_ui::design::motion::set_scripted(tiny_core::app_env("SMOKE").is_some());
+        // A scripted run's pictures must not catch a moving frame, unless motion is what
+        // the run checks (`TINYEDITOR_SMOKE_MOTION`).
+        tiny_ui::design::motion::set_scripted(
+            tiny_core::app_env("SMOKE").is_some() && tiny_core::app_env("SMOKE_MOTION").is_none(),
+        );
         let handoff_listener = (tiny_core::app_env("SMOKE").is_none() && !cfg!(test)).then(|| {
             super::workspace::handoff::start_listener(&base_home, tx.clone(), ctx.clone())
         });

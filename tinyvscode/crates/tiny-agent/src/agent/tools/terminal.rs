@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::{Context, Mutex, Result, State, ToolScope, Value, bail, ensure, ensure_active, json};
 
+#[cfg(unix)]
 pub(in crate::agent) fn resolve_posix_shell() -> Option<&'static str> {
     [
         "/bin/bash",
@@ -12,6 +13,30 @@ pub(in crate::agent) fn resolve_posix_shell() -> Option<&'static str> {
     ]
     .into_iter()
     .find(|candidate| std::path::Path::new(candidate).is_file())
+}
+
+pub(in crate::agent) fn resolve_shell_runner() -> Option<(&'static str, &'static str)> {
+    #[cfg(unix)]
+    {
+        resolve_posix_shell().map(|sh| (sh, "-c"))
+    }
+    #[cfg(windows)]
+    {
+        for (candidate, flag) in [
+            (r"C:\Program Files\Git\bin\bash.exe", "-c"),
+            (r"C:\Program Files (x86)\Git\bin\bash.exe", "-c"),
+            (
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "-Command",
+            ),
+            (r"C:\Windows\System32\cmd.exe", "/C"),
+        ] {
+            if std::path::Path::new(candidate).is_file() {
+                return Some((candidate, flag));
+            }
+        }
+        Some(("cmd.exe", "/C"))
+    }
 }
 
 pub(in crate::agent) fn schema() -> Value {
@@ -68,7 +93,7 @@ pub(super) fn validate_bash_args(args: &Value, state: &Mutex<State>) -> Result<O
                 .contains(tid);
             ensure!(
                 owned,
-                "Unknown or already closed background `terminalId` `{tid}`"
+                "Unknown or already closed background `terminalId` `{tid}`. Start a job via `bash` (`action: \"start\"`) or pass an active `terminalId`"
             );
             Ok(None)
         }
@@ -88,11 +113,11 @@ pub(super) fn bash(scope: &mut ToolScope, args: &Value, state: &Mutex<State>) ->
 }
 
 fn run_sync(scope: &mut ToolScope, command: &str, state: &Mutex<State>) -> Result<Value> {
-    let shell = resolve_posix_shell().context("No POSIX shell executable found")?;
+    let (shell, flag) = resolve_shell_runner().context("No shell executable found")?;
     let terminal = (scope.host_request)(
         "terminal/create",
         json!({
-            "command": shell, "args": ["-c", command], "cwd": scope.cwd, "outputByteLimit": 65536
+            "command": shell, "args": [flag, command], "cwd": scope.cwd, "outputByteLimit": 65536
         }),
         state,
     )?;
@@ -124,11 +149,15 @@ fn run_sync(scope: &mut ToolScope, command: &str, state: &Mutex<State>) -> Resul
 }
 
 fn start_bg(scope: &mut ToolScope, command: &str, state: &Mutex<State>) -> Result<Value> {
-    let shell = resolve_posix_shell().context("No POSIX shell executable found")?;
+    let (shell, flag) = resolve_shell_runner().context("No shell executable found")?;
     let terminal = (scope.host_request)(
         "terminal/create",
         json!({
-            "command": shell, "args": ["-c", command], "cwd": scope.cwd, "outputByteLimit": 65536
+            "command": shell,
+            "args": [flag, command],
+            "cwd": scope.cwd,
+            "outputByteLimit": 65536,
+            "background": true
         }),
         state,
     )?;

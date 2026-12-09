@@ -40,7 +40,8 @@ pub struct RegistryIndex {
 
 impl RegistryIndex {
     pub fn parse(text: &str) -> Result<Self> {
-        let idx: Self = toml::from_str(text).map_err(|e| anyhow!("invalid registry index: {e}"))?;
+        let idx: Self = crate::manifest::types::decode_toml_str(text)
+            .map_err(|e| anyhow!("invalid registry index: {e}"))?;
         if idx.registry_version != 1 {
             bail!(
                 "unsupported `registry_version = {}` (expected 1)",

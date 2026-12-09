@@ -4,6 +4,7 @@
 //! [`crate::Server`] sends the requests and hands the answers to these parsers.
 
 mod completion;
+mod inlay;
 mod markup;
 mod position;
 pub mod refactor;
@@ -14,12 +15,15 @@ mod workspace_symbol;
 
 pub use completion::{Completion, Completions, Insert, TextEdit};
 pub(crate) use completion::{completions_of, resolved_of};
+pub(crate) use inlay::inlay_hints_of;
+pub use inlay::{InlayHintItem, InlayHintKind};
 pub use markup::Hover;
 pub(crate) use markup::hover_of;
 pub use position::{Position, Range, char_index_of, position_of, utf16_column};
 pub(crate) use position::{position, range};
 pub use refactor::{
-    CodeActionItem, DocumentSymbolItem, RefactorCapabilities, WorkspaceEdit, apply_text_edits,
+    CodeActionItem, DocumentSymbolItem, NavTarget, RefactorCapabilities, WorkspaceEdit,
+    apply_text_edits,
 };
 pub(crate) use refactor::{
     code_actions_of, document_symbols_of, locations_of, refactor_capabilities_of, text_edits_of,
@@ -38,10 +42,15 @@ use serde_json::Value;
 /// What the server said it can do in its `initialize` answer. A feature it did not name is
 /// never asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent LSP server capability booleans advertised in initialize"
+)]
 pub struct Capabilities {
     pub hover: bool,
     pub definition: bool,
     pub workspace_symbol: bool,
+    pub inlay_hint: bool,
     pub completion: Option<CompletionOptions>,
     pub signature_help: Option<SignatureOptions>,
     /// How open files are kept in step with the server.
@@ -98,6 +107,7 @@ pub(crate) fn capabilities_of(answer: &Value) -> Capabilities {
         hover: provided(capabilities.get("hoverProvider")),
         definition: provided(capabilities.get("definitionProvider")),
         workspace_symbol: provided(capabilities.get("workspaceSymbolProvider")),
+        inlay_hint: provided(capabilities.get("inlayHintProvider")),
         completion: capabilities
             .get("completionProvider")
             .filter(|options| options.is_object())

@@ -155,6 +155,10 @@ mod tests {
             catalog.mcp_connect_args(&json!({"server":"workspace/docs"})),
             Some(json!({"server":"docs"}))
         );
+        assert_eq!(
+            catalog.mcp_connect_args(&json!({"server":"docs"})),
+            Some(json!({"server":"docs"}))
+        );
         let call = json!({"server":"workspace/docs","tool":"lookup"});
         assert!(
             catalog

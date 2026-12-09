@@ -67,6 +67,8 @@ pub(super) fn show(
         PlanOutcome::Failed => " · Failed",
         PlanOutcome::Interrupted => " · Interrupted",
     };
+    // The chevron is a 16-point codicon: egui's own indent is narrower than it.
+    ui.spacing_mut().indent = super::GUTTER;
     let mut header = LayoutJob::default();
     header.append(
         "Tasks",

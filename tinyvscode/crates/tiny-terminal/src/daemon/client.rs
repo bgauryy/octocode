@@ -1,14 +1,6 @@
 //! The window's side of the daemon: connect (or start it), spawn or attach a session, and
 //! exchange input, resizes and output with it.
 
-#![cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "cross-platform daemon client API awaiting non-Unix session wiring"
-    )
-)]
-
 use std::path::Path;
 use std::time::Duration;
 

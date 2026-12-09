@@ -55,37 +55,6 @@ impl Drop for Consent {
     }
 }
 
-impl Pending {
-    fn turn(&self) -> Option<&str> {
-        match &self.command {
-            Command::Prompt { session, .. } => Some(session),
-            _ => None,
-        }
-    }
-
-    fn chunk(&mut self, session: &str, role: &'static str, text: String) {
-        let wanted = self.turn() == Some(session)
-            || matches!(&self.command, Command::Load(id) if id == session);
-        if !wanted || self.cancelled {
-            return;
-        }
-        if role == "user" && matches!(self.command, Command::Load(_)) {
-            self.close_tools();
-        }
-        self.transcript.push(Message {
-            role,
-            text,
-            usage: None,
-        });
-    }
-
-    fn result(mut self, summary: Value, transcripts: &mut Transcripts) -> Value {
-        self.close_tools();
-        self.reply
-            .send(transcripts.first(summary, self.transcript), false)
-    }
-}
-
 pub(super) struct Host {
     id: String,
     home: PathBuf,
@@ -139,6 +108,8 @@ impl Host {
                         "kind":profile.kind,
                         "models":profile.models,
                         "defaultModel":profile.default_model,
+                        "maxTurnInputTokens":profile.max_turn_input_tokens,
+                        "maxTurnRequests":profile.max_turn_requests,
                         "workspace":self.cwd
                     }),
                     false,
@@ -201,7 +172,20 @@ impl Host {
     fn launch(&mut self) -> Result<()> {
         let profile = &self.settings.config.agent.profiles[&self.id];
         let executable = std::env::current_exe()?;
-        let mut options = SpawnOptions::new(executable.to_string_lossy(), self.cwd.clone(), false);
+        self.socket = workspace::socket_for(&self.home, &self.cwd)?;
+        let allow_terminal = profile.kind == AgentKind::Api
+            && self
+                .socket
+                .as_deref()
+                .is_some_and(|sock| workspace::is_trusted_workspace(sock, &self.cwd));
+        let mut options = SpawnOptions::new(
+            executable.to_string_lossy(),
+            self.cwd.clone(),
+            allow_terminal,
+        );
+        options.max_concurrent_builds = self.settings.config.agent.max_concurrent_builds;
+        options.exec_idle_timeout =
+            std::time::Duration::from_secs(self.settings.config.agent.exec_idle_timeout_secs);
         options.args = Some(vec![
             "--agent-api".into(),
             self.id.clone(),
@@ -209,7 +193,6 @@ impl Host {
             self.home.to_string_lossy().into_owned(),
         ]);
         options.pass_env = profile_environment(profile);
-        self.socket = workspace::socket_for(&self.home, &self.cwd)?;
         if profile.kind == AgentKind::Api {
             options.socket.clone_from(&self.socket);
             // Only the built-in agent can require consent on every external tool call.
@@ -240,7 +223,7 @@ impl Host {
             Command::Fork(session) if caps.can_load_session => client.fork_session(session),
             Command::List if caps.can_list_sessions => client.list_sessions(),
             Command::Load(session) if caps.can_load_session => client.load_session(session),
-            Command::Prompt { session, text } => client.prompt(session, text),
+            Command::Prompt { session, blocks } => client.prompt_blocks(session, blocks),
             Command::Compact { session, summary } if caps.can_compact_session => {
                 client.compact(session, summary)
             }

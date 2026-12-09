@@ -14,7 +14,6 @@
 #![forbid(unsafe_code)]
 
 mod control;
-#[cfg(unix)]
 mod daemon_io;
 #[cfg(test)]
 #[cfg(unix)]
@@ -45,8 +44,9 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Term;
 
-pub use palette::{AnsiPalette, Rgb};
+pub use palette::{AnsiPalette, MIN_CONTRAST, Rgb};
 pub use screen::{CursorKind, GridSize, Run, SearchMatch, Snapshot, VisibleImage, VisiblePrompt};
+pub use shell_shim::shell_basename;
 pub use snapshot::is_procedural_glyph;
 
 use crate::image::TerminalImageStore;
@@ -135,6 +135,27 @@ struct Shared {
     wake: Waker,
 }
 
+impl Shared {
+    #[cfg_attr(
+        all(unix, not(test)),
+        expect(
+            dead_code,
+            reason = "used by non-Unix ConPTY EventLoop bridge and shared-counter invariant tests"
+        )
+    )]
+    pub(super) fn listener(&self) -> Listener {
+        Listener {
+            events: self.events.clone(),
+            wake: Arc::clone(&self.wake),
+            visible: Arc::clone(&self.visible),
+            output_seq: Arc::clone(&self.output_seq),
+            unread_woke: Arc::clone(&self.unread_woke),
+            replaying: Arc::clone(&self.replaying),
+            sync_gate: Arc::clone(&self.sync_gate),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionState {
     Running,
@@ -214,5 +235,62 @@ fn window_size(size: GridSize, cell_px: (u16, u16)) -> WindowSize {
         num_cols: size.columns,
         cell_width: cell_px.0.max(1),
         cell_height: cell_px.1.max(1),
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn shared_listener_aliases_live_epoch_unread_and_replay_atomics() {
+        let (events, _rx) = channel();
+        let wake_calls = Arc::new(AtomicU64::new(0));
+        let wake_cb = Arc::clone(&wake_calls);
+        let wake: Waker = Arc::new(move || {
+            wake_cb.fetch_add(1, Ordering::Relaxed);
+        });
+        let size = GridSize {
+            columns: 80,
+            lines: 24,
+        };
+        let sync_gate = sync_gate::SyncGate::new();
+        let listener_init = Listener {
+            events: events.clone(),
+            wake: Arc::clone(&wake),
+            visible: Arc::new(AtomicBool::new(false)),
+            output_seq: Arc::new(AtomicU64::new(0)),
+            unread_woke: Arc::new(AtomicBool::new(false)),
+            replaying: Arc::new(AtomicBool::new(false)),
+            sync_gate: Arc::clone(&sync_gate),
+        };
+        let shared = Shared {
+            term: Arc::new(FairMutex::new(Term::new(
+                alacritty_terminal::term::Config::default(),
+                &size,
+                listener_init.clone(),
+            ))),
+            images: Arc::new(Mutex::new(TerminalImageStore::new())),
+            cell_pixels: Arc::new(Mutex::new((8, 16))),
+            events,
+            visible: listener_init.visible,
+            unread_woke: listener_init.unread_woke,
+            replaying: listener_init.replaying,
+            output_seq: listener_init.output_seq,
+            sync_gate,
+            wake,
+        };
+
+        let cloned = shared.listener();
+        assert!(Arc::ptr_eq(&cloned.output_seq, &shared.output_seq));
+        assert!(Arc::ptr_eq(&cloned.unread_woke, &shared.unread_woke));
+        assert!(Arc::ptr_eq(&cloned.replaying, &shared.replaying));
+        assert!(Arc::ptr_eq(&cloned.visible, &shared.visible));
+
+        cloned.send_event(Event::Wakeup);
+        assert_eq!(shared.output_seq.load(Ordering::Relaxed), 1);
+        assert!(shared.unread_woke.load(Ordering::Relaxed));
+        assert_eq!(wake_calls.load(Ordering::Relaxed), 1);
     }
 }

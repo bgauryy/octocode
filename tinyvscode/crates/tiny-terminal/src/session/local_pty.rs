@@ -183,23 +183,10 @@ pub(super) fn spawn_local_pty_threads(
     shared: Shared,
     backend_rx: Receiver<BackendMsg>,
 ) -> Result<()> {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-
     use alacritty_terminal::event_loop::{EventLoop, Msg};
     use anyhow::Context;
 
-    use super::Listener;
-
-    let listener = Listener {
-        events: shared.events,
-        wake: shared.wake,
-        visible: shared.visible,
-        output_seq: Arc::new(AtomicU64::new(0)),
-        unread_woke: Arc::new(AtomicBool::new(false)),
-        replaying: Arc::new(AtomicBool::new(false)),
-        sync_gate: shared.sync_gate,
-    };
+    let listener = shared.listener();
     let event_loop = EventLoop::new(shared.term, listener, pty, true, false)
         .context("could not start the terminal reader")?;
     let sender = event_loop.channel();
@@ -293,4 +280,13 @@ pub(super) fn default_shell_command() -> (String, Vec<String>) {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "/bin/sh".to_owned());
     (sh, vec!["-l".to_owned()])
+}
+
+#[cfg(not(unix))]
+pub(super) fn default_shell_command() -> (String, Vec<String>) {
+    let sh = std::env::var("COMSPEC")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "powershell.exe".to_owned());
+    (sh, Vec::new())
 }
