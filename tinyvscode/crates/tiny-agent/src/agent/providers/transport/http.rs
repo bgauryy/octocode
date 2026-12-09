@@ -8,20 +8,30 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct HttpStatus {
     pub status: u16,
     pub stream_unsupported: bool,
     pub cache_param_unsupported: bool,
+    /// The provider refused the request because the conversation exceeds its context window.
+    pub context_overflow: bool,
     pub retry_after_ms: Option<u64>,
+    /// The provider's own error message (control characters removed, bounded), so a failed
+    /// turn says why. Credentials are redacted by the caller that knows them.
+    pub detail: Option<String>,
 }
+
+const MAX_DETAIL_CHARS: usize = 300;
 
 impl std::fmt::Display for HttpStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.status == 0 {
-            f.write_str("Invalid provider status")
-        } else {
-            write!(f, "Provider returned HTTP {}", self.status)
+            return f.write_str("Invalid provider status");
+        }
+        write!(f, "Provider returned HTTP {}", self.status)?;
+        match &self.detail {
+            Some(detail) => write!(f, ": {detail}"),
+            None => Ok(()),
         }
     }
 }
@@ -91,16 +101,16 @@ pub(super) fn exchange<T>(
         let hdrs = headers(&mut (&mut wire).take((MAX_RESPONSE_BYTES + 1) as u64))?;
         let mut reader = wire.take((MAX_RESPONSE_BYTES + 1) as u64);
         if !(200..300).contains(&hdrs.status) {
-            let err_body = matches!(hdrs.status, 400 | 422)
-                .then(|| json(&mut reader).ok())
-                .flatten();
-            let stream_unsupported = err_body.as_ref().is_some_and(rejected_stream);
-            let cache_param_unsupported = err_body.as_ref().is_some_and(rejected_cache_param);
+            let err_body = json(&mut reader).ok();
+            let refusal = matches!(hdrs.status, 400 | 422).then_some(err_body.as_ref()).flatten();
             return Err(HttpStatus {
                 status: hdrs.status,
-                stream_unsupported,
-                cache_param_unsupported,
+                stream_unsupported: refusal.is_some_and(rejected_stream),
+                cache_param_unsupported: refusal.is_some_and(rejected_cache_param),
+                context_overflow: hdrs.status == 413
+                    || (matches!(hdrs.status, 400 | 422) && refusal.is_some_and(rejected_context)),
                 retry_after_ms: hdrs.retry_after_ms,
+                detail: err_body.as_ref().and_then(error_detail),
             }
             .into());
         }
@@ -127,13 +137,7 @@ fn headers(reader: &mut impl BufRead) -> Result<WireHeaders> {
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Err(HttpStatus {
-                status: 0,
-                stream_unsupported: false,
-                cache_param_unsupported: false,
-                retry_after_ms: None,
-            }
-            .into());
+            return Err(HttpStatus::default().into());
         }
         ensure!(line.starts_with("HTTP/"), "Invalid provider status");
         let status: u16 = line
@@ -192,6 +196,44 @@ fn record_header(out: &mut WireHeaders, name: &str, val: &str) {
     {
         out.rate_limit.request_id = Some(val.to_owned());
     }
+}
+
+fn error_message(body: &Value) -> Option<&str> {
+    let e = &body["error"];
+    e["message"]
+        .as_str()
+        .or_else(|| e.as_str())
+        .or_else(|| body["message"].as_str())
+}
+
+fn error_detail(body: &Value) -> Option<String> {
+    let detail: String = error_message(body)?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_DETAIL_CHARS)
+        .collect();
+    let detail = detail.trim();
+    (!detail.is_empty()).then(|| detail.to_owned())
+}
+
+/// Context-window refusals: Anthropic `prompt is too long`, `OpenAI` `context_length_exceeded`,
+/// Gemini `exceeds the maximum number of tokens`.
+fn rejected_context(body: &Value) -> bool {
+    if body["error"]["code"] == "context_length_exceeded" {
+        return true;
+    }
+    let msg = error_message(body).unwrap_or_default().to_ascii_lowercase();
+    [
+        "prompt is too long",
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "exceeds the maximum number of tokens",
+        "input token count",
+        "too many tokens",
+    ]
+    .iter()
+    .any(|s| msg.contains(s))
 }
 
 fn rejected_stream(body: &Value) -> bool {

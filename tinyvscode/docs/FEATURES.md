@@ -7,7 +7,7 @@ Editing, workspaces, Git, search, terminals, language servers, previews, and `co
 Syntax coloring covers the built-in languages and languages added by plugins, plus declarative `[[snippet]]` packs. Rainbow brackets, indent guides, sticky scope headers, viewport LSP inlay hints, and inline diagnostics are on by default (`bracket_colorization`, `bracket_guides`, `sticky_scroll`, `inlay_hints`, `error_lens`). `Alt+Shift+⏵` and `Alt+Shift+⏴` expand and shrink structural selections across words, paths, strings, brackets, and blocks; `Cmd/Ctrl+Shift+\` jumps to the matching bracket. `Cmd/Ctrl+D` adds the next match. Alt+click adds a cursor. `Alt+Z` wraps lines. `Cmd/Ctrl+\` splits the editor. Linked editing joins an HTML or JSX tag pair.
 
 Tab and Shift+Tab indent the selection in the file's own style: tabs, or 2, 4, or 8 spaces. Enter keeps that indent and opens a level after `{`, `[`, `(`, and `:` in Python. `Cmd/Ctrl+/` toggles a line comment. `Alt+Shift+A` toggles a block comment. Alt+Up and Alt+Down move a line. Alt+Shift+Up and Alt+Shift+Down copy it. `Cmd/Ctrl+Shift+K` deletes it. Brackets and quotes close themselves and wrap a selection (`auto_closing_brackets`). **Format Document** (`Alt+Shift+F`) and **Format Selection** apply the language server's edits as one undo step, and only where those edits were computed.
-**Fold** and **Unfold** are `Cmd/Ctrl+Alt+[` and `]`. **Fold All** and **Unfold All** apply to indentation regions in files up to 2,000 lines. The caret entering a fold opens it. On a clean file in a trusted folder, the status line shows who last changed the caret's line, after the caret rests 300 ms. VoiceOver, NVDA, and Orca read the editor.
+**Fold** and **Unfold** are `Cmd/Ctrl+Alt+[` and `]`. **Fold All** and **Unfold All** apply to indentation and balanced bracket regions in files up to 2,000 lines and 1 MiB. Language packs can declare custom `brackets` for folds, selection expansion, and bracket navigation. The caret entering a fold opens it. On a clean file in a trusted folder, the status line shows who last changed the caret's line, after the caret rests 300 ms. The editor exposes accessibility information through egui/AccessKit; platform screen-reader interoperability needs separate testing.
 
 A focused button, row, tab, or status item shows a focus ring. `Shift+F10` opens its menu. Dialogs start on the answer, or on Cancel when the answer destroys work. A toast stays while the pointer is on it. `TINYEDITOR_REDUCE_MOTION`, or the OS setting, stops the animations. Lists, the editor, and panels stop at the first and last row.
 
@@ -27,6 +27,8 @@ Open a folder, or a `.code-workspace` file with up to 16 roots. **File: Add Fold
 
 `Ctrl+R` (**File: Open Recent…**) switches project in this window and keeps up to 8 workspaces warm. `Cmd/Ctrl+Enter` opens the choice in a new window. **Go: Back** and **Go: Forward** are `Ctrl+−` and `Ctrl+Shift+−` on macOS, and Alt+Left and Alt+Right elsewhere.
 
+Undo is available for buffers up to 1 MiB; larger editable buffers retain incremental edits and saving but do not retain undo history.
+
 A named profile under `~/.tinyeditor/profiles/<name>/` loads only that stack's `[lsp]`, `[tasks]`, and `plugins/`. Five plugins per profile is the useful cap.
 
 An untrusted root blocks Git hooks, `core.fsmonitor`, `gpg.program`, filters, commit, push, pull, automatic shells, tasks, language servers, local web previews, and mutating plugin tools. `--trust` or **Trust This Folder** lifts that.
@@ -45,6 +47,16 @@ Commit, amend, or stage everything and commit. Switch or create a branch. Stash 
 
 `Cmd/Ctrl+P` opens a file. `app.rs:120` jumps to line 120. `Cmd/Ctrl+Shift+O` (`@` in Quick Open) jumps to a symbol in the file. `Cmd/Ctrl+T` searches symbols in the workspace before a language server has started.
 
+Search and Problems each have an **Edit … excerpts** button. The virtual list opens source editors as needed. Edit a line and choose **Apply** to create one source-file undo step and LSP delta; **Save** remains in the source tab. If the source changes, **Reload line** refreshes the excerpt before another edit. Undo is disabled above 1 MiB, including excerpt edits.
+
+## Debugging
+
+In a trusted workspace, open **Debug: Open Debugger** from the command palette. The initial adapter is `python3 -m debugpy.adapter`; **Install debugpy** runs its installation in the integrated terminal. You can also select an enabled plugin's `[[adapter]]` or enter an installed adapter command.
+
+Open the Python file, review the launch arguments, toggle a breakpoint at the editor cursor, and choose **Start debugging**. When paused, use **Continue**, **Step over**, **Step into**, or **Step out**. Select a stack frame to open its source and inspect its variables; select a variable to inspect its children. **Attach to an existing process** accepts adapter-specific JSON arguments (debugpy defaults to a local server on port 5678).
+
+**Stop** ends the session. Changing workspaces also stops the adapter and rejects replies from the old session. Adapters run as external processes and cannot start in restricted folders. The first slice uses the adapter's internal console; terminal-launch reverse requests are refused.
+
 ## Persistent terminals and tasks
 
 Shells run in a detached `tinyeditor --pty-daemon`. Closing the window keeps the process, the scrollback, and the split. Closing the tab sends `SIGHUP`, then `SIGKILL` if the shell stays up. A tab another window already owns shows a disconnect banner and does not stop that shell.
@@ -60,6 +72,8 @@ Trackpad scroll is by the pixel. The grid draws true color, bold, italic, underl
 The editor detects a language server and can install it under `~/.tinyeditor/servers/`. You get diagnostics, go to definition (`F12`), go to declaration, go to type definition, go to implementation (`Cmd/Ctrl+F12`), references (`Shift+F12`), viewport inlay hints (`inlay_hints`), documentation on the symbol under the pointer, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates when you rename a file (`update_imports_on_rename`).
 
 Thirteen built-in themes, a live preview in **Preferences: Color Theme**, your own `~/.tinyeditor/themes/*.toml` files, and colors imported from a VS Code theme (`tinyeditor --install`).
+
+The default **Light** and **Dark** themes share one slate palette: a white or slate-900 (`#0F172A`) editor, blue (`#2563EB`) for actions and selection, violet for the agent (`ai`), and emerald, amber and red for success, warning and error. Tool outcomes show as status pills, the agent's reasoning pulses with a blue-to-violet wave, and panels and controls move on the spec's easing curves (panel spring `cubic-bezier(0.16, 1, 0.3, 1)` over 300 ms, control snap `cubic-bezier(0.4, 0, 0.2, 1)` over 150 ms), all standing still under reduced motion.
 
 Up to three toasts sit above the footer, with progress, buttons, **Don't ask again**, and a bell for the ones you missed.
 

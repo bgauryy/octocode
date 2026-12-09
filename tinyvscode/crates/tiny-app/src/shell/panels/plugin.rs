@@ -57,18 +57,8 @@ impl App {
                     .is_some_and(|(pid, vid)| pid == &plugin_id && vid == &view_id);
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::splat(design::RAIL), Sense::click());
-            let color = if active || response.hovered() {
-                self.theme.text
-            } else {
-                self.theme.weak_text
-            };
-            if active {
-                ui.painter().rect_filled(
-                    rect.shrink(1.5 * design::UNIT),
-                    egui::CornerRadius::same(design::RADIUS_LARGE),
-                    design::chosen_fill(ui),
-                );
-            }
+            let inks = (self.theme.link, self.theme.text, self.theme.weak_text);
+            let color = design::rail_item(ui, rect, &response, active, inks);
             if let Some(tex) = tex_id {
                 let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(20.0));
                 ui.painter().image(

@@ -11,6 +11,9 @@ use super::edit_ops::keys::selection as current_selection;
 use super::files::Editor;
 use super::view::{put_cursor, select};
 
+mod language;
+use language::language_range;
+
 const MAX_SCAN_CHARS: usize = 32_768;
 const MAX_HISTORY_DEPTH: usize = 32;
 
@@ -20,6 +23,7 @@ pub struct SelectionStack {
     revision: u64,
     last_range: Option<(usize, usize)>,
     history: Vec<(usize, usize)>,
+    language: Option<std::sync::Arc<tiny_core::grammar::Language>>,
 }
 
 impl SelectionStack {
@@ -38,7 +42,15 @@ impl SelectionStack {
             self.revision = revision;
             self.history.clear();
         }
-        let next = next_structural_range(text, cur.0, cur.1)?;
+        let ordinary = next_structural_range(text, cur.0, cur.1);
+        let structural = self
+            .language
+            .as_ref()
+            .and_then(|lang| language_range(text, cur, lang));
+        let next = ordinary
+            .into_iter()
+            .chain(structural)
+            .min_by_key(|(a, b)| b - a)?;
         if self.history.len() >= MAX_HISTORY_DEPTH {
             self.history.remove(0);
         }
@@ -65,6 +77,7 @@ pub(crate) fn apply_step(ctx: &Context, editor: &mut Editor, expand: bool) -> bo
     };
     let caret = editor.cursor.unwrap_or(0);
     let cur = current_selection(ctx, editor).unwrap_or((caret, caret));
+    editor.view.selection_stack.language = editor.language.clone();
     let target = if expand {
         editor
             .view
@@ -91,7 +104,16 @@ pub(crate) fn apply_step(ctx: &Context, editor: &mut Editor, expand: bool) -> bo
 /// Jumps the caret to the matching or innermost enclosing bracket, returning the 1-based target line.
 pub(crate) fn apply_goto_bracket(ctx: &Context, editor: &mut Editor) -> Option<u32> {
     let caret = editor.cursor.unwrap_or(0);
-    let target = matching_bracket_target(&editor.text, caret, (editor.id, editor.revision))?;
+    let target = if let Some(language) = editor.language.as_deref() {
+        let (open, end) = language_range(&editor.text, (caret, caret), language)?;
+        if caret == open || caret == open + 1 {
+            end - 1
+        } else {
+            open
+        }
+    } else {
+        matching_bracket_target(&editor.text, caret, (editor.id, editor.revision))?
+    };
     let line = editor.buf.char_to_line(target).saturating_add(1);
     editor.scroll_to_line = Some(line);
     put_cursor(ctx, editor, target);

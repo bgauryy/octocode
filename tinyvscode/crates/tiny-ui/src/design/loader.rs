@@ -10,6 +10,9 @@ use egui::{Color32, Galley, Pos2, Rangef, Rect, Sense, Shape, Stroke, Ui, Vec2, 
 use super::{GLYPH_STROKE, ROW, motion};
 use crate::theme::mix;
 
+mod wave;
+pub use wave::{THINKING_WAVE_WIDTH, stream_bar, thinking_wave, thinking_wave_in};
+
 /// The strips a text sweep is painted in: enough for a smooth edge at any label width.
 const STRIPS: u8 = 15;
 /// The seconds one sweep takes to cross its label.

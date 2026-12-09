@@ -4,13 +4,11 @@ use crate::app::App;
 pub(super) enum Action {
     Connect,
     SelectModel(String),
-    SelectMode(String),
     SelectCache(String),
 }
 
 pub(super) struct Menu<'a> {
     pub model: Option<&'a tiny_core::agent::acp::ModelOptions>,
-    pub mode: Option<&'a tiny_core::agent::acp::ModeOptions>,
     pub cache: Option<&'a tiny_core::agent::acp::ModeOptions>,
     pub offline: bool,
     pub caption: Option<&'a str>,
@@ -24,25 +22,15 @@ impl Menu<'_> {
             let caption = self.caption?;
             return disconnected(ui, caption, enabled).then_some(Action::Connect);
         }
-        let mut chosen = None;
-        if let (Some(model), Some(workspace)) = (self.model, self.workspace) {
-            chosen = picker(
-                ui,
-                model,
-                self.mode,
-                self.cache,
-                enabled,
-                self.open_on_arrival,
-                workspace,
-            );
-        }
-        if chosen.is_none()
-            && let Some(mode) = self.mode
-            && (self.model.is_none() || ui.available_width() >= 96.0)
-        {
-            chosen = mode_picker(ui, mode, enabled).map(Action::SelectMode);
-        }
-        chosen
+        let (model, workspace) = (self.model?, self.workspace?);
+        picker(
+            ui,
+            model,
+            self.cache,
+            enabled,
+            self.open_on_arrival,
+            workspace,
+        )
     }
 }
 
@@ -51,7 +39,6 @@ impl App {
         match action {
             Action::Connect => self.connect_for_model_menu(),
             Action::SelectModel(value) => self.choose_chat_model(slot, &value),
-            Action::SelectMode(value) => self.choose_chat_mode(slot, &value),
             Action::SelectCache(value) => self.choose_chat_cache_policy(slot, &value),
         }
     }
@@ -70,17 +57,13 @@ impl App {
         }
     }
 
-    pub(in crate::agent) fn on_slot_modes(
-        &mut self,
-        slot: usize,
-        options: Option<tiny_core::agent::acp::ModeOptions>,
-        ack: bool,
-    ) {
-        if let Some(s) = self.agent.acp.slot_mut(slot) {
-            *s.modes = options;
-            if ack && *s.phase == AcpPhase::Configuring {
-                *s.phase = AcpPhase::Idle;
-            }
+    /// An acknowledged session setting ends configuring.
+    pub(in crate::agent) fn on_slot_configured(&mut self, slot: usize, ack: bool) {
+        if let Some(s) = self.agent.acp.slot_mut(slot)
+            && ack
+            && *s.phase == AcpPhase::Configuring
+        {
+            *s.phase = AcpPhase::Idle;
         }
     }
 
@@ -116,12 +99,6 @@ impl App {
     pub(super) fn choose_chat_model(&mut self, slot: usize, value: &str) {
         self.configure_slot(slot, |client, sid, s| {
             client.set_model(sid, s.models.as_ref()?, value).into()
-        });
-    }
-
-    pub(super) fn choose_chat_mode(&mut self, slot: usize, value: &str) {
-        self.configure_slot(slot, |client, sid, s| {
-            client.set_mode(sid, s.modes.as_ref()?, value).into()
         });
     }
 
@@ -166,7 +143,6 @@ impl App {
 fn picker(
     ui: &mut egui::Ui,
     model: &tiny_core::agent::acp::ModelOptions,
-    mode: Option<&tiny_core::agent::acp::ModeOptions>,
     cache: Option<&tiny_core::agent::acp::ModeOptions>,
     enabled: bool,
     open_on_arrival: bool,
@@ -247,14 +223,6 @@ fn picker(
                         ui.close();
                     }
                 }
-                if let Some(mode) = mode {
-                    ui.separator();
-                    ui.weak("Permissions");
-                    if let Some(next_mode) = draw_option_items(ui, mode, "Session permission") {
-                        selected = Some(Action::SelectMode(next_mode));
-                        ui.close();
-                    }
-                }
                 if let Some(cache) = cache {
                     ui.separator();
                     ui.weak("Prompt cache");
@@ -264,44 +232,6 @@ fn picker(
                     }
                 }
             });
-        });
-    });
-    selected
-}
-
-fn mode_picker(
-    ui: &mut egui::Ui,
-    mode: &tiny_core::agent::acp::ModeOptions,
-    enabled: bool,
-) -> Option<String> {
-    let current = mode
-        .choices
-        .iter()
-        .find(|(value, _)| value == &mode.current)
-        .map_or(mode.current.as_str(), |(_, name)| name.as_str());
-    let short = match mode.current.as_str() {
-        "auto_edit" => "Auto-edit",
-        "read_only" => "Plan",
-        _ => "Ask",
-    };
-    let mut selected = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        use tiny_ui::design::toolbar;
-        let limit = ui.available_width().min(110.0);
-        let trigger = toolbar::control(
-            ui,
-            short,
-            &format!("Session permissions · {current}"),
-            false,
-            limit,
-        );
-        crate::shell::smoke::publish_button(ui.ctx(), "Session permissions", trigger.rect);
-        egui::Popup::menu(&trigger).show(|ui| {
-            ui.set_max_width(ui.ctx().content_rect().width().min(280.0));
-            if let Some(next) = draw_option_items(ui, mode, "Session permission") {
-                selected = Some(next);
-                ui.close();
-            }
         });
     });
     selected
@@ -347,19 +277,19 @@ mod tests {
     use crate::shell::smoke::button_rect;
 
     #[test]
-    fn wide_composer_shows_session_permissions_and_question_card_exposes_custom_reply() {
+    fn advertised_modes_add_no_permission_control_and_question_card_exposes_custom_reply() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let mut app = App::for_test(home.path().into(), root.path().into(), true);
         app.agent.acp.session_id = Some("s1".into());
-        app.agent.acp.modes = Some(tiny_core::agent::acp::ModeOptions {
-            config_id: "permission_mode".into(),
-            current: "read_only".into(),
-            choices: vec![
-                ("prompt".into(), "Ask before changes".into()),
-                ("auto_edit".into(), "Auto-allow workspace edits".into()),
-                ("read_only".into(), "Read-only (plan)".into()),
-            ],
+        app.on_acp_event(tiny_core::agent::acp::AcpEvent::Modes {
+            session_id: "s1".into(),
+            options: Some(tiny_core::agent::acp::ModeOptions {
+                config_id: "permission_mode".into(),
+                current: "read_only".into(),
+                choices: vec![("prompt".into(), "Ask before changes".into())],
+            }),
+            ack: false,
         });
         app.on_acp_event(tiny_core::agent::acp::AcpEvent::PermissionRequest {
             request_id: 7,
@@ -383,8 +313,8 @@ mod tests {
         )
         .textures_delta
         .clear();
+        assert!(button_rect(&ctx, "Session permissions").is_none());
         for name in [
-            "Session permissions",
             "acp-perm:Option A",
             "acp-ask-custom-input",
             "acp-ask-custom-reply",

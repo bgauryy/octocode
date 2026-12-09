@@ -307,7 +307,8 @@ impl App {
                     ui.label(
                         RichText::new("tinyeditor")
                             .size(design::HERO)
-                            .color(self.theme.weak_text),
+                            .strong()
+                            .color(self.theme.text),
                     );
                     ui.add_space(design::UNIT);
                     note(ui, "By Octocode");
@@ -359,11 +360,18 @@ impl App {
         let keys = crate::shell::commands::Keymap::label_in(ui.ctx(), command);
         let keys_left =
             design::keycaps(ui, rect.right() - pad, rect.center().y, width * 0.4, &keys);
+        // A quiet list of commands in the text color; the one under the pointer turns to
+        // the link color, so it reads as the thing a click runs.
+        let ink = if response.hovered() {
+            self.theme.link
+        } else {
+            self.theme.text
+        };
         let title = design::label_galley(
             ui,
             command.title,
             design::TEXT,
-            self.theme.link,
+            ink,
             keys_left - rect.left() - 2.0 * pad,
         );
         design::paint_left(ui, rect, rect.left() + pad, title);

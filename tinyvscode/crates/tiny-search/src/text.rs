@@ -58,19 +58,29 @@ pub fn find_spans(text: &str, query: &Query) -> Result<Vec<(usize, usize)>> {
 /// Replaces all non-empty matches of `query` in `text` with `replacement`, returning
 /// `(new_text, replaced_count)`.
 pub fn replace_all_text(text: &str, query: &Query, replacement: &str) -> Result<(String, usize)> {
-    let spans = find_spans(text, query)?;
-    if spans.is_empty() {
+    if query.text.is_empty() {
         return Ok((text.to_owned(), 0));
     }
+    let rx = matcher(query)?;
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    for &(start, end) in &spans {
-        out.push_str(&text[cursor..start]);
-        out.push_str(replacement);
-        cursor = end;
+    let mut offset = 0usize;
+    let mut count = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        rx.find_iter(line.as_bytes(), |matched| {
+            if matched.start() < matched.end() {
+                out.push_str(&text[cursor..offset + matched.start()]);
+                out.push_str(replacement);
+                cursor = offset + matched.end();
+                count += 1;
+            }
+            true
+        })?;
+        offset += raw_line.len();
     }
     out.push_str(&text[cursor..]);
-    Ok((out, spans.len()))
+    Ok((out, count))
 }
 
 #[cfg(test)]
@@ -158,5 +168,18 @@ mod tests {
         let (found_over, more_over) = search_text_bounded(path, &over_cap, &q).unwrap();
         assert_eq!(found_over.len(), MAX_MATCHES);
         assert!(more_over, "MAX_MATCHES + 1 hits must report more=true");
+    }
+}
+
+#[cfg(test)]
+mod replacement_regression {
+    #[test]
+    fn replace_all_is_not_limited_by_search_result_pagination() {
+        let count = crate::query::MAX_MATCHES + 1;
+        let input = "needle\n".repeat(count);
+        let query = crate::test_support::query("needle");
+        let (output, changed) = super::replace_all_text(&input, &query, "fixed").unwrap();
+        assert_eq!(changed, count);
+        assert!(!output.contains("needle"));
     }
 }

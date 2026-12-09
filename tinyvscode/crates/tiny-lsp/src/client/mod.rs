@@ -9,7 +9,7 @@ mod reader;
 mod requests;
 mod server;
 mod server_requests;
-mod transport;
+pub(crate) mod transport;
 mod uri;
 
 use std::collections::HashMap;

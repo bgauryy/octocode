@@ -51,13 +51,15 @@ impl Host {
             .map_or(0, |s| s.len().saturating_sub(text.len()));
         // Persist the user's raw `/subagent ...` message in the journal so subsequent normal
         // turns never inherit `SUBAGENT_DIRECTIVE` ("do NOT call any tools").
-        let (write_lock, mut messages) = session.begin_msg(
+        let secret = self.secret.as_deref().map(String::as_str);
+        let (write_lock, mut messages, compacted) = session.begin_msg(
             &self.journal,
-            sid,
-            &self.harness.default_model,
+            (sid, &self.harness.default_model),
+            (self.wire, secret),
             user_msg,
             extra_bytes,
         )?;
+        announce_checkpoint(sid, compacted)?;
         let advisory = advisor.is_some();
         let is_warm_subagent = warm_subagent.is_some();
         if let Some(task) = advisor {
@@ -107,9 +109,29 @@ impl Host {
             _write_lock: write_lock,
             display: Vec::new(),
             partial_round: None,
+            queued_compact: Vec::new(),
         });
         Ok(())
     }
+}
+
+/// A prompt that only fit after an automatic checkpoint tells the client what was compacted.
+fn announce_checkpoint(sid: &str, compacted: Option<(usize, usize)>) -> Result<()> {
+    let Some(bytes) = compacted else {
+        return Ok(());
+    };
+    super::emit_update(
+        sid,
+        &compact::status(compact::Reason::Prompt, "completed", Some(bytes)),
+    )?;
+    super::chunk(
+        sid,
+        &Message::Checkpoint {
+            covered: 0,
+            summary: String::new(),
+            bytes: Some(bytes),
+        },
+    )
 }
 
 fn stream_sinks(
@@ -178,21 +200,24 @@ impl super::Session {
     ) -> Result<(std::fs::File, Vec<Message>)> {
         self.begin_msg(
             journal,
-            sid,
-            default_model,
+            (sid, default_model),
+            (crate::direct::Wire::OpenAiChat, None),
             Message::User(text),
             extra_bytes,
         )
+        .map(|(lock, messages, _)| (lock, messages))
     }
 
+    /// Journals the prompt as a pending turn and returns the model messages, plus the
+    /// `(before, after)` bytes of a checkpoint taken because the prompt did not fit otherwise.
     fn begin_msg(
         &mut self,
         journal: &crate::direct::history::History,
-        sid: &str,
-        default_model: &str,
+        (sid, default_model): (&str, &str),
+        (wire, secret): (crate::direct::Wire, Option<&str>),
         user_msg: Message,
         extra_bytes: usize,
-    ) -> Result<(std::fs::File, Vec<Message>)> {
+    ) -> Result<(std::fs::File, Vec<Message>, Option<(usize, usize)>)> {
         let write_lock = journal.lock(sid)?;
         let interrupted = journal.unchanged(
             sid,
@@ -221,6 +246,24 @@ impl super::Session {
                 .push(Message::Assistant(compact::INTERRUPTED.to_owned()));
         }
         self.history.push(user_msg);
+        let fits = |history: &[Message]| {
+            compact::projection(history)
+                .iter()
+                .map(Message::context_bytes)
+                .sum::<usize>()
+                .saturating_add(extra_bytes)
+                <= MAX_CONTEXT_BYTES
+        };
+        let mut compacted = None;
+        if !fits(&self.history) {
+            compacted = self.fit_prompt(wire, secret);
+            if compacted.is_none() || !fits(&self.history) {
+                self.history.truncate(previous);
+                anyhow::bail!(
+                    "This message does not fit the model context even after compacting earlier turns. Shorten it or start a new chat."
+                );
+            }
+        }
         let mut messages = compact::projection(&self.history);
         if interrupted
             && previous == 0
@@ -228,21 +271,11 @@ impl super::Session {
         {
             text.insert_str(0, &format!("{}\n\n", compact::INTERRUPTED));
         }
-        if messages
-            .iter()
-            .map(Message::context_bytes)
-            .sum::<usize>()
-            .saturating_add(extra_bytes)
-            > MAX_CONTEXT_BYTES
-        {
-            self.history.truncate(previous);
-            anyhow::bail!("Conversation exceeds context byte limit");
-        }
         if let Err(error) = journal.write(sid, &self.cwd, &self.history, true, &self.model) {
             self.history.truncate(previous);
             return Err(error);
         }
-        Ok((write_lock, messages))
+        Ok((write_lock, messages, compacted))
     }
 }
 

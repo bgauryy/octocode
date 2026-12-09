@@ -37,8 +37,13 @@ impl SlotMut<'_> {
         } else {
             super::chat_text::ReplyState::Partial
         });
-        if reason == "cancelled" {
-            self.push_entry(ChatEntry::Note("Stopped.".to_owned()));
+        match reason {
+            "end_turn" | "stop_sequence" => {}
+            "cancelled" => {
+                self.push_entry(ChatEntry::Note("Stopped.".to_owned()));
+                self.queue.stopped();
+            }
+            _ => self.queue.hold(),
         }
         self.close_permissions();
         *self.phase = super::AcpPhase::Idle;
@@ -100,23 +105,16 @@ impl SlotMut<'_> {
                     .zip(value["afterBytes"].as_u64()),
             ),
             Ok(_) => "There is no earlier context to shorten with this summary.".to_owned(),
-            Err(message) => message,
+            Err(message) => {
+                self.queue.hold();
+                message
+            }
         };
         self.push_entry(ChatEntry::Note(note));
     }
 
-    pub(in crate::agent) fn restore_submitted(&mut self) {
-        if let Some(mut queued) = self.submitted.take() {
-            if !self.draft.is_empty() {
-                queued.push_str("\n\n");
-                queued.push_str(self.draft);
-            }
-            *self.draft = queued;
-        }
-    }
-
     pub(in crate::agent) fn failed_load(&mut self, error: &str) {
-        self.restore_submitted();
+        self.restore_queue();
         if let Some(context) = &mut self.context {
             context.switch(self.session_id.as_deref(), None);
         }
@@ -126,7 +124,6 @@ impl SlotMut<'_> {
             self.drafts.insert(id, self.draft.clone());
         }
         *self.models = None;
-        *self.modes = None;
         *self.cache_policies = None;
         *self.phase = super::AcpPhase::Idle;
         self.close_permissions();
@@ -141,6 +138,7 @@ impl SlotMut<'_> {
         if let Some(context) = &mut self.context {
             context.switch(self.session_id.as_deref(), next);
         }
+        self.queue.park(self.session_id.as_deref(), next);
         let draft = std::mem::take(self.draft);
         if let Some(old) = self.session_id.as_ref() {
             if draft.is_empty() {

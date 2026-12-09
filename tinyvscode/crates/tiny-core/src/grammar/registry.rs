@@ -64,6 +64,7 @@ impl From<&LanguageDecl> for Language {
         keywords.sort_unstable();
         keywords.dedup();
         Self {
+            brackets: declaration.brackets.clone(),
             line_comments: declaration.line_comments.clone(),
             block_comment: declaration.block_comment.clone(),
             quotes: declaration.quotes.clone(),

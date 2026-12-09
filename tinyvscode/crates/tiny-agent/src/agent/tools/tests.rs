@@ -22,6 +22,13 @@ fn approval_arriving_after_cancellation_cannot_dispatch() {
         }),
         update: Box::new(move |update| Ok(updates.send(update)?)),
     };
+    // Ordinary edits are allowed; explicitly guard this path to exercise approval races.
+    scope
+        .permissions
+        .lock()
+        .unwrap()
+        .guard_glob("source.rs")
+        .unwrap();
     let call = ToolCall {
         id: "one",
         name: "write",
@@ -90,6 +97,13 @@ fn a_key_revoked_while_waiting_for_approval_blocks_the_mutation() {
         }),
         update: Box::new(|_| Ok(())),
     };
+    // Ordinary edits are allowed; explicitly guard this path to exercise approval races.
+    scope
+        .permissions
+        .lock()
+        .unwrap()
+        .guard_glob("source.rs")
+        .unwrap();
     let call = ToolCall {
         id: "one",
         name: "write",

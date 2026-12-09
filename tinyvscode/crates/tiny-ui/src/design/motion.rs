@@ -1,4 +1,10 @@
-//! Frame-rate-independent critically-damped UI motion springs and reduced-motion detection.
+//! Frame-rate-independent critically-damped UI motion springs, the design's easing curves,
+//! and reduced-motion detection.
+//!
+//! The curves are the spec's: panels and drawers spring in on `cubic-bezier(0.16, 1, 0.3, 1)`
+//! ([`PANEL`], [`DRAWER`]), small controls snap on `cubic-bezier(0.4, 0, 0.2, 1)` ([`SNAP`]),
+//! and one view gives way to the next on an ease-out ([`SMART`]). [`ease`] runs one of them
+//! for a two-state control and stands still under reduced motion.
 //!
 //! Uses analytical critically-damped harmonic oscillation (`zeta = 1.0`, `omega = 34.0`) stepped
 //! by `ctx.input(|i| i.stable_dt)`. Snaps cleanly to `target` once within sub-pixel epsilon so
@@ -49,6 +55,83 @@ pub fn flashing(ui: &Ui, id: Id) -> bool {
     let now = ui.input(|input| input.time);
     ui.data(|data| data.get_temp::<f64>(id))
         .is_some_and(|until| now < until)
+}
+
+/// A CSS `cubic-bezier(x1, y1, x2, y2)` easing curve from `(0, 0)` to `(1, 1)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Curve {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+impl Curve {
+    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    /// The eased progress at linear progress `t` (clamped to `0..=1`): the curve's `y` where
+    /// its `x` is `t`, found by bisection (both control `x`s lie in `0..=1`, so `x` rises).
+    pub fn at(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        let bezier = |a: f32, b: f32, s: f32| {
+            let r = 1.0 - s;
+            3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+        };
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let mid = f32::midpoint(low, high);
+            if bezier(self.x1, self.x2, mid) < t {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        bezier(self.y1, self.y2, f32::midpoint(low, high))
+    }
+}
+
+/// A curve and how long it runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    pub curve: Curve,
+    pub secs: f32,
+}
+
+/// A panel or drawer opening: fast out, long soft landing, 300 ms.
+pub const PANEL: Motion = Motion {
+    curve: Curve::new(0.16, 1.0, 0.3, 1.0),
+    secs: 0.300,
+};
+/// A panel sliding in from the side (the chat drawer): the panel's curve over 320 ms.
+pub const DRAWER: Motion = Motion {
+    secs: 0.320,
+    ..PANEL
+};
+/// A small control changing state (a pill, a hover lift, a segment): 150 ms.
+pub const SNAP: Motion = Motion {
+    curve: Curve::new(0.4, 0.0, 0.2, 1.0),
+    secs: 0.150,
+};
+/// One view giving way to the next: an ease-out over 280 ms.
+pub const SMART: Motion = Motion {
+    curve: Curve::new(0.0, 0.0, 0.58, 1.0),
+    secs: 0.280,
+};
+
+/// How far the two-state control under `id` has moved toward `on`, `0` to `1`, along
+/// `motion`'s curve (and back along it mirrored). Snaps under reduced motion; egui asks for
+/// the frames while it moves and none once it lands.
+pub fn ease(ui: &Ui, id: Id, on: bool, motion: Motion) -> f32 {
+    let instant = reduce_motion_enabled() || ui.style().animation_time <= 0.0;
+    let secs = if instant { 0.0 } else { motion.secs };
+    let linear = ui.ctx().animate_bool_with_time(id, on, secs);
+    if on {
+        motion.curve.at(linear)
+    } else {
+        1.0 - motion.curve.at(1.0 - linear)
+    }
 }
 
 /// Whether a scripted run drives the window: its pictures must not catch a moving frame.
@@ -233,6 +316,25 @@ mod tests {
         }
         assert!(settled && frames > 2 && frames < 30, "frames={frames}");
         assert_eq!(spring.step_dt(300.0, 1.0 / 60.0, false), (300.0, false));
+    }
+
+    #[test]
+    fn every_curve_runs_from_rest_to_rest_and_never_turns_back() {
+        for motion in [PANEL, DRAWER, SNAP, SMART] {
+            let curve = motion.curve;
+            assert!(curve.at(0.0).abs() < 1e-3 && (curve.at(1.0) - 1.0).abs() < 1e-3);
+            let mut last = 0.0;
+            for step in 1..=50_u8 {
+                let y = curve.at(f32::from(step) / 50.0);
+                assert!(
+                    y + 1e-4 >= last && y <= 1.0 + 1e-4,
+                    "{motion:?} at {step}: {y}"
+                );
+                last = y;
+            }
+        }
+        // The panel's spring is most of the way there while the snap is still starting.
+        assert!(PANEL.curve.at(0.2) > 0.6 && SNAP.curve.at(0.2) < 0.3);
     }
 
     #[test]

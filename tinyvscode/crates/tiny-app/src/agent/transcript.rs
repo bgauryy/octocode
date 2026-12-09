@@ -13,7 +13,10 @@ use super::{
 };
 use crate::editor::highlight::Language;
 use crate::shell::smoke::publish_button;
-use tiny_ui::{design, theme::mix};
+use tiny_ui::{
+    design,
+    theme::{Theme, mix},
+};
 
 mod long;
 #[cfg(test)]
@@ -50,10 +53,11 @@ pub(super) fn draw_entries(
     entries: &mut [ChatEntry],
     turn: TurnDisplay,
     language_of: &dyn Fn(&str) -> Option<Arc<Language>>,
-    colors: (Color32, Color32, Color32),
+    theme: &Theme,
     chat: &mut crate::markdown::chat::ChatContent,
     clicked_target: &mut Option<Target>,
 ) {
+    let colors = (theme.text, theme.weak_text, theme.added);
     let omitted = turn.omitted;
     if omitted > 0 {
         ui.weak(format!(
@@ -86,7 +90,8 @@ pub(super) fn draw_entries(
         if entries[index].role() == Some(super::acp::chat_text::Role::Thought) {
             let active = turn.can_animate_thought && next == entries.len();
             ui.push_id(("chat-entry", entry_id), |ui| {
-                thinking::show(ui, turn.scroll_id, active, colors.1, colors.0, |ui| {
+                let inks = (colors.1, colors.0);
+                thinking::show(ui, turn.scroll_id, active, inks, theme.shimmer(), |ui| {
                     if paged {
                         long::show(ui, &entries[index..next]);
                     } else if let ChatEntry::Thought { rev, text, view } = &mut entries[index] {

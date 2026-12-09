@@ -30,7 +30,6 @@ pub(crate) struct WorktreeAgentSlot {
     pub(crate) client: Option<AcpClient>,
     pub(crate) capabilities: AcpCapabilities,
     pub(in crate::agent) models: Option<tiny_core::agent::acp::ModelOptions>,
-    pub(in crate::agent) modes: Option<tiny_core::agent::acp::ModeOptions>,
     pub(in crate::agent) cache_policies: Option<tiny_core::agent::acp::ModeOptions>,
     pub(crate) session_id: Option<String>,
     pub(crate) sessions: Vec<SessionSummary>,
@@ -39,7 +38,7 @@ pub(crate) struct WorktreeAgentSlot {
     pub(crate) entries: Vec<ChatEntry>,
     pub(in crate::agent) omitted_entries: usize,
     pub(crate) draft: String,
-    pub(crate) submitted: Option<String>,
+    pub(in crate::agent) queue: super::queue::PromptQueue,
     pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) phase: AcpPhase,
     pub(crate) rx: Receiver<AcpEvent>,
@@ -104,7 +103,6 @@ impl App {
             client: Some(client),
             capabilities: AcpCapabilities::default(),
             models: None,
-            modes: None,
             cache_policies: None,
             session_id: None,
             sessions: Vec::new(),
@@ -113,7 +111,7 @@ impl App {
             entries: Vec::new(),
             omitted_entries: 0,
             draft: String::new(),
-            submitted: None,
+            queue: super::queue::PromptQueue::default(),
             drafts: std::collections::HashMap::new(),
             phase: AcpPhase::Starting,
             rx: slot_rx,
@@ -175,14 +173,20 @@ impl App {
         }
     }
 
-    /// Applies one streamed [`AcpEvent`] to slot `slot` (`0` = root, `1..=N` = worktree slot).
+    /// Applies one streamed [`AcpEvent`] to slot `slot` (`0` = root, `1..=N` = worktree slot),
+    /// then sends what waited for the slot to become ready.
     pub(super) fn apply_acp_event(&mut self, slot: usize, event: AcpEvent) {
-        if !self.slot_accepts_event(slot, &event) {
-            return;
+        if self.slot_accepts_event(slot, &event) {
+            self.dispatch_acp_event(slot, event);
+            self.pump_queue(slot);
         }
+    }
+
+    fn dispatch_acp_event(&mut self, slot: usize, event: AcpEvent) {
         match event {
             AcpEvent::Models { options, ack, .. } => self.on_slot_models(slot, options, ack),
-            AcpEvent::Modes { options, ack, .. } => self.on_slot_modes(slot, options, ack),
+            // The chat keeps no permission mode: an acknowledgement only ends configuring.
+            AcpEvent::Modes { ack, .. } => self.on_slot_configured(slot, ack),
             AcpEvent::CachePolicies { options, ack, .. } => {
                 self.on_slot_cache_policies(slot, options, ack);
             }
@@ -284,12 +288,11 @@ impl App {
             s.settle_plan(crate::agent::chat_plan::PlanOutcome::Interrupted);
             s.settle_replies(super::chat_text::ReplyState::Partial);
             let stopping = *s.phase == AcpPhase::Cancelling;
-            s.restore_submitted();
+            s.restore_queue();
             *s.phase = AcpPhase::Idle;
             s.close_permissions();
             *s.client = None;
             *s.models = None;
-            *s.modes = None;
             *s.cache_policies = None;
             let fallback = if stopping {
                 "Agent disconnected before confirming the stop."
@@ -325,27 +328,22 @@ impl App {
             );
         }
         let generation = self.agent.acp.connection_id;
-        let queued = {
-            let Some(mut s) = self.agent.acp.slot_mut(slot) else {
-                return;
-            };
-            if *s.phase == AcpPhase::LoadingSaved {
-                s.close_tool_cards(generation, slot, &mut self.agent.activity);
-                s.settle_plan(crate::agent::chat_plan::PlanOutcome::Finished);
-                s.settle_replies(super::chat_text::ReplyState::Complete);
-            }
-            *s.phase = AcpPhase::Idle;
-            *s.session_id = Some(session_id);
-            if s.capabilities.can_list_sessions
-                && let Some(client) = s.client.as_ref()
-            {
-                let _ = client.list_sessions();
-            }
-            s.submitted.take()
+        let Some(mut s) = self.agent.acp.slot_mut(slot) else {
+            return;
         };
-        if let Some(queued) = queued {
-            self.send_slot_prompt(slot, &queued);
+        if *s.phase == AcpPhase::LoadingSaved {
+            s.close_tool_cards(generation, slot, &mut self.agent.activity);
+            s.settle_plan(crate::agent::chat_plan::PlanOutcome::Finished);
+            s.settle_replies(super::chat_text::ReplyState::Complete);
         }
+        *s.phase = AcpPhase::Idle;
+        *s.session_id = Some(session_id);
+        if s.capabilities.can_list_sessions
+            && let Some(client) = s.client.as_ref()
+        {
+            let _ = client.list_sessions();
+        }
+        // What waited for this session goes once the event is applied (`apply_acp_event`).
     }
 
     pub(in crate::agent) fn on_slot_error(&mut self, slot: usize, err: &str) {
@@ -359,7 +357,7 @@ impl App {
                 return;
             }
             s.settle_plan(crate::agent::chat_plan::PlanOutcome::Failed);
-            s.restore_submitted();
+            s.queue.hold();
             s.settle_replies(super::chat_text::ReplyState::Partial);
             *s.phase = AcpPhase::Idle;
             s.close_permissions();

@@ -50,9 +50,13 @@ impl App {
         let mut closed = Vec::new();
         for rel in rel_paths {
             let full = self.resolve_workspace_path(&rel);
-            let Some((root, _)) = self.owning_root(&full) else {
+            let Some((root, restricted)) = self.owning_root(&full) else {
                 continue;
             };
+            if restricted {
+                tally.failed += 1;
+                continue;
+            }
             let Ok(safe_path) = confined(root, full.strip_prefix(root).unwrap_or(&full)) else {
                 continue;
             };
@@ -65,6 +69,10 @@ impl App {
                 tiny_core::search::replace_all_text(&ed.text, &query, &replacement)
                 && count > 0
             {
+                if crate::editor::files::would_exceed_editor_cap(0, 0, replaced.len()) {
+                    tally.failed += 1;
+                    continue;
+                }
                 ed.text = replaced;
                 ed.changed(now);
                 tally.hits += count;

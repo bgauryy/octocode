@@ -1,5 +1,5 @@
 //! Commit checkpoints under the session writer lock and keep a failed commit out of memory.
-use super::{Host, Message, Session};
+use super::{Host, Message, RpcError, Session, emit, rpc};
 use crate::direct::{Wire, compact, history::History};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -29,12 +29,136 @@ impl Host {
         let res = session.checkpoint(&self.journal, sid, self.wire, summary, pending)?;
         if res["compacted"] == true {
             self.pinned_hot_mcp.remove(sid);
+            if active {
+                // A turn compacted mid-loop: the client shows the checkpoint as it happens.
+                let bytes = res["beforeBytes"]
+                    .as_u64()
+                    .zip(res["afterBytes"].as_u64())
+                    .and_then(|(b, a)| Some((usize::try_from(b).ok()?, usize::try_from(a).ok()?)));
+                super::chunk(
+                    sid,
+                    &Message::Checkpoint {
+                        covered: 0,
+                        summary: String::new(),
+                        bytes,
+                    },
+                )?;
+            }
         }
         Ok(res)
     }
+
+    /// A manual `/compact` while a turn runs is kept and answered when the turn ends, so the
+    /// user's request is never refused or lost; an idle session compacts immediately.
+    pub(super) fn compact_or_queue(
+        &mut self,
+        sid: &str,
+        id: &Value,
+        p: &Value,
+    ) -> Result<Option<Value>> {
+        if let Some(pending) = self
+            .sessions
+            .get_mut(sid)
+            .and_then(|s| s.pending.as_mut())
+            .filter(|turn| !turn.cancelled)
+        {
+            compact::params(p, self.secret.as_deref().map(String::as_str))?;
+            pending.queued_compact.push((id.clone(), p.clone()));
+            return Ok(None);
+        }
+        self.compact(sid, p, false).map(Some)
+    }
+
+    /// Finishes a turn, then runs the manual compactions queued during it.
+    pub(super) fn end_turn(
+        &mut self,
+        key: &str,
+        result: Result<(String, Vec<Value>)>,
+    ) -> Result<()> {
+        let queued = self
+            .sessions
+            .get_mut(key)
+            .and_then(|s| s.pending.as_mut())
+            .map(|turn| std::mem::take(&mut turn.queued_compact))
+            .unwrap_or_default();
+        self.finish(key, result)?;
+        for (id, params) in queued {
+            emit(&match self.compact(key, &params, false) {
+                Ok(receipt) => rpc::response(id, receipt),
+                Err(error) => rpc::error_response(id, &RpcError::invalid_params(error.to_string())),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// A checkpoint that would shrink the model context, not yet saved.
+struct Proposal {
+    covered: usize,
+    before: usize,
+    shrunk: Option<(Message, usize)>,
 }
 
 impl Session {
+    fn context_bytes(&self, wire: Wire, history: &[Message]) -> usize {
+        wire.body(&self.model, &compact::projection(history))[wire.rows_key()]
+            .to_string()
+            .len()
+    }
+
+    /// Covers every turn before the latest user message with `summary` when that is smaller.
+    fn propose(&mut self, wire: Wire, summary: &str) -> Proposal {
+        let covered = self.history.iter().rposition(Message::is_user).unwrap_or(0);
+        let before = self.context_bytes(wire, &self.history);
+        if covered == 0 {
+            return Proposal {
+                covered,
+                before,
+                shrunk: None,
+            };
+        }
+        let summary = match crate::direct::plan::unfinished_summary(&self.history) {
+            Some(plan_note) if !summary.contains("Active plan steps:") => {
+                format!("{summary}\n{plan_note}")
+            }
+            _ => summary.to_owned(),
+        };
+        self.history.push(Message::Checkpoint {
+            covered,
+            summary,
+            bytes: None,
+        });
+        let candidate = self.context_bytes(wire, &self.history);
+        if let Some(Message::Checkpoint { bytes, .. }) = self.history.last_mut() {
+            *bytes = Some((before, candidate));
+        }
+        let row = self.history.pop().expect("pushed checkpoint");
+        let shrunk = (candidate < before).then_some((row, candidate));
+        Proposal {
+            covered,
+            before,
+            shrunk,
+        }
+    }
+
+    /// Before a prompt is journaled: when it would not fit beside the earlier conversation, cover
+    /// the earlier turns with the deterministic summary so the prompt still runs. Returns the
+    /// checkpoint's `(before, after)` bytes, or `None` when nothing could shrink.
+    pub(super) fn fit_prompt(&mut self, wire: Wire, secret: Option<&str>) -> Option<(usize, usize)> {
+        let latest = self.history.iter().rposition(Message::is_user)?;
+        let summary = compact::auto_summary(&self.history[..latest], secret);
+        let Proposal {
+            before,
+            shrunk: Some((row, after)),
+            ..
+        } = self.propose(wire, &summary)
+        else {
+            return None;
+        };
+        self.history.push(row);
+        Some((before, after))
+    }
+
     pub(super) fn checkpoint(
         &mut self,
         journal: &History,
@@ -43,46 +167,25 @@ impl Session {
         summary: &str,
         pending: bool,
     ) -> Result<Value> {
-        let covered = self.history.iter().rposition(Message::is_user).unwrap_or(0);
-        let bytes = |history: &[Message]| {
-            wire.body(&self.model, &compact::projection(history))[wire.rows_key()]
-                .to_string()
-                .len()
-        };
-        let before = bytes(&self.history);
+        let Proposal {
+            covered,
+            before,
+            shrunk,
+        } = self.propose(wire, summary);
         let mut after = before;
-        let mut changed = false;
-        let effective_summary = match crate::direct::plan::unfinished_summary(&self.history) {
-            Some(plan_note) if !summary.contains("Active plan steps:") => {
-                format!("{summary}\n{plan_note}")
-            }
-            _ => summary.to_owned(),
-        };
-        if covered > 0 {
-            self.history.push(Message::Checkpoint {
-                covered,
-                summary: effective_summary,
-                bytes: None,
-            });
-            let candidate = bytes(&self.history);
-            if candidate < before {
-                if let Some(Message::Checkpoint { bytes, .. }) = self.history.last_mut() {
-                    *bytes = Some((before, candidate));
-                }
-                let save = if pending {
-                    journal.write_turn(sid, &self.cwd, &self.history, &self.model)
-                } else {
-                    journal.write(sid, &self.cwd, &self.history, false, &self.model)
-                };
-                if let Err(error) = save {
-                    self.history.pop();
-                    return Err(error.context("Could not save context checkpoint"));
-                }
-                changed = true;
-                after = candidate;
+        let changed = shrunk.is_some();
+        if let Some((row, candidate)) = shrunk {
+            self.history.push(row);
+            let save = if pending {
+                journal.write_turn(sid, &self.cwd, &self.history, &self.model)
             } else {
+                journal.write(sid, &self.cwd, &self.history, false, &self.model)
+            };
+            if let Err(error) = save {
                 self.history.pop();
+                return Err(error.context("Could not save context checkpoint"));
             }
+            after = candidate;
         }
         let represented = self
             .history

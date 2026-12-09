@@ -13,7 +13,7 @@ mod visuals;
 use egui::Color32;
 
 pub use color::{contrast, is_dark, mix, parse_color, tint};
-pub use legible::{MARK_CONTRAST, TEXT_CONTRAST};
+pub use legible::{MARK_CONTRAST, TEXT_CONTRAST, ink_on};
 pub use palette::Palette;
 
 /// How far the app's mark moves from the background toward the text.
@@ -41,6 +41,9 @@ pub struct Theme {
     /// The "M" of a modified file in the change list. Unset in a theme file: the terminal's
     /// yellow.
     pub modified: Color32,
+    /// The agent's own color: its thinking wave, its marks, and with [`Theme::accent`] the
+    /// shimmer of work in progress ([`Theme::shimmer`]). A mark, held to the mark floor.
+    pub ai: Color32,
     pub terminal: Palette,
     /// The terminal's red, green, yellow, blue, magenta and cyan as code is drawn in them
     /// (strings, numbers, keywords, brackets, file icons): held to the text floor on the
@@ -67,6 +70,12 @@ impl Theme {
         readable_on(self.accent)
     }
 
+    /// The two ends of the shimmer that says the agent is at work: the accent, then the
+    /// agent's own color.
+    pub fn shimmer(&self) -> (Color32, Color32) {
+        (self.accent, self.ai)
+    }
+
     /// The one color of the app's mark in an empty editor: the background moved a little
     /// toward the text, so the mark shows on a dark and on a light theme and recedes behind
     /// every line of text.
@@ -74,43 +83,49 @@ impl Theme {
         mix(self.background, self.text, WATERMARK)
     }
 
+    /// The slate dark theme: the editor on slate 900, the side bars a step deeper, the blue
+    /// of actions and the violet of the agent.
     pub fn dark() -> Self {
         Self {
             name: "Dark".to_owned(),
             dark: true,
-            background: Color32::from_rgb(0x1f, 0x1f, 0x1f),
-            panel: Color32::from_rgb(0x18, 0x18, 0x18),
-            text: Color32::from_rgb(0xcc, 0xcc, 0xcc),
-            weak_text: Color32::from_rgb(0x8b, 0x8b, 0x8b),
-            // VS Code Dark Modern's `button.background` and `focusBorder`: white text on it is
-            // 4.5:1, where the old #2f81f7 gave 3.9:1.
-            accent: Color32::from_rgb(0x00, 0x78, 0xd4),
-            // VS Code Dark Modern's `textLink.foreground`: the accent as text is 3.6:1 here.
-            link: Color32::from_rgb(0x4d, 0xaa, 0xfc),
-            border: Color32::from_rgb(0x2b, 0x2b, 0x2b),
-            added: Color32::from_rgb(0x2e, 0xa0, 0x43),
-            removed: Color32::from_rgb(0xf8, 0x51, 0x49),
-            modified: Color32::from_rgb(0xe2, 0xc0, 0x8d),
+            background: Color32::from_rgb(0x0f, 0x17, 0x2a),
+            panel: Color32::from_rgb(0x0b, 0x11, 0x20),
+            text: Color32::from_rgb(0xe2, 0xe8, 0xf0),
+            weak_text: Color32::from_rgb(0x94, 0xa3, 0xb8),
+            // Blue 600: white text on it is 5.2:1, and as a mark it is 3.5:1 on slate 900.
+            accent: Color32::from_rgb(0x25, 0x63, 0xeb),
+            // Blue 400: the accent as text, 7:1 on slate 900.
+            link: Color32::from_rgb(0x60, 0xa5, 0xfa),
+            border: Color32::from_rgb(0x1e, 0x29, 0x3b),
+            added: Color32::from_rgb(0x10, 0xb9, 0x81),
+            removed: Color32::from_rgb(0xf8, 0x71, 0x71),
+            modified: Color32::from_rgb(0xf5, 0x9e, 0x0b),
+            ai: Color32::from_rgb(0x8b, 0x5c, 0xf6),
             terminal: Palette::DARK,
             code: [Color32::TRANSPARENT; 6],
         }
         .with_code()
     }
 
+    /// The clean light theme: white editor, slate 50 side bars, slate 200 hairlines.
     pub fn light() -> Self {
         Self {
             name: "Light".to_owned(),
             dark: false,
             background: Color32::from_rgb(0xff, 0xff, 0xff),
-            panel: Color32::from_rgb(0xf6, 0xf6, 0xf6),
-            text: Color32::from_rgb(0x2b, 0x2b, 0x2b),
-            weak_text: Color32::from_rgb(0x70, 0x70, 0x70),
-            accent: Color32::from_rgb(0x09, 0x69, 0xda),
-            link: Color32::from_rgb(0x09, 0x69, 0xda),
-            border: Color32::from_rgb(0xdd, 0xdd, 0xdd),
-            added: Color32::from_rgb(0x1a, 0x7f, 0x37),
-            removed: Color32::from_rgb(0xcf, 0x22, 0x2e),
-            modified: Color32::from_rgb(0x9a, 0x67, 0x00),
+            panel: Color32::from_rgb(0xf8, 0xfa, 0xfc),
+            text: Color32::from_rgb(0x0f, 0x17, 0x2a),
+            weak_text: Color32::from_rgb(0x64, 0x74, 0x8b),
+            accent: Color32::from_rgb(0x25, 0x63, 0xeb),
+            link: Color32::from_rgb(0x25, 0x63, 0xeb),
+            border: Color32::from_rgb(0xe2, 0xe8, 0xf0),
+            // Emerald 600, red 600 and amber 600: the spec's success, error and warning hues
+            // one step darker, so each reaches the mark floor on white and on slate 50.
+            added: Color32::from_rgb(0x05, 0x96, 0x69),
+            removed: Color32::from_rgb(0xdc, 0x26, 0x26),
+            modified: Color32::from_rgb(0xd9, 0x77, 0x06),
+            ai: Color32::from_rgb(0x7c, 0x3a, 0xed),
             terminal: Palette::LIGHT,
             code: [Color32::TRANSPARENT; 6],
         }

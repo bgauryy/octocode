@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, io::BufReader, path::PathBuf, sync::Mutex};
 pub(in crate::agent) mod a2a_tool;
 pub(in crate::agent) mod ask;
 mod auto_compact;
+mod batch;
 pub(in crate::agent) mod codemod;
 pub(in crate::agent) mod connector;
 mod dispatch;
@@ -18,7 +19,7 @@ mod guardrails;
 pub(in crate::agent) mod memory_tool;
 pub(in crate::agent) mod plan_tool;
 pub(in crate::agent) mod swarm_tool;
-use auto_compact::{ContextGate, maybe_auto_compact};
+use auto_compact::{ContextGate, Live, maybe_auto_compact, send_round};
 use dispatch::execute;
 use external::Catalog;
 use guardrails::{LoopGuard, check_turn_budget, maybe_inject_context_pressure, spill_if_oversized};
@@ -127,23 +128,40 @@ fn run_loop(
     register_tools(scope, request, &mut body, trusted);
     let mut used = BTreeSet::new();
     let mut loop_guard = LoopGuard::default();
-    let mut ctx_gate = ContextGate::default();
+    let mut gate = ContextGate::default();
     let mut exchange = Vec::new();
     let writer = state.lock().expect("turn state mutex").round_writer.clone();
+    let mut turn = batch::Turn {
+        connector: &mut connector,
+        external: &mut external,
+        loop_guard: &mut loop_guard,
+        writer: writer.as_ref(),
+        trusted,
+    };
+    let mut live = Live {
+        prefix: &mut prefix,
+        body: &mut body,
+        gate: &mut gate,
+    };
     for round in 0..MAX_MODEL_REQUESTS {
         check_turn_budget(scope, state, round)?;
-        let reply = transport::send_tool_step(request, &mut body, state)?;
+        let reply = send_round(scope, request, &mut live, state)?;
         let Some(batch) = wire.batch(&reply, round)? else {
             if matches!(wire, crate::direct::Wire::AnthropicMessages { .. })
                 && reply["stop_reason"] == "pause_turn"
                 && round + 1 < MAX_MODEL_REQUESTS
             {
-                if let Some(rows) = body[wire.rows_key()].as_array_mut() {
+                if let Some(rows) = live.body[wire.rows_key()].as_array_mut() {
                     rows.push(json!({ "role": "assistant", "content": reply["content"] }));
                 }
                 continue;
             }
-            let text = wire.decode(&reply)?;
+            // After tool rounds a model may end without closing text; the turn still succeeded.
+            let text = if round == 0 {
+                wire.decode(&reply)?
+            } else {
+                wire.final_text(&reply)?
+            };
             return Ok((redact(&text, request.secret.as_deref()), exchange));
         };
         ensure!(
@@ -163,127 +181,30 @@ fn run_loop(
                 json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":commentary}}),
             )?;
         }
-        let results = execute_batch(
-            scope,
-            &mut connector,
-            &mut external,
-            &mut prefix,
-            &mut loop_guard,
-            &mut body,
-            &batch,
-            prepared,
-            request,
-            state,
-            writer.as_ref(),
-            trusted,
-        )?;
+        let results =
+            batch::execute_batch(scope, &mut turn, &mut live, &batch, prepared, request, state)?;
         round_history::finish(
             wire,
-            &mut body,
+            live.body,
             batch.assistant,
             results,
-            &external,
+            turn.external,
             writer.is_none().then_some(&mut exchange),
         );
-        a2a_tool::inject_between_round_inbox(scope, trusted, wire, &mut body);
+        a2a_tool::inject_between_round_inbox(scope, trusted, wire, live.body);
         let round_in = reply["usage"]["input_tokens"]
             .as_u64()
             .or_else(|| reply["usage"]["prompt_tokens"].as_u64());
-        let _ = maybe_auto_compact(
-            scope,
-            request,
-            &mut prefix,
-            &mut body,
-            state,
-            round_in,
-            &mut ctx_gate,
-        );
+        maybe_auto_compact(scope, request, &mut live, state, round_in);
         maybe_inject_context_pressure(
             scope,
             wire,
-            &mut body,
+            live.body,
             round_in,
-            &mut ctx_gate.warned_pressure,
+            &mut live.gate.warned_pressure,
         );
     }
     bail!("The turn reached its model request limit")
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "executes one validated tool batch against live turn state, prefix checkpoint, and journal writer"
-)]
-fn execute_batch(
-    scope: &mut ToolScope,
-    connector: &mut Option<BufReader<LocalStream>>,
-    external: &mut Catalog,
-    prefix: &mut super::compact::Prefix,
-    loop_guard: &mut LoopGuard,
-    body: &mut Value,
-    batch: &super::tool_wire::Batch,
-    prepared: Vec<ToolCall<'_>>,
-    request: &Request,
-    state: &Mutex<State>,
-    writer: Option<&super::RoundWriter>,
-    trusted: bool,
-) -> Result<Vec<(Value, Value)>> {
-    let secret = request.secret.as_deref();
-    let assistant_len = batch.assistant.to_string().len();
-    let mut results: Vec<(Value, Value)> = Vec::new();
-    let mut remaining = MAX_CONTEXT_BYTES.saturating_sub(body.to_string().len() + assistant_len);
-    for (call, raw) in prepared.into_iter().zip(batch.calls.iter()) {
-        ensure!(
-            remaining > 0,
-            "Tool conversation exceeds context byte limit"
-        );
-        let intent = intent::Intent::of(&call.args);
-        let result = facade::route(&call, scope, trusted)
-            .and_then(|routed| {
-                if let Some(repeat_err) = loop_guard.check_before(&routed, external) {
-                    return Ok(repeat_err);
-                }
-                let stated = (&routed, &intent);
-                let out =
-                    dispatch::execute_stated(scope, connector, external, stated, state, request)
-                        .map(|val| spill_if_oversized(val, routed.id, &scope.cwd, trusted));
-                match &out {
-                    Ok(v) => loop_guard.record_outcome(&routed, external, v),
-                    Err(e) => {
-                        let as_err = tools::error_result(&e.to_string());
-                        loop_guard.record_outcome(&routed, external, &as_err);
-                    }
-                }
-                out
-            })
-            .unwrap_or_else(|error| {
-                safe_tool_output(
-                    tools::error_result(&redact(&error.to_string(), secret)),
-                    secret,
-                )
-            });
-        if call.name == "compact" && result["compacted"] == true {
-            prefix.apply(
-                request.wire,
-                body,
-                call.args["summary"]
-                    .as_str()
-                    .expect("validated summary")
-                    .trim(),
-            );
-            let used_results: usize = results.iter().map(|(_, r)| r.to_string().len()).sum();
-            remaining = MAX_CONTEXT_BYTES
-                .saturating_sub(body.to_string().len() + assistant_len + used_results);
-        }
-        let bytes = result.to_string().len();
-        results.push((raw.clone(), result));
-        if let Some(writer) = writer {
-            round_history::persist(writer, request.wire, batch, &results, external)?;
-        }
-        remaining = remaining
-            .checked_sub(bytes)
-            .context("Tool conversation exceeds context byte limit")?;
-    }
-    Ok(results)
 }
 
 fn register_tools(scope: &ToolScope, request: &Request, body: &mut Value, trusted: bool) {

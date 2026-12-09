@@ -59,13 +59,6 @@ impl Command {
                 let mut payload = json!({
                     "action": args.get("action").and_then(Value::as_str).unwrap_or("get")
                 });
-                if let Some(mode) = args.get("mode") {
-                    let s = mode
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or_else(|| RpcError::invalid_params("Expected text `mode`"))?;
-                    payload["mode"] = json!(s);
-                }
                 if let Some(glob) = args.get("glob") {
                     let s = glob
                         .as_str()
@@ -204,13 +197,12 @@ fn tools_list() -> Value {
         ),
         json!({
             "name": "agent_session_permissions",
-            "description": "Get or update session permission policy.",
+            "description": "Get or update session deny/guard path rules (sessions always run as the agent).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": {"type": "string", "minLength": 1},
-                    "action": {"type": "string", "enum": ["get", "set_mode", "allow_glob", "deny_glob", "guard_glob", "clear"]},
-                    "mode": {"type": "string", "enum": ["prompt", "auto_edit", "read_only"]},
+                    "action": {"type": "string", "enum": ["get", "deny_glob", "guard_glob", "clear"]},
                     "glob": {"type": "string", "minLength": 1}
                 },
                 "required": ["sessionId"],

@@ -1,14 +1,13 @@
-//! ACP session configuration (`model` and `permission_mode`) and permission rule management.
+//! ACP session configuration (`model`, `cache_policy`) and permission rule management. Sessions
+//! always run as the agent, so no permission mode is advertised.
 use super::{Context, HarnessConfig, Host, Result, Session, Value, ensure, json};
 use crate::direct::cache_policy::{self, CachePolicy};
 use crate::direct::history::History;
-use crate::direct::permissions::{CONFIG_ID, PermissionMode};
 
 impl HarnessConfig {
     pub(super) fn session_options(
         &self,
         current_model: &str,
-        mode: PermissionMode,
         cache_policy: CachePolicy,
     ) -> Value {
         let options: Vec<_> = self
@@ -25,7 +24,6 @@ impl HarnessConfig {
                 "currentValue": current_model,
                 "options": options
             },
-            mode.config_option(),
             cache_policy.config_option(),
         ])
     }
@@ -52,9 +50,6 @@ fn persist_permissions(
 
 impl Host {
     pub(super) fn set_config_option(&mut self, id: &str, params: &Value) -> Result<Value> {
-        if params["configId"] == CONFIG_ID {
-            return self.set_permission_mode(id, params);
-        }
         if params["configId"] == cache_policy::CONFIG_ID {
             return self.set_cache_policy(id, params);
         }
@@ -80,56 +75,8 @@ impl Host {
             next.clone_into(&mut session.model);
             self.pinned_hot_mcp.remove(id);
         }
-        let mode = session
-            .permissions
-            .lock()
-            .expect("session permissions mutex")
-            .mode();
         let cache_policy = session.cache_policy;
-        Ok(json!({"configOptions":self.harness.session_options(next, mode, cache_policy)}))
-    }
-
-    fn set_permission_mode(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let next_mode = PermissionMode::parse(
-            params["value"]
-                .as_str()
-                .context("Expected a permission mode")?,
-        )?;
-        let session = self.sessions.get_mut(id).context("Unknown session")?;
-        ensure!(session.pending.is_none(), "Session has an active turn");
-        let _lock = self.journal.lock(id)?;
-        let pending = self.journal.unchanged(
-            id,
-            &session.cwd,
-            session.history.len(),
-            &session.model,
-            &self.harness.default_model,
-        )?;
-        let previous = session
-            .permissions
-            .lock()
-            .expect("session permissions mutex")
-            .mode();
-        if previous != next_mode {
-            session
-                .permissions
-                .lock()
-                .expect("session permissions mutex")
-                .set_mode(next_mode);
-            if let Err(err) = persist_permissions(&self.journal, id, session, pending) {
-                session
-                    .permissions
-                    .lock()
-                    .expect("session permissions mutex")
-                    .set_mode(previous);
-                return Err(err);
-            }
-        }
-        let model = session.model.clone();
-        let cache_policy = session.cache_policy;
-        Ok(json!({
-            "configOptions": self.harness.session_options(&model, next_mode, cache_policy)
-        }))
+        Ok(json!({"configOptions":self.harness.session_options(next, cache_policy)}))
     }
 
     fn set_cache_policy(&mut self, id: &str, params: &Value) -> Result<Value> {
@@ -162,13 +109,8 @@ impl Host {
             }
         }
         let model = session.model.clone();
-        let mode = session
-            .permissions
-            .lock()
-            .expect("session permissions mutex")
-            .mode();
         Ok(json!({
-            "configOptions": self.harness.session_options(&model, mode, next_policy)
+            "configOptions": self.harness.session_options(&model, next_policy)
         }))
     }
 
@@ -205,20 +147,7 @@ impl Host {
                 .lock()
                 .expect("session permissions mutex");
             match action {
-                "set_mode" => {
-                    let mode = PermissionMode::parse(
-                        params["mode"]
-                            .as_str()
-                            .context("Expected `mode` for set_mode")?,
-                    )?;
-                    perms.set_mode(mode);
-                }
                 "clear" => perms.clear_rules(),
-                "allow_glob" => perms.allow_glob(
-                    params["glob"]
-                        .as_str()
-                        .context("Expected `glob` pattern for allow_glob")?,
-                )?,
                 "deny_glob" => perms.deny_glob(
                     params["glob"]
                         .as_str()
@@ -303,26 +232,47 @@ mod tests {
                 cache_policy: CachePolicy::Short,
             },
         );
+        // Sessions always run as the agent: no permission mode is advertised or accepted.
         let updated = host
             .set_config_option(
                 "direct-1",
-                &json!({"configId": "permission_mode", "value": "read_only"}),
+                &json!({"configId": "cache_policy", "value": "hybrid"}),
             )
             .unwrap();
-        assert_eq!(updated["configOptions"][1]["currentValue"], "read_only");
+        let ids: Vec<_> = updated["configOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["model", "cache_policy"]);
+        assert!(
+            updated["configOptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["category"] != "mode")
+        );
+        assert!(
+            host.set_config_option(
+                "direct-1",
+                &json!({"configId": "permission_mode", "value": "read_only"}),
+            )
+            .is_err()
+        );
 
         let with_glob = host
             .manage_permissions(
                 "direct-1",
-                &json!({"action": "allow_glob", "glob": "src/**/*.rs"}),
+                &json!({"action": "deny_glob", "glob": "src/gen/**"}),
             )
             .unwrap();
-        assert_eq!(with_glob["allowGlobs"], json!(["src/**/*.rs"]));
+        assert_eq!(with_glob["denyGlobs"], json!(["src/gen/**"]));
+        assert!(with_glob.get("mode").is_none());
 
         let (reloaded, _, _) = host.journal.load("direct-1", "/ws").unwrap();
         let restored = crate::direct::permissions::SessionPermissions::restore(&reloaded);
-        assert_eq!(restored.mode(), PermissionMode::ReadOnly);
-        assert_eq!(restored.snapshot()["allowGlobs"], json!(["src/**/*.rs"]));
+        assert_eq!(restored.snapshot()["denyGlobs"], json!(["src/gen/**"]));
 
         // Changing permissions or cache_policy on an interrupted (`pending = true`) chat must preserve `pending`!
         let crash_rows = vec![crate::direct::Message::User("Interrupted turn".into())];
@@ -343,9 +293,9 @@ mod tests {
         );
         host.pinned_hot_mcp
             .insert("direct-crash".into(), BTreeMap::from([("rev".into(), 1)]));
-        host.set_config_option(
+        host.manage_permissions(
             "direct-crash",
-            &json!({"configId": "permission_mode", "value": "read_only"}),
+            &json!({"action": "guard_glob", "glob": "config/**"}),
         )
         .unwrap();
         host.set_config_option(
@@ -359,5 +309,12 @@ mod tests {
         let (_, still_pending, saved_model) = host.journal.load("direct-crash", "/ws").unwrap();
         assert!(still_pending);
         assert_eq!(saved_model.as_deref(), Some("m2"));
+        // Retired mode actions are rejected (checked last: no journal relock follows).
+        for retired in ["set_mode", "allow_glob"] {
+            assert!(
+                host.manage_permissions("direct-1", &json!({"action": retired, "glob": "src/**"}))
+                    .is_err()
+            );
+        }
     }
 }

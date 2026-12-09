@@ -270,6 +270,7 @@ impl LegacyManifest {
             subscriptions,
             languages: self.languages,
             snippets: Vec::new(),
+            adapters: Vec::new(),
             servers: self.servers,
             agent: AgentDecl::default(),
         })

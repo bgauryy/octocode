@@ -128,6 +128,18 @@ impl App {
 
     pub(super) fn problems_panel_view(&mut self, ui: &mut Ui) {
         self.terminal_focused = false;
+        if ui.button("Edit problem excerpts").clicked() {
+            let rows = self
+                .diagnostics
+                .iter()
+                .flat_map(|(p, items)| {
+                    items
+                        .iter()
+                        .map(|d| crate::app::excerpts::Row::new(p.clone(), d.line))
+                })
+                .collect();
+            self.edit_excerpts(rows);
+        }
         let focused = self.problems_keyboard_focus(ui);
         let flat: Vec<(&Path, &tiny_core::lsp::Diagnostic)> = self
             .diagnostics

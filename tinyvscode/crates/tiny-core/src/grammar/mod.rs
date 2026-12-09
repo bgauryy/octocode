@@ -3,6 +3,7 @@
 
 mod registry;
 pub mod snippets;
+pub mod structure;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,7 @@ pub struct Language {
     /// Opening and closing delimiters of strings that may run over several lines.
     long_strings: Vec<(String, String)>,
     keywords: Vec<String>,
+    pub brackets: Vec<(char, char)>,
 }
 
 impl Language {
@@ -310,6 +312,12 @@ impl Grammar {
             let pairs: Vec<String> = language.long_strings.iter().map(pair).collect();
             let _ = writeln!(text, "long_strings = [{}]", pairs.join(", "));
         }
+        let brackets: Vec<_> = language
+            .brackets
+            .iter()
+            .map(|(a, b)| pair(&(a.to_string(), b.to_string())))
+            .collect();
+        let _ = writeln!(text, "brackets = [{}]", brackets.join(", "));
         let _ = writeln!(text, "keywords = {}", words(&language.keywords));
         text
     }

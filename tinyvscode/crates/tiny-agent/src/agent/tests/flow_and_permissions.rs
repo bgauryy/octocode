@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::direct::envelope::{MessageEnvelope, MessageLevel};
-use crate::direct::permissions::{PermissionMode, SessionPermissions};
+use crate::direct::permissions::SessionPermissions;
 
 #[test]
 fn unprojected_checkpoint_never_emits_invalid_exchange_role_on_any_wire() {
@@ -70,7 +70,7 @@ fn unprojected_checkpoint_never_emits_invalid_exchange_role_on_any_wire() {
 }
 
 #[test]
-fn turn_delivers_typed_envelopes_runs_ask_without_double_approval_and_reuses_session_grants() {
+fn turn_delivers_typed_envelopes_runs_ask_without_double_approval_and_prompts_only_guarded_edits() {
     use crate::{LocalListener, mcp::serve_local, tests::FakeWindow};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -145,8 +145,8 @@ fn turn_delivers_typed_envelopes_runs_ask_without_double_approval_and_reuses_ses
     let win = editor_handle.join().unwrap();
 
     assert_eq!(ask_prompts.load(Ordering::SeqCst), 1);
-    // Two edits to `app.rs` prompted only ONCE thanks to `allow_session`, plus one prompt for `.env`!
-    assert_eq!(edit_prompts.load(Ordering::SeqCst), 2);
+    // Agent sessions apply both `app.rs` edits without asking; only the guarded `.env` prompts.
+    assert_eq!(edit_prompts.load(Ordering::SeqCst), 1);
     assert_eq!(win.files["app.rs"].0, "v2");
     assert_eq!(win.files[".env"].0, "PORT=1");
 }
@@ -242,8 +242,7 @@ fn duplicate_read_guard_stops_spinning_reads_and_resets_after_interactive_or_mut
         let finish = json!({"choices":[{"finish_reason":"stop","message":{"content":"Done."}}]});
         model_turn(&model, &finish)
     });
-    let mut perms = SessionPermissions::default();
-    perms.set_mode(PermissionMode::ReadOnly);
+    let perms = SessionPermissions::read_only();
     let scope = workspace_tools::ToolScope {
         client_name: "Tiny Agent".into(),
         selected_skill: None,

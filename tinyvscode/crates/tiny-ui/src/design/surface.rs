@@ -85,3 +85,28 @@ pub fn drop_target(ui: &Ui, rect: Rect, accent: Color32, filled: bool, hot: bool
         StrokeKind::Inside,
     );
 }
+
+/// The backdrop of an item on the rail of views under `rect`: a rounded wash of the accent
+/// while `active`, the hover fill under the pointer. Returns the ink of its icon from
+/// `(link, text, weak)`: the accent as text while active, the text under the pointer, the
+/// weak text at rest.
+pub fn rail_item(
+    ui: &Ui,
+    rect: Rect,
+    response: &Response,
+    active: bool,
+    (link, text, weak): (Color32, Color32, Color32),
+) -> Color32 {
+    let item = rect.shrink(1.5 * super::UNIT);
+    let radius = super::RADIUS_LARGE;
+    if active {
+        ui.painter()
+            .rect_filled(item, radius, super::selected_fill(ui));
+        link
+    } else if response.hovered() {
+        ui.painter().rect_filled(item, radius, hover_fill(ui));
+        text
+    } else {
+        weak
+    }
+}

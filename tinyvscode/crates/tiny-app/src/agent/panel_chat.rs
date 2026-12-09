@@ -41,7 +41,7 @@ impl App {
             chat_regions(bounds, self.chat_footer_height(ui, active_slot, scroll_id));
         let languages = Arc::clone(&self.languages);
         let language_of = |tag: &str| languages.shared(&fence_path(tag));
-        let colors = (self.theme.text, self.theme.weak_text, self.theme.added);
+        let theme = self.theme.clone();
 
         let mut clicked_target: Option<(String, Option<u32>, bool)> = None;
 
@@ -86,7 +86,7 @@ impl App {
                     can_animate_thought: phase == AcpPhase::Busy && !awaiting_approval,
                 },
                 &language_of,
-                colors,
+                &theme,
                 &mut content,
                 &mut clicked_target,
             );

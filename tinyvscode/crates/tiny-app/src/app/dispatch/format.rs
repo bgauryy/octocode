@@ -28,6 +28,7 @@ impl App {
         let caret = editor.cursor.unwrap_or(0);
         let line = usize::try_from(editor.buf.char_to_line(caret)).unwrap_or(1) - 1;
         let folds = &mut editor.view.folds;
+        folds.set_language(editor.language.clone());
         let header = match op {
             FoldOp::Fold => folds.fold_at(&editor.text, line),
             FoldOp::FoldAll => {

@@ -4,9 +4,11 @@
 mod actions;
 mod autosave;
 pub(crate) mod blame;
+mod debugger;
 mod dispatch;
 mod drafts;
 mod editing;
+pub(crate) mod excerpts;
 mod file_ops;
 mod frame;
 mod frame_stats;

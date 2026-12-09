@@ -23,7 +23,7 @@ use types::{
     MenuDeclRaw, check_confined_relative_asset, decode_toml_table, is_valid_semver, parse_v1_menus,
 };
 
-use crate::data::{LanguageDecl, ServerDecl, SnippetDecl};
+use crate::data::{AdapterDecl, LanguageDecl, ServerDecl, SnippetDecl};
 use crate::{Permission, Placement, PluginCommand, PluginMenu, PluginView};
 
 pub const MANIFEST_V1: u32 = 1;
@@ -88,6 +88,8 @@ struct RawManifestV1 {
     #[serde(default)]
     server: Vec<ServerDecl>,
     #[serde(default)]
+    adapter: Vec<AdapterDecl>,
+    #[serde(default)]
     agent: Option<AgentDecl>,
 }
 
@@ -117,6 +119,7 @@ pub struct PluginManifest {
     pub languages: Vec<LanguageDecl>,
     pub snippets: Vec<SnippetDecl>,
     pub servers: Vec<ServerDecl>,
+    pub adapters: Vec<AdapterDecl>,
     pub agent: AgentDecl,
 }
 
@@ -169,6 +172,7 @@ impl PluginManifest {
             languages: raw.language,
             snippets: raw.snippet,
             servers: raw.server,
+            adapters: raw.adapter,
             agent,
         })
     }
@@ -364,6 +368,12 @@ fn validate_events_agent_and_data(
             if !seen_exts.insert(ext.as_str()) {
                 bail!("the extension `{ext}` is in two `[[language]]` entries");
             }
+        }
+    }
+    let mut adapters = HashSet::new();
+    for adapter in &raw.adapter {
+        if !adapters.insert(&adapter.name) {
+            bail!("duplicate adapter `{}`", adapter.name);
         }
     }
     let mut seen_servers = HashSet::new();

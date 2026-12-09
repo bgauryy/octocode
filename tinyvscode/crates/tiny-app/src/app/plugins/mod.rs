@@ -297,6 +297,20 @@ pub(super) fn data_summary(manifest: &PluginManifest) -> String {
     if !servers.is_empty() {
         parts.push(format!("Language server {}", servers.join(", ")));
     }
+    if !manifest.snippets.is_empty() {
+        parts.push(format!("{} snippets", manifest.snippets.len()));
+    }
+    if !manifest.adapters.is_empty() {
+        parts.push(format!(
+            "Debug adapters {}",
+            manifest
+                .adapters
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     parts.join(" · ")
 }
 

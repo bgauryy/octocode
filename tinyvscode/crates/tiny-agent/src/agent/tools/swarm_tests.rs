@@ -296,7 +296,6 @@ fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_cle
     let home = home.canonicalize().unwrap();
     let sock_path = spawn_editor_mock(&repo);
     let perms = Arc::new(Mutex::new(SessionPermissions::default()));
-    perms.lock().unwrap().set_mode(PermissionMode::AutoEdit);
     let mut scope = ToolScope {
         client_name: "Tiny Agent".into(),
         selected_skill: None,
@@ -312,7 +311,7 @@ fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_cle
         hot_mcp: std::collections::BTreeMap::new(),
         can_bash: false,
         permissions: perms.clone(),
-        host_request: Box::new(|_, _, _| bail!("unexpected prompt in auto_edit")),
+        host_request: Box::new(|_, _, _| bail!("unexpected prompt for an agent session")),
         update: Box::new(|_| Ok(())),
     };
     let req = Request {
@@ -356,7 +355,7 @@ fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_cle
             .is_empty()
     );
 
-    // ReadOnly mode blocks `mode: "worktree"` before creating any sandbox!
-    perms.lock().unwrap().set_mode(PermissionMode::ReadOnly);
+    // A read-only (delegated worker) policy blocks `mode: "worktree"` before creating any sandbox!
+    *perms.lock().unwrap() = SessionPermissions::read_only();
     assert!(execute(&mut scope, &mut conn, &wt_args, &req, &state).is_err());
 }

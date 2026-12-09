@@ -71,14 +71,8 @@ impl App {
 
     pub(super) fn require_agent_auth(&mut self, slot: usize, message: String) {
         if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+            // Queued messages stay visible and go once sign-in opens the session.
             *s.phase = AcpPhase::NeedsAuthentication;
-            if let Some(submitted) = s.submitted.take() {
-                if s.draft.is_empty() {
-                    *s.draft = submitted;
-                } else {
-                    s.push_entry(ChatEntry::Note(format!("Unsent prompt: {submitted}")));
-                }
-            }
             s.push_entry(ChatEntry::Note(message));
         }
     }
@@ -128,7 +122,7 @@ impl App {
                 *s.omitted_entries = 0;
                 if saved.is_none() {
                     // The peer can only start a fresh chat. Let the user send the draft there.
-                    s.restore_submitted();
+                    s.restore_queue();
                     *s.session_id = None;
                     s.push_entry(ChatEntry::Note(
                         "This agent started a new chat because it cannot reopen the previous one."

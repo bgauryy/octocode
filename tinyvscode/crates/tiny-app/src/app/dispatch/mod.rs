@@ -90,6 +90,8 @@ impl App {
             Action::RestartLanguageServer => self.restart_lsp(),
             Action::TriggerSuggest => self.trigger_suggest(),
             Action::ShowProblems => self.show_problems(),
+            Action::OpenExcerptSource(path, line) => self.open_file_at(&path, Some(line), false),
+            Action::ShowDebugger => self.ui_state.debugger.open = true,
             Action::OpenBrowser(address) => self.open_browser(&address),
             Action::OpenSettings => self.open_settings(None),
             Action::OpenSettingsToml => self.open_settings_toml(),

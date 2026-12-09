@@ -240,3 +240,24 @@ test('scaffolded Rust reuses one reply buffer and frees host input buffers', () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('data-only adapters and Unicode bracket pairs validate through the shipped CLI', () => {
+  const dir = makeTmp('adapter-');
+  try {
+    const manifest = `manifest_version = 1\nid = "adapter-test"\nname = "Adapter"\nversion = "1.0.0"\ndescription = "Data only"\n
+[[adapter]]
+name = "debugpy"
+languages = ["py"]
+command = "python3 -m debugpy.adapter"
+[[language]]
+extensions = ["x"]
+brackets = [["«", "»"]]
+`;
+    writeFileSync(join(dir, 'plugin.toml'), manifest);
+    const valid = spawnSync(process.execPath, [TOOL, 'validate', '--dir', dir], { encoding: 'utf8' });
+    assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+    writeFileSync(join(dir, 'plugin.toml'), manifest.replace('["«", "»"]', '["«", "«"]'));
+    const invalid = spawnSync(process.execPath, [TOOL, 'validate', '--dir', dir], { encoding: 'utf8' });
+    assert.notEqual(invalid.status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

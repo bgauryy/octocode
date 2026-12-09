@@ -24,7 +24,7 @@ mod wasm_check;
 
 use std::path::{Path, PathBuf};
 
-pub use data::{LanguageDecl, ServerDecl, SnippetDecl};
+pub use data::{AdapterDecl, LanguageDecl, ServerDecl, SnippetDecl};
 pub use eval_pure::{MAX_EVAL_WASM_BYTES, eval_pure};
 pub use listing::{MAX_LISTED_BODIES, is_wasm, listing};
 pub use manifest::PluginManifest;

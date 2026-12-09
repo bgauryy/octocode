@@ -37,12 +37,17 @@ fn sensitive_paths_are_detected_across_dotfiles_agent_configs_and_keys() {
 }
 
 #[test]
-fn auto_edit_allows_normal_workspace_edits_but_still_prompts_on_sensitive_paths_and_bash() {
-    let mut perms = SessionPermissions::default();
-    perms.set_mode(PermissionMode::AutoEdit);
+fn every_session_runs_as_the_agent_allowing_edits_but_prompting_on_guarded_paths_and_bash() {
+    let perms = SessionPermissions::default();
+    assert!(!perms.is_read_only());
 
     let normal_edit = PermissionScope::workspace_edit("/ws", "src/main.rs");
     assert_eq!(perms.evaluate(&normal_edit), PolicyVerdict::Allow);
+    let ui = PermissionScope::WorkspaceUi {
+        cwd: "/ws".into(),
+        tool: "open".into(),
+    };
+    assert_eq!(perms.evaluate(&ui), PolicyVerdict::Allow);
 
     let env_edit = PermissionScope::workspace_edit("/ws", ".env");
     assert_eq!(perms.evaluate(&env_edit), PolicyVerdict::Prompt);
@@ -53,12 +58,30 @@ fn auto_edit_allows_normal_workspace_edits_but_still_prompts_on_sensitive_paths_
         command: "cargo test".into(),
     };
     assert_eq!(perms.evaluate(&bash), PolicyVerdict::Prompt);
+
+    // A journal written by the retired mode selector restores as the agent, keeping its rules.
+    let legacy = Message::ToolExchange {
+        rows: vec![],
+        display: vec![json!({
+            "sessionUpdate": RECEIPT_UPDATE,
+            "_meta": { (RECEIPT_UPDATE): {
+                "mode": "read_only", "allowGlobs": ["**"], "denyGlobs": ["gen/**"], "guardGlobs": []
+            }}
+        })]
+        .into(),
+    };
+    let restored = SessionPermissions::restore(&[legacy]);
+    assert!(!restored.is_read_only());
+    assert_eq!(restored.evaluate(&normal_edit), PolicyVerdict::Allow);
+    assert!(matches!(
+        restored.evaluate(&PermissionScope::workspace_edit("/ws", "gen/a.rs")),
+        PolicyVerdict::Deny(_)
+    ));
 }
 
 #[test]
-fn read_only_mode_blocks_mutations_and_external_calls_while_preserving_reads_and_skills() {
-    let mut perms = SessionPermissions::default();
-    perms.set_mode(PermissionMode::ReadOnly);
+fn read_only_worker_policy_blocks_mutations_and_external_calls_while_preserving_reads_and_skills() {
+    let perms = SessionPermissions::read_only();
 
     assert_eq!(
         perms.evaluate(&PermissionScope::SafeRead),
@@ -177,13 +200,11 @@ fn session_grants_and_blocks_bind_to_exact_revision_and_forbid_codemod_session_g
 }
 
 #[test]
-fn globset_session_rules_match_subtrees_respect_deny_precedence_and_never_bypass_guarded_files() {
+fn deny_and_guard_globs_override_agent_edits_and_round_trip_through_receipts() {
     let mut perms = SessionPermissions::default();
-    perms.allow_glob("crates/tiny-agent/src/**/*.rs").unwrap();
     perms
         .deny_glob("crates/tiny-agent/src/generated/**")
         .unwrap();
-
     assert_eq!(
         perms.evaluate(&PermissionScope::workspace_edit(
             "/ws",
@@ -198,8 +219,6 @@ fn globset_session_rules_match_subtrees_respect_deny_precedence_and_never_bypass
         )),
         PolicyVerdict::Deny(_)
     ));
-    // Even with a broad `**` allow glob, guarded files still prompt!
-    perms.allow_glob("**").unwrap();
     for guarded in [".env", ".ssh/config", "certs/ca.pem", ".agent/mcp.json"] {
         assert_eq!(
             perms.evaluate(&PermissionScope::workspace_edit("/ws", guarded)),
@@ -210,15 +229,21 @@ fn globset_session_rules_match_subtrees_respect_deny_precedence_and_never_bypass
 
     // Custom `guard_glob` protects caller-designated paths and round-trips through receipts!
     perms.guard_glob("config/prod.toml").unwrap();
-    perms.set_mode(PermissionMode::AutoEdit);
     assert_eq!(
         perms.evaluate(&PermissionScope::workspace_edit("/ws", "config/prod.toml")),
         PolicyVerdict::Prompt
     );
     let restored = SessionPermissions::restore(&[perms.receipt()]);
-    assert_eq!(restored.mode(), PermissionMode::AutoEdit);
+    assert!(!restored.is_read_only());
     assert_eq!(
         restored.evaluate(&PermissionScope::workspace_edit("/ws", "config/prod.toml")),
         PolicyVerdict::Prompt
     );
+    assert!(matches!(
+        restored.evaluate(&PermissionScope::workspace_edit(
+            "/ws",
+            "crates/tiny-agent/src/generated/wire.rs"
+        )),
+        PolicyVerdict::Deny(_)
+    ));
 }

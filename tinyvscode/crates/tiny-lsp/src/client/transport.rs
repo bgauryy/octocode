@@ -12,39 +12,39 @@ use serde_json::Value;
 use super::reader::STOPPED;
 
 /// The largest message read from a server.
-pub(super) const MAX_MESSAGE_BYTES: usize = 64 << 20;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 << 20;
 /// Bounds on a single LSP header block so a broken server cannot grow a line or header list
 /// without bound.
-pub(super) const MAX_HEADER_LINE_BYTES: usize = 8 << 10;
-pub(super) const MAX_HEADERS: usize = 64;
+pub(crate) const MAX_HEADER_LINE_BYTES: usize = 8 << 10;
+pub(crate) const MAX_HEADERS: usize = 64;
 
 /// The most bytes waiting to be written to a server before a new message is refused: a
 /// server that has not read this much has stopped reading, and its queue must not grow
 /// without bound. A single message is never refused for its size alone (an empty queue
 /// takes any message).
-pub(super) const MAX_QUEUED_BYTES: usize = MAX_MESSAGE_BYTES;
+pub(crate) const MAX_QUEUED_BYTES: usize = MAX_MESSAGE_BYTES;
 
 /// What `Outbox::send` says when the server stopped reading its input.
-pub(super) const NOT_READING: &str = "the language server is not reading its input";
+pub(crate) const NOT_READING: &str = "the language server is not reading its input";
 
 /// The queue of messages to the server's input. Sending never waits for the server: the
 /// writer thread ([`write_loop`]) owns the input and writes the queue in order, so a server
 /// that stops reading delays only that thread.
 #[derive(Clone)]
-pub(super) struct Outbox {
+pub(crate) struct Outbox {
     bodies: Sender<Vec<u8>>,
     /// Bytes queued and not yet written.
     queued: Arc<AtomicUsize>,
 }
 
 /// The receiving end of an [`Outbox`], which its writer thread drains.
-pub(super) struct Queue {
+pub(crate) struct Queue {
     bodies: Receiver<Vec<u8>>,
     queued: Arc<AtomicUsize>,
 }
 
 impl Outbox {
-    pub(super) fn new() -> (Self, Queue) {
+    pub(crate) fn new() -> (Self, Queue) {
         let (bodies, to_write) = channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let queue = Queue {
@@ -56,7 +56,7 @@ impl Outbox {
 
     /// Queues a message; an error when the writer has stopped (the connection ended) or
     /// the server has left [`MAX_QUEUED_BYTES`] unread.
-    pub(super) fn send(&self, message: &Value) -> Result<()> {
+    pub(crate) fn send(&self, message: &Value) -> Result<()> {
         let body = serde_json::to_vec(message)?;
         let size = body.len();
         self.queued
@@ -82,7 +82,7 @@ fn write_frame(input: &mut impl Write, body: &[u8]) -> std::io::Result<()> {
 
 /// What one read of the server's output gave.
 #[derive(Debug, PartialEq)]
-pub(super) enum Frame {
+pub(crate) enum Frame {
     Message(Value),
     /// A whole message that is not JSON or is larger than the limit: dropped, and the next
     /// one is read.
@@ -114,7 +114,7 @@ fn skip_line(reader: &mut impl BufRead) -> bool {
 /// Reads one message: headers up to an empty line, then `Content-Length` bytes of JSON. A
 /// body over `max_body` bytes is read past without being kept. Memory stays bounded: a long
 /// header line is dropped, and headers past [`MAX_HEADERS`] are not looked at.
-pub(super) fn read_frame(reader: &mut impl BufRead, max_body: usize) -> Frame {
+pub(crate) fn read_frame(reader: &mut impl BufRead, max_body: usize) -> Frame {
     let mut length = None;
     let mut headers = 0usize;
     let mut line = Vec::new();
@@ -175,7 +175,7 @@ pub(super) fn read_frame(reader: &mut impl BufRead, max_body: usize) -> Frame {
 /// The writer thread: writes the queue in order. It ends when every [`Outbox`] is gone
 /// (the server and the reader dropped theirs), or when a write fails; then `on_failure`
 /// runs, so whoever waits learns the connection is over.
-pub(super) fn write_loop(mut input: impl Write, queue: Queue, on_failure: impl FnOnce()) {
+pub(crate) fn write_loop(mut input: impl Write, queue: Queue, on_failure: impl FnOnce()) {
     for body in queue.bodies {
         let written = write_frame(&mut input, &body);
         queue.queued.fetch_sub(body.len(), Ordering::AcqRel);

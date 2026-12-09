@@ -1,6 +1,6 @@
 //! The Settings item at the foot of the rail, where VS Code keeps its gear.
 
-use eframe::egui::{self, Align2, CornerRadius, FontId, Sense, Ui, Vec2};
+use eframe::egui::{self, Align2, FontId, Sense, Ui, Vec2};
 
 use super::with_shortcut;
 use crate::app::{Action, App, Tab};
@@ -18,18 +18,8 @@ impl App {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, active, "Settings")
         });
-        if active {
-            ui.painter().rect_filled(
-                rect.shrink(1.5 * design::UNIT),
-                CornerRadius::same(design::RADIUS_LARGE),
-                design::chosen_fill(ui),
-            );
-        }
-        let color = if active || response.hovered() {
-            self.theme.text
-        } else {
-            self.theme.weak_text
-        };
+        let inks = (self.theme.link, self.theme.text, self.theme.weak_text);
+        let color = design::rail_item(ui, rect, &response, active, inks);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,

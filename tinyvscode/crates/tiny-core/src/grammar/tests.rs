@@ -125,6 +125,7 @@ fn languages_go_by_extension_and_odd_text_is_safe() {
 
 fn declared(extensions: &[&str], keywords: &[&str]) -> LanguageDecl {
     LanguageDecl {
+        brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
         extensions: extensions.iter().map(ToString::to_string).collect(),
         line_comments: vec!["//".into()],
         block_comment: None,
@@ -278,6 +279,7 @@ fn a_grammar_plugin_loads_back_as_the_same_language() {
         name: "odd".into(),
         title: "Odd".into(),
         language: LanguageDecl {
+            brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
             extensions: vec!["odd".into()],
             line_comments: vec!["\\\\".into(), "\"#".into()],
             block_comment: Some(("<\t".into(), "é\r>".into())),

@@ -26,8 +26,9 @@ struct Fold {
 /// The folded regions of one editor.
 #[derive(Debug, Default)]
 pub struct Folds {
-    folds: Vec<Fold>,
+    entries: Vec<Fold>,
     revision: u64,
+    language: Option<std::sync::Arc<Language>>,
 }
 
 /// The last line (0-based) of the region `header` opens: the lines after it indented deeper,
@@ -46,14 +47,37 @@ fn region(lines: &[&str], header: usize) -> Option<usize> {
 }
 
 impl Folds {
+    pub fn set_language(&mut self, language: Option<std::sync::Arc<Language>>) {
+        self.language = language;
+    }
+
+    fn regions(&self, text: &str, lines: &[&str]) -> Vec<Option<usize>> {
+        let mut regions: Vec<_> = (0..lines.len()).map(|h| region(lines, h)).collect();
+        if let Some(language) = &self.language {
+            let starts: Vec<_> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            for range in tiny_core::grammar::structure::pairs(text, language) {
+                let header = starts
+                    .partition_point(|&s| s <= range.start)
+                    .saturating_sub(1);
+                let end = starts.partition_point(|&s| s < range.end).saturating_sub(1);
+                if end > header {
+                    regions[header] = Some(regions[header].unwrap_or(end).max(end));
+                }
+            }
+        }
+        regions
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.folds.is_empty()
+        self.entries.is_empty()
     }
 
     /// A value that changes whenever the folds do, for the galley's cache key.
     pub fn key(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.folds.hash(&mut hasher);
+        self.entries.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -61,27 +85,29 @@ impl Folds {
     /// header line, or `None` when no region holds it or it is folded already.
     pub fn fold_at(&mut self, text: &str, line: usize) -> Option<usize> {
         let lines: Vec<&str> = text.split('\n').collect();
+        let regions = self.regions(text, &lines);
         let found = (0..=line.min(lines.len().saturating_sub(1)))
             .rev()
-            .filter_map(|header| Some((header, region(&lines, header)?)))
+            .filter_map(|header| Some((header, regions[header]?)))
             .find(|(header, end)| *header == line || (*header < line && line <= *end));
         let (header, end) = found?;
-        if self.folds.iter().any(|f| f.header == header) {
+        if self.entries.iter().any(|f| f.header == header) {
             return None;
         }
-        self.folds.retain(|f| !(f.header > header && f.end <= end));
-        self.folds.push(Fold {
+        self.entries
+            .retain(|f| !(f.header > header && f.end <= end));
+        self.entries.push(Fold {
             header,
             end,
             text: lines[header].to_owned(),
         });
-        self.folds.sort_by_key(|f| f.header);
+        self.entries.sort_by_key(|f| f.header);
         Some(header)
     }
 
     /// The header of the fold whose hidden lines hold line `line`.
     pub fn header_over(&self, line: usize) -> Option<usize> {
-        self.folds
+        self.entries
             .iter()
             .find(|f| f.header < line && line <= f.end)
             .map(|f| f.header)
@@ -90,11 +116,12 @@ impl Folds {
     /// Folds every top-level region.
     pub fn fold_all(&mut self, text: &str) {
         let lines: Vec<&str> = text.split('\n').collect();
-        self.folds.clear();
+        let regions = self.regions(text, &lines);
+        self.entries.clear();
         let mut header = 0;
         while header < lines.len() {
-            if let Some(end) = region(&lines, header) {
-                self.folds.push(Fold {
+            if let Some(end) = regions[header] {
+                self.entries.push(Fold {
                     header,
                     end,
                     text: lines[header].to_owned(),
@@ -108,30 +135,32 @@ impl Folds {
 
     /// Unfolds the region holding or opened by line `line`; `false` when none is folded there.
     pub fn unfold_at(&mut self, line: usize) -> bool {
-        let before = self.folds.len();
-        self.folds.retain(|f| !(f.header <= line && line <= f.end));
-        self.folds.len() != before
+        let before = self.entries.len();
+        self.entries
+            .retain(|f| !(f.header <= line && line <= f.end));
+        self.entries.len() != before
     }
 
     pub fn unfold_all(&mut self) {
-        self.folds.clear();
+        self.entries.clear();
     }
 
     /// Unfolds a region whose hidden lines hold line `line` (where the caret went).
     pub fn reveal(&mut self, line: usize) {
-        self.folds.retain(|f| !(f.header < line && line <= f.end));
+        self.entries.retain(|f| !(f.header < line && line <= f.end));
     }
 
     /// Follows the text after an edit (revision `revision`): a fold whose header moved finds
     /// it nearby, takes its region as it is now, and is dropped when either is gone.
     pub fn follow(&mut self, text: &str, revision: u64) {
-        if self.revision == revision || self.folds.is_empty() {
+        if self.revision == revision || self.entries.is_empty() {
             self.revision = revision;
             return;
         }
         self.revision = revision;
         let lines: Vec<&str> = text.split('\n').collect();
-        self.folds.retain_mut(|fold| {
+        let regions = self.regions(text, &lines);
+        self.entries.retain_mut(|fold| {
             let near = fold.header.saturating_sub(FOLLOW_LINES)..fold.header + FOLLOW_LINES;
             let found = near
                 .filter(|&i| lines.get(i).is_some_and(|l| *l == fold.text))
@@ -139,7 +168,7 @@ impl Folds {
             let Some(header) = found else {
                 return false;
             };
-            let Some(end) = region(&lines, header) else {
+            let Some(end) = regions[header] else {
                 return false;
             };
             fold.header = header;
@@ -151,7 +180,7 @@ impl Folds {
     /// The hidden byte ranges, given each line's starting byte.
     pub fn hidden_bytes(&self, starts: &[usize], len: usize) -> Vec<Range<usize>> {
         let start_of = |line: usize| starts.get(line).copied().unwrap_or(len);
-        self.folds
+        self.entries
             .iter()
             .map(|f| start_of(f.header + 1)..start_of(f.end + 1))
             .filter(|r| r.start < r.end)
@@ -160,7 +189,7 @@ impl Folds {
 
     /// The 0-based header lines of the folds.
     pub fn headers(&self) -> impl Iterator<Item = usize> + '_ {
-        self.folds.iter().map(|f| f.header)
+        self.entries.iter().map(|f| f.header)
     }
 }
 
@@ -273,69 +302,4 @@ pub fn paint_markers(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CODE: &str = "fn a() {\n    one();\n\n    two();\n}\nfn b() {\n    three();\n}\n";
-
-    #[test]
-    fn a_region_is_the_deeper_lines_after_its_header_without_trailing_blanks() {
-        let lines: Vec<&str> = CODE.split('\n').collect();
-        assert_eq!(region(&lines, 0), Some(3));
-        assert_eq!(region(&lines, 1), None);
-        let mut folds = Folds::default();
-        assert_eq!(
-            folds.fold_at(CODE, 3),
-            Some(0),
-            "a line inside folds its region"
-        );
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(CODE.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
-        assert_eq!(folds.hidden_bytes(&starts, CODE.len()), vec![9..32]);
-        assert_eq!(&CODE[9..32], "    one();\n\n    two();\n");
-        folds.reveal(2);
-        assert!(folds.is_empty(), "the caret inside unfolds it");
-    }
-
-    #[test]
-    fn folds_follow_their_header_and_fold_all_takes_top_level_regions() {
-        let mut folds = Folds::default();
-        folds.fold_all(CODE);
-        assert_eq!(folds.headers().collect::<Vec<_>>(), vec![0, 5]);
-        let edited = format!("// new\n{CODE}");
-        folds.follow(&edited, 1);
-        assert_eq!(folds.headers().collect::<Vec<_>>(), vec![1, 6]);
-        // A header that is gone drops its fold.
-        folds.follow(&edited.replace("fn b() {", "gone"), 2);
-        assert_eq!(folds.headers().collect::<Vec<_>>(), vec![1]);
-        assert!(folds.unfold_at(2));
-        assert!(folds.is_empty());
-    }
-
-    #[test]
-    fn hidden_rows_take_no_height() {
-        let ctx = tiny_ui::typeface::test_context();
-        let font = FontId::monospace(14.0);
-        let mut job = egui::text::LayoutJob::default();
-        let shown = TextFormat::simple(font.clone(), Color32::WHITE);
-        append_split(
-            &mut job,
-            CODE,
-            0..CODE.len(),
-            std::slice::from_ref(&(9..32)),
-            &shown,
-            &font,
-        );
-        let mut rows = Vec::new();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let galley = ui.fonts_mut(|f| f.layout_job(job.clone()));
-            rows = galley.rows.iter().map(|r| r.rect().height()).collect();
-        });
-        output.textures_delta.clear();
-        assert!(
-            rows[0] > 10.0 && rows[1] < 1.0 && rows[3] < 1.0 && rows[4] > 10.0,
-            "{rows:?}"
-        );
-    }
-}
+mod tests;

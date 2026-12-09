@@ -72,6 +72,8 @@ impl eframe::App for App {
         self.panels(ui);
         self.context_menu(&ctx);
         self.dialogs(&ctx);
+        self.show_excerpts(&ctx);
+        self.show_debugger(&ctx);
         if let Some(mut overlay) = self.overlay.take() {
             let keep = overlay.show(&ctx, self);
             if keep && self.overlay.is_none() {

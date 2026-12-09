@@ -135,6 +135,7 @@ fn a_data_only_plugin_loads_without_a_module() {
     assert_eq!(
         plugin.languages(),
         [LanguageDecl {
+            brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
             extensions: vec!["zig".into(), "zon".into()],
             line_comments: vec!["//".into()],
             block_comment: Some(("/*".into(), "*/".into())),

@@ -15,7 +15,7 @@ pub use context::{
     cache_policy::CachePolicy,
     envelope::{self, MessageEnvelope, MessageLevel},
 };
-pub use governance::permissions::{self, PermissionMode, SessionPermissions};
+pub use governance::permissions::{self, SessionPermissions};
 pub(in crate::agent) use governance::{binding, history, plan, skill_receipt};
 pub use providers::discover::discover_models;
 #[cfg(test)]
@@ -338,6 +338,13 @@ impl Wire {
         let text = self.public_text(data);
         ensure!(!text.is_empty(), "Provider returned no assistant text");
         Ok(text)
+    }
+
+    /// The closing text of a turn that already ran tools. A model may end silently after its
+    /// last tool result; the turn still succeeded, so empty text is not an error here.
+    pub(in crate::agent) fn final_text(self, data: &Value) -> Result<String> {
+        self.check_stop(data)?;
+        Ok(self.public_text(data))
     }
 }
 

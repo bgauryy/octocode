@@ -124,17 +124,23 @@ impl App {
             design::focus_ring(ui, &resp);
             design::paint_left(ui, pill_rect, pill_rect.left() + 2.0 * design::UNIT, galley);
             if let Some(text) = badge_txt.as_deref() {
-                let fill = if errors > 0 {
-                    mix(self.theme.panel, ui.visuals().error_fg_color, 0.28)
+                // Errors are counted on a solid error-red badge, as the spec's Problems tab
+                // has it; warnings alone on a quiet one.
+                let (fill, ink) = if errors > 0 {
+                    let fill = self.theme.removed;
+                    (fill, tiny_ui::theme::readable_on(fill))
                 } else {
-                    mix(self.theme.panel, self.theme.text, 0.16)
+                    (
+                        mix(self.theme.panel, self.theme.text, 0.16),
+                        self.theme.text,
+                    )
                 };
                 design::count_badge(
                     ui,
                     pill_rect.right() - 2.0 * design::UNIT,
                     pill_rect.center().y,
                     (text, design::BADGE),
-                    (fill, self.theme.text),
+                    (fill, ink),
                     None,
                 );
             }

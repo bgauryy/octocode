@@ -129,12 +129,12 @@ fn failed_history_load_keeps_the_draft_and_never_resubmits_to_another_chat() {
     let acp = &mut app.agent.acp;
     acp.phase = AcpPhase::LoadingSaved;
     acp.session_id = Some("original".to_owned());
-    acp.submitted = Some("Only continue the original task".to_owned());
+    acp.queue.push("Only continue the original task").unwrap();
     acp.draft = "Keep this edit".to_owned();
     acp.entries.push(ChatEntry::User("partial replay".into()));
     app.on_acp_event(AcpEvent::Error("corrupt history".into()));
     let acp = &app.agent.acp;
-    assert!(acp.session_id.is_none() && acp.submitted.is_none());
+    assert!(acp.session_id.is_none() && acp.queue.is_empty());
     assert!(
         acp.draft.contains("Only continue the original task")
             && acp.draft.contains("Keep this edit")

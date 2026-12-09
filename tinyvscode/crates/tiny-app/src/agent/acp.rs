@@ -12,6 +12,8 @@ use crate::markdown::view::MdView;
 
 #[path = "acp_slots.rs"]
 pub(crate) mod acp_slots;
+#[path = "queue.rs"]
+pub(crate) mod queue;
 
 pub(crate) const DEFAULT_AGENT_COMMAND: &str = "claude";
 
@@ -81,7 +83,6 @@ pub(crate) struct AcpSession {
     pub(crate) client: Option<AcpClient>,
     pub(crate) capabilities: AcpCapabilities,
     pub(super) models: Option<tiny_core::agent::acp::ModelOptions>,
-    pub(super) modes: Option<tiny_core::agent::acp::ModeOptions>,
     pub(super) cache_policies: Option<tiny_core::agent::acp::ModeOptions>,
     pub(crate) session_id: Option<String>,
     pub(crate) sessions: Vec<SessionSummary>,
@@ -91,7 +92,7 @@ pub(crate) struct AcpSession {
     pub(super) omitted_entries: usize,
     pub(super) context: super::editor_context::DraftContext,
     pub(crate) draft: String,
-    pub(crate) submitted: Option<String>,
+    pub(in crate::agent) queue: queue::PromptQueue,
     pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) pending_events: std::collections::VecDeque<AcpEvent>,
     pub(crate) connection_id: u64,
@@ -112,14 +113,13 @@ pub(super) struct SlotMut<'a> {
     pub client: &'a mut Option<AcpClient>,
     pub capabilities: &'a mut AcpCapabilities,
     pub models: &'a mut Option<tiny_core::agent::acp::ModelOptions>,
-    pub modes: &'a mut Option<tiny_core::agent::acp::ModeOptions>,
     pub cache_policies: &'a mut Option<tiny_core::agent::acp::ModeOptions>,
     pub session_id: &'a mut Option<String>,
     pub sessions: &'a mut Vec<SessionSummary>,
     pub pending: &'a mut Vec<Permission>,
     pub entries: &'a mut Vec<ChatEntry>,
     pub omitted_entries: &'a mut usize,
-    pub submitted: &'a mut Option<String>,
+    pub queue: &'a mut queue::PromptQueue,
     pub context: Option<&'a mut super::editor_context::DraftContext>,
     pub draft: &'a mut String,
     pub drafts: &'a mut std::collections::HashMap<String, String>,
@@ -146,14 +146,13 @@ impl AcpSession {
                 client: &mut self.client,
                 capabilities: &mut self.capabilities,
                 models: &mut self.models,
-                modes: &mut self.modes,
                 cache_policies: &mut self.cache_policies,
                 session_id: &mut self.session_id,
                 sessions: &mut self.sessions,
                 pending: &mut self.pending,
                 entries: &mut self.entries,
                 omitted_entries: &mut self.omitted_entries,
-                submitted: &mut self.submitted,
+                queue: &mut self.queue,
                 context: Some(&mut self.context),
                 draft: &mut self.draft,
                 drafts: &mut self.drafts,
@@ -167,14 +166,13 @@ impl AcpSession {
             client: &mut wt.client,
             capabilities: &mut wt.capabilities,
             models: &mut wt.models,
-            modes: &mut wt.modes,
             cache_policies: &mut wt.cache_policies,
             session_id: &mut wt.session_id,
             sessions: &mut wt.sessions,
             pending: &mut wt.pending,
             entries: &mut wt.entries,
             omitted_entries: &mut wt.omitted_entries,
-            submitted: &mut wt.submitted,
+            queue: &mut wt.queue,
             context: None,
             draft: &mut wt.draft,
             drafts: &mut wt.drafts,
@@ -339,11 +337,9 @@ impl App {
             s.entries.clear();
             *s.omitted_entries = 0;
             *s.models = None;
-            *s.modes = None;
             *s.cache_policies = None;
             *s.session_id = None;
             *s.phase = AcpPhase::Starting;
-            *s.submitted = None;
             Some(client.new_session())
         });
         if let Some(Err(err)) = res {
@@ -380,11 +376,9 @@ impl App {
             s.entries.clear();
             *s.omitted_entries = 0;
             *s.models = None;
-            *s.modes = None;
             *s.cache_policies = None;
             *s.session_id = Some(session_id.to_owned());
             *s.phase = AcpPhase::LoadingSaved;
-            *s.submitted = None;
             Some(client.load_session(session_id))
         });
         if let Some(Err(err)) = res {

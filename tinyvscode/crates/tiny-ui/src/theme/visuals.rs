@@ -38,10 +38,15 @@ impl Theme {
         visuals.window_stroke = Stroke::new(1.0, border);
         visuals.window_corner_radius = CornerRadius::same(crate::design::RADIUS_CARD);
         visuals.menu_corner_radius = radius;
-        let shadow = Color32::from_black_alpha(if self.dark { 110 } else { 40 });
+        // A soft shadow tinted with the text's slate, not a gray smudge, on light themes.
+        let shadow = if self.dark {
+            Color32::from_black_alpha(120)
+        } else {
+            crate::theme::tint(self.text, 30)
+        };
         visuals.window_shadow = Shadow {
-            offset: [0, 8],
-            blur: 24,
+            offset: [0, 10],
+            blur: 28,
             spread: 0,
             color: shadow,
         };
@@ -57,6 +62,7 @@ impl Theme {
         visuals.hyperlink_color = self.accent;
         visuals.weak_text_color = Some(self.weak_text);
         visuals.error_fg_color = self.removed;
+        visuals.warn_fg_color = self.modified;
         // The selected row: a tint of the accent that the theme's text still reads on.
         visuals.selection.bg_fill =
             mix(self.panel, self.accent, if self.dark { 0.32 } else { 0.18 });

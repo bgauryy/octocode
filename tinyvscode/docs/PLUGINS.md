@@ -55,8 +55,24 @@ Key manifest rules (enforced in both Zod and Rust):
 - Requires every `[[keybinding]]` and `[[menu]]` to reference a declared `[[command]]`.
 - Requires `"events"` for `[[on]]`, `"agent"` for `[agent]` / `[[agent.tool]]`, and `"write:editor"` with `where = "editor"` for `result = "replace"`.
 - Caps each plugin at one `placement = "rail"` view and two `[[status]]` items.
-- Data-only plugins omit `plugin.wasm` and declare `[[language]]` highlighting rules, `[[snippet]]` completion templates (`extensions`, `prefix`, `body`, optional `description`), or `[[server]]` entries (`runtime` plus at least one `[[server.install]]` recipe).
+- Data-only plugins omit `plugin.wasm` and declare `[[language]]` highlighting rules, `[[snippet]]` completion templates (`extensions`, `prefix`, `body`, optional `description`), `[[server]]` entries (`runtime` plus at least one `[[server.install]]` recipe), or external `[[adapter]]` declarations.
 - Runtime plugins must export `memory`, `tiny_alloc: (i32) -> i32`, `tiny_view: (i32, i32) -> i64` when `[[view]]` or `[[status]]` is declared, and `tiny_event` (or `tiny_run` / `tiny_agent_tool`) with `(i32, i32, i32, i32) -> i64`.
+
+## Structural languages and debug adapters
+
+A `[[language]]` can set `brackets = [["(", ")"], ["[", "]"], ["{", "}"]]`.
+Each delimiter is one Unicode character; delimiters must be distinct and cannot be whitespace or controls. Omit the field for those default pairs, or use `[]` to disable language-defined pairs. Folding and structural navigation skip strings and comments using that language's lexical rules.
+
+A data-only manifest can declare an installed external debugger:
+
+```toml
+[[adapter]]
+name = "debugpy"
+languages = ["py"]
+command = "python3 -m debugpy.adapter"
+```
+
+The enabled plugin's adapter appears in **Debug: Open Debugger**. Commands use the same quoted-word parsing as language servers, with no shell evaluation. The user starts the process explicitly in a trusted workspace. Adapters and native grammar libraries never execute through the Wasm plugin ABI.
 
 ## Install, signing, consent, and lifecycle CLI
 

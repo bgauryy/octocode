@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{Request, State, ToolScope, connector, ensure_active};
 use crate::LocalStream;
 use crate::a2a::{A2AHub, PeerContext, PeerStatus, schema};
-use crate::direct::{envelope, permissions::PermissionMode};
+use crate::direct::envelope;
 use crate::tools::validate;
 
 pub(in crate::agent) const NAME: &str = "a2a";
@@ -84,12 +84,11 @@ pub(in crate::agent) fn execute(
     );
     if !is_read_only(args) {
         ensure!(
-            scope
+            !scope
                 .permissions
                 .lock()
                 .expect("session permissions mutex")
-                .mode()
-                != PermissionMode::ReadOnly,
+                .is_read_only(),
             "Blocked by read-only permission mode: The user denied this tool call"
         );
     }

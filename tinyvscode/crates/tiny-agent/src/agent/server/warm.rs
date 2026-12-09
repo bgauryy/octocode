@@ -76,7 +76,6 @@ impl Host {
             .lock()
             .expect("session permissions mutex")
             .clone();
-        let mode = cloned_perms.mode();
 
         let time = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
@@ -107,7 +106,7 @@ impl Host {
         Ok(json!({
             "sessionId": fork_id,
             "forkedFrom": source_sid,
-            "configOptions": self.harness.session_options(&model, mode, cache_policy),
+            "configOptions": self.harness.session_options(&model, cache_policy),
         }))
     }
 
@@ -245,7 +244,7 @@ mod tests {
         CachePolicy,
         binding::Binding,
         history::History,
-        permissions::{PermissionMode, SessionPermissions},
+        permissions::SessionPermissions,
         server::HarnessConfig,
     };
     use std::collections::BTreeMap;
@@ -268,8 +267,7 @@ mod tests {
             .unwrap();
 
         let mut perms = SessionPermissions::default();
-        perms.set_mode(PermissionMode::AutoEdit);
-        perms.allow_glob("src/**").unwrap();
+        perms.deny_glob("src/gen/**").unwrap();
 
         let (tx, _rx) = std::sync::mpsc::sync_channel(1);
         let mut host = Host {
@@ -324,14 +322,15 @@ mod tests {
         );
 
         // Mutating the fork's permissions or history never mutates the parent.
-        host.set_config_option(
-            &fork_id,
-            &json!({"configId": "permission_mode", "value": "read_only"}),
-        )
-        .unwrap();
         assert_eq!(
-            host.sessions[parent_id].permissions.lock().unwrap().mode(),
-            PermissionMode::AutoEdit
+            host.sessions[&fork_id].permissions.lock().unwrap().snapshot()["denyGlobs"],
+            json!(["src/gen/**"])
+        );
+        host.manage_permissions(&fork_id, &json!({"action": "deny_glob", "glob": "docs/**"}))
+            .unwrap();
+        assert_eq!(
+            host.sessions[parent_id].permissions.lock().unwrap().snapshot()["denyGlobs"],
+            json!(["src/gen/**"])
         );
         let (fork_disk, fork_pending, fork_model) = host.journal.load(&fork_id, "/ws").unwrap();
         assert!(!fork_pending);

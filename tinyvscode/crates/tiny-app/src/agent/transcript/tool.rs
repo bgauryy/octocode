@@ -71,21 +71,17 @@ pub(super) fn show(
         // A turn that waits for the person's answer stands still: nothing is running.
         let running = status == Status::Running && live;
         mark(ui, running, glyph, tone);
-        let font = TextStyle::Small.resolve(ui.style());
-        let status_width =
-            ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font, muted).size().x);
+        // The outcome sits at the right in a pill of its tone ("Completed" in green); the
+        // title takes the room before it.
+        let status_width = design::status_pill_width(ui, "", label);
         let title_width = (ui.available_width() - status_width - gap).max(0.0);
         ui.scope(|ui| {
             ui.set_max_width(title_width);
             title(ui, &tool.title, (ink, muted), running);
         });
-        ui.add_space(gap);
-        let text_tone = if matches!(status, Status::Running | Status::Denied | Status::Failed) {
-            tone
-        } else {
-            muted
-        };
-        ui.label(RichText::new(label).small().color(text_tone));
+        let spare = (ui.available_width() - status_width).max(gap);
+        ui.add_space(spare);
+        design::status_pill(ui, "", label, tone);
     });
     if tool.request.is_some() || tool.output.is_some() || !tool.locations.is_empty() {
         details(ui, tool, scroll_id, muted, target);

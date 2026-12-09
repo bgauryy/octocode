@@ -16,54 +16,7 @@ use super::workspace_tools::{HostRequest, ensure_active};
 use super::{Message, State};
 
 pub(crate) use crate::rpc::PERMISSIONS_METHOD as METHOD;
-pub(crate) const CONFIG_ID: &str = "permission_mode";
 const RECEIPT_UPDATE: &str = "_tinyeditor/session_permissions";
-
-/// Session-level execution policy mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    #[default]
-    Prompt,
-    AutoEdit,
-    ReadOnly,
-}
-
-impl PermissionMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Prompt => "prompt",
-            Self::AutoEdit => "auto_edit",
-            Self::ReadOnly => "read_only",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "prompt" => Ok(Self::Prompt),
-            "auto_edit" => Ok(Self::AutoEdit),
-            "read_only" => Ok(Self::ReadOnly),
-            _ => bail!("Unknown permission mode `{raw}`; expected prompt, auto_edit, or read_only"),
-        }
-    }
-
-    #[must_use]
-    pub fn config_option(self) -> Value {
-        json!({
-            "id": CONFIG_ID,
-            "category": "mode",
-            "name": "Permissions",
-            "type": "select",
-            "currentValue": self.as_str(),
-            "options": [
-                {"value": "prompt", "name": "Ask before changes"},
-                {"value": "auto_edit", "name": "Auto-allow workspace edits"},
-                {"value": "read_only", "name": "Read-only (plan)"},
-            ]
-        })
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::agent) enum PolicyVerdict {
@@ -72,12 +25,11 @@ pub(in crate::agent) enum PolicyVerdict {
     Prompt,
 }
 
+/// Journaled session rules. Older journals also carry `mode` and `allowGlobs` from the retired
+/// user-selectable permission modes; serde ignores them so every restored chat runs as the agent.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedPolicy {
-    mode: PermissionMode,
-    #[serde(default)]
-    allow_globs: BTreeSet<String>,
     #[serde(default)]
     deny_globs: BTreeSet<String>,
     #[serde(default)]
@@ -85,35 +37,35 @@ struct PersistedPolicy {
 }
 
 /// Per-session permission policy state shared across turns of a single conversation.
+///
+/// A chat session always runs as the full agent: normal workspace edits and UI actions are
+/// allowed, while guarded paths, deny globs, `bash`, `codemod`, skills and external tools keep
+/// their checks. `read_only` is internal to delegated read-only workers (swarm research) and is
+/// never selectable or persisted.
 #[derive(Clone, Debug, Default)]
 pub struct SessionPermissions {
-    mode: PermissionMode,
+    read_only: bool,
     allowed: BTreeSet<String>,
     denied: BTreeSet<String>,
-    allow_globs: BTreeSet<String>,
     deny_globs: BTreeSet<String>,
     guard_globs: BTreeSet<String>,
-    compiled_allow: Option<GlobSet>,
     compiled_deny: Option<GlobSet>,
     compiled_guard: Option<GlobSet>,
 }
 
 impl SessionPermissions {
+    /// Policy for a delegated worker that may only read: every mutation is denied, never prompted.
     #[must_use]
-    pub const fn mode(&self) -> PermissionMode {
-        self.mode
+    pub fn read_only() -> Self {
+        Self {
+            read_only: true,
+            ..Self::default()
+        }
     }
 
-    pub fn set_mode(&mut self, mode: PermissionMode) {
-        self.mode = mode;
-    }
-
-    pub fn allow_glob(&mut self, pattern: &str) -> Result<()> {
-        let mut next = self.allow_globs.clone();
-        next.insert(pattern.trim().to_owned());
-        self.compiled_allow = Some(scope::compile_globs(&next.iter().collect::<Vec<_>>())?);
-        self.allow_globs = next;
-        Ok(())
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn deny_glob(&mut self, pattern: &str) -> Result<()> {
@@ -135,10 +87,8 @@ impl SessionPermissions {
     pub fn clear_rules(&mut self) {
         self.allowed.clear();
         self.denied.clear();
-        self.allow_globs.clear();
         self.deny_globs.clear();
         self.guard_globs.clear();
-        self.compiled_allow = None;
         self.compiled_deny = None;
         self.compiled_guard = None;
     }
@@ -146,12 +96,10 @@ impl SessionPermissions {
     #[must_use]
     pub fn snapshot(&self) -> Value {
         json!({
-            "mode": self.mode.as_str(),
             "allowedCount": self.allowed.len(),
             "deniedCount": self.denied.len(),
             "allowedScopes": self.allowed,
             "deniedScopes": self.denied,
-            "allowGlobs": self.allow_globs,
             "denyGlobs": self.deny_globs,
             "guardGlobs": self.guard_globs,
         })
@@ -159,8 +107,6 @@ impl SessionPermissions {
 
     pub(in crate::agent) fn receipt(&self) -> Message {
         let state = PersistedPolicy {
-            mode: self.mode,
-            allow_globs: self.allow_globs.clone(),
             deny_globs: self.deny_globs.clone(),
             guard_globs: self.guard_globs.clone(),
         };
@@ -191,10 +137,6 @@ impl SessionPermissions {
         else {
             return out;
         };
-        out.mode = saved.mode;
-        for g in saved.allow_globs {
-            let _ = out.allow_glob(&g);
-        }
         for g in saved.deny_globs {
             let _ = out.deny_glob(&g);
         }
@@ -231,7 +173,7 @@ impl SessionPermissions {
                 "The user denied this tool call (matched session deny glob)".to_owned(),
             );
         }
-        if self.mode == PermissionMode::ReadOnly && scope.blocked_in_read_only() {
+        if self.read_only && scope.blocked_in_read_only() {
             return PolicyVerdict::Deny(
                 "Blocked by read-only permission mode: The user denied this tool call".to_owned(),
             );
@@ -243,19 +185,8 @@ impl SessionPermissions {
         {
             return PolicyVerdict::Prompt;
         }
-        if self.allowed.contains(&key) {
-            return PolicyVerdict::Allow;
-        }
-        if let PermissionScope::WorkspaceEdit { path, .. } = scope
-            && self
-                .compiled_allow
-                .as_ref()
-                .is_some_and(|set| set.is_match(path.trim_matches('/')))
-        {
-            return PolicyVerdict::Allow;
-        }
-        if self.mode == PermissionMode::AutoEdit
-            && matches!(
+        if self.allowed.contains(&key)
+            || matches!(
                 scope,
                 PermissionScope::WorkspaceEdit { .. } | PermissionScope::WorkspaceUi { .. }
             )

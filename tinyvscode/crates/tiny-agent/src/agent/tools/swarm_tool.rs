@@ -9,10 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Request, State, ToolScope, connector, ensure_active};
-use crate::direct::{
-    binding,
-    permissions::{PermissionMode, SessionPermissions},
-};
+use crate::direct::{binding, permissions::SessionPermissions};
 use crate::memory::looks_like_secret;
 use crate::tools::validate;
 
@@ -239,8 +236,6 @@ pub(in crate::agent) fn execute(
 }
 
 fn make_worker_scope(parent: &ToolScope, worker_peer_id: String) -> ToolScope {
-    let mut ro = SessionPermissions::default();
-    ro.set_mode(PermissionMode::ReadOnly);
     ToolScope {
         client_name: worker_peer_id,
         selected_skill: None,
@@ -250,7 +245,7 @@ fn make_worker_scope(parent: &ToolScope, worker_peer_id: String) -> ToolScope {
         external: parent.external.clone(),
         hot_mcp: parent.hot_mcp.clone(),
         can_bash: parent.can_bash,
-        permissions: Arc::new(Mutex::new(ro)),
+        permissions: Arc::new(Mutex::new(SessionPermissions::read_only())),
         host_request: Box::new(|_, _, _| {
             bail!("Swarm workers run read-only without interactive prompts")
         }),

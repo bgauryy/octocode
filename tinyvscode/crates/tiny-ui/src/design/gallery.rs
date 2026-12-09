@@ -11,6 +11,7 @@ use crate::icons;
 use crate::theme::Theme;
 
 mod extra;
+mod status;
 
 /// The side of a color or radius specimen.
 const SWATCH: f32 = 2.0 * super::BUTTON;
@@ -49,6 +50,7 @@ pub fn show(ui: &mut Ui, theme: &Theme) {
                 surfaces(&mut columns[third], theme);
                 extra::overlay(&mut columns[third], theme);
                 loaders(&mut columns[third]);
+                status::specimens(&mut columns[third], theme);
             });
             section(ui, "Glyphs");
             glyphs::gallery_specimens(ui);
@@ -111,6 +113,7 @@ fn colors(ui: &mut Ui, theme: &Theme) {
             ("added", theme.added),
             ("removed", theme.removed),
             ("modified", theme.modified),
+            ("ai", theme.ai),
         ] {
             swatch(ui, name, |ui, rect| {
                 ui.painter().rect_filled(rect, super::RADIUS, color);

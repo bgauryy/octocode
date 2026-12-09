@@ -90,4 +90,5 @@ Development tooling stays out of the shipped binary: scripted screenshot runs (`
 - Editable UTF-8 buffers cap at `16 MiB` (`MAX_EDITOR_BYTES`; viewport-windowed above `2,000` lines); `16 MiB - 64 MiB` and non-UTF-8 files open in the virtualized read-only viewer; files above `64 MiB` are refused in the editor (closed-file MCP `read` streams arbitrary sizes in `64 KiB` chunks).
 - Syntax highlighting uses a table-driven lexical scanner, not Tree-sitter or semantic tokens.
 - VS Code JS extensions do not run; `tinyeditor --install` imports only `colors` from VS Code themes.
-- Out of scope: built-in DAP debugger, three-way merge editor, and workspace-wide LSP rename.
+- Debug adapters run as external processes through `tiny-lsp::dap`, never in Wasm; restricted folders cannot start them.
+- Workspace LSP rename applies text edits in trusted roots; file create/rename/delete resource operations are refused. A three-way merge editor remains out of scope.

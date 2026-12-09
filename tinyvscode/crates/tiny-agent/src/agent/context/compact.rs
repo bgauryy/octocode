@@ -91,3 +91,87 @@ impl Prefix {
         self.old_rows = 1;
     }
 }
+
+/// `session/update` kind the client renders as a locked "Compacting…" state while a turn
+/// checkpoints its context and then continues (`status`: `in_progress` → `completed`/`failed`).
+pub(in crate::agent) const STATUS_UPDATE: &str = "_tinyeditor/compaction";
+
+/// Why the agent compacted without being asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::agent) enum Reason {
+    /// Occupancy crossed the automatic threshold between rounds.
+    Threshold,
+    /// The next request or tool result would not fit, or the provider rejected the context size.
+    Overflow,
+    /// A new prompt would not fit beside the earlier conversation.
+    Prompt,
+}
+
+impl Reason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Threshold => "threshold",
+            Self::Overflow => "overflow",
+            Self::Prompt => "prompt",
+        }
+    }
+}
+
+/// The ephemeral compaction status update (never journaled; the checkpoint itself is).
+pub(in crate::agent) fn status(reason: Reason, outcome: &str, bytes: Option<(usize, usize)>) -> Value {
+    let mut update = json!({"sessionUpdate": STATUS_UPDATE, "status": outcome, "reason": reason.as_str()});
+    if let Some((before, after)) = bytes {
+        update["beforeBytes"] = json!(before);
+        update["afterBytes"] = json!(after);
+    }
+    update
+}
+
+/// Deterministic checkpoint summary used when the harness compacts without a model-written one:
+/// the first goal, the current request, the latest findings and any unfinished plan steps.
+pub(in crate::agent) fn auto_summary(messages: &[Message], secret: Option<&str>) -> String {
+    let user_text = |m: &Message| match m {
+        Message::User(t) | Message::UserMedia { text: t, .. } if !t.trim().is_empty() => {
+            Some(snippet(t, 480))
+        }
+        _ => None,
+    };
+    let mut parts = Vec::new();
+    if let Some(first) = messages.iter().find_map(user_text) {
+        parts.push(format!("Initial goal: {first}"));
+    }
+    if let Some(latest) = messages.iter().rev().find_map(user_text)
+        && parts.first().is_none_or(|p| !p.ends_with(&latest))
+    {
+        parts.push(format!("Current request: {latest}"));
+    }
+    let notes: Vec<String> = messages
+        .iter()
+        .rev()
+        .filter_map(|m| match m {
+            Message::Assistant(t) if !t.trim().is_empty() => Some(snippet(t, 360)),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    if !notes.is_empty() {
+        parts.push(format!("Recent findings: {}", notes.join(" | ")));
+    }
+    if let Some(plan_note) = crate::direct::plan::unfinished_summary(messages) {
+        parts.push(plan_note);
+    }
+    if parts.is_empty() {
+        parts.push("Auto-checkpoint of earlier conversation turns.".to_owned());
+    }
+    let summary = parts.join("\n");
+    secret.map_or_else(|| summary.clone(), |key| summary.replace(key, "[redacted]"))
+}
+
+fn snippet(text: &str, max_bytes: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let end = trimmed.floor_char_boundary(max_bytes);
+    format!("{}...", &trimmed[..end])
+}

@@ -57,7 +57,7 @@ fn select(draft: &mut String, skill: &LocalSkill, direct: bool) {
     };
 }
 
-fn restore_focus(ctx: &Context, input: Id, draft: &str) {
+pub(super) fn restore_focus(ctx: &Context, input: Id, draft: &str) {
     let mut edit = egui::text_edit::TextEditState::load(ctx, input).unwrap_or_default();
     edit.cursor
         .set_char_range(Some(egui::text::CCursorRange::one(

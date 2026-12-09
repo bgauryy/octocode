@@ -45,6 +45,9 @@ struct Pending {
     _write_lock: std::fs::File,
     display: Vec<Value>,
     partial_round: Option<usize>,
+    /// Manual `/compact` requests (`id`, params) received during this turn; they run, and are
+    /// answered, as soon as the turn ends instead of being refused.
+    queued_compact: Vec<(Value, Value)>,
 }
 
 struct Session {
@@ -196,7 +199,7 @@ impl Host {
                         cache_policy,
                     },
                 );
-                json!({"sessionId":key, "configOptions":self.harness.session_options(&model, super::permissions::PermissionMode::Prompt, cache_policy)})
+                json!({"sessionId":key, "configOptions":self.harness.session_options(&model, cache_policy)})
             }
             "session/list" => {
                 let cwd = super::history::workspace(p)?;
@@ -207,7 +210,10 @@ impl Host {
                 listing
             }
             "session/load" => self.load_session(sid, p)?,
-            super::compact::METHOD => self.compact(sid, p, false)?,
+            super::compact::METHOD => match self.compact_or_queue(sid, id, p)? {
+                Some(receipt) => receipt,
+                None => return Ok(None),
+            },
             super::permissions::METHOD => self.manage_permissions(sid, p)?,
             super::warm_follow::WARM_METHOD => {
                 self.warm_prefix(sid, id)?;
@@ -242,7 +248,6 @@ impl Host {
         let restored_perms = super::permissions::SessionPermissions::restore(&history);
         let restored_cache =
             super::CachePolicy::restore(&history, self.harness.anthropic_cache_one_hour);
-        let mode = restored_perms.mode();
         let session = self
             .sessions
             .entry(sid.to_owned())
@@ -274,7 +279,7 @@ impl Host {
         if interrupted {
             chunk(sid, &Message::Assistant(super::compact::INTERRUPTED.into()))?;
         }
-        Ok(json!({"configOptions":self.harness.session_options(&model, mode, restored_cache)}))
+        Ok(json!({"configOptions":self.harness.session_options(&model, restored_cache)}))
     }
 }
 
@@ -325,7 +330,7 @@ pub fn serve(
     while let Ok(event) = rx.recv() {
         match event {
             Event::End(status) => return Ok(status?),
-            Event::Done(key, result) => host.finish(&key, result)?,
+            Event::Done(key, result) => host.end_turn(&key, result)?,
             Event::AuxDone(sid, id, result) => {
                 host.finish_aux(&sid, &id);
                 match result {

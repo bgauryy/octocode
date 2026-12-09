@@ -31,19 +31,9 @@ impl App {
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, active, view.title())
             });
-            let color = if active || response.hovered() {
-                self.theme.text
-            } else {
-                self.theme.weak_text
-            };
-            if active {
-                // The active view sits on a quiet rounded fill; no colored edge.
-                ui.painter().rect_filled(
-                    rect.shrink(1.5 * design::UNIT),
-                    CornerRadius::same(design::RADIUS_LARGE),
-                    design::chosen_fill(ui),
-                );
-            }
+            // The active view sits on a rounded wash of the accent, its icon in the accent.
+            let inks = (self.theme.link, self.theme.text, self.theme.weak_text);
+            let color = design::rail_item(ui, rect, &response, active, inks);
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -346,6 +336,9 @@ impl App {
     }
 
     fn search_view(&mut self, ui: &mut Ui) {
+        if ui.button("Edit result excerpts").clicked() {
+            self.edit_excerpts(self.search.excerpts(&self.root));
+        }
         let asked = self.search.show(ui, &self.theme);
         if asked.search {
             self.actions.push(Action::Search);

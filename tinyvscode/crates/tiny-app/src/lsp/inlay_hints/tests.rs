@@ -151,7 +151,7 @@ fn viewport_inlay_hints_paint_in_light_and_dark_themes_at_zero_idle_hz_and_refre
             .min()
             .unwrap_or(Duration::MAX);
         assert!(
-            idle_wait >= Duration::from_secs(60),
+            idle_wait >= Duration::from_mins(1),
             "expected 0 Hz idle after inlay paint, got {idle_wait:?}"
         );
 
@@ -180,7 +180,7 @@ fn declarative_plugin_snippets_complete_without_server_and_undo_in_one_step() {
     EditorPrefs::default().publish(&ctx);
 
     let manifest = PluginManifest::parse_v1(
-        r##"
+        r#"
 manifest_version = 1
 id = "snips"
 name = "Snippets"
@@ -191,7 +191,7 @@ description = "Test snippets"
 extensions = ["rs"]
 prefix = "tmod"
 body = "mod ${1:${TM_FILENAME_BASE}}_tests { $0 }"
-"##,
+"#,
     )
     .unwrap();
     crate::lsp::snippets::publish(&ctx, Arc::new(SnippetRegistry::new(&manifest.snippets)));

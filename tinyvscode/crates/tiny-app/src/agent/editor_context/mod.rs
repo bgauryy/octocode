@@ -176,7 +176,7 @@ impl App {
     }
 
     fn stage_context(&mut self, attachment: Attachment) {
-        if self.agent.acp.submitted.is_some() {
+        if !self.agent.acp.queue.is_empty() {
             self.notify(
                 "Wait for the queued message before replacing its context",
                 false,
@@ -196,11 +196,16 @@ impl App {
         }
     }
 
+    /// The height stacked above the composer field: the context chip and the queued messages.
     pub(super) fn context_chip_height(&self) -> f32 {
-        if self.agent.acp.active_slot == 0 && self.agent.acp.context.current.is_some() {
-            design::BUTTON + design::UNIT
+        let acp = &self.agent.acp;
+        let queued = acp
+            .queue_of(acp.active_slot)
+            .map_or(0.0, crate::agent::composer::queue_rows::height);
+        if acp.active_slot == 0 && acp.context.current.is_some() {
+            design::BUTTON + design::UNIT + queued
         } else {
-            0.0
+            queued
         }
     }
 
@@ -224,7 +229,7 @@ impl App {
             tiny_ui::icons::CLOSE
         ))
         .color(self.theme.text);
-        let enabled = self.agent.acp.submitted.is_none();
+        let enabled = self.agent.acp.queue.is_empty();
         let chip = ui
             .add_enabled(
                 enabled,
@@ -245,7 +250,7 @@ impl App {
     }
 
     pub(super) fn remove_editor_context(&mut self) {
-        if self.agent.acp.submitted.is_none() {
+        if self.agent.acp.queue.is_empty() {
             self.agent.acp.context.current = None;
         }
     }

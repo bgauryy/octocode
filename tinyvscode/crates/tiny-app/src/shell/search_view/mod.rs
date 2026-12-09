@@ -113,6 +113,13 @@ impl Drop for SearchState {
 }
 
 impl SearchState {
+    pub(crate) fn excerpts(&self, root: &Path) -> Vec<crate::app::excerpts::Row> {
+        self.results
+            .iter()
+            .map(|m| crate::app::excerpts::Row::new(root.join(&m.path), m.line))
+            .collect()
+    }
+
     #[cfg(any(test, feature = "scripted"))]
     pub fn match_count(&self) -> usize {
         self.results.len()

@@ -68,6 +68,8 @@ pub enum Action {
     TriggerSuggest,
     /// List the errors and warnings the language servers report.
     ShowProblems,
+    ShowDebugger,
+    OpenExcerptSource(PathBuf, u32),
     /// Show what a commit changed.
     ShowCommit {
         hash: String,

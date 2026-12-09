@@ -36,6 +36,8 @@ impl App {
         }
         self.overlay = None;
         self.menu = None;
+        self.ui_state.debugger = super::super::debugger::Debugger::default();
+        self.ui_state.excerpts = None;
         self.park_current_workspace();
 
         if target.is_empty() {

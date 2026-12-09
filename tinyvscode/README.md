@@ -89,7 +89,7 @@ The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctr
 </td>
 <td width="50%" valign="top">
 <strong>Agent</strong>
-<p>Claude Code, Codex, Gemini, or Cursor in a terminal tab. <a href="#agent-client-protocol">Agent Client Protocol</a> chat in the right panel: streaming Markdown, plans, approvals. A direct API for Anthropic, OpenAI, Gemini, or a loopback model. Reads unsaved tabs and live diagnostics. An edit must carry the revision from the read. Copy-on-write Git worktrees, up to four per repository. Revert undoes one agent's writes.</p>
+<p>Claude Code, Codex, Gemini, or Cursor in a terminal tab. <a href="#agent-client-protocol">Agent Client Protocol</a> chat in the right panel: streaming Markdown, plans, approvals, and a queue for messages sent while the agent works. A direct API for Anthropic, OpenAI, Gemini, or a loopback model. Reads unsaved tabs and live diagnostics. An edit must carry the revision from the read. Copy-on-write Git worktrees, up to four per repository. Revert undoes one agent's writes.</p>
 </td>
 </tr>
 <tr>

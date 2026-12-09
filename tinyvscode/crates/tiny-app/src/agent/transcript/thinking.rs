@@ -8,8 +8,8 @@ pub(super) fn show(
     ui: &mut Ui,
     scroll_id: egui::Id,
     active: bool,
-    muted: Color32,
-    text: Color32,
+    (muted, text): (Color32, Color32),
+    wave: (Color32, Color32),
     body: impl FnOnce(&mut Ui),
 ) {
     let id = ui.make_persistent_id("public-reasoning");
@@ -24,8 +24,14 @@ pub(super) fn show(
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
     let indent = super::GUTTER;
     ui.spacing_mut().indent = indent;
+    // While the agent thinks, its wave pulses after the words.
+    let wave_room = if active {
+        design::loader::THINKING_WAVE_WIDTH + 2.0 * design::UNIT
+    } else {
+        0.0
+    };
     let size = Vec2::new(
-        (galley.size().x + indent + 2.0 * design::UNIT).min(ui.available_width()),
+        (galley.size().x + indent + 2.0 * design::UNIT + wave_room).min(ui.available_width()),
         galley.size().y.max(design::ROW),
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -57,7 +63,16 @@ pub(super) fn show(
             rect.center().y - galley.size().y * 0.5,
         );
         let line = egui::Rect::from_min_size(pos, galley.size()).intersect(rect);
+        let after = line.right() + 2.0 * design::UNIT;
         design::loader::text_sweep(ui, pos, &galley, line, (ink, text), active);
+        if active {
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(after, rect.center().y - design::ICON / 2.0),
+                Vec2::new(design::loader::THINKING_WAVE_WIDTH, design::ICON),
+            )
+            .intersect(rect);
+            design::loader::thinking_wave_in(ui, cell, wave, true);
+        }
     }
     state.show_body_indented(&response, ui, |ui| {
         ui.add_space(design::UNIT);
@@ -86,8 +101,8 @@ mod tests {
                         ui,
                         ui.make_persistent_id("chat"),
                         active,
-                        Color32::GRAY,
-                        Color32::WHITE,
+                        (Color32::GRAY, Color32::WHITE),
+                        (Color32::BLUE, Color32::LIGHT_BLUE),
                         |ui| {
                             ui.label(body);
                         },

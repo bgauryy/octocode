@@ -52,7 +52,7 @@ impl Session {
         display: Vec<Value>,
         text: String,
         usage: Option<&crate::usage::TurnUsage>,
-    ) -> Result<&Message> {
+    ) -> Result<Option<&Message>> {
         let previous = self.history.len();
         if !exchange.is_empty() || !display.is_empty() {
             self.history.push(Message::ToolExchange {
@@ -60,8 +60,12 @@ impl Session {
                 display: display.into(),
             });
         }
-        let assistant = self.history.len();
-        self.history.push(Message::Assistant(text));
+        // A model may end silently after its last tool result: keep no empty reply row, which
+        // providers reject when the next turn replays it.
+        let assistant = (!text.is_empty()).then(|| {
+            self.history.push(Message::Assistant(text));
+            self.history.len() - 1
+        });
         if let Some(usage) = usage {
             self.history.push(receipt(usage));
         }
@@ -71,8 +75,24 @@ impl Session {
                 "Could not save the completed turn. Check the workspace before retrying.",
             ));
         }
-        Ok(&self.history[assistant])
+        Ok(assistant.map(|index| &self.history[index]))
     }
+
+    /// Closes a failed turn in the journal (no longer pending) with a visible reply naming the
+    /// failure, so a reloaded chat shows what happened and the next turn knows it.
+    fn save_failure(&mut self, journal: &History, key: &str, error: &str) -> Result<()> {
+        let previous = self.history.len();
+        self.history.push(Message::Assistant(failure_note(error)));
+        journal
+            .write(key, &self.cwd, &self.history, false, &self.model)
+            .inspect_err(|_| self.history.truncate(previous))
+    }
+}
+
+fn failure_note(error: &str) -> String {
+    format!(
+        "The turn failed: {error}\n\nActions before the failure may have completed. Check the workspace before retrying."
+    )
 }
 
 fn receipt(usage: &crate::usage::TurnUsage) -> Message {
@@ -178,65 +198,25 @@ impl Host {
         } else {
             "finished"
         };
-        let mut plan = crate::direct::plan::ended(&session.history, outcome);
-        if pending.cancelled || result.is_err() {
-            if usage.is_some() || plan.is_some() || !pending.display.is_empty() {
-                let previous = session.history.len();
-                if !pending.display.is_empty() {
-                    session.history.push(Message::ToolExchange {
-                        rows: vec![],
-                        display: std::mem::take(&mut pending.display).into(),
-                    });
-                }
-                session
-                    .history
-                    .extend(plan.take().map(crate::direct::plan::receipt));
-                session.history.extend(usage.as_ref().map(receipt));
-                if self
-                    .journal
-                    .write_turn(key, &session.cwd, &session.history, &session.model)
-                    .is_err()
-                {
-                    session.history.truncate(previous);
-                    if let Some(usage) = &usage {
-                        chunk(key, &receipt(usage))?;
-                    }
-                    return emit(&rpc::error_response(
-                        pending.id,
-                        &RpcError::new(
-                            rpc::INTERNAL_ERROR,
-                            "The turn stopped and its final chat state could not be saved. Check the workspace before retrying.",
-                        ),
-                    ));
-                }
-                if !pending.cancelled
-                    && let Some(usage) = &usage
-                {
-                    chunk(key, &receipt(usage))?;
-                }
+        let plan = crate::direct::plan::ended(&session.history, outcome);
+        let (text, exchange) = match result {
+            Ok(done) if !pending.cancelled => done,
+            unfinished => {
+                let error = unfinished.err().map(|error| format!("{error:#}"));
+                return session.end_unfinished(&self.journal, key, pending, error, plan, usage);
             }
-            if pending.cancelled {
-                let mut result = json!({"stopReason":"cancelled"});
-                if let Some(usage) = &usage {
-                    usage.attach(&mut result);
-                }
-                return emit(&rpc::response(pending.id, result));
-            }
-        }
-        let model_completed = result.is_ok();
+        };
         pending.display.extend(plan);
-        match result.and_then(|(text, exchange)| {
-            session.save_turn(
-                &self.journal,
-                key,
-                exchange,
-                pending.display,
-                text,
-                usage.as_ref(),
-            )
-        }) {
+        match session.save_turn(
+            &self.journal,
+            key,
+            exchange,
+            pending.display,
+            text,
+            usage.as_ref(),
+        ) {
             Ok(message) => {
-                if !pending.streamed {
+                if let Some(message) = message.filter(|_| !pending.streamed) {
                     chunk(key, message)?;
                 }
                 let mut result = json!({"stopReason":"end_turn"});
@@ -246,15 +226,86 @@ impl Host {
                 emit(&rpc::response(pending.id, result))
             }
             Err(error) => {
-                if model_completed && let Some(usage) = usage {
+                if let Some(usage) = usage {
                     chunk(key, &receipt(&usage))?;
                 }
                 emit(&rpc::error_response(
                     pending.id,
-                    &RpcError::new(rpc::INTERNAL_ERROR, error.to_string()),
+                    &RpcError::new(rpc::INTERNAL_ERROR, format!("{error:#}")),
                 ))
             }
         }
+    }
+}
+
+impl Session {
+    /// Ends a stopped (`error` is `None`) or failed turn. Its partial display, plan outcome and
+    /// usage are journaled; a failure also closes the turn with a visible reply naming the error,
+    /// so the chat never stays silently pending. The client still gets the error response.
+    fn end_unfinished(
+        &mut self,
+        journal: &History,
+        key: &str,
+        mut pending: super::Pending,
+        error: Option<String>,
+        plan: Option<Value>,
+        usage: Option<crate::usage::TurnUsage>,
+    ) -> Result<()> {
+        if (usage.is_some() || plan.is_some() || !pending.display.is_empty())
+            && self
+                .settle_partial(journal, key, &mut pending, plan, usage.as_ref())
+                .is_err()
+        {
+            if let Some(usage) = &usage {
+                chunk(key, &receipt(usage))?;
+            }
+            return emit(&rpc::error_response(
+                pending.id,
+                &RpcError::new(
+                    rpc::INTERNAL_ERROR,
+                    "The turn stopped and its final chat state could not be saved. Check the workspace before retrying.",
+                ),
+            ));
+        }
+        let Some(error) = error else {
+            let mut result = json!({"stopReason":"cancelled"});
+            if let Some(usage) = &usage {
+                usage.attach(&mut result);
+            }
+            return emit(&rpc::response(pending.id, result));
+        };
+        if let Some(usage) = &usage {
+            chunk(key, &receipt(usage))?;
+        }
+        // Best effort: an unwritable journal keeps the turn pending, reported as interrupted.
+        let _ = self.save_failure(journal, key, &error);
+        emit(&rpc::error_response(
+            pending.id,
+            &RpcError::new(rpc::INTERNAL_ERROR, error),
+        ))
+    }
+
+    fn settle_partial(
+        &mut self,
+        journal: &History,
+        key: &str,
+        pending: &mut super::Pending,
+        plan: Option<Value>,
+        usage: Option<&crate::usage::TurnUsage>,
+    ) -> Result<()> {
+        let previous = self.history.len();
+        if !pending.display.is_empty() {
+            self.history.push(Message::ToolExchange {
+                rows: vec![],
+                display: std::mem::take(&mut pending.display).into(),
+            });
+        }
+        self.history
+            .extend(plan.map(crate::direct::plan::receipt));
+        self.history.extend(usage.map(receipt));
+        journal
+            .write_turn(key, &self.cwd, &self.history, &self.model)
+            .inspect_err(|_| self.history.truncate(previous))
     }
 }
 
@@ -285,6 +336,7 @@ mod tests {
                 _write_lock: journal.lock(key).unwrap(),
                 display: vec![json!({"id":"first"})],
                 partial_round: None,
+                queued_compact: Vec::new(),
             }),
         };
         journal

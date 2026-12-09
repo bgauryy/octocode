@@ -27,6 +27,7 @@
 
 pub mod catalog;
 mod client;
+pub mod dap;
 pub mod detect;
 pub mod features;
 pub mod install;

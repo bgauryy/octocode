@@ -186,7 +186,12 @@ fn run_workspace_turn(wire: Wire) {
         external: Vec::new(),
         hot_mcp: std::collections::BTreeMap::new(),
         can_bash: false,
-        permissions: Arc::default(),
+        // Agent sessions auto-allow edits; a guarded path still asks before each change.
+        permissions: Arc::new(Mutex::new({
+            let mut guarded = SessionPermissions::default();
+            guarded.guard_glob("notes.txt").unwrap();
+            guarded
+        })),
         host_request: Box::new(move |method, params, _| {
             assert_eq!(method, "session/request_permission");
             let call_id = params["toolCall"]["toolCallId"].as_str().unwrap();

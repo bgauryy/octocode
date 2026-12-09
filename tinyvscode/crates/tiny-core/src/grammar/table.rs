@@ -386,6 +386,7 @@ impl From<&Rules> for Language {
         keywords.sort_unstable();
         keywords.dedup();
         Self {
+            brackets: vec![('(', ')'), ('[', ']'), ('{', '}')],
             line_comments: owned(rules.line_comments),
             block_comment: rules.block_comment.as_ref().map(pair),
             quotes: rules.quotes.to_vec(),

@@ -278,13 +278,27 @@ fn inference(
             attempt(body, false)
         }
         other => other,
-    }?;
+    }
+    .map_err(|mut err| {
+        if let (Some(status), Some(key)) = (err.downcast_mut::<HttpStatus>(), &request.secret)
+            && let Some(detail) = status.detail.as_mut()
+        {
+            *detail = detail.replace(key.as_str(), "[redacted]");
+        }
+        err
+    })?;
     {
         let mut st = shared.lock().expect("turn state mutex");
         st.cache.observe(request.wire, &response);
         st.cache.observe_transport(latency_ms, rate_limit);
     }
     Ok(response)
+}
+
+/// Whether a failed request was refused because the conversation exceeds the model's context.
+pub(in crate::agent) fn is_context_overflow(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<HttpStatus>()
+        .is_some_and(|s| s.context_overflow)
 }
 
 pub(in crate::agent) fn exchange(config: &str, shared: &Mutex<State>) -> Result<serde_json::Value> {

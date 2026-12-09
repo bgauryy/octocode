@@ -33,6 +33,12 @@ fn lift(color: Color32, toward: Color32, surfaces: &[Color32], ratio: f32) -> Co
         .unwrap_or(toward)
 }
 
+/// Text in `color` on `fill`, moved toward `text` until it reaches the text floor: the ink
+/// of a status word on its own wash (a green "Completed" on a pale green pill).
+pub fn ink_on(color: Color32, text: Color32, fill: Color32) -> Color32 {
+    lift(color, text, &[fill], TEXT_CONTRAST)
+}
+
 impl Theme {
     /// This theme with its code colors made from its terminal palette, each at the text floor
     /// on the editor's background. Once per theme, so drawing code only reads them.
@@ -47,7 +53,7 @@ impl Theme {
     /// Text in `color` on `fill`, moved toward the theme's text until it reaches the text
     /// floor (a comment on an added line's tint, a hunk header's range).
     pub fn text_on(&self, color: Color32, fill: Color32) -> Color32 {
-        lift(color, self.text, &[fill], TEXT_CONTRAST)
+        ink_on(color, self.text, fill)
     }
 
     /// This theme with every color at or above its floor on the surfaces it is drawn on.
@@ -58,7 +64,12 @@ impl Theme {
         self.accent = lift(self.accent, self.text, &surfaces, MARK_CONTRAST);
         self.link = lift(self.accent, self.text, &surfaces, TEXT_CONTRAST);
         self = self.with_code();
-        for status in [&mut self.added, &mut self.removed, &mut self.modified] {
+        for status in [
+            &mut self.added,
+            &mut self.removed,
+            &mut self.modified,
+            &mut self.ai,
+        ] {
             *status = lift(*status, self.text, &surfaces, MARK_CONTRAST);
         }
         self

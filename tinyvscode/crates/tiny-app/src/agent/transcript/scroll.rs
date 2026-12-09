@@ -89,8 +89,8 @@ mod tests {
                             ui,
                             id,
                             true,
-                            Color32::GRAY,
-                            Color32::WHITE,
+                            (Color32::GRAY, Color32::WHITE),
+                            (Color32::BLUE, Color32::LIGHT_BLUE),
                             |ui| {
                                 for n in 0..lines {
                                     ui.label(format!("Streamed detail {n}"));

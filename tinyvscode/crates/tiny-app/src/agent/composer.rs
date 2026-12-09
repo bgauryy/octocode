@@ -3,10 +3,12 @@ use eframe::egui::{self, Key, ScrollArea, Stroke, TextEdit, Ui};
 use tiny_core::config::AgentKind;
 
 use super::acp::AcpPhase;
+use super::acp::queue::MAX_QUEUED;
 use crate::app::App;
 use crate::shell::smoke::publish_button;
 use tiny_ui::{design, theme};
 mod actions;
+pub(super) mod queue_rows;
 mod skill_picker;
 
 const INNER_Y: i8 = 6;
@@ -55,6 +57,29 @@ impl App {
             })
     }
 
+    fn model_menu<'a>(
+        (models, cache): (
+            Option<&'a tiny_core::agent::acp::ModelOptions>,
+            Option<&'a tiny_core::agent::acp::ModeOptions>,
+        ),
+        profile: Option<&'a (String, String)>,
+        workspace: &'a std::path::Path,
+        offline: bool,
+        open_on_arrival: bool,
+    ) -> Option<super::session_model::Menu<'a>> {
+        let (id, caption) = profile?;
+        Some(super::session_model::Menu {
+            model: models,
+            cache,
+            offline,
+            caption: Some(caption.as_str()),
+            workspace: Some((workspace, id.as_str())),
+            open_on_arrival,
+        })
+    }
+
+    /// The footer of a chat. A message is accepted in every phase: it goes now when the agent
+    /// is idle and waits in the queue above the field otherwise.
     pub(super) fn draw_acp_composer(&mut self, ui: &mut Ui, chat: egui::Id) {
         let compact_context = self.draw_editor_context(ui);
         let slot = self.agent.acp.clamp_active_slot();
@@ -66,47 +91,37 @@ impl App {
         let workspace = self.chat_slot_root(slot).to_owned();
         let open_model_menu = self.take_model_menu_request(slot);
         let state = self.agent.acp.slot_mut(slot).expect("clamped slot");
-        let model_menu =
-            if profile.is_some() || state.modes.is_some() || state.cache_policies.is_some() {
-                Some(super::session_model::Menu {
-                    model: profile.is_some().then_some(state.models.as_ref()).flatten(),
-                    mode: state.modes.as_ref(),
-                    cache: state.cache_policies.as_ref(),
-                    offline: profile.is_some() && slot == 0 && state.client.is_none(),
-                    caption: profile.as_ref().map(|(_, c)| c.as_str()),
-                    workspace: profile
-                        .as_ref()
-                        .map(|(id, _)| (workspace.as_path(), id.as_str())),
-                    open_on_arrival: open_model_menu,
-                })
-            } else {
-                None
-            };
+        let model_menu = Self::model_menu(
+            (state.models.as_ref(), state.cache_policies.as_ref()),
+            profile.as_ref(),
+            &workspace,
+            slot == 0 && state.client.is_none(),
+            open_model_menu,
+        );
         let (draft, phase) = (state.draft, *state.phase);
+        let queued = queue_rows::show(ui, &self.theme, state.queue, phase);
+        let queue_full = state.queue.len() >= MAX_QUEUED;
         let frame = ui.ctx().cumulative_frame_nr();
         let visible_thought =
             ui.data(|d| d.get_temp::<u64>(chat.with("visible-thinking")) == Some(frame));
         let awaiting_prompt = state.pending.first().map(|p| p.kind);
         let activity =
             super::activity_label::current(phase, awaiting_prompt, state.entries, visible_thought);
-        let can_start_prompt = state.session_id.is_some() || state.client.is_none();
         let input_id = ui.make_persistent_id(("chat-draft", connection, slot));
         let focused = ui.memory(|memory| memory.has_focus(input_id));
-        let skills_enabled = trusted && phase == AcpPhase::Idle;
-        if focused && skills_enabled {
+        if focused && trusted {
             skill_picker::keys(ui.ctx(), input_id, draft, direct);
         }
         let submit = focused
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::Enter));
         let mut sent = false;
-        let mut cancelled = false;
+        let mut clicks = actions::Clicks::default();
         let mut selection = None;
-        let mut context = None;
         field_frame(ui, &self.theme, focused, chat).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = design::UNIT;
             let input = draft_input(ui, draft, input_id, focus, chat);
-            if skills_enabled {
+            if trusted {
                 skill_picker::show(
                     &input,
                     draft,
@@ -116,45 +131,69 @@ impl App {
                     ui.available_width(),
                 );
             }
-            let can_send =
-                trusted && can_start_prompt && phase == AcpPhase::Idle && !draft.trim().is_empty();
-            sent = submit && can_send;
-            let (clicked, add_file) = actions::row(
+            let can_send = trusted && !queue_full && !draft.trim().is_empty();
+            let spec = actions::Row {
+                phase,
+                draft: match (can_send, queue_full) {
+                    (true, _) => actions::Draft::Sendable,
+                    (false, true) => actions::Draft::QueueFull,
+                    (false, false) => actions::Draft::Blocked,
+                },
+                allow_file: trusted && slot == 0,
+                compact_context: compact_context.as_deref(),
+                starters: trusted && phase == AcpPhase::Idle && draft.is_empty(),
+            };
+            clicks = actions::row(
                 ui,
                 &self.theme,
                 |ui| {
                     if let Some(activity) = &activity {
                         activity.show(ui, self.theme.weak_text, self.theme.text);
                     } else {
-                        selection = model_menu.as_ref().and_then(|m| m.show(ui, skills_enabled));
+                        let enabled = trusted && phase == AcpPhase::Idle;
+                        selection = model_menu.as_ref().and_then(|m| m.show(ui, enabled));
                     }
                 },
-                phase,
-                can_send,
-                trusted && slot == 0,
-                compact_context.as_deref(),
+                &spec,
             );
-            context = add_file;
-            if clicked {
-                cancelled = phase == AcpPhase::Busy;
-                sent = can_send;
+            sent = can_send && (submit || clicks.send);
+            if clicks.skills {
+                "/".clone_into(draft);
+                skill_picker::restore_focus(ui.ctx(), input_id, draft);
             }
         });
         if sent {
             let prompt = std::mem::take(draft);
             self.send_acp_prompt(&prompt);
-        } else if cancelled {
+        }
+        if clicks.stop {
             self.cancel_active_acp();
+        }
+        if let Some(action) = queued
+            && self.apply_queue_action(slot, action)
+            && let Some(state) = self.agent.acp.slot_mut(slot)
+        {
+            skill_picker::restore_focus(ui.ctx(), input_id, state.draft);
         }
         if let Some(selection) = selection {
             self.apply_model_action(slot, selection);
         }
+        self.finish_context_control(clicks.context, phase, compact_context.is_some(), input_id);
+    }
+
+    fn finish_context_control(
+        &mut self,
+        context: Option<egui::Response>,
+        phase: AcpPhase,
+        compact: bool,
+        input_id: egui::Id,
+    ) {
         if phase == AcpPhase::Cancelling {
             if context.is_some_and(|button| button.clicked()) {
                 self.disconnect_stopping_chat();
             }
         } else {
-            self.handle_context_button(context, compact_context.is_some(), input_id);
+            self.handle_context_button(context, compact, input_id);
         }
     }
 
@@ -266,79 +305,4 @@ fn composer_margin(ui: &Ui, chat: egui::Id) -> egui::Margin {
 }
 
 #[cfg(test)]
-mod interaction_tests {
-    use super::*;
-    use crate::shell::smoke::button_rect;
-
-    #[test]
-    fn chat_accessibility_keeps_a_name_while_typing() {
-        for text in ["", "A draft"] {
-            let ctx = tiny_ui::typeface::test_context();
-            ctx.enable_accesskit();
-            let id = egui::Id::NULL.with("draft");
-            let mut draft = text.to_owned();
-            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                draft_input(ui, &mut draft, id, false, id);
-            });
-            frame.textures_delta.clear();
-            let tree = frame.platform_output.accesskit_update.unwrap();
-            let (_, input) = tree
-                .nodes
-                .iter()
-                .find(|(_, n)| n.role() == egui::Role::MultilineTextInput)
-                .unwrap();
-            assert_eq!(input.label(), Some("Message the agent"));
-        }
-    }
-
-    #[test]
-    fn stop_keeps_its_position_until_cancellation_settles() {
-        let home = super::super::tests::tmp_dir();
-        let root = super::super::tests::tmp_dir();
-        let mut app = App::for_test(home.path().into(), root.path().into(), true);
-        let ctx = tiny_ui::typeface::test_context();
-        let rect = |app: &mut App, phase, label| {
-            app.agent.acp.phase = phase;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.draw_acp_composer(ui, egui::Id::NULL.with("test-chat"));
-            });
-            output.drop_without_applying_deltas();
-            button_rect(&ctx, label).expect("primary action")
-        };
-        let stopping = rect(&mut app, AcpPhase::Busy, "Stop");
-        assert_eq!(rect(&mut app, AcpPhase::Cancelling, "Stop"), stopping);
-        assert_eq!(rect(&mut app, AcpPhase::Idle, "Send"), stopping);
-    }
-
-    #[test]
-    fn draft_grows_with_wrapped_lines_without_moving_actions_on_the_first_letter() {
-        let ctx = tiny_ui::typeface::test_context();
-        let key = egui::Id::NULL.with("wrap-draft");
-        let render = |text: &str| {
-            let mut draft = text.to_owned();
-            let mut next = 0.0;
-            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(230.0, 180.0));
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(bounds),
-                    ..Default::default()
-                },
-                |ui| {
-                    let before = height(ui, !draft.is_empty(), key);
-                    ui.set_max_height(before);
-                    draft_input(ui, &mut draft, key.with("input"), false, key);
-                    next = height(ui, !draft.is_empty(), key);
-                },
-            );
-            output.drop_without_applying_deltas();
-            next
-        };
-        let single = render("");
-        assert!((render("a") - single).abs() < f32::EPSILON);
-        let wrapped = render(&"workspace ".repeat(8));
-        let many = render(&"workspace ".repeat(128));
-        assert!(single < wrapped && wrapped <= many);
-        assert!((render(&"workspace ".repeat(256)) - many).abs() < f32::EPSILON);
-        assert!((render("") - single).abs() < f32::EPSILON);
-    }
-}
+mod interaction_tests;

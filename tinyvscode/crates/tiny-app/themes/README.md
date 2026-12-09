@@ -21,7 +21,8 @@ Built-in color themes shipped with `tinyeditor` (parsed by [`../src/app/themes/t
 ## Theme keys
 
 - **Surfaces and text:** `dark` (`true` or `false`), `background` (editor and diff backdrop), `panel` (sidebar, terminal tabs, and status footer), `text`, `weak_text`, `accent` (primary buttons, active selection, links), and `border`.
-- **Diffs and status:** `added`, `removed`, and optional `modified` (`#rrggbb` hex values).
+- **Diffs and status:** `added`, `removed`, and optional `modified` (`#rrggbb` hex values); `added`, `removed` and `modified` are also the success, error and warning tones of status pills and banners.
+- **Agent:** optional `ai`, the agent's own color (its thinking wave, and with `accent` the blue-to-violet shimmer of work in progress); unset, the terminal's magenta.
 - **Terminal (`[terminal]`):** `foreground`, `background`, and the 16 ANSI colors (`black` through `white` and `bright_black` through `bright_white`).
 
 Every bundled theme enforces WCAG contrast floors (`>= 4.5:1` for primary text and `>= 3.0:1` for secondary text and accent badges).

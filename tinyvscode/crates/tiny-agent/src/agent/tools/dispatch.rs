@@ -231,12 +231,11 @@ fn bash_proposal(
     match bash_action(&call.args) {
         "poll" | "kill" => {
             ensure!(
-                scope
+                !scope
                     .permissions
                     .lock()
                     .expect("session permissions mutex")
-                    .mode()
-                    != permissions::PermissionMode::ReadOnly,
+                    .is_read_only(),
                 "Blocked by read-only permission mode: The user denied this tool call"
             );
             let tid = call.args["terminalId"].as_str().unwrap_or_default();

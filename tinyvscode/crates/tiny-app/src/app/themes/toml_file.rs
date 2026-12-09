@@ -22,6 +22,7 @@ pub fn from_toml(text: &str, fallback_name: &str) -> Result<Theme> {
         added: Option<String>,
         removed: Option<String>,
         modified: Option<String>,
+        ai: Option<String>,
         #[serde(default)]
         terminal: std::collections::BTreeMap<String, String>,
     }
@@ -74,6 +75,9 @@ pub fn from_toml(text: &str, fallback_name: &str) -> Result<Theme> {
     }
     let yellow = theme.terminal.ansi[3];
     theme.modified = color(&file.modified, "modified", under)?.unwrap_or(yellow);
+    // The agent's color, unset: the terminal's magenta, so a theme keeps its own violet.
+    let magenta = theme.terminal.ansi[5];
+    theme.ai = color(&file.ai, "ai", under)?.unwrap_or(magenta);
     Ok(theme.legible())
 }
 

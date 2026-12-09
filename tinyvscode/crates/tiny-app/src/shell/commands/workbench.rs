@@ -12,6 +12,7 @@ use crate::app::{Action, OnActive, SideView};
 use crate::shell::overlay::{NameFor, OverlayKind};
 
 pub(super) const WORKBENCH: &[Command] = &[
+    command("Debug: Open Debugger", NONE, || Action::ShowDebugger),
     command("Git: Switch Branch…", NONE, || {
         Action::Open(OverlayKind::Branches)
     }),

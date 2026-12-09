@@ -16,21 +16,23 @@ mod controls;
 #[cfg(any(test, feature = "gallery"))]
 pub mod gallery;
 pub mod glyphs;
+mod keycap;
 pub mod loader;
 pub mod logo;
 pub mod long_text;
 mod menu;
 pub mod motion;
 mod paint;
+mod status;
 mod surface;
 mod tab;
 pub mod toolbar;
 
 pub use badge::{count_badge, tag, tag_fill, tag_label};
 pub use controls::{
-    IconButton, button, chosen_fill, danger_button, keycaps, pill, primary_button, segment,
-    title_bar,
+    IconButton, button, chosen_fill, danger_button, pill, primary_button, segment, title_bar,
 };
+pub use keycap::keycaps;
 pub use menu::{menu_entry, menu_item, menu_separator, submenu};
 pub use motion::Spring;
 pub use paint::{
@@ -38,8 +40,13 @@ pub use paint::{
     list_row_draggable, one_line, padded, paint_centered, paint_left, row_text, selected_fill,
     soft_line_color, tight,
 };
+pub use status::{
+    banner, disclosure_row, elevate, meta_line, morph_pill, segmented, status_colors, status_pill,
+    status_pill_width,
+};
 pub use surface::{
-    card, control_backdrop, drop_target, focus_stroke, line, overlay_frame, raised_fill, soft_line,
+    card, control_backdrop, drop_target, focus_stroke, line, overlay_frame, rail_item, raised_fill,
+    soft_line,
 };
 pub use tab::{TabKind, TabOutput, tab};
 
@@ -58,16 +65,16 @@ pub const TAB_MAX: f32 = 220.0;
 /// The thickness of the accent line that marks the active tab, the active rail item and a
 /// selected diff line.
 pub const MARK: f32 = 2.0;
-/// The corner radius of buttons, rows, pills and dialogs.
-pub const RADIUS: u8 = 4;
+/// The corner radius of buttons, rows, pills and dialogs: the soft 6 of the design spec.
+pub const RADIUS: u8 = 6;
 /// The corner radius of a box that holds other controls (the command center, the active rail
 /// item, a floating bar): one step up, so nested corners stay concentric.
-pub const RADIUS_LARGE: u8 = 6;
+pub const RADIUS_LARGE: u8 = RADIUS + 2;
 /// The corner radius of a card and of the roomier buttons a conversation offers: a dialog's
 /// own radius, so a card reads as a small dialog.
-pub const RADIUS_CARD: u8 = 2 * RADIUS;
+pub const RADIUS_CARD: u8 = RADIUS + 4;
 /// The corner radius of a chat bubble, the composer and a hero mark: the roundest box.
-pub const RADIUS_BUBBLE: u8 = 3 * RADIUS;
+pub const RADIUS_BUBBLE: u8 = 2 * RADIUS + 2;
 /// How strongly a line of code is washed with a color that says what it is (an added or a
 /// removed line of a commit, one side of a merge conflict), of 255: the text stays readable.
 pub const LINE_WASH: u8 = 45;

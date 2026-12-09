@@ -35,7 +35,6 @@ impl App {
         state.rx = rx;
         state.capabilities = AcpCapabilities::default();
         state.models = None;
-        state.modes = None;
         state.cache_policies = None;
         state.phase = AcpPhase::Starting;
         Ok(())

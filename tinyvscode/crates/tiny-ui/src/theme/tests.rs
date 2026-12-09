@@ -27,6 +27,7 @@ fn assert_readable(theme: &Theme) {
             (theme.added, MARK_CONTRAST, "added"),
             (theme.removed, MARK_CONTRAST, "removed"),
             (theme.modified, MARK_CONTRAST, "modified"),
+            (theme.ai, MARK_CONTRAST, "ai"),
         ] {
             let ratio = contrast(color, surface);
             assert!(
@@ -76,5 +77,6 @@ fn low_contrast_theme_is_lifted_to_the_floors() {
     murky.added = Color32::from_rgb(0x20, 0x30, 0x20);
     murky.removed = Color32::from_rgb(0x30, 0x20, 0x20);
     murky.modified = Color32::from_rgb(0x30, 0x30, 0x20);
+    murky.ai = Color32::from_rgb(0x28, 0x20, 0x30);
     assert_readable(&murky.legible());
 }

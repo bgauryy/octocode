@@ -24,6 +24,8 @@ pub struct LanguageDecl {
     /// Opening and closing delimiters of strings that may run over several lines.
     pub long_strings: Vec<(String, String)>,
     pub keywords: Vec<String>,
+    /// Structural delimiter pairs used by selection and folding.
+    pub brackets: Vec<(char, char)>,
 }
 
 /// A `[[language]]` entry as written.
@@ -42,6 +44,8 @@ struct LanguageEntry {
     long_strings: Vec<(String, String)>,
     #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default = "default_brackets")]
+    brackets: Vec<(char, char)>,
 }
 
 /// `Ok` when `extension` is a lowercase extension without the dot.
@@ -75,6 +79,10 @@ fn check_pairs(field: &str, pairs: &[(String, String)]) -> Result<(), String> {
     }
 }
 
+pub fn default_brackets() -> Vec<(char, char)> {
+    vec![('(', ')'), ('[', ']'), ('{', '}')]
+}
+
 impl TryFrom<LanguageEntry> for LanguageDecl {
     type Error = String;
 
@@ -93,7 +101,22 @@ impl TryFrom<LanguageEntry> for LanguageDecl {
         if let Some(quote) = entry.quotes.iter().find(|quote| quote.is_whitespace()) {
             return Err(context(format!("{quote:?} is not a quote character")));
         }
+        let mut delimiters = std::collections::HashSet::new();
+        for &(open, close) in &entry.brackets {
+            if open.is_whitespace()
+                || close.is_whitespace()
+                || open.is_control()
+                || close.is_control()
+                || !delimiters.insert(open)
+                || !delimiters.insert(close)
+            {
+                return Err(context(
+                    "`brackets` requires distinct, non-whitespace delimiters".into(),
+                ));
+            }
+        }
         Ok(Self {
+            brackets: entry.brackets,
             extensions: entry.extensions,
             line_comments: entry.line_comments,
             block_comment: entry.block_comment,
@@ -222,5 +245,65 @@ impl TryFrom<SnippetEntry> for SnippetDecl {
             body: entry.body,
             description,
         })
+    }
+}
+
+/// External Debug Adapter Protocol process. It never runs inside the Wasm sandbox.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "ServerDecl")]
+pub struct AdapterDecl {
+    pub name: String,
+    pub languages: Vec<String>,
+    pub command: String,
+}
+impl TryFrom<ServerDecl> for AdapterDecl {
+    type Error = String;
+    fn try_from(server: ServerDecl) -> Result<Self, String> {
+        if server
+            .table
+            .keys()
+            .any(|key| !matches!(key.as_str(), "name" | "languages" | "command"))
+        {
+            return Err("`[[adapter]]` accepts name, languages and command only".into());
+        }
+        Ok(Self {
+            name: server.name,
+            languages: server.languages,
+            command: server.command,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_brackets_are_checked() {
+        let parse = |pairs: &str| {
+            serde_json::from_str::<LanguageDecl>(&format!(
+                r#"{{"extensions":["x"],"brackets":{pairs}}}"#
+            ))
+        };
+        assert!(parse(r#"[["«","»"]]"#).is_ok());
+        assert!(parse(r#"[["x","x"]]"#).is_err());
+        assert!(parse(r#"[["(",")"],["(","]"]]"#).is_err());
+    }
+    #[test]
+    fn adapter_manifest_is_data_only() {
+        let text = r#"
+manifest_version = 1
+id = "python-debug"
+name = "Python Debug"
+version = "1.0.0"
+description = "External adapter"
+[[adapter]]
+name = "debugpy"
+languages = ["py"]
+command = "python3 -m debugpy.adapter"
+"#;
+        let manifest = crate::PluginManifest::parse_v1(text).unwrap();
+        assert_eq!(manifest.adapters.len(), 1);
+        assert!(manifest.module_entries().is_empty());
+        assert!(crate::PluginManifest::parse_v1(&format!("{text}\n{text}")).is_err());
     }
 }

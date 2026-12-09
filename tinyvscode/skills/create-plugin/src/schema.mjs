@@ -141,6 +141,15 @@ export const OnDeclSchema = z.strictObject({
   commands: z.array(z.string().min(1)).optional(),
 });
 
+const BracketPairSchema = z.tuple([z.string(), z.string()]).refine(pair =>
+  pair.every(c => [...c].length === 1 && !/[\s\p{Cc}]/u.test(c)) && pair[0] !== pair[1],
+  'brackets require distinct non-whitespace characters');
+export const AdapterDeclSchema = z.strictObject({
+  name: z.string().trim().min(1),
+  languages: z.array(z.string().regex(EXT_REGEX)).min(1),
+  command: z.string().trim().min(1),
+});
+
 export const LanguageDeclSchema = z.strictObject({
   extensions: z.array(z.string().regex(EXT_REGEX, 'lowercase extension without dot')).min(1),
   line_comments: z.array(z.string().min(1)).default([]),
@@ -149,6 +158,8 @@ export const LanguageDeclSchema = z.strictObject({
   short_single_quote: z.boolean().default(false),
   long_strings: z.array(z.tuple([z.string().min(1), z.string().min(1)])).default([]),
   keywords: z.array(z.string().min(1)).default([]),
+  brackets: z.array(BracketPairSchema).default([['(', ')'], ['[', ']'], ['{', '}']])
+    .refine(pairs => new Set(pairs.flat()).size === pairs.length * 2, 'duplicate bracket delimiters'),
 });
 
 export const SnippetExtSchema = z.union([
@@ -222,6 +233,7 @@ export const ManifestV1Schema = z
     on: z.array(OnDeclSchema).default([]),
     language: z.array(LanguageDeclSchema).default([]),
     snippet: z.array(SnippetDeclSchema).default([]),
+    adapter: z.array(AdapterDeclSchema).default([]),
     server: z.array(ServerDeclSchema).default([]),
     agent: AgentDeclSchema.optional(),
   })

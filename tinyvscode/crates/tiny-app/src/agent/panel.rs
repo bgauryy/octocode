@@ -288,40 +288,55 @@ impl App {
         let mut toggle_inline: Option<String> = None;
         let mut revert_client: Option<String> = None;
         let mut review_client: Option<String> = None;
+        let on_accent = self.theme.on_accent();
         design::padded(ui, |ui| {
+            // One inline diff card for each agent's changes: what changed, then the primary
+            // review and the quieter hunk and revert actions.
             for (client, count) in summaries {
                 let inline_on = active_inline.as_deref() == Some(client.as_str());
-                ui.horizontal(|ui| {
+                design::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let files = if count == 1 { "file" } else { "files" };
                     ui.label(
-                        RichText::new(format!("{client}: {count} file(s)"))
-                            .size(design::SMALL)
+                        RichText::new(format!("{count} {files} changed"))
+                            .size(design::TEXT)
+                            .strong()
                             .color(self.theme.text),
                     );
-                    let hunks_label = if inline_on { "Hide Hunks" } else { "Hunks" };
-                    let hunks_btn = ui
-                        .small_button(RichText::new(hunks_label).size(design::SMALL))
-                        .on_hover_text("Toggle inline multi-file hunk review inside the panel");
-                    publish_button(ui.ctx(), &format!("inline-review:{client}"), hunks_btn.rect);
-                    if hunks_btn.clicked() {
-                        toggle_inline = Some(client.clone());
-                    }
-                    if ui
-                        .small_button(RichText::new("Review").size(design::SMALL))
-                        .on_hover_text(
-                            "Open unified multi-file hunk review (Accept / Reject / Stage)",
-                        )
-                        .clicked()
-                    {
-                        review_client = Some(client.clone());
-                    }
-                    if ui
-                        .small_button(RichText::new("Revert").size(design::SMALL))
-                        .on_hover_text("Restore pre-edit snapshots for this agent changeset")
-                        .clicked()
-                    {
-                        revert_client = Some(client);
-                    }
+                    ui.label(
+                        RichText::new(client.as_str())
+                            .size(design::SMALL)
+                            .color(self.theme.weak_text),
+                    );
+                    ui.add_space(design::UNIT);
+                    ui.horizontal_wrapped(|ui| {
+                        let review = design::primary_button(ui, "View Changes", on_accent, 0.0)
+                            .on_hover_text(
+                                "Open unified multi-file hunk review (Accept / Reject / Stage)",
+                            );
+                        if review.clicked() {
+                            review_client = Some(client.clone());
+                        }
+                        let hunks_label = if inline_on { "Hide Hunks" } else { "Hunks" };
+                        let hunks_btn = design::button(ui, hunks_label)
+                            .on_hover_text("Toggle inline multi-file hunk review inside the panel");
+                        publish_button(
+                            ui.ctx(),
+                            &format!("inline-review:{client}"),
+                            hunks_btn.rect,
+                        );
+                        if hunks_btn.clicked() {
+                            toggle_inline = Some(client.clone());
+                        }
+                        if design::button(ui, "Revert")
+                            .on_hover_text("Restore pre-edit snapshots for this agent changeset")
+                            .clicked()
+                        {
+                            revert_client = Some(client.clone());
+                        }
+                    });
                 });
+                ui.add_space(design::UNIT);
             }
         });
         ui.separator();
