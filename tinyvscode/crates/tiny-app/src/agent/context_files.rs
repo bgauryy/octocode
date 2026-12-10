@@ -1,7 +1,7 @@
 //! File references selected by the user are plain draft text, scoped to the open workspace.
 use crate::app::{App, Tab};
 use crate::shell::smoke::publish_button;
-use egui::{Popup, RectAlign, Response, ScrollArea};
+use egui::{Popup, RectAlign, Response};
 use std::{fmt::Write, path::Path};
 
 impl App {
@@ -34,28 +34,34 @@ impl App {
         Popup::menu(anchor).align(RectAlign::TOP_START).show(|ui| {
             ui.set_max_width(340.0);
             ui.weak("Reference an open file");
-            ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                let mut any = false;
-                for label in self
-                    .tabs
-                    .iter()
-                    .filter_map(Tab::path)
-                    .filter_map(|p| self.chat_file_label(p))
-                {
-                    any = true;
-                    let response = ui
-                        .add(egui::Button::new(&label).frame(false).truncate())
-                        .on_hover_text(&label);
-                    publish_button(ui.ctx(), &format!("Reference file: {label}"), response.rect);
-                    if response.clicked() {
-                        selected = Some(label);
-                        ui.close();
+            tiny_ui::scroll::vertical()
+                .max_height(210.0)
+                .show(ui, |ui| {
+                    let mut any = false;
+                    for label in self
+                        .tabs
+                        .iter()
+                        .filter_map(Tab::path)
+                        .filter_map(|p| self.chat_file_label(p))
+                    {
+                        any = true;
+                        let response = ui
+                            .add(egui::Button::new(&label).frame(false).truncate())
+                            .on_hover_text(&label);
+                        publish_button(
+                            ui.ctx(),
+                            &format!("Reference file: {label}"),
+                            response.rect,
+                        );
+                        if response.clicked() {
+                            selected = Some(label);
+                            ui.close();
+                        }
                     }
-                }
-                if !any {
-                    ui.label("Open a workspace file to reference it here.");
-                }
-            });
+                    if !any {
+                        ui.label("Open a workspace file to reference it here.");
+                    }
+                });
         });
         if let Some(label) = selected {
             let draft = &mut self.agent.acp.draft;

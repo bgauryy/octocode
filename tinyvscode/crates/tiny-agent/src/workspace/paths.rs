@@ -31,6 +31,21 @@ pub fn check_relative(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// `path` in canonical relative form: `.` and empty segments dropped and `\` read as `/`, after
+/// [`check_relative`] refused `..`, absolute paths, NUL and `.git`. `.`, `./` and `""` give `""`,
+/// which names the open folder itself; `./a/b` and `a/./b` give `a/b`.
+pub fn normalize_relative(path: &str) -> Result<String> {
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    check_relative(path)?;
+    Ok(path
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
 /// Reads a bounded regular file below a workspace using the same no-follow directory handles as skills.
 pub fn read_confined(root: &std::path::Path, relative: &std::path::Path) -> Result<Vec<u8>> {
     let path = relative
@@ -38,4 +53,28 @@ pub fn read_confined(root: &std::path::Path, relative: &std::path::Path) -> Resu
         .ok_or_else(|| anyhow::anyhow!("Invalid workspace path"))?;
     check_relative(path)?;
     crate::skills::confined::read(root, relative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_segments_name_paths_inside_the_root_while_escapes_stay_refused() {
+        for (raw, normal) in [
+            (".", ""),
+            ("./", ""),
+            ("", ""),
+            ("./a/b", "a/b"),
+            ("a/./b", "a/b"),
+            ("a//b/", "a/b"),
+            (".\\a\\b.rs", "a/b.rs"),
+            ("./.env", ".env"),
+        ] {
+            assert_eq!(normalize_relative(raw).unwrap(), normal, "{raw:?}");
+        }
+        for escape in ["../x", "./../x", "a/../../x", "/etc/passwd", "/", "C:/x", "./.git/config"] {
+            assert!(normalize_relative(escape).is_err(), "{escape:?}");
+        }
+    }
 }

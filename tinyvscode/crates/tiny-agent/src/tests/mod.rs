@@ -4,6 +4,7 @@ mod acp;
 mod ask_and_rpc;
 #[cfg(unix)]
 mod cancel;
+mod dot_paths;
 #[cfg(unix)]
 mod exec_acp;
 mod extended_tools;

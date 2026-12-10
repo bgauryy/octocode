@@ -18,7 +18,7 @@ struct KeyModes {
 
 impl TermView {
     pub(super) fn keyboard_and_ime(&mut self, ui: &Ui, terminal: &mut Terminal) {
-        let events = ui.input(|input| input.events.clone());
+        let events = ui.input_mut(tiny_ui::input::take_text_events);
         let mode = terminal.mode();
         let modes = KeyModes {
             app_cursor: mode.contains(TermMode::APP_CURSOR),

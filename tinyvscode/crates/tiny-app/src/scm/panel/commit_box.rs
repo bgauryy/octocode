@@ -95,7 +95,7 @@ impl App {
                 .desired_width(f32::INFINITY),
         );
         if message.has_focus()
-            && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter))
+            && ui.input_mut(|input| tiny_ui::input::take_key(input, Modifiers::COMMAND, Key::Enter))
         {
             self.actions.push(Action::Commit);
         }

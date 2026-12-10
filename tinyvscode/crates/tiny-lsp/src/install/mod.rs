@@ -69,7 +69,7 @@ pub enum Event {
 }
 
 /// How to start an installed server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InstalledCommand {
     pub program: PathBuf,
     pub args: Vec<String>,

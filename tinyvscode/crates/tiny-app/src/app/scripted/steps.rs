@@ -16,6 +16,10 @@ use super::Scripted;
 impl App {
     pub(super) fn scripted_step(&mut self, name: &str, argument: &str) -> Scripted {
         match name {
+            "debugger" => {
+                self.ui_state.debugger.scripted_pane(argument);
+                Scripted::Act(Action::ShowDebugger)
+            }
             "definition" => {
                 let line: usize = argument.parse().unwrap_or(1);
                 if let Some(Tab::Editor(editor)) = self.tabs.get_mut(self.active_tab) {

@@ -259,5 +259,7 @@ brackets = [["«", "»"]]
     writeFileSync(join(dir, 'plugin.toml'), manifest.replace('["«", "»"]', '["«", "«"]'));
     const invalid = spawnSync(process.execPath, [TOOL, 'validate', '--dir', dir], { encoding: 'utf8' });
     assert.notEqual(invalid.status, 0);
+    writeFileSync(join(dir, 'plugin.toml'), manifest + '\n[[adapter]]\nname = "debugpy"\nlanguages = ["py"]\ncommand = "other"\n');
+    assert.notEqual(run(['validate', '--dir', dir]).status, 0, 'duplicate adapter names are ambiguous');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

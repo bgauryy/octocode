@@ -2,9 +2,7 @@
 //! a `>_` icon, split group connectors (`┌`/`├`/`└`), the smart disambiguated title, an
 //! unread activity dot, and inline hover quick-actions (`Split`, `Kill`).
 
-use eframe::egui::{
-    self, CornerRadius, Key, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, CornerRadius, Key, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 
 use super::glyphs::{InlineIconBtn, terminal_row_tooltip};
 use super::terminal::RenameEnd;
@@ -135,7 +133,7 @@ impl App {
                     },
                 );
             } else {
-                ScrollArea::vertical()
+                tiny_ui::scroll::vertical()
                     .id_salt("terminal-tabs")
                     .auto_shrink(false)
                     .show(ui, |ui| {

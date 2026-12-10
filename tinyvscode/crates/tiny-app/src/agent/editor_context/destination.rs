@@ -17,7 +17,7 @@ impl App {
             egui::Modal::new(egui::Id::unique("editor-context-destination")).show(ctx, |ui| {
                 ui.heading("Choose a chat for this context");
                 ui.label(&context.label);
-                egui::ScrollArea::vertical()
+                tiny_ui::scroll::vertical()
                     .max_height(ctx.content_rect().height() * 0.5)
                     .show(ui, |ui| {
                         for (id, profile) in &self.config.agent.profiles {

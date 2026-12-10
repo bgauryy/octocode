@@ -1,8 +1,9 @@
 //! Wire types and parsers for the Agent Client Protocol (`ACP` v1).
 
+mod session_update;
 mod tool;
+pub(super) use session_update::parse_session_update;
 use std::path::Path;
-use tool::parse_tool_update;
 
 use anyhow::Result;
 use serde_json::Value;
@@ -126,6 +127,12 @@ pub enum AcpEvent {
         session_id: String,
         bytes: Option<(u64, u64)>,
     },
+    /// The agent is compacting its context mid-turn (`active`), or has finished doing so.
+    /// The committed result, if any, arrives separately as [`AcpEvent::Checkpoint`].
+    Compaction {
+        session_id: String,
+        active: bool,
+    },
     ModelError {
         session_id: String,
         message: String,
@@ -185,6 +192,7 @@ impl AcpEvent {
             | Self::PermissionsUpdated { session_id, .. }
             | Self::ContextCompacted { session_id, .. }
             | Self::Checkpoint { session_id, .. }
+            | Self::Compaction { session_id, .. }
             | Self::ModelError { session_id, .. }
             | Self::Usage { session_id, .. }
             | Self::UserChunk { session_id, .. }
@@ -258,62 +266,6 @@ pub(super) fn parse_capabilities(result: &Value) -> AcpCapabilities {
     }
 }
 
-pub(super) fn parse_session_update(params: &Value, root: &Path) -> Option<AcpEvent> {
-    let session_id = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let update = params.get("update")?;
-    let kind = update.get("sessionUpdate").and_then(Value::as_str)?;
-    match kind {
-        "plan" => super::plan::parse(session_id, update),
-        "config_option_update" => super::models::update(session_id.clone(), update, false)
-            .or_else(|| super::models::mode_update(session_id.clone(), update, false))
-            .or_else(|| super::models::cache_update(session_id, update, false)),
-        "user_message_chunk" if update["content"]["type"] != "image" => {
-            chunk_text(update).map(|text| AcpEvent::UserChunk { session_id, text })
-        }
-        "agent_message_chunk" | "user_message_chunk" if update["content"]["type"] == "image" => {
-            Some(super::image::parse(session_id, &update["content"]))
-        }
-        "agent_message_chunk" => {
-            chunk_text(update).map(|text| AcpEvent::AgentChunk { session_id, text })
-        }
-        super::CHECKPOINT_UPDATE => {
-            let bytes: Option<(u64, u64)> = serde_json::from_value(update["bytes"].clone()).ok()?;
-            bytes
-                .is_none_or(|(before, after)| before > after)
-                .then_some(AcpEvent::Checkpoint { session_id, bytes })
-        }
-        crate::usage::HISTORY_UPDATE => {
-            crate::usage::TurnUsage::from_metadata(update).map(|report| AcpEvent::Usage {
-                session_id,
-                report: Box::new(report),
-            })
-        }
-        "agent_thought_chunk" => {
-            chunk_text(update).map(|text| AcpEvent::ThoughtChunk { session_id, text })
-        }
-        "tool_call" | "tool_call_update" => Some(AcpEvent::ToolCall {
-            session_id,
-            update: parse_tool_update(update, root)?,
-        }),
-        // Unknown `session/update` variants are ignored per the ACP specification.
-        _ => None,
-    }
-}
-
-fn chunk_text(update: &Value) -> Option<String> {
-    let content = update.get("content")?;
-    let text = if content.get("type").and_then(Value::as_str) == Some("text") {
-        content.get("text")?.as_str()?
-    } else {
-        content.as_str()?
-    };
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
 pub(super) fn parse_permission_request(
     params: &Value,
 ) -> (String, PromptKind, String, Vec<PermissionOption>) {
@@ -371,22 +323,4 @@ pub(super) fn relativize(raw: &str, root: &Path) -> String {
         return stripped.to_string_lossy().replace('\\', "/");
     }
     raw.replace('\\', "/")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Value, chunk_text};
-    use serde_json::json;
-
-    #[test]
-    fn only_text_content_is_displayed() {
-        let text = |content: Value| chunk_text(&json!({"content": content}));
-        assert_eq!(
-            text(json!({"type":"text","text":"public"})).as_deref(),
-            Some("public")
-        );
-        assert_eq!(text(json!("legacy")).as_deref(), Some("legacy"));
-        assert!(text(json!({"type":"thinking","text":"private"})).is_none());
-        assert!(text(json!({"text":"unknown"})).is_none());
-    }
 }

@@ -245,7 +245,7 @@ impl<'a> Receipt<'a> {
                 .show(ui, |ui| {
                     ui.label(RichText::new(label).small().strong());
                     // The outer transcript keeps its own scroll position when details are opened.
-                    egui::ScrollArea::vertical()
+                    tiny_ui::scroll::vertical()
                         .id_salt(id)
                         .max_height(180.0)
                         .show(ui, |ui| {

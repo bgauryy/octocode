@@ -50,7 +50,7 @@ pub(super) fn ask(
         let body_height =
             (viewport.y - header_height - design::BUTTON - 8.0 * f32::from(design::PAD))
                 .max(design::ROW);
-        egui::ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt(("dialog-body", title))
             .max_height(body_height)
             .auto_shrink([false, true])

@@ -5,6 +5,7 @@
 //! so `Cmd/Ctrl+Z` undoes `Replace All` in a single step.
 
 use std::time::Instant;
+use tiny_ui::input::take_key;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
@@ -144,12 +145,12 @@ impl BufferFindState {
                         out.jump_to_active = true;
                     }
                     if q_edit.has_focus() {
-                        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                        if ui.input_mut(|i| take_key(i, Modifiers::NONE, Key::Escape)) {
                             out.close_now = true;
-                        } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter)) {
+                        } else if ui.input_mut(|i| take_key(i, Modifiers::SHIFT, Key::Enter)) {
                             self.step_match(false);
                             out.jump_to_active = true;
-                        } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                        } else if ui.input_mut(|i| take_key(i, Modifiers::NONE, Key::Enter)) {
                             self.step_match(true);
                             out.jump_to_active = true;
                         }
@@ -191,7 +192,7 @@ impl BufferFindState {
                                 .desired_width(210.0),
                         );
                         if r_edit.has_focus()
-                            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+                            && ui.input_mut(|i| take_key(i, Modifiers::NONE, Key::Escape))
                         {
                             out.close_now = true;
                         }
@@ -282,10 +283,20 @@ impl BufferFindState {
         text: &mut String,
         dirty: &mut EditorEdit<'_>,
     ) {
-        if let Ok((replaced, count)) =
-            tiny_core::search::replace_all_text(text, &self.query, &self.replace_with)
-            && count > 0
-        {
+        let result = tiny_core::search::replace_all_text(
+            text,
+            &self.query,
+            &self.replace_with,
+            crate::editor::files::MAX_EDITOR_BYTES_USIZE,
+        );
+        let (replaced, count) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        };
+        if count > 0 {
             if crate::editor::files::would_exceed_editor_cap(replaced.len(), 0, 0) {
                 self.error = Some("Replace All exceeds 16 MiB editor limit".to_owned());
                 return;

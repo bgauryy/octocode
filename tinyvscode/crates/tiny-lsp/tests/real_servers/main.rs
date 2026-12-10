@@ -23,6 +23,8 @@ mod all_languages;
 #[cfg(test)]
 mod checks;
 #[cfg(test)]
+mod navigation;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod web_languages;

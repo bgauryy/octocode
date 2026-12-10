@@ -114,6 +114,11 @@ pub struct Request {
 
 /// Confined calls routed from [`Bridge`] to the active, warm, or headless workspace owner.
 pub enum Call {
+    Debug {
+        args: Value,
+        cancel: CancelToken,
+        reply: Sender<Result<Value>>,
+    },
     Text {
         full: PathBuf,
         reply: Sender<Option<(String, bool)>>,

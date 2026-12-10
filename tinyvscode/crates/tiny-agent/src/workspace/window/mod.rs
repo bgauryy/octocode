@@ -262,6 +262,11 @@ pub trait Window {
         Ok(json!({ "items": [], "serverStatus": "none" }))
     }
 
+    /// Workspace-owned debug session; execution requires host authorization.
+    fn debug(&mut self, _call: &CallContext, _args: &Value) -> Result<Value> {
+        bail!("debug is not available in this window")
+    }
+
     /// Evaluates a pure WebAssembly module in a sandboxed runtime with no host imports.
     fn wasm_eval(&mut self, _call: &CallContext, _query: &WasmEvalQuery) -> Result<Value> {
         bail!("wasm_eval is not available in this window")

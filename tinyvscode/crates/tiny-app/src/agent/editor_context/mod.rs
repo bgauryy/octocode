@@ -1,5 +1,6 @@
 //! User-picked snapshots of editor text. They follow their root chat draft, never a sandbox.
 mod destination;
+mod references;
 mod send;
 #[cfg(test)]
 mod tests;

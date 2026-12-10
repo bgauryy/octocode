@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, ScrollArea, Ui};
+use eframe::egui::{self, Ui};
 
 use super::acp::AcpPhase;
 use super::transcript::draw_entries;
@@ -176,7 +176,7 @@ impl App {
         let top = (bounds.top() + f32::from(design::PAD)).min(bounds.bottom());
         let column = egui::Rect::from_x_y_ranges(chat_column(bounds), top..=bounds.bottom());
         let mut cards = ui.new_child(egui::UiBuilder::new().max_rect(column));
-        let shown = ScrollArea::vertical()
+        let shown = tiny_ui::scroll::vertical()
             .id_salt(("pending-permissions", slot))
             .max_height((transcript.bottom() - top).max(0.0))
             .min_scrolled_height(0.0)

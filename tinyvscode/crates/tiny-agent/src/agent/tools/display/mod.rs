@@ -1,6 +1,43 @@
 //! Only compact, public tool metadata belongs in conversation cards. Consent uses the full proposal.
+mod diff;
 mod receipts;
 use super::{ToolCall, Value, json};
+pub(in crate::agent) use diff::Texts;
+
+/// Learns file text from complete `read` pages and adds ACP `diff` content to a completed
+/// `edit` / `write` card (credential redacted), keeping its existing text line.
+pub(super) fn observe(
+    call: &ToolCall<'_>,
+    result: &super::Result<Value>,
+    cwd: &str,
+    key: Option<&str>,
+    state: &std::sync::Mutex<super::State>,
+    update: &mut Value,
+) {
+    let Ok(value) = result else {
+        return;
+    };
+    let mut state = state.lock().expect("turn state mutex");
+    if call.name == "read" && value["isError"] != true {
+        state.texts.observe_read(value);
+        return;
+    }
+    if update["status"] != "completed" || !matches!(call.name, "edit" | "write") {
+        return;
+    }
+    let Some(mut items) = diff::applied(call.name, &call.args, value, cwd, &mut state.texts) else {
+        return;
+    };
+    if let Some(key) = key {
+        for item in &mut items {
+            super::scrub(item, key);
+        }
+    }
+    match update["content"].as_array_mut() {
+        Some(content) => content.extend(items),
+        None => update["content"] = Value::Array(items),
+    }
+}
 
 pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
     match call.name {
@@ -12,6 +49,7 @@ pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
         "edit" => ("edit", "Edit file"),
         "write" => ("edit", "Write file"),
         "search" => ("search", "Search workspace"),
+        "debug" => ("execute", "Inspect or control debugger"),
         "lsp" => ("read", "Query language server"),
         "bash" if call.args["action"] == "start" => ("execute", "Start background command"),
         "bash" if call.args["action"] == "poll" => ("execute", "Poll background command"),
@@ -36,6 +74,9 @@ pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
 pub(super) fn tool(call: &ToolCall<'_>, status: &str) -> Value {
     let (kind, title) = presentation(call);
     let mut event = json!({"sessionUpdate":if status=="pending" {"tool_call"}else{"tool_call_update"}, "toolCallId": call.id,"title":title,"kind":kind,"status":status});
+    if status == "pending" {
+        event["rawInput"] = receipts::raw_input(call);
+    }
     if let Some(request) = receipts::request(call) {
         event["_meta"][crate::acp::PUBLIC_TOOL_REQUEST] = json!(request);
     }

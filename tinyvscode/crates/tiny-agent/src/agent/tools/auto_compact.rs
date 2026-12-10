@@ -314,8 +314,14 @@ mod tests {
         let server = std::thread::spawn(move || {
             let mut sizes = Vec::new();
             for (status, reply) in [
-                ("400 Bad Request", json!({"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}})),
-                ("200 OK", json!({"content":[{"type":"text","text":"fits now"}],"stop_reason":"end_turn"})),
+                (
+                    "400 Bad Request",
+                    json!({"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}),
+                ),
+                (
+                    "200 OK",
+                    json!({"content":[{"type":"text","text":"fits now"}],"stop_reason":"end_turn"}),
+                ),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(socket.try_clone().unwrap());

@@ -350,7 +350,7 @@ mod tests {
         assert!(has(|entry| matches!(entry, ChatEntry::Thought { .. })));
         assert!(has(|entry| matches!(entry, ChatEntry::Plan { .. })));
         assert!(has(|entry| matches!(entry, ChatEntry::Agent { .. })));
-        assert!(has(|entry| matches!(entry, ChatEntry::Note(_))));
+        assert!(has(|entry| matches!(entry, ChatEntry::Note { .. })));
         assert!(has(|entry| matches!(entry, ChatEntry::Image(_))));
         let outcomes: Vec<_> = entries
             .iter()

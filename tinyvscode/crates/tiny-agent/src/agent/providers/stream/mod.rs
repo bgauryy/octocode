@@ -4,6 +4,8 @@ mod gemini;
 mod openai;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thinking_tests;
 
 use super::Wire;
 use anyhow::{Context, Result, bail, ensure};
@@ -18,6 +20,28 @@ pub(in crate::agent) fn decode(
     emit: &mut dyn FnMut(String) -> Result<()>,
 ) -> Result<Value> {
     decode_with_thoughts(reader, wire, key, emit, &mut |_| Ok(()))
+}
+
+/// A provider's mid-stream error event, with its own message (bounded, credential redacted).
+fn stream_error(error: &Value, secret: &str) -> String {
+    let message: String = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect();
+    let message = if secret.is_empty() {
+        message
+    } else {
+        message.replace(secret, "[redacted]")
+    };
+    if message.trim().is_empty() {
+        "Provider stream failed".to_owned()
+    } else {
+        format!("Provider stream failed: {}", message.trim())
+    }
 }
 
 pub(in crate::agent) fn decode_with_thoughts(
@@ -58,7 +82,9 @@ pub(in crate::agent) fn decode_with_thoughts(
                 } else {
                     let chunk: Value = serde_json::from_str(payload)
                         .map_err(|_| anyhow::anyhow!("Invalid provider stream event"))?;
-                    ensure!(chunk.get("error").is_none(), "Provider stream failed");
+                    if let Some(error) = chunk.get("error") {
+                        bail!("{}", stream_error(error, secret));
+                    }
                     let (text, thought) = match &mut response {
                         Response::OpenAi(state) => state.push(&chunk)?,
                         Response::Anthropic(state) => state.push(&chunk)?,

@@ -241,10 +241,7 @@ impl Host {
 mod tests {
     use super::*;
     use crate::direct::{
-        CachePolicy,
-        binding::Binding,
-        history::History,
-        permissions::SessionPermissions,
+        CachePolicy, binding::Binding, history::History, permissions::SessionPermissions,
         server::HarnessConfig,
     };
     use std::collections::BTreeMap;
@@ -323,13 +320,21 @@ mod tests {
 
         // Mutating the fork's permissions or history never mutates the parent.
         assert_eq!(
-            host.sessions[&fork_id].permissions.lock().unwrap().snapshot()["denyGlobs"],
+            host.sessions[&fork_id]
+                .permissions
+                .lock()
+                .unwrap()
+                .snapshot()["denyGlobs"],
             json!(["src/gen/**"])
         );
         host.manage_permissions(&fork_id, &json!({"action": "deny_glob", "glob": "docs/**"}))
             .unwrap();
         assert_eq!(
-            host.sessions[parent_id].permissions.lock().unwrap().snapshot()["denyGlobs"],
+            host.sessions[parent_id]
+                .permissions
+                .lock()
+                .unwrap()
+                .snapshot()["denyGlobs"],
             json!(["src/gen/**"])
         );
         let (fork_disk, fork_pending, fork_model) = host.journal.load(&fork_id, "/ws").unwrap();

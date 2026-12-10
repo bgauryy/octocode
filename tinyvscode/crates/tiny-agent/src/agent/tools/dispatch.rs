@@ -68,7 +68,7 @@ pub(super) fn execute_stated(
         super::a2a_tool::execute(scope, connector, &call.args, request, state)
     } else if call.name == super::swarm_tool::NAME {
         (scope.update)(update("in_progress"))?;
-        super::swarm_tool::execute(scope, connector, &call.args, request, state)
+        super::swarm_tool::execute(scope, connector, call.id, &call.args, request, state)
     } else {
         run_governed(
             scope,
@@ -84,6 +84,8 @@ pub(super) fn execute_stated(
     let visible =
         !external.is_skill(name) && !matches!(call.name, "activate_skill" | "read_skill_file");
     let mut update = display::finished(call, &result, visible, request.secret.as_deref());
+    let key = request.secret.as_deref();
+    display::observe(call, &result, &scope.cwd, key, state, &mut update);
     if update["status"] == "completed" {
         if let Some(rev) = external.tool_revision(name) {
             record_hot_use(&scope.cwd, rev, now_unix_secs());
@@ -203,7 +205,26 @@ fn proposal(
             );
         }
         let path = call.args["path"].as_str().unwrap_or("");
-        if spec.read_only {
+        if call.name == "debug"
+            && !matches!(
+                call.args["action"].as_str(),
+                Some("status" | "output" | "stack" | "scopes")
+            )
+        {
+            (
+                call.args.to_string(),
+                PermissionScope::Bash {
+                    cwd: scope.cwd.clone(),
+                    command: format!("debug {}", call.args),
+                },
+            )
+        } else if spec.read_only
+            || (call.name == "debug"
+                && matches!(
+                    call.args["action"].as_str(),
+                    Some("status" | "output" | "stack" | "scopes")
+                ))
+        {
             (path.to_owned(), PermissionScope::SafeRead)
         } else if matches!(call.name, "edit" | "write") {
             (

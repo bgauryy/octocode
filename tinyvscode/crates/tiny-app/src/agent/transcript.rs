@@ -167,7 +167,7 @@ fn streaming_reply_is_current(entries: &[ChatEntry], turn: TurnDisplay) -> bool 
 fn is_activity(entry: &ChatEntry) -> bool {
     matches!(
         entry,
-        ChatEntry::Tool(_) | ChatEntry::Plan { .. } | ChatEntry::Note(_)
+        ChatEntry::Tool(_) | ChatEntry::Plan { .. } | ChatEntry::Note { .. }
     ) || entry.role() == Some(super::acp::chat_text::Role::Thought)
 }
 
@@ -214,7 +214,7 @@ fn draw_chat_entry(
         | ChatEntry::Continuation { .. }
         | ChatEntry::Plan { .. }
         | ChatEntry::Tool(_) => unreachable!("handled by draw_entries"),
-        ChatEntry::Note(note) => {
+        ChatEntry::Note { text: note, .. } => {
             ui.label(
                 RichText::new(note.as_str())
                     .text_style(TextStyle::Small)

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use eframe::egui::{self, ScrollArea, Sense, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, Sense, Ui, UiBuilder, Vec2};
 use tiny_core::git::DiffKind;
 
 use crate::app::{App, Tab};
@@ -120,7 +120,7 @@ impl App {
         let mut clicked_tab = None;
         let mut pinned_tab = None;
         ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
-            ScrollArea::horizontal()
+            tiny_ui::scroll::horizontal()
                 .id_salt("editor-tabs")
                 .auto_shrink(false)
                 .show(ui, |ui| {

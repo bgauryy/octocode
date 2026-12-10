@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, FontId, Galley, Id, ScrollArea, Ui};
+use eframe::egui::{self, FontId, Galley, Id, Ui};
 
 use crate::editor::brackets::tint_brackets_in_range;
 use crate::editor::conflict;
@@ -301,9 +301,9 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     let prefs = EditorPrefs::current(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let area = if prefs.word_wrap {
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
     } else {
-        ScrollArea::both()
+        tiny_ui::scroll::both()
     }
     .id_salt(("editor", editor.id))
     .auto_shrink(false);
@@ -331,8 +331,7 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
             id,
             &font,
             colors,
-            row,
-            gutter,
+            windowed_edit::Geometry { gutter, row },
             prefs.word_wrap,
             reveal,
         );

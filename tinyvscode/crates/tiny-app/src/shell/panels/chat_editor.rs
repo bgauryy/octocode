@@ -301,7 +301,7 @@ mod tests {
             },
         ];
         let entries = [
-            ChatEntry::Note("Connection note".into()),
+            ChatEntry::note(crate::agent::NoteKind::Info, "Connection note"),
             ChatEntry::User("  ".into()),
             ChatEntry::User("First\n  prompt".into()),
             ChatEntry::User("Second prompt".into()),

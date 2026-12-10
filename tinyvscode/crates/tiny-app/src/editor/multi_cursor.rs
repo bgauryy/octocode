@@ -93,7 +93,7 @@ impl MultiCursor {
         if self.ranges.is_empty() {
             return false;
         }
-        let escaped = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let escaped = ui.input_mut(|i| tiny_ui::input::take_key(i, Modifiers::NONE, Key::Escape));
         if escaped {
             self.ranges.clear();
         }

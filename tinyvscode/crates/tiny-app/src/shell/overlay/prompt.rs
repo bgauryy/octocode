@@ -111,10 +111,10 @@ impl Overlay {
         let mut open = true;
         let mut send = false;
         ctx.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Enter) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) {
                 send = true;
             }
         });

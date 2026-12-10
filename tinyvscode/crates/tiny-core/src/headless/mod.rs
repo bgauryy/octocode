@@ -87,6 +87,7 @@ pub fn run_headless_until(
     let mut plugins =
         HeadlessPluginHost::new(home.to_path_buf(), root.clone(), restricted, config, store);
     let mut activity = ActivityLog::default();
+    let mut debugger = tiny_lsp::dap::controller::Debugger::default();
     // Files the bridge was left to write, until it says it has.
     let mut written: Vec<PathBuf> = Vec::new();
     let started = std::time::Instant::now();
@@ -105,6 +106,7 @@ pub fn run_headless_until(
         {
             break;
         }
+        debugger.poll();
         let wait = max_run.map_or(poll_step, |limit| {
             limit.saturating_sub(started.elapsed()).min(poll_step)
         });
@@ -122,6 +124,7 @@ pub fn run_headless_until(
                     &mut plugins,
                     &mut activity,
                     &mut written,
+                    &mut debugger,
                 );
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -184,6 +187,7 @@ fn serve_headless_call(
     plugins: &mut HeadlessPluginHost,
     activity: &mut ActivityLog,
     written: &mut Vec<PathBuf>,
+    debugger: &mut tiny_lsp::dap::controller::Debugger,
 ) {
     match call {
         Call::Text { full, reply } => {
@@ -231,6 +235,18 @@ fn serve_headless_call(
         }
         Call::Diagnostics { query, reply } => {
             let _ = reply.send(lsp.answer_diagnostics(&query));
+        }
+        Call::Debug {
+            args,
+            cancel,
+            reply,
+        } => {
+            let result = if cancel.is_cancelled() {
+                Err(anyhow::anyhow!("debug cancelled"))
+            } else {
+                debugger.tool(&args, root.to_path_buf(), !restricted, noop_wake())
+            };
+            let _ = reply.send(result);
         }
         Call::Lsp { query, reply } => {
             let _ = reply.send(lsp.prepare_lsp(&query));

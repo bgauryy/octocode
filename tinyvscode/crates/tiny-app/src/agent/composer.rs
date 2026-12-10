@@ -1,5 +1,5 @@
 //! A compact chat footer. Long drafts scroll independently from its actions and transcript.
-use eframe::egui::{self, Key, ScrollArea, Stroke, TextEdit, Ui};
+use eframe::egui::{self, Stroke, TextEdit, Ui};
 use tiny_core::config::AgentKind;
 
 use super::acp::AcpPhase;
@@ -8,6 +8,9 @@ use crate::app::App;
 use crate::shell::smoke::publish_button;
 use tiny_ui::{design, theme};
 mod actions;
+mod file_picker;
+mod keys;
+mod picker;
 pub(super) mod queue_rows;
 mod skill_picker;
 
@@ -109,11 +112,14 @@ impl App {
             super::activity_label::current(phase, awaiting_prompt, state.entries, visible_thought);
         let input_id = ui.make_persistent_id(("chat-draft", connection, slot));
         let focused = ui.memory(|memory| memory.has_focus(input_id));
-        if focused && trusted {
-            skill_picker::keys(ui.ctx(), input_id, draft, direct);
-        }
-        let submit = focused
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+        let slash = skill_picker::Slash {
+            direct,
+            sessions: state.capabilities.can_compact_session,
+            workspace: &workspace,
+            personal: &self.home,
+        };
+        let lists = trusted.then_some((&slash, self.files.as_slice()));
+        let submit = focused && keys::submit(ui.ctx(), input_id, draft, lists);
         let mut sent = false;
         let mut clicks = actions::Clicks::default();
         let mut selection = None;
@@ -122,14 +128,9 @@ impl App {
             ui.spacing_mut().item_spacing.y = design::UNIT;
             let input = draft_input(ui, draft, input_id, focus, chat);
             if trusted {
-                skill_picker::show(
-                    &input,
-                    draft,
-                    &workspace,
-                    &self.home,
-                    direct,
-                    ui.available_width(),
-                );
+                skill_picker::show(&input, draft, &slash);
+                let files = (!self.files.is_empty()).then_some(self.files.as_slice());
+                file_picker::show(&input, draft, files);
             }
             let can_send = trusted && !queue_full && !draft.trim().is_empty();
             let spec = actions::Row {
@@ -162,10 +163,13 @@ impl App {
                 skill_picker::restore_focus(ui.ctx(), input_id, draft);
             }
         });
+        let listing = file_picker::active(ui.ctx(), input_id, draft).is_some();
+        let slashing = skill_picker::active(draft);
         if sent {
             let prompt = std::mem::take(draft);
             self.send_acp_prompt(&prompt);
         }
+        self.follow_lists(ui, input_id, listing, slashing);
         if clicks.stop {
             self.cancel_active_acp();
         }
@@ -179,6 +183,22 @@ impl App {
             self.apply_model_action(slot, selection);
         }
         self.finish_context_control(clicks.context, phase, compact_context.is_some(), input_id);
+    }
+
+    /// Lists the workspace's files each time an `@` list opens, as Quick Open does.
+    fn follow_lists(&self, ui: &Ui, input_id: egui::Id, listing: bool, slashing: bool) {
+        let id = input_id.with("file-list-open");
+        let was = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        if listing && !was {
+            self.request_workspace_files();
+        }
+        if !listing {
+            picker::closed(ui, input_id.with("file-list"));
+        }
+        if !slashing {
+            picker::closed(ui, input_id.with("slash-list"));
+        }
+        ui.data_mut(|d| d.insert_temp(id, listing));
     }
 
     fn finish_context_control(
@@ -225,7 +245,7 @@ fn draft_input(
     let hint = if ui.available_width() < 4.0 * design::TAB_MIN {
         "Message…"
     } else {
-        "Message the agent · / for skills"
+        "Message the agent · / for skills and commands · @ for files"
     };
     let empty = draft.is_empty();
     let edit = TextEdit::multiline(draft)
@@ -234,9 +254,10 @@ fn draft_input(
         .desired_rows(1)
         .desired_width(f32::INFINITY)
         .frame(egui::Frame::NONE)
+        .return_key(keys::NEW_LINE)
         .hint_text(hint);
     let input_height = (ui.available_height() - design::BUTTON - design::UNIT).max(0.0);
-    let input = ScrollArea::vertical()
+    let input = tiny_ui::scroll::vertical()
         .id_salt(input_id.with("draft-scroll"))
         .min_scrolled_height(0.0)
         .scroll_bar_visibility(if empty {

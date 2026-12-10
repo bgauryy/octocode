@@ -9,10 +9,12 @@ pub(in crate::agent) mod a2a_tool;
 pub(in crate::agent) mod ask;
 mod auto_compact;
 mod batch;
+mod parallel;
 pub(in crate::agent) mod codemod;
 pub(in crate::agent) mod connector;
 mod dispatch;
 mod display;
+pub(in crate::agent) use display::Texts;
 pub(in crate::agent) mod external;
 pub(in crate::agent) mod facade;
 mod guardrails;
@@ -133,6 +135,7 @@ fn run_loop(
     let writer = state.lock().expect("turn state mutex").round_writer.clone();
     let mut turn = batch::Turn {
         connector: &mut connector,
+        pool: parallel::Pool::default(),
         external: &mut external,
         loop_guard: &mut loop_guard,
         writer: writer.as_ref(),
@@ -181,8 +184,9 @@ fn run_loop(
                 json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":commentary}}),
             )?;
         }
-        let results =
-            batch::execute_batch(scope, &mut turn, &mut live, &batch, prepared, request, state)?;
+        let results = batch::execute_batch(
+            scope, &mut turn, &mut live, &batch, prepared, request, state,
+        )?;
         round_history::finish(
             wire,
             live.body,

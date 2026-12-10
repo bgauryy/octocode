@@ -3,7 +3,7 @@
 //! panels never double-stack or squeeze the central editor area.
 
 use eframe::egui::{
-    Align, Layout, Popup, ScrollArea, Sense, Ui, UiBuilder, Vec2, scroll_area::ScrollBarVisibility,
+    Align, Layout, Popup, Sense, Ui, UiBuilder, Vec2, scroll_area::ScrollBarVisibility,
 };
 
 use tiny_core::plugin::Placement;
@@ -184,7 +184,7 @@ impl App {
             }
         } else {
             let (chosen_idx, chosen_plugin, chosen_view, _) = &plugin_tabs[active_plugin_idx];
-            ScrollArea::vertical()
+            tiny_ui::scroll::vertical()
                 .id_salt(("plugin-panel", "right", chosen_plugin, chosen_view))
                 .auto_shrink(false)
                 .show(ui, |ui| {
@@ -241,7 +241,7 @@ impl App {
                 // must not widen the panel, which would slide it under the editor.
                 let buttons = 2.0 * (design::ICON_BUTTON + design::UNIT);
                 let room = (ui.available_width() - buttons).max(0.0);
-                ScrollArea::horizontal()
+                tiny_ui::scroll::horizontal()
                     .id_salt("right-panel-tabs")
                     .max_width(room)
                     .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)

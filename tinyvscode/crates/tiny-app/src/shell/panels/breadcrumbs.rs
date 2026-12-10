@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Id, Pos2, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Id, Pos2, Sense, Ui, Vec2};
 
 use super::{facts, note};
 use crate::app::{Action, App, Tab};
@@ -58,7 +58,7 @@ impl App {
             if widths.first_visible > 0 {
                 let more = crumb(ui, "…", weak, "Show parent folders", widths.more);
                 egui::Popup::menu(&more).show(|ui| {
-                    ScrollArea::vertical()
+                    tiny_ui::scroll::vertical()
                         .max_height(ui.ctx().content_rect().height() * 0.6)
                         .show(ui, |ui| {
                             for (at, name) in crumbs.iter().take(widths.first_visible).enumerate() {

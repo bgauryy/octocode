@@ -203,7 +203,14 @@ impl Host {
             Ok(done) if !pending.cancelled => done,
             unfinished => {
                 let error = unfinished.err().map(|error| format!("{error:#}"));
-                return session.end_unfinished(&self.journal, key, pending, error, plan, usage);
+                return session.end_unfinished(
+                    &self.journal,
+                    key,
+                    pending,
+                    error,
+                    plan,
+                    usage.as_ref(),
+                );
             }
         };
         pending.display.extend(plan);
@@ -249,14 +256,14 @@ impl Session {
         mut pending: super::Pending,
         error: Option<String>,
         plan: Option<Value>,
-        usage: Option<crate::usage::TurnUsage>,
+        usage: Option<&crate::usage::TurnUsage>,
     ) -> Result<()> {
         if (usage.is_some() || plan.is_some() || !pending.display.is_empty())
             && self
-                .settle_partial(journal, key, &mut pending, plan, usage.as_ref())
+                .settle_partial(journal, key, &mut pending, plan, usage)
                 .is_err()
         {
-            if let Some(usage) = &usage {
+            if let Some(usage) = usage {
                 chunk(key, &receipt(usage))?;
             }
             return emit(&rpc::error_response(
@@ -269,12 +276,12 @@ impl Session {
         }
         let Some(error) = error else {
             let mut result = json!({"stopReason":"cancelled"});
-            if let Some(usage) = &usage {
+            if let Some(usage) = usage {
                 usage.attach(&mut result);
             }
             return emit(&rpc::response(pending.id, result));
         };
-        if let Some(usage) = &usage {
+        if let Some(usage) = usage {
             chunk(key, &receipt(usage))?;
         }
         // Best effort: an unwritable journal keeps the turn pending, reported as interrupted.
@@ -300,8 +307,7 @@ impl Session {
                 display: std::mem::take(&mut pending.display).into(),
             });
         }
-        self.history
-            .extend(plan.map(crate::direct::plan::receipt));
+        self.history.extend(plan.map(crate::direct::plan::receipt));
         self.history.extend(usage.map(receipt));
         journal
             .write_turn(key, &self.cwd, &self.history, &self.model)
@@ -310,110 +316,5 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_partial_round_survives_restart_and_finishes_in_place_after_other_events() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.octocode/tmp/tiny-direct-tests");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let temp = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(temp.path().into());
-        let key = "direct-partial";
-        let mut session = Session {
-            model: "model".into(),
-            cwd: "workspace".into(),
-            external: vec![],
-            permissions: std::sync::Arc::default(),
-            cache_policy: crate::direct::CachePolicy::Short,
-            history: vec![Message::User("Apply changes".into())],
-            pending: Some(super::super::Pending {
-                id: json!(1),
-                turn: crate::direct::Turn(std::sync::Arc::default()),
-                cancelled: false,
-                streamed: false,
-                _write_lock: journal.lock(key).unwrap(),
-                display: vec![json!({"id":"first"})],
-                partial_round: None,
-                queued_compact: Vec::new(),
-            }),
-        };
-        journal
-            .write(key, &session.cwd, &session.history, true, &session.model)
-            .unwrap();
-        session
-            .record_round(&journal, key, vec![json!("first"), json!("unknown")], false)
-            .unwrap();
-        let (recovered, pending, _) = journal.load(key, "workspace").unwrap();
-        assert!(pending);
-        assert!(
-            matches!(&recovered[1], Message::ToolExchange {rows,display} if rows[1]=="unknown" && display.len()==1)
-        );
-        session.history.push(Message::ToolExchange {
-            rows: vec![],
-            display: vec![json!({"meta":"plan"})].into(),
-        });
-        session
-            .pending
-            .as_mut()
-            .unwrap()
-            .display
-            .push(json!({"id":"second"}));
-        session
-            .record_round(&journal, key, vec![json!("first"), json!("second")], true)
-            .unwrap();
-        let (rows, _, _) = journal.load(key, "workspace").unwrap();
-        assert_eq!(rows.len(), 3);
-        assert!(
-            matches!(&rows[1],Message::ToolExchange {rows,display} if rows[1]=="second" && display.as_ref()==[json!({"id":"first"}),json!({"id":"second"})])
-        );
-        assert!(session.pending.as_ref().unwrap().partial_round.is_none());
-    }
-
-    #[test]
-    fn failed_commit_preserves_history_and_other_chats_can_finish() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.octocode/tmp/tiny-direct-tests");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(dir.path().to_owned());
-        // A directory at the target forces atomic replacement to fail even for root.
-        std::fs::create_dir(dir.path().join("direct-failed.json")).unwrap();
-        let mut session = Session {
-            model: "test".into(),
-            cwd: "workspace".into(),
-            history: vec![Message::User("earlier".into())],
-            pending: None,
-            external: vec![],
-            permissions: std::sync::Arc::default(),
-            cache_policy: crate::direct::CachePolicy::Short,
-        };
-        assert!(
-            session
-                .save_turn(
-                    &journal,
-                    "direct-failed",
-                    vec![json!({"tool":"read"})],
-                    vec![],
-                    "answer".into(),
-                    None
-                )
-                .is_err()
-        );
-        assert_eq!(session.history.len(), 1);
-        session
-            .save_turn(
-                &journal,
-                "direct-other",
-                vec![],
-                vec![],
-                "done".into(),
-                None,
-            )
-            .unwrap();
-        let (rows, pending, _) = journal.load("direct-other", &session.cwd).unwrap();
-        assert!(!pending);
-        assert_eq!(rows.len(), 2);
-    }
-}
+#[path = "completion_tests.rs"]
+mod tests;

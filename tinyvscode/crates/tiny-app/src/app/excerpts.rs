@@ -114,8 +114,10 @@ impl App {
                 .add_enabled(row.text != *original, egui::Button::new("Apply"))
                 .clicked()
             {
-                apply(editor, *id, *revision, range.clone(), original, &row.text);
-                reload = true;
+                reload = apply(editor, *id, *revision, range.clone(), original, &row.text);
+                if !reload {
+                    ui.label("Cannot apply: source changed or editor size limit exceeded.");
+                }
             }
         });
         if reload {

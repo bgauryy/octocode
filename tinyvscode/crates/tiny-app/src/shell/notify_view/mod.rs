@@ -11,9 +11,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{
-    self, Align2, Context, Id, Order, Popup, RectAlign, Response, RichText, ScrollArea, Vec2,
-};
+use eframe::egui::{self, Align2, Context, Id, Order, Popup, RectAlign, Response, RichText, Vec2};
 use tiny_core::config::Store;
 use tiny_core::notify::{Center, Limits, NeverStore, Source};
 
@@ -185,7 +183,7 @@ impl Notifications {
             ui.set_min_width(design::DIALOG_WIDTH);
             let total = center.history().len();
             if let Some(offer) = center.visible().find(|n| offer_in_bell(ui.ctx(), n)) {
-                ScrollArea::vertical()
+                tiny_ui::scroll::vertical()
                     .id_salt("project-setup-notification")
                     .max_height(ui.ctx().content_rect().height() * 0.45)
                     .show(ui, |ui| toast(ui, theme, offer, &mut self.events));

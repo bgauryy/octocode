@@ -39,17 +39,7 @@ pub(crate) fn handle_call(app: &mut App, call: Call) {
             let _ = reply.send(text);
         }
         Call::Unsaved { reply } => {
-            let unsaved = app
-                .tabs
-                .iter()
-                .filter_map(|tab| match tab {
-                    Tab::Editor(editor) if editor.dirty => {
-                        Some((editor.path.clone(), editor.text.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let _ = reply.send(unsaved);
+            let _ = reply.send(unsaved_texts(app));
         }
         Call::Edit {
             full,
@@ -101,6 +91,13 @@ pub(crate) fn handle_call(app: &mut App, call: Call) {
         Call::Diagnostics { query, reply } => {
             let _ = reply.send(app.answer_agent_diagnostics(&query));
         }
+        Call::Debug {
+            args,
+            cancel,
+            reply,
+        } => {
+            let _ = reply.send(debug_call(app, &args, cancel.is_cancelled()));
+        }
         Call::Lsp { query, reply } => {
             let _ = reply.send(app.prepare_agent_lsp(&query));
         }
@@ -126,6 +123,29 @@ pub(crate) fn handle_call(app: &mut App, call: Call) {
         Call::PluginTool(call) => app.start_agent_plugin_tool(call),
         Call::Record(event) => app.agent.activity.record(event),
     }
+}
+
+fn unsaved_texts(app: &App) -> Vec<(std::path::PathBuf, String)> {
+    app.tabs
+        .iter()
+        .filter_map(|tab| match tab {
+            Tab::Editor(editor) if editor.dirty => Some((editor.path.clone(), editor.text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn debug_call(app: &mut App, args: &Value, cancelled: bool) -> Result<Value> {
+    if cancelled {
+        bail!("debug cancelled");
+    }
+    let ctx = app.ctx.clone();
+    app.ui_state.debugger.tool(
+        args,
+        app.root.clone(),
+        !app.restricted,
+        std::sync::Arc::new(move || ctx.request_repaint()),
+    )
 }
 
 fn post_agent_notice(
@@ -355,45 +375,5 @@ fn open(app: &mut App, full: &Path, name: &str, line: Option<usize>, diff: bool)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn open_tab_agent_write_rejects_over_16_mib_without_mutating_buffer() {
-        let home = tempfile::TempDir::new().unwrap();
-        let ws = tempfile::TempDir::new().unwrap();
-        let file = ws.path().join("lib.rs");
-        std::fs::write(&file, "pub fn ok() {}\n").unwrap();
-
-        let mut app = App::for_test(home.path().to_path_buf(), ws.path().to_path_buf(), true);
-        app.open_text(&file, None, true);
-        super::super::revert::tests::pump_until(&mut app, |a| !a.tabs.is_empty());
-        assert_eq!(app.tabs.len(), 1);
-
-        let oversized =
-            "x".repeat(usize::try_from(crate::editor::files::MAX_EDITOR_BYTES).unwrap() + 1);
-        let (reply, rx) = std::sync::mpsc::channel();
-        handle_call(
-            &mut app,
-            Call::Write {
-                full: file.clone(),
-                shown: "lib.rs".into(),
-                content: oversized,
-                expected_revision: None,
-                reply,
-            },
-        );
-        let err = rx
-            .recv()
-            .unwrap()
-            .expect("matched open tab")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("16 MiB"), "unexpected error: {err}");
-        let Tab::Editor(ed) = &app.tabs[0] else {
-            panic!("expected editor tab");
-        };
-        assert_eq!(ed.text, "pub fn ok() {}\n");
-        assert!(!ed.dirty);
-    }
-}
+#[path = "ui_tests.rs"]
+mod tests;

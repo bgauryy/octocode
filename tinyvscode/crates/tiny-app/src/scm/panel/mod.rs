@@ -211,9 +211,13 @@ impl App {
                         .chain([change.path.clone()])
                         .collect()
                 };
-                if input.consume_key(Modifiers::NONE, Key::S) && kind == DiffKind::Unstaged {
+                if tiny_ui::input::take_key(input, Modifiers::NONE, Key::S)
+                    && kind == DiffKind::Unstaged
+                {
                     actions.push(crate::app::Action::Stage(paths()));
-                } else if input.consume_key(Modifiers::NONE, Key::U) && kind == DiffKind::Staged {
+                } else if tiny_ui::input::take_key(input, Modifiers::NONE, Key::U)
+                    && kind == DiffKind::Staged
+                {
                     actions.push(crate::app::Action::Unstage(paths()));
                 }
             }

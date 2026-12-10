@@ -212,7 +212,7 @@ fn drive_ask_and_permission_model(model: &TcpListener) {
 
 #[test]
 fn duplicate_read_guard_stops_spinning_reads_and_resets_after_interactive_or_mutating_step() {
-    use crate::{LocalListener, mcp::serve_local, tests::FakeWindow};
+    use crate::LocalListener;
 
     let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../.octocode/tmp/tiny-direct-tests");
@@ -220,11 +220,8 @@ fn duplicate_read_guard_stops_spinning_reads_and_resets_after_interactive_or_mut
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let socket = dir.path().join("window");
     let editor = LocalListener::bind_loopback_token(&socket).unwrap();
-    let editor_handle = std::thread::spawn(move || {
-        let mut win = FakeWindow::with_files(&[("a.rs", "body", false)]);
-        serve_local(editor.accept().unwrap(), &mut win).unwrap();
-        win
-    });
+    // r1 and r2 run as parallel reads on their own connections.
+    let editor_handle = serve_windows(editor, &[("a.rs", "body", false)]);
     let model = TcpListener::bind("127.0.0.1:0").unwrap();
     let pending = request(
         format!("http://{}/v1", model.local_addr().unwrap()),
@@ -270,7 +267,7 @@ fn duplicate_read_guard_stops_spinning_reads_and_resets_after_interactive_or_mut
     );
     drop(turn);
     let final_req = model_handle.join().unwrap();
-    let win = editor_handle.join().unwrap();
+    let windows = editor_handle.join().unwrap();
     let result = |id: &str| -> Value {
         let row = final_req["messages"]
             .as_array()
@@ -284,13 +281,12 @@ fn duplicate_read_guard_stops_spinning_reads_and_resets_after_interactive_or_mut
     assert_eq!(r3["isError"], true);
     assert!(r3.to_string().contains("Duplicate read-only tool call"));
     assert_eq!(result("r4")["content"][1]["text"], "body");
-    assert_eq!(
-        win.calls
-            .iter()
-            .map(|(tool, _)| tool.as_str())
-            .collect::<Vec<_>>(),
-        ["context", "read", "read", "read"]
-    );
+    let mut tools: Vec<&str> = windows
+        .iter()
+        .flat_map(|w| w.calls.iter().map(|(tool, _)| tool.as_str()))
+        .collect();
+    tools.sort_unstable();
+    assert_eq!(tools, ["context", "read", "read", "read"], "r3 never ran");
 }
 
 #[test]

@@ -6,6 +6,7 @@ pub(in crate::app) mod lean_actions;
 pub(in crate::app) mod replace;
 pub(in crate::app) mod ux_actions;
 mod workspace_actions;
+mod workspace_edits;
 
 use std::collections::VecDeque;
 use std::path::Path;

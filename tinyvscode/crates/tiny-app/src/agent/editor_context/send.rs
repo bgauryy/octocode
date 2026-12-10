@@ -1,6 +1,6 @@
 //! Submit the current draft to its ACP session, or queue it until the session is ready.
 use crate::agent::acp::queue::{self, MAX_QUEUED};
-use crate::agent::acp::{AcpPhase, ChatEntry};
+use crate::agent::acp::{AcpPhase, ChatEntry, NoteKind};
 use crate::app::App;
 
 /// Why a prompt did not reach the agent.
@@ -110,10 +110,12 @@ impl App {
     }
 
     fn dispatch_prompt(&mut self, slot: usize, trimmed: &str) -> Result<(), Unsent> {
+        let referenced = self.with_file_references(slot, trimmed);
+        let text = referenced.as_deref().unwrap_or(trimmed);
         let (prompt, media_blocks) = if slot == 0 {
             match (
-                self.contextual_prompt(trimmed),
-                self.contextual_media_blocks(trimmed),
+                self.contextual_prompt(text),
+                self.contextual_media_blocks(text),
             ) {
                 (Ok(p), Ok(m)) => (p, m),
                 (Err(error), _) | (_, Err(error)) => return Err(Unsent::Failed(error)),
@@ -140,17 +142,17 @@ impl App {
         {
             let summary = trimmed.trim_start_matches("/compact").trim();
             if summary.is_empty() {
-                s.push_entry(ChatEntry::Note("Add a summary after /compact with decisions, open work and constraints to retain.".to_owned()));
+                s.push_entry(ChatEntry::note(NoteKind::Info, "Add a summary after /compact with decisions, open work and constraints to retain."));
             } else {
                 client.compact(&sid, summary).map_err(Unsent::Failed)?;
-                *s.phase = AcpPhase::Compacting;
+                s.compact_between_turns();
             }
             return Ok(());
         }
         if let Some((blocks, _)) = &media_blocks {
             client.prompt_blocks(&sid, blocks)
         } else {
-            client.prompt(&sid, prompt.as_deref().unwrap_or(trimmed))
+            client.prompt(&sid, prompt.as_deref().unwrap_or(text))
         }
         .map_err(Unsent::Failed)?;
         if let Some(context) = s.context.as_mut() {
@@ -159,7 +161,7 @@ impl App {
         if let Some((_, Some(img_bytes))) = media_blocks {
             s.append_image(Some(img_bytes.into()));
         }
-        s.start_user(prompt.as_deref().unwrap_or(trimmed));
+        s.start_user(prompt.as_deref().unwrap_or(text));
         *s.phase = AcpPhase::Busy;
         Ok(())
     }

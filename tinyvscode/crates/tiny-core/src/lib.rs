@@ -15,6 +15,8 @@ pub mod bridge;
 pub mod buffer;
 pub mod codec;
 pub mod crash;
+pub mod debuggers;
+mod debugger_catalog;
 pub mod fs;
 pub mod grammar;
 pub mod headless;

@@ -19982,6 +19982,13 @@ var ManifestV1Schema = external_exports.strictObject({
       message: 'at most 1 view may use placement = "rail" per plugin'
     });
   }
+  const adapterNames = /* @__PURE__ */ new Set();
+  for (const adapter of m.adapter) {
+    if (adapterNames.has(adapter.name)) {
+      ctx.addIssue({ code: "custom", path: ["adapter"], message: `duplicate adapter "${adapter.name}"` });
+    }
+    adapterNames.add(adapter.name);
+  }
   const cmdIds = /* @__PURE__ */ new Set();
   for (const c of m.command) {
     if (cmdIds.has(c.id)) {

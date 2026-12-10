@@ -85,7 +85,7 @@ fn show_pages(ui: &mut Ui, entries: &[ChatEntry], title: &str) {
         }
     });
     ui.data_mut(|d| d.insert_temp(id, selected));
-    egui::ScrollArea::vertical()
+    tiny_ui::scroll::vertical()
         .id_salt(("source-body", selected))
         .max_height((ui.clip_rect().height() * 0.6).max(48.0))
         .auto_shrink([false, true])

@@ -29,6 +29,9 @@ impl Drop for ScratchDir {
     }
 }
 
+/// Guards only against a deadlock: a passing wait returns as soon as the command exits, so the
+/// bound is generous enough for a machine saturated by parallel builds.
+const DEADLOCK_BOUND: Duration = Duration::from_mins(1);
 #[test]
 fn shared_build_semaphore_clamps_slots_and_exposes_metrics() {
     let low = BuildSemaphore::new(0);
@@ -85,12 +88,8 @@ fn two_exec_governors_sharing_semaphore_serialize_heavy_commands() {
         })
         .expect("create b");
 
-    let ea = gov_a
-        .wait_for_exit(&ta, Duration::from_secs(5))
-        .expect("wait a");
-    let eb = gov_b
-        .wait_for_exit(&tb, Duration::from_secs(5))
-        .expect("wait b");
+    let ea = gov_a.wait_for_exit(&ta, DEADLOCK_BOUND).expect("wait a");
+    let eb = gov_b.wait_for_exit(&tb, DEADLOCK_BOUND).expect("wait b");
     assert_eq!(ea.exit_code, Some(0));
     assert_eq!(eb.exit_code, Some(0));
     assert_eq!(sem.in_use_count(), 0);
@@ -286,15 +285,11 @@ fn explicit_args_shell_wrapper_is_throttled_by_build_semaphore() {
         .expect("create b");
 
     assert_eq!(
-        gov.wait_for_exit(&ta, Duration::from_secs(5))
-            .unwrap()
-            .exit_code,
+        gov.wait_for_exit(&ta, DEADLOCK_BOUND).unwrap().exit_code,
         Some(0)
     );
     assert_eq!(
-        gov.wait_for_exit(&tb, Duration::from_secs(5))
-            .unwrap()
-            .exit_code,
+        gov.wait_for_exit(&tb, DEADLOCK_BOUND).unwrap().exit_code,
         Some(0)
     );
 
@@ -375,7 +370,7 @@ fn background_heavy_session_does_not_starve_foreground_build_slot() {
         })
         .expect("start foreground build");
     let exit = gov
-        .wait_for_exit(&fg_tid, Duration::from_secs(3))
+        .wait_for_exit(&fg_tid, DEADLOCK_BOUND)
         .expect("foreground build must not deadlock behind background watcher");
     assert_eq!(exit.exit_code, Some(0));
     assert_eq!(gov.output(&fg_tid).unwrap().output, "fg-ok");

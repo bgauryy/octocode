@@ -112,9 +112,9 @@ fn send_button(ui: &mut Ui, colors: &theme::Theme, spec: &Row<'_>, narrow: bool)
     let tip = if spec.draft == Draft::QueueFull {
         "The queue is full. Send or remove a queued message first"
     } else if spec.phase == AcpPhase::Idle {
-        "Send (Cmd/Ctrl+Enter)"
+        "Send (Enter) · Shift+Enter for a new line"
     } else {
-        "Queue (Cmd/Ctrl+Enter): sends when the agent is ready"
+        "Queue (Enter): sends when the agent is ready"
     };
     let width = if narrow { design::BUTTON } else { 58.0 };
     let fill = (spec.draft == Draft::Sendable).then_some(colors.accent);

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::direct::permissions;
-use crate::paths::check_relative;
+use crate::paths::normalize_relative;
 use crate::window::{ABSENT_REVISION, check_revision, file_revision};
 
 const MAX_READ_LINES: usize = 400;
@@ -20,7 +20,8 @@ const MAX_PATCH_BYTES: usize = 256 * 1024;
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", ".pnpm-store"];
 
 fn resolve_safe_wt_path(wt_root: &Path, rel: &str, allow_missing_leaf: bool) -> Result<PathBuf> {
-    check_relative(rel)?;
+    let normalized = normalize_relative(rel)?;
+    let rel = normalized.as_str();
     let mut cur = wt_root.to_path_buf();
     let comps: Vec<_> = Path::new(rel).components().collect();
     for (idx, comp) in comps.iter().enumerate() {

@@ -24,7 +24,7 @@ impl ChatEntry {
             Self::Agent { .. } => Some(Role::Agent),
             Self::Thought { .. } => Some(Role::Thought),
             Self::Continuation { role, .. } => Some(*role),
-            Self::Image(_) | Self::Note(_) | Self::Tool(_) | Self::Plan { .. } => None,
+            Self::Image(_) | Self::Note { .. } | Self::Tool(_) | Self::Plan { .. } => None,
         }
     }
 
@@ -34,7 +34,7 @@ impl ChatEntry {
             | Self::Agent { text, .. }
             | Self::Thought { text, .. }
             | Self::Continuation { text, .. } => Some(text),
-            Self::Image(_) | Self::Note(_) | Self::Tool(_) | Self::Plan { .. } => None,
+            Self::Image(_) | Self::Note { .. } | Self::Tool(_) | Self::Plan { .. } => None,
         }
     }
 
@@ -57,7 +57,7 @@ impl ChatEntry {
                 *rev = revision;
                 text
             }
-            Self::Image(_) | Self::Note(_) | Self::Tool(_) | Self::Plan { .. } => return 0,
+            Self::Image(_) | Self::Note { .. } | Self::Tool(_) | Self::Plan { .. } => return 0,
         };
         let n = chunk.floor_char_boundary((MAX_ENTRY_BYTES - text.len()).min(chunk.len()));
         text.push_str(&chunk[..n]);

@@ -14,6 +14,7 @@ use tiny_agent::{LocalStream, window::CancelToken};
 use tiny_git::AgentSandbox;
 
 use crate::bridge::DiagPulse;
+mod debug;
 mod edits;
 mod plugins;
 

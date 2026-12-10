@@ -3,7 +3,7 @@
 
 mod widgets;
 
-use eframe::egui::{self, RichText, ScrollArea, Ui};
+use eframe::egui::{self, RichText, Ui};
 use tiny_core::config::RecentEntry;
 use widgets::{welcome_card, welcome_link_row};
 
@@ -24,7 +24,7 @@ impl App {
     }
 
     pub(crate) fn welcome_screen(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt("welcome-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

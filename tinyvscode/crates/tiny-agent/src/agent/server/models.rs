@@ -5,11 +5,7 @@ use crate::direct::cache_policy::{self, CachePolicy};
 use crate::direct::history::History;
 
 impl HarnessConfig {
-    pub(super) fn session_options(
-        &self,
-        current_model: &str,
-        cache_policy: CachePolicy,
-    ) -> Value {
+    pub(super) fn session_options(&self, current_model: &str, cache_policy: CachePolicy) -> Value {
         let options: Vec<_> = self
             .models
             .iter()

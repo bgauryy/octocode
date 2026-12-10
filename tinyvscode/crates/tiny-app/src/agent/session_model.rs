@@ -190,7 +190,7 @@ fn picker(
         }
         egui::Popup::menu(&trigger).show(|ui| {
             ui.set_max_width(ui.ctx().content_rect().width().min(320.0));
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            tiny_ui::scroll::vertical().show(ui, |ui| {
                 let preferred: Vec<String> = ui
                     .ctx()
                     .data_mut(|data| data.get_temp(preferences))

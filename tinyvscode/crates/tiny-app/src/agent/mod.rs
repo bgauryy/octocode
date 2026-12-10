@@ -43,6 +43,8 @@ pub(crate) use tiny_core::bridge::{
 use crate::app::Msg;
 
 pub(crate) use acp::{AcpPhase, AcpSession, AgentTab, ChatEntry};
+#[cfg(test)]
+pub(crate) use acp::NoteKind;
 pub(crate) use ui::{handle, handle_call};
 
 fn gui_dispatch(tx: Sender<Msg>) -> tiny_core::bridge::DispatchFn {

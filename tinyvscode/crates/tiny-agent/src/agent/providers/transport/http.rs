@@ -102,7 +102,9 @@ pub(super) fn exchange<T>(
         let mut reader = wire.take((MAX_RESPONSE_BYTES + 1) as u64);
         if !(200..300).contains(&hdrs.status) {
             let err_body = json(&mut reader).ok();
-            let refusal = matches!(hdrs.status, 400 | 422).then_some(err_body.as_ref()).flatten();
+            let refusal = matches!(hdrs.status, 400 | 422)
+                .then_some(err_body.as_ref())
+                .flatten();
             return Err(HttpStatus {
                 status: hdrs.status,
                 stream_unsupported: refusal.is_some_and(rejected_stream),

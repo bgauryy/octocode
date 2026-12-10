@@ -35,6 +35,20 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
 /// (a folder that refuses new files), the file is written in place. A read-only file is
 /// refused.
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_file_inner(path, bytes, None)
+}
+
+/// Stages an atomic write, checking the source immediately before rename. Guarded writes
+/// never fall back to truncating in place; a failed check removes the staged file.
+pub fn write_file_checked(path: &Path, bytes: &[u8], check: impl Fn() -> Result<()>) -> Result<()> {
+    write_file_inner(path, bytes, Some(&check))
+}
+
+fn write_file_inner(
+    path: &Path,
+    bytes: &[u8],
+    check: Option<&dyn Fn() -> Result<()>>,
+) -> Result<()> {
     use std::io::Write;
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let old = std::fs::metadata(&target).ok();
@@ -51,6 +65,9 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     // Written over the old content and flushed to the disk before the save counts as done:
     // without the flush a power cut after "saved" could leave the file cut short.
     let in_place = || {
+        if check.is_some() {
+            bail!("{} cannot be replaced atomically", path.display());
+        }
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -104,7 +121,12 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
             f.write_all(b)?;
             f.sync_all()
         },
-        |from, to| std::fs::rename(from, to),
+        |from, to| {
+            if let Some(check) = check {
+                check().map_err(std::io::Error::other)?;
+            }
+            std::fs::rename(from, to)
+        },
     )
 }
 

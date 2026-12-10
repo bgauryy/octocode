@@ -8,18 +8,6 @@ use super::tabs::Tab;
 use crate::shell::commands::keymap::{Press, same_press};
 use crate::shell::commands::{Keymap, Keys, Scope};
 
-/// Whether `key` went down with exactly `modifiers`, and uses the press up. Shift and Alt
-/// count: with a command moved off Cmd+Shift+P, that press is not Cmd+P's.
-fn press(ui: &Ui, modifiers: Modifiers, key: Key) -> bool {
-    ui.input_mut(|input| {
-        let exact = input.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key: k, pressed: true, modifiers: held, .. }
-                if *k == key && held.alt == modifiers.alt && held.shift == modifiers.shift)
-        });
-        exact && input.consume_key(modifiers, key)
-    })
-}
-
 /// Whether a key went down in this frame.
 fn key_down(ui: &Ui) -> bool {
     ui.input(|input| {
@@ -57,7 +45,9 @@ impl App {
         let shell_has_keys = self.terminal_focused && !mac;
         let yields =
             |keys: Keys| self.terminal_focused && keys.shell_first && (!mac || keys.modifiers.ctrl);
-        let pressed = |modifiers: Modifiers, key: Key| press(ui, modifiers, key);
+        let pressed = |modifiers: Modifiers, key: Key| {
+            ui.input_mut(|input| tiny_ui::input::take_key(input, modifiers, key))
+        };
         // Undo and redo belong to the editor's text, and to nothing when no text box has the
         // keyboard. Another text box with it (the commit message, a search, a prompt) keeps
         // its own undo, and the terminal gets the keys as typed.
@@ -211,7 +201,11 @@ impl App {
                 KeyWhen::Files => tree_focused,
                 KeyWhen::Terminal => self.terminal_focused,
             };
-            if context_ok && ui.input_mut(|i| i.consume_key(bound.keys.modifiers, bound.keys.key)) {
+            if context_ok
+                && ui.input_mut(|i| {
+                    tiny_ui::input::take_key(i, bound.keys.modifiers, bound.keys.key)
+                })
+            {
                 self.actions.push(Action::RunPlugin {
                     plugin: bound.plugin_index,
                     command: bound.command,

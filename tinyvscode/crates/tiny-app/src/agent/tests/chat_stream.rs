@@ -140,7 +140,7 @@ fn failed_history_load_keeps_the_draft_and_never_resubmits_to_another_chat() {
             && acp.draft.contains("Keep this edit")
     );
     assert!(
-        matches!(acp.entries.as_slice(),[ChatEntry::Note(note)] if note.contains("corrupt history"))
+        matches!(acp.entries.as_slice(),[ChatEntry::Note { text: note, .. }] if note.contains("corrupt history"))
     );
     assert_eq!(acp.drafts.get("original"), Some(&acp.draft));
 }

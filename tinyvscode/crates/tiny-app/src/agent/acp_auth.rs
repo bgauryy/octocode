@@ -1,5 +1,5 @@
 //! User-initiated authentication on the same ACP connection that requested it.
-use super::acp::{AcpPhase, ChatEntry};
+use super::acp::{AcpPhase, ChatEntry, NoteKind};
 use crate::app::App;
 use egui::Ui;
 use tiny_ui::design::toolbar;
@@ -35,7 +35,10 @@ impl App {
                         tiny_core::agent::acp::PromptKind::Question => "Answered",
                         tiny_core::agent::acp::PromptKind::Permission => "Permission",
                     };
-                    s.push_entry(ChatEntry::Note(format!("{prefix} · {label}")));
+                    s.push_entry(ChatEntry::note(
+                        NoteKind::Info,
+                        format!("{prefix} · {label}"),
+                    ));
                 }
                 Err(err) => self.fail(err),
             }
@@ -62,7 +65,10 @@ impl App {
             match client.answer_permission_custom(req_id, trimmed) {
                 Ok(()) => {
                     s.pending.remove(index);
-                    s.push_entry(ChatEntry::Note(format!("Answered · {trimmed}")));
+                    s.push_entry(ChatEntry::note(
+                        NoteKind::Info,
+                        format!("Answered · {trimmed}"),
+                    ));
                 }
                 Err(err) => self.fail(err),
             }
@@ -73,7 +79,7 @@ impl App {
         if let Some(mut s) = self.agent.acp.slot_mut(slot) {
             // Queued messages stay visible and go once sign-in opens the session.
             *s.phase = AcpPhase::NeedsAuthentication;
-            s.push_entry(ChatEntry::Note(message));
+            s.push_entry(ChatEntry::note(NoteKind::Info, message));
         }
     }
 
@@ -124,9 +130,9 @@ impl App {
                     // The peer can only start a fresh chat. Let the user send the draft there.
                     s.restore_queue();
                     *s.session_id = None;
-                    s.push_entry(ChatEntry::Note(
-                        "This agent started a new chat because it cannot reopen the previous one."
-                            .into(),
+                    s.push_entry(ChatEntry::note(
+                        NoteKind::Info,
+                        "This agent started a new chat because it cannot reopen the previous one.",
                     ));
                 }
             }

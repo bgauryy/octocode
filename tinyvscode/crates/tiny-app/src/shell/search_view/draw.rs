@@ -347,8 +347,11 @@ impl SearchState {
                         .desired_width((ui.available_width() - 84.0).max(60.0)),
                 );
                 if ui
-                    .add_enabled(!self.results.is_empty(), egui::Button::new("Replace All"))
-                    .on_hover_text("Replace all matches across matched files")
+                    .add_enabled(
+                        !self.query.text.trim().is_empty(),
+                        egui::Button::new("Replace All"),
+                    )
+                    .on_hover_text("Replace every match across the current search scope")
                     .clicked()
                 {
                     asked.replace_all = true;

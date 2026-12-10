@@ -61,7 +61,12 @@ impl TermView {
             }
         }
         if response.hovered() {
-            self.scroll_wheel(ui, terminal, snapshot, cell.y);
+            self.scroll_wheel(
+                tiny_ui::scroll::take_vertical(ui, response),
+                terminal,
+                snapshot,
+                cell.y,
+            );
         }
     }
 
@@ -113,7 +118,7 @@ impl TermView {
             }
         }
         if let Some(pos) = response.hover_pos() {
-            let delta = ui.input(|input| input.smooth_scroll_delta.y);
+            let delta = tiny_ui::scroll::take_vertical(ui, response);
             self.mouse_wheel_rest += delta / cell_height;
             let lines = self.mouse_wheel_rest.trunc();
             self.mouse_wheel_rest -= lines;
@@ -132,12 +137,11 @@ impl TermView {
     /// program that asked for them, else smooth sub-line scrolling through the scrollback.
     fn scroll_wheel(
         &mut self,
-        ui: &Ui,
+        delta: f32,
         terminal: &Terminal,
         snapshot: &Snapshot,
         cell_height: f32,
     ) {
-        let delta = ui.input(|input| input.smooth_scroll_delta.y);
         if delta == 0.0 {
             return;
         }

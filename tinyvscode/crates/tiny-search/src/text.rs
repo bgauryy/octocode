@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use grep_matcher::Matcher as _;
 
 use crate::matcher::matcher;
@@ -39,14 +39,22 @@ pub fn find_spans(text: &str, query: &Query) -> Result<Vec<(usize, usize)>> {
     let rx = matcher(query)?;
     let mut spans = Vec::new();
     let mut line_offset = 0usize;
+    let mut invalid = false;
     for raw_line in text.split_inclusive('\n') {
         let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
         rx.find_iter(line.as_bytes(), |m| {
             if m.start() < m.end() {
+                if !line.is_char_boundary(m.start()) || !line.is_char_boundary(m.end()) {
+                    invalid = true;
+                    return false;
+                }
                 spans.push((line_offset + m.start(), line_offset + m.end()));
             }
             spans.len() < MAX_MATCHES
         })?;
+        if invalid {
+            bail!("The regular expression matches inside a UTF-8 character");
+        }
         if spans.len() >= MAX_MATCHES {
             break;
         }
@@ -57,7 +65,12 @@ pub fn find_spans(text: &str, query: &Query) -> Result<Vec<(usize, usize)>> {
 
 /// Replaces all non-empty matches of `query` in `text` with `replacement`, returning
 /// `(new_text, replaced_count)`.
-pub fn replace_all_text(text: &str, query: &Query, replacement: &str) -> Result<(String, usize)> {
+pub fn replace_all_text(
+    text: &str,
+    query: &Query,
+    replacement: &str,
+    max_bytes: usize,
+) -> Result<(String, usize)> {
     if query.text.is_empty() {
         return Ok((text.to_owned(), 0));
     }
@@ -66,18 +79,43 @@ pub fn replace_all_text(text: &str, query: &Query, replacement: &str) -> Result<
     let mut cursor = 0usize;
     let mut offset = 0usize;
     let mut count = 0usize;
+    let mut invalid = false;
+    let mut too_large = false;
     for raw_line in text.split_inclusive('\n') {
         let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
         rx.find_iter(line.as_bytes(), |matched| {
             if matched.start() < matched.end() {
-                out.push_str(&text[cursor..offset + matched.start()]);
+                let start = offset + matched.start();
+                let end = offset + matched.end();
+                if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                    invalid = true;
+                    return false;
+                }
+                let wanted = out
+                    .len()
+                    .saturating_add(start - cursor)
+                    .saturating_add(replacement.len());
+                if wanted > max_bytes {
+                    too_large = true;
+                    return false;
+                }
+                out.push_str(&text[cursor..start]);
                 out.push_str(replacement);
                 cursor = offset + matched.end();
                 count += 1;
             }
             true
         })?;
+        if invalid {
+            bail!("The regular expression matches inside a UTF-8 character");
+        }
+        if too_large {
+            bail!("Replacement exceeds the {max_bytes}-byte text limit");
+        }
         offset += raw_line.len();
+    }
+    if out.len().saturating_add(text.len() - cursor) > max_bytes {
+        bail!("Replacement exceeds the {max_bytes}-byte text limit");
     }
     out.push_str(&text[cursor..]);
     Ok((out, count))
@@ -150,7 +188,7 @@ mod tests {
             whole_word: true,
             ..query("foo")
         };
-        let (replaced, count) = replace_all_text(src, &whole, "baz").unwrap();
+        let (replaced, count) = replace_all_text(src, &whole, "baz", usize::MAX).unwrap();
         assert_eq!(count, 2);
         assert_eq!(replaced, "let baz = foo_bar + baz;\n");
     }
@@ -178,8 +216,38 @@ mod replacement_regression {
         let count = crate::query::MAX_MATCHES + 1;
         let input = "needle\n".repeat(count);
         let query = crate::test_support::query("needle");
-        let (output, changed) = super::replace_all_text(&input, &query, "fixed").unwrap();
+        let (output, changed) =
+            super::replace_all_text(&input, &query, "fixed", usize::MAX).unwrap();
         assert_eq!(changed, count);
         assert!(!output.contains("needle"));
+    }
+}
+
+#[cfg(test)]
+mod replacement_bounds {
+    use super::*;
+    #[test]
+    fn replacement_preserves_unicode_crlf_and_literal_dollars() {
+        let query = crate::test_support::query("α");
+        assert_eq!(
+            replace_all_text("α α\r\nα", &query, "$1β", usize::MAX).unwrap(),
+            ("$1β $1β\r\n$1β".into(), 3)
+        );
+    }
+    #[test]
+    fn oversized_output_is_refused_before_it_is_allocated() {
+        let query = crate::test_support::query("a");
+        assert!(replace_all_text("aaa", &query, &"x".repeat(1024), 1024).is_err());
+        assert!(replace_all_text("unchanged", &query, "x", 1).is_err());
+    }
+    #[test]
+    fn byte_regex_cannot_split_utf8_characters() {
+        let query = Query {
+            text: r"(?-u:.)".into(),
+            regex: true,
+            ..Query::default()
+        };
+        assert!(replace_all_text("α", &query, "x", usize::MAX).is_err());
+        assert!(find_spans("α", &query).is_err());
     }
 }

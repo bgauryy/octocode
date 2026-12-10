@@ -17,7 +17,7 @@ pub(crate) const RETRY_EVERY: Duration = Duration::from_millis(250);
 
 /// The folder raw answers go to, and scratch projects are made in.
 pub(crate) fn base() -> PathBuf {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.octocode");
     let base = if repo.is_dir() {
         repo.join("tmp/te-lsp-real")
     } else {

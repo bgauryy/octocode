@@ -126,13 +126,56 @@ fn expand_completion(
 }
 
 fn substitute_file_vars(body: &str, file_name: &str, file_stem: &str) -> String {
-    if !body.contains("TM_FILENAME") {
-        return body.to_owned();
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+            continue;
+        }
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        let braced = chars.peek() == Some(&'{');
+        if braced {
+            chars.next();
+        }
+        let mut name = String::new();
+        while let Some(c) = chars.peek().copied()
+            && (c.is_ascii_alphanumeric() || c == '_')
+        {
+            name.push(c);
+            chars.next();
+        }
+        let value = match name.as_str() {
+            "TM_FILENAME" => Some(file_name),
+            "TM_FILENAME_BASE" => Some(file_stem),
+            _ => None,
+        }
+        .filter(|_| !braced || chars.peek() == Some(&'}'));
+        if let Some(value) = value {
+            if braced {
+                chars.next();
+            }
+            for c in value.chars() {
+                if matches!(c, '\\' | '$' | '}') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        } else {
+            out.push('$');
+            if braced {
+                out.push('{');
+            }
+            out.push_str(&name);
+        }
     }
-    body.replace("${TM_FILENAME_BASE}", file_stem)
-        .replace("$TM_FILENAME_BASE", file_stem)
-        .replace("${TM_FILENAME}", file_name)
-        .replace("$TM_FILENAME", file_name)
+    out
 }
 
 #[cfg(test)]
@@ -180,5 +223,20 @@ body = "// TODO($1): $0"
         // Caret lands at `$1` (`parser`).
         let stop = items[0].caret.unwrap();
         assert!(inserted[stop..].starts_with("parser_tests"));
+    }
+    #[test]
+    fn file_variables_are_literal_and_never_expand_recursively() {
+        let name = "$TM_FILENAME}.rs";
+        let expanded = substitute_file_vars(
+            "${1:${TM_FILENAME_BASE}} $TM_FILENAME $0",
+            name,
+            "$TM_FILENAME}",
+        );
+        assert_eq!(
+            strip_snippet(&expanded),
+            ("$TM_FILENAME} $TM_FILENAME}.rs ".to_owned(), Some(0))
+        );
+        let escaped = substitute_file_vars(r"\$TM_FILENAME $TM_FILENAME_SUFFIX", "a.rs", "a");
+        assert_eq!(strip_snippet(&escaped).0, "$TM_FILENAME TM_FILENAME_SUFFIX");
     }
 }

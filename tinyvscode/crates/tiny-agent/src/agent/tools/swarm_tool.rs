@@ -13,6 +13,8 @@ use crate::direct::{binding, permissions::SessionPermissions};
 use crate::memory::looks_like_secret;
 use crate::tools::validate;
 
+#[path = "swarm_progress.rs"]
+mod progress;
 #[path = "swarm_worker.rs"]
 mod worker;
 #[path = "swarm_worktree.rs"]
@@ -104,6 +106,7 @@ struct SwarmEnv<'a> {
     trusted: bool,
     include_history: bool,
     parent_perms: &'a Mutex<SessionPermissions>,
+    board: &'a progress::Board,
 }
 
 type PreparedWorker = (WorkerSpec, ToolScope, Arc<Mutex<State>>);
@@ -160,6 +163,7 @@ fn prepare_workers(
 pub(in crate::agent) fn execute(
     scope: &mut ToolScope,
     connector: &mut Option<std::io::BufReader<crate::LocalStream>>,
+    call_id: &str,
     args: &Value,
     request: &Request,
     state: &Mutex<State>,
@@ -191,13 +195,32 @@ pub(in crate::agent) fn execute(
             state,
         )?;
     }
+    let parent_perms = Arc::clone(&scope.permissions);
+    let prepared = prepare_workers(scope, request, args, state)?;
+    let (ping, pings) = std::sync::mpsc::channel();
+    let board = progress::Board::new(
+        prepared
+            .iter()
+            .enumerate()
+            .map(|(i, (spec, scope, _))| {
+                let mode = worker::effective_mode(spec, scope);
+                let role = spec.role.clone().unwrap_or_else(|| "subagent".to_owned());
+                (
+                    worker_id(spec, i),
+                    role,
+                    json!(mode).as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect(),
+        ping,
+    );
     let env = SwarmEnv {
         request,
         trusted,
         include_history: args.get("includeHistory").and_then(Value::as_bool) == Some(true),
-        parent_perms: &scope.permissions,
+        parent_perms: &parent_perms,
+        board: &board,
     };
-    let prepared = prepare_workers(scope, request, args, state)?;
     let child_states: Vec<Arc<Mutex<State>>> =
         prepared.iter().map(|(_, _, s)| Arc::clone(s)).collect();
     let env_ref = &env;
@@ -206,9 +229,10 @@ pub(in crate::agent) fn execute(
             .into_iter()
             .enumerate()
             .map(|(i, (spec, cs, ws))| {
-                s.spawn(move || worker::run_one_worker(i, &spec, cs, env_ref, &ws))
+                s.spawn(move || worker::run_tracked(i, &spec, cs, env_ref, &ws))
             })
             .collect();
+        progress::relay(&mut scope.update, call_id, &board, &pings);
         handles
             .into_iter()
             .map(|h| {
@@ -253,6 +277,9 @@ fn make_worker_scope(parent: &ToolScope, worker_peer_id: String) -> ToolScope {
     }
 }
 
+#[cfg(test)]
+#[path = "swarm_round_tests.rs"]
+mod round_tests;
 #[cfg(test)]
 #[path = "swarm_tests.rs"]
 mod tests;

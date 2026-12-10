@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use egui::scroll_area::ScrollAreaOutput;
-use egui::{Id, ScrollArea, Ui};
+use egui::{Id, Ui};
 
 /// Options for [`virtual_list_with`].
 #[must_use]
@@ -75,9 +75,9 @@ fn show_rows_dyn(
     draw_rows: &mut dyn FnMut(&mut Ui, Range<usize>),
 ) -> ScrollAreaOutput<()> {
     let mut area = if config.horizontal {
-        ScrollArea::both()
+        crate::scroll::both()
     } else {
-        ScrollArea::vertical()
+        crate::scroll::vertical()
     }
     .id_salt(config.id_salt);
     area = if let Some(max_h) = config.max_height {

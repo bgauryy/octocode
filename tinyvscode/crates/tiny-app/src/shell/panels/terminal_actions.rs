@@ -1,6 +1,6 @@
 //! Overflow actions for the terminal header, including session selection in compact layouts.
 
-use eframe::egui::{self, Popup, ScrollArea, Ui};
+use eframe::egui::{self, Popup, Ui};
 
 use super::menu_command;
 use crate::app::{Action, App};
@@ -77,7 +77,7 @@ impl App {
     }
     fn terminal_session_menu(&self, ui: &mut Ui, selected: &mut Option<usize>) {
         design::submenu(ui, "Switch Terminal", |ui| {
-            ScrollArea::vertical()
+            tiny_ui::scroll::vertical()
                 .max_height(ui.ctx().content_rect().height() * 0.5)
                 .show(ui, |ui| {
                     for (index, terminal) in self.terminals.iter().enumerate() {

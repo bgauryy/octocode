@@ -3,7 +3,7 @@
 #[path = "recent_rows.rs"]
 mod recent_rows;
 
-use eframe::egui::{self, Align2, Context, Key, Margin, ScrollArea};
+use eframe::egui::{self, Align2, Context, Key, Margin};
 use recent_rows::{
     RecentRow, RowAction, apply_row_action, build_recent_rows, draw_recent_row,
     row_to_default_action,
@@ -29,20 +29,20 @@ impl Overlay {
         let mut picked: Option<(usize, bool)> = None;
 
         ctx.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
                 cursor = (cursor + 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
                 cursor = (cursor + len - 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::COMMAND, Key::Enter) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::COMMAND, Key::Enter) {
                 picked = (cursor < len).then_some((cursor, true));
-            } else if input.consume_key(egui::Modifiers::NONE, Key::Enter) {
+            } else if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) {
                 picked = (cursor < len).then_some((cursor, false));
             }
         });
@@ -86,7 +86,7 @@ impl Overlay {
                     return;
                 }
                 design::tight(ui, |ui| {
-                    ScrollArea::vertical()
+                    tiny_ui::scroll::vertical()
                         .max_height(design::OVERLAY_ROWS * design::ROW)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {

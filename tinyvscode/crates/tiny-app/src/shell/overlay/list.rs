@@ -229,18 +229,18 @@ impl Overlay {
         let len = self.rows.len();
         let (mut chosen, mut open) = (None, true);
         ctx.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
                 *cursor = (*cursor + 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
                 *cursor = (*cursor + len - 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Enter) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) {
                 chosen = (*cursor < len).then_some(*cursor);
             }
         });

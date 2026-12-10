@@ -4,7 +4,7 @@
 //! A scripted run shows it in place of the editor (`TINYEDITOR_SMOKE_GALLERY=1`, in a build
 //! with the `gallery` feature); the shipped binary leaves it out. A new shared control gets a specimen here.
 
-use egui::{Pos2, Rect, RichText, ScrollArea, Sense, StrokeKind, Ui, Vec2};
+use egui::{Pos2, Rect, RichText, Sense, StrokeKind, Ui, Vec2};
 
 use super::{IconButton, TabKind, glyphs, loader, logo, toolbar};
 use crate::icons;
@@ -17,7 +17,7 @@ mod status;
 const SWATCH: f32 = 2.0 * super::BUTTON;
 
 pub fn show(ui: &mut Ui, theme: &Theme) {
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+    crate::scroll::vertical().auto_shrink(false).show(ui, |ui| {
         super::padded(ui, |ui| {
             ui.add_space(f32::from(super::PAD));
             // Three columns need room for a title bar each; a dock-wide page stacks them.

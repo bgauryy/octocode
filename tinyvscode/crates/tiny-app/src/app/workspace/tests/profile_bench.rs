@@ -104,7 +104,7 @@ fn bench_ui_store_and_highlight(
         };
         let t0 = Instant::now();
         let mut out = ctx.run_ui(input, |ui| {
-            egui::ScrollArea::vertical()
+            tiny_ui::scroll::vertical()
                 .max_height(200.0)
                 .show(ui, |ui| {
                     let _ = tree.show_inline(ui);

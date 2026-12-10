@@ -17,6 +17,25 @@ struct Call {
     arguments: String,
 }
 
+/// Gateway reasoning deltas: `reasoning_content` (`DeepSeek`, vLLM, `LiteLLM`), `reasoning`
+/// (`OpenRouter`, Ollama) and `reasoning_details` text or summary parts (`OpenRouter`).
+fn reasoning_text(delta: &Value) -> String {
+    if let Some(text) = delta
+        .get("reasoning_content")
+        .or_else(|| delta.get("reasoning"))
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
+        return text.to_owned();
+    }
+    delta["reasoning_details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str().or_else(|| part["summary"].as_str()))
+        .collect()
+}
+
 impl Chunks {
     pub(super) fn push(&mut self, v: &Value) -> Result<(String, String)> {
         let has_usage = !v["usage"].is_null();
@@ -36,12 +55,7 @@ impl Chunks {
         };
         let delta = &c["delta"];
         let text = crate::direct::openai_text(delta.get("content"));
-        let thought = delta
-            .get("reasoning_content")
-            .or_else(|| delta.get("reasoning"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let thought = reasoning_text(delta);
         if let Some(ref_part) = delta["refusal"].as_str() {
             self.refusal.push_str(ref_part);
         }

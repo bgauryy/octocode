@@ -9,14 +9,14 @@ use super::*;
 use crate::direct::{HarnessConfig, Message, TurnOptions, Wire};
 use crate::rpc;
 
-fn temp_ws() -> tempfile::TempDir {
+pub(super) fn temp_ws() -> tempfile::TempDir {
     let parent =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-swarm-tests");
     std::fs::create_dir_all(&parent).unwrap();
     tempfile::tempdir_in(parent).unwrap()
 }
 
-fn read_http_json(stream: &mut std::net::TcpStream) -> Value {
+pub(super) fn read_http_json(stream: &mut std::net::TcpStream) -> Value {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut len = 0usize;
     loop {
@@ -34,7 +34,7 @@ fn read_http_json(stream: &mut std::net::TcpStream) -> Value {
     serde_json::from_slice(&buf).unwrap()
 }
 
-fn write_http_json(stream: &mut std::net::TcpStream, payload: &Value) {
+pub(super) fn write_http_json(stream: &mut std::net::TcpStream, payload: &Value) {
     let body = payload.to_string();
     write!(
         stream,
@@ -44,7 +44,7 @@ fn write_http_json(stream: &mut std::net::TcpStream, payload: &Value) {
     .unwrap();
 }
 
-fn spawn_editor_mock(root: &Path) -> PathBuf {
+pub(super) fn spawn_editor_mock(root: &Path) -> PathBuf {
     let sock_path = root.parent().unwrap_or(root).join(format!(
         "editor-{}.sock",
         root.file_name().and_then(|s| s.to_str()).unwrap_or("ws")
@@ -216,7 +216,7 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
         ]
     });
 
-    let res = execute(&mut scope, &mut conn, &args, &req, &state).unwrap();
+    let res = execute(&mut scope, &mut conn, "swarm-1", &args, &req, &state).unwrap();
     llm_server.join().unwrap();
     let body: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["total"], 2);
@@ -241,7 +241,7 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
             "references": ["src/lib.rs:1"]
         }]
     });
-    assert!(execute(&mut scope, &mut conn, &bad_model, &req, &state).is_err());
+    assert!(execute(&mut scope, &mut conn, "swarm-1", &bad_model, &req, &state).is_err());
 }
 
 fn spawn_wt_llm_mock(rev: String) -> (String, std::thread::JoinHandle<()>) {
@@ -334,7 +334,7 @@ fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_cle
             "references": ["src/lib.rs:1"]
         }]
     });
-    let res = execute(&mut scope, &mut conn, &wt_args, &req, &state).unwrap();
+    let res = execute(&mut scope, &mut conn, "swarm-1", &wt_args, &req, &state).unwrap();
     mock.join().unwrap();
     let parsed: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(parsed["completed"], 1);
@@ -357,5 +357,5 @@ fn swarm_worktree_mode_edits_isolated_sandbox_returns_patch_and_keeps_parent_cle
 
     // A read-only (delegated worker) policy blocks `mode: "worktree"` before creating any sandbox!
     *perms.lock().unwrap() = SessionPermissions::read_only();
-    assert!(execute(&mut scope, &mut conn, &wt_args, &req, &state).is_err());
+    assert!(execute(&mut scope, &mut conn, "swarm-1", &wt_args, &req, &state).is_err());
 }

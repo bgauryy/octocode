@@ -2,12 +2,14 @@
 //! keeping per-keystroke `Galley` layout strictly `O(viewport_rows)` (`< 1.0 ms` p95 on `4 MiB`
 //! `100k`-line files) with sparse `256`-line syntax checkpoints.
 
+mod edit;
+
 use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, FontId, Frame, Id, ScrollArea, Ui};
+use eframe::egui::{self, FontId, Frame, Id, Ui};
 
 use crate::editor::files::Editor;
 use crate::editor::highlight::{self, CodeColors, Language, State};
@@ -22,7 +24,12 @@ const LARGE_EDITOR_MIN_BYTES: usize = 1 << 20;
 pub(crate) fn is_windowed(editor: &Editor) -> bool {
     editor.buf.len_lines() > LARGE_EDITOR_MIN_LINES || editor.text.len() > LARGE_EDITOR_MIN_BYTES
 }
-const WINDOW_OVERSCAN_LINES: usize = 40;
+/// Named geometry keeps row pitch independent of the line-number gutter width.
+#[derive(Clone, Copy)]
+pub(super) struct Geometry {
+    pub gutter: f32,
+    pub row: f32,
+}
 
 #[path = "checkpoints.rs"]
 mod checkpoints;
@@ -37,6 +44,9 @@ pub struct WindowGalley(Option<(WindowKey, Arc<egui::Galley>)>);
 struct WindowKey {
     text: u64,
     wrap: u32,
+    row: u32,
+    atlas: u64,
+    scale: u32,
     state: State,
     font: FontId,
     colors: CodeColors,
@@ -56,6 +66,9 @@ impl WindowGalley {
         let key = WindowKey {
             text: super::hash_str(window_text),
             wrap: wrap_w.to_bits(),
+            row: row_h.to_bits(),
+            atlas: tiny_ui::design::long_text::atlas_epoch(ui.ctx()),
+            scale: ui.ctx().pixels_per_point().to_bits(),
             state: start_state,
             font: font.clone(),
             colors: *colors,
@@ -188,11 +201,17 @@ fn viewport_line_window(
     total_lines: usize,
 ) -> (usize, usize) {
     let top_line = (scroll_y.max(0.0) / row.max(1.0)) as usize;
-    let vis_rows = (viewport_h.max(400.0) / row.max(1.0)) as usize + 8;
-    let win_start = top_line
-        .saturating_sub(WINDOW_OVERSCAN_LINES)
-        .min(total_lines - 1);
-    let win_end = (top_line + vis_rows + WINDOW_OVERSCAN_LINES).clamp(win_start + 1, total_lines);
+    let vis_rows = (viewport_h.max(row) / row.max(1.0)).ceil() as usize;
+    let vis_rows = vis_rows.max(1);
+    // Keep a viewport of overscan on either side and move only at viewport boundaries.
+    // Pixel/line wheel events within a bucket then share the same cached text layout.
+    let bucket = top_line / vis_rows * vis_rows;
+    let win_start = bucket
+        .saturating_sub(vis_rows)
+        .min(total_lines.saturating_sub(1));
+    let win_end = bucket
+        .saturating_add(vis_rows.saturating_mul(3))
+        .min(total_lines);
     (win_start, win_end)
 }
 
@@ -244,16 +263,16 @@ pub(super) fn show_windowed_editor(
     id: Id,
     font: &FontId,
     colors: CodeColors,
-    gutter: f32,
-    row: f32,
+    geometry: Geometry,
     word_wrap: bool,
     reveal: Option<(u32, bool)>,
 ) {
+    let Geometry { gutter, row } = geometry;
     let total_lines = editor.buf.len_lines().max(1);
     let mut area = if word_wrap {
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
     } else {
-        ScrollArea::both()
+        tiny_ui::scroll::both()
     }
     .id_salt(("editor", editor.id))
     .auto_shrink(false);
@@ -264,13 +283,10 @@ pub(super) fn show_windowed_editor(
         editor.view.last_scroll_y = y;
     }
 
-    let scrolled = area.show(ui, |ui| {
-        let (win_start, win_end) = viewport_line_window(
-            editor.view.last_scroll_y,
-            ui.clip_rect().height(),
-            row,
-            total_lines,
-        );
+    let scrolled = area.show_viewport(ui, |ui, viewport| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (win_start, win_end) =
+            viewport_line_window(viewport.min.y, viewport.height(), row, total_lines);
 
         let top_spacer_h = (win_start as f32) * row;
         let bot_spacer_h = (total_lines.saturating_sub(win_end) as f32) * row;
@@ -334,7 +350,7 @@ pub(super) fn show_windowed_editor(
             }
             let changed = output.response.changed() && win_text != orig_slice;
             if changed {
-                apply_window_diff(editor, slice.start_byte, &orig_slice, &win_text);
+                edit::apply_window_diff(editor, slice.start_byte, &orig_slice, &win_text);
             }
             crate::lsp::windowed_after(
                 ui,
@@ -356,30 +372,8 @@ pub(super) fn show_windowed_editor(
     editor.view.lsp.scrolled(clamped);
 }
 
-fn apply_window_diff(editor: &mut Editor, win_start_byte: usize, old_win: &str, new_win: &str) {
-    let lhs = old_win.as_bytes();
-    let rhs = new_win.as_bytes();
-    let mut prefix = 0usize;
-    let max_p = lhs.len().min(rhs.len());
-    while prefix < max_p && lhs[prefix] == rhs[prefix] {
-        prefix += 1;
-    }
-    while prefix > 0 && (!old_win.is_char_boundary(prefix) || !new_win.is_char_boundary(prefix)) {
-        prefix -= 1;
-    }
-    let max_s = (lhs.len() - prefix).min(rhs.len() - prefix);
-    let mut suffix = 0usize;
-    while suffix < max_s && lhs[lhs.len() - 1 - suffix] == rhs[rhs.len() - 1 - suffix] {
-        suffix += 1;
-    }
-    while suffix > 0
-        && (!old_win.is_char_boundary(lhs.len() - suffix)
-            || !new_win.is_char_boundary(rhs.len() - suffix))
-    {
-        suffix -= 1;
-    }
-    let global_start = win_start_byte + prefix;
-    let global_end = win_start_byte + (lhs.len() - suffix);
-    let replacement = &new_win[prefix..rhs.len() - suffix];
-    editor.apply_byte_edit(global_start..global_end, replacement, Instant::now());
-}
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod geometry_tests;

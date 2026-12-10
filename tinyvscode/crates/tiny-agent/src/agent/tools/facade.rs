@@ -105,6 +105,8 @@ pub(in crate::agent) fn definitions(scope: &ToolScope, trusted: bool) -> Vec<Val
     if scope.socket.is_some() {
         definitions.push(function("search", "Workspace text/bytes/context (symbols/refs/hover -> `lsp`): read(path, line=nextLine) -> 1-based lines + CAS revision; search(text, opt path, offset=nextOffset; narrow on unreadBeyond, read unsavedNotSearched); context({}) -> read-only roots, tabs, diff, tasks, leases, a2a peers, trust.", union(&SEARCH)));
         definitions.push(function("edit", "Edit or write file -> new `revision`: replace(path, unique oldText, newText, expectedRevision); write(path, whole content; omit expectedRevision to create, pass it to overwrite).", union(&EDIT)));
+        let debug = tools::find("debug").expect("registered debugger tool");
+        definitions.push(function(debug.name, debug.description, (debug.schema)()));
         let lsp = tools::find("lsp").expect("registered editor LSP tool");
         definitions.push(function(lsp.name, lsp.description, (lsp.schema)()));
     }
@@ -126,7 +128,7 @@ pub(super) fn route<'a>(
     match call.name {
         "search" if scope.socket.is_some() => editor_call(call, &SEARCH),
         "edit" if scope.socket.is_some() => editor_call(call, &EDIT),
-        "lsp" if scope.socket.is_some() => Ok(call.clone()),
+        "lsp" | "debug" if scope.socket.is_some() => Ok(call.clone()),
         SKILL if trusted && scope.harness.is_some() => skill_call(call),
         super::memory_tool::NAME if trusted && scope.harness.is_some() => {
             super::memory_tool::validate_args(&call.args)?;

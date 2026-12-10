@@ -217,7 +217,7 @@ fn show_inline_virtualizes_offscreen_rows_in_multi_root_explorer() {
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| {
-        egui::ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .max_height(200.0)
             .show(ui, |ui| {
                 let _ = tree.show_inline(ui);

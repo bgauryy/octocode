@@ -134,6 +134,49 @@ fn model_response(listener: &TcpListener, reply: &Value, status: &str) -> Value 
     payload
 }
 
+/// Serves every connection a turn opens (the first, then any parallel-read connections) with
+/// its own [`crate::tests::FakeWindow`] over `files`, like an editor serving concurrent clients.
+/// Returns the windows once all connections closed, the first connection's window first.
+pub(in crate::agent) fn serve_windows(
+    listener: crate::LocalListener,
+    files: &'static [(&'static str, &'static str, bool)],
+) -> std::thread::JoinHandle<Vec<crate::tests::FakeWindow>> {
+    use crate::{mcp::serve_local, tests::FakeWindow};
+    use std::sync::{Condvar, Mutex};
+    std::thread::spawn(move || {
+        let primary = listener.accept().unwrap();
+        // (accepted extra connections, finished extra windows)
+        let extras = Arc::new((Mutex::new((0usize, Vec::new())), Condvar::new()));
+        let shared = Arc::clone(&extras);
+        std::thread::spawn(move || {
+            while let Ok(stream) = listener.accept() {
+                shared.0.lock().unwrap().0 += 1;
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let mut win = FakeWindow::with_files(files);
+                    let _ = serve_local(stream, &mut win);
+                    shared.0.lock().unwrap().1.push(win);
+                    shared.1.notify_all();
+                });
+            }
+        });
+        let mut win = FakeWindow::with_files(files);
+        serve_local(primary, &mut win).unwrap();
+        let (lock, done) = &*extras;
+        let guard = done
+            .wait_while(lock.lock().unwrap(), |(accepted, windows)| {
+                windows.len() < *accepted
+            })
+            .unwrap();
+        let mut windows = vec![win];
+        windows.extend(guard.1.iter().map(|w| FakeWindow {
+            calls: w.calls.clone(),
+            ..FakeWindow::with_files(files)
+        }));
+        windows
+    })
+}
+
 fn call(id: &str, name: &str, args: &Value) -> Value {
     json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}})
 }
@@ -305,7 +348,7 @@ fn exercise_tool_model(model: &TcpListener) {
     assert_eq!(
         functions,
         [
-            "mcp", "swarm", "plan", "compact", "ask", "search", "edit", "lsp"
+            "mcp", "swarm", "plan", "compact", "ask", "search", "edit", "debug", "lsp"
         ]
     );
     let expected_revision = crate::window::file_revision(b"live unsaved");
@@ -341,4 +384,5 @@ fn exercise_tool_model(model: &TcpListener) {
 }
 
 mod flow_and_permissions;
+mod loop_recovery;
 pub(in crate::agent) mod native_tools;

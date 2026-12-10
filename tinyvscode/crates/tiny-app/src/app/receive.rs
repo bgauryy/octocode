@@ -183,7 +183,8 @@ impl App {
             Msg::Agent(request) => crate::agent::handle(self, request),
             Msg::Acp(generation, event) => self.route_acp_event(generation, event),
             Msg::AgentChangeset(work) => self.on_changeset_work(*work),
-            Msg::Replaced(tally) => self.on_replaced(tally),
+            Msg::Replaced { token, outcome } => self.on_replaced(&token, &outcome),
+            Msg::ReplaceCandidate(candidate) => self.on_replace_candidate(&candidate),
             msg @ (Msg::PickedPath { .. }
             | Msg::HandoffOpen { .. }
             | Msg::RootTreeLoaded { .. }
@@ -196,7 +197,7 @@ impl App {
             | Msg::AskDelete { .. }
             | Msg::ImportsRewritten { .. }
             | Msg::Saved { .. }
-            | Msg::EditsApplied(_)
+            | Msg::EditsApplied { .. }
             | Msg::DiskSeen(_)) => self.take_async_ui_msg(msg),
         }
     }
@@ -204,8 +205,19 @@ impl App {
     fn take_async_ui_msg(&mut self, msg: Msg) {
         match msg {
             Msg::DiskSeen(seen) => self.on_disk_seen(seen),
-            Msg::EditsApplied(files) => {
-                self.notify(format!("Applied edits across {files} file(s)"), false);
+            Msg::EditsApplied { files, errors } => {
+                let failed = !errors.is_empty();
+                let summary = format!(
+                    "Applied edits across {files} file(s); {} failures",
+                    errors.len()
+                );
+                if failed {
+                    self.open_tab(Tab::Output {
+                        title: "Workspace edit report".into(),
+                        text: format!("{summary}\n\n{}", errors.join("\n")),
+                    });
+                }
+                self.notify(summary, failed);
             }
             Msg::ImportsRewritten { written, for_tabs } => {
                 self.on_imports_rewritten(written, for_tabs);

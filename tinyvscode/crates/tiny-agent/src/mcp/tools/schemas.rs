@@ -22,9 +22,18 @@ pub struct ToolSpec {
     pub schema: fn() -> Value,
 }
 
-/// The eleven built-in workspace tools, in the order `tools/list` gives them.
+/// The twelve built-in workspace tools, in the order `tools/list` gives them.
 /// (`notify` is system-only via `_tinyeditor/notify`, never exposed to LLM agents; use `ask`.)
-pub const TOOLS: [ToolSpec; 11] = [
+pub const TOOLS: [ToolSpec; 12] = [
+    ToolSpec {
+        name: "debug",
+        description: "DAP: status first; start(adapter, arguments, attach). Controls/inspection need sessionId+generation. Poll status; page next. Output is bounded recent history.",
+        read_only: false,
+        destructive: true,
+        idempotent: false,
+        open_world: true,
+        schema: super::debug_schema::schema,
+    },
     ToolSpec {
         name: "read",
         description: "Read file or unsaved tab + CAS `revision`; page `line`=`nextLine`.",
@@ -162,7 +171,8 @@ fn search_schema() -> Value {
     object(
         json!({
             "text": nonempty_str(),
-            "path": nonempty_str(),
+            // "", "." and "./" search the whole open folder.
+            "path": { "type": "string" },
             "regex": { "type": "boolean" },
             "wholeWord": { "type": "boolean" },
             "matchCase": { "type": "boolean" },

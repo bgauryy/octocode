@@ -30,7 +30,7 @@ pub const MAX_EDITOR_BYTES: u64 = 16 << 20;
 /// viewer that draws only the lines in view.
 pub const MAX_VIEWER_BYTES: u64 = 64 << 20;
 
-const MAX_EDITOR_BYTES_USIZE: usize = 16 << 20;
+pub(crate) const MAX_EDITOR_BYTES_USIZE: usize = 16 << 20;
 
 /// Returns `true` when replacing `removed_bytes` with `added_bytes` inside `cur_bytes` would
 /// exceed [`MAX_EDITOR_BYTES`].

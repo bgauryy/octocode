@@ -19,9 +19,11 @@ fn public_uri(value: &Value) -> Option<String> {
     Some(uri.into())
 }
 
-pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
+/// The public projection of a call's arguments: known non-secret fields verbatim, and only the
+/// byte size of free text (file contents, commands, queries) that may carry private data.
+fn public_fields(call: &ToolCall<'_>) -> Vec<(String, Value)> {
     let args = &call.args;
-    let mut lines = Vec::new();
+    let mut out = Vec::new();
     let fields: &[&str] = match call.name {
         "read" | "edit" | "write" | "open" | "search" | "diagnostics" | "lsp" => {
             &["path", "action", "severity"]
@@ -37,25 +39,25 @@ pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
     };
     for key in fields {
         if let Some(text) = label(&args[key]) {
-            lines.push(format!("{key}  {text}"));
+            out.push(((*key).to_owned(), json!(text)));
         }
     }
     if call.name == "swarm"
         && let Some(workers) = args["workers"].as_array()
     {
-        lines.push(format!("workers  {}", workers.len()));
+        out.push(("workers".to_owned(), json!(workers.len())));
     }
     if call.name.starts_with("skl__") {
         for key in ["uri", "resource"] {
             if let Some(uri) = public_uri(&args[key]) {
-                lines.push(format!("{key}  {uri}"));
+                out.push((key.to_owned(), json!(uri)));
             }
         }
     }
     if !call.name.starts_with("mcp__") && !call.name.starts_with("plugin__") {
         for key in ["line", "column", "offset", "limit", "waitMs"] {
             if let Some(n) = args[key].as_u64() {
-                lines.push(format!("{key}  {n}"));
+                out.push((key.to_owned(), json!(n)));
             }
         }
     }
@@ -71,11 +73,22 @@ pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
     };
     for key in sizes {
         if let Some(value) = args[key].as_str() {
-            lines.push(format!("{key}  {} bytes", value.len()));
+            out.push(((*key).to_owned(), json!(format!("{} bytes", value.len()))));
         }
     }
+    out
+}
+
+pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
+    let mut lines: Vec<String> = public_fields(call)
+        .into_iter()
+        .map(|(key, value)| match value {
+            Value::String(text) => format!("{key}  {text}"),
+            other => format!("{key}  {other}"),
+        })
+        .collect();
     if lines.is_empty() {
-        let count = args.as_object()?.len();
+        let count = call.args.as_object()?.len();
         if count == 0 {
             lines.push("No parameters".to_owned());
         } else {
@@ -86,6 +99,11 @@ pub(super) fn request(call: &ToolCall<'_>) -> Option<String> {
         }
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// ACP `rawInput` for the opening `tool_call`: the same public projection as an object.
+pub(super) fn raw_input(call: &ToolCall<'_>) -> Value {
+    Value::Object(public_fields(call).into_iter().collect())
 }
 
 fn content(text: &str) -> Value {
@@ -217,6 +235,7 @@ mod tests {
             };
             let receipt = tool(&call, "pending");
             assert!(receipt["_meta"][crate::acp::PUBLIC_TOOL_REQUEST].is_string());
+            assert!(receipt["rawInput"].is_object());
             assert!(!receipt.to_string().contains("secret"));
             let denied = finished(
                 &call,

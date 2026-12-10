@@ -5,8 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align, Galley, Id, Label, Layout, Pos2, Rect, ScrollArea, StrokeKind, Ui, UiBuilder, Vec2,
-    text::LayoutJob,
+    Align, Galley, Id, Label, Layout, Pos2, Rect, StrokeKind, Ui, UiBuilder, Vec2, text::LayoutJob,
 };
 use pulldown_cmark::Alignment;
 
@@ -142,7 +141,7 @@ impl LaidTable {
                 .layout(Layout::top_down(Align::Min)),
         );
         child.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        ScrollArea::horizontal()
+        tiny_ui::scroll::horizontal()
             .auto_shrink([false, false])
             .min_scrolled_width(self.viewport)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)

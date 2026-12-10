@@ -1,9 +1,10 @@
 //! Searching a folder: the walk searches files on its own threads, and the caller gets the
 //! matches in batches until the search ends, hits its limit or is no longer wanted.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -87,6 +88,7 @@ pub fn search_cancellable(
     run_search(
         root,
         query,
+        &BTreeMap::new(),
         Some(cancel),
         &|| cancel.load(Ordering::Acquire),
         sink,
@@ -99,12 +101,31 @@ fn search_with_metrics(
     cancelled: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<Match>),
 ) -> Result<(Summary, SearchMetrics)> {
-    run_search(root, query, None, cancelled, sink)
+    run_search(root, query, &BTreeMap::new(), None, cancelled, sink)
+}
+
+/// Searches on-disk paths using current editor snapshots in place of their disk contents.
+/// Ignore rules and the result limit apply before either source is searched.
+pub fn search_overlaid(
+    root: &Path,
+    query: &Query,
+    snapshots: &BTreeMap<PathBuf, String>,
+    cancelled: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(Vec<Match>),
+) -> Result<Summary> {
+    run_search(root, query, snapshots, None, cancelled, sink).map(|(summary, _)| summary)
+}
+
+struct Sources<'a> {
+    root: &'a Path,
+    matcher: &'a RegexMatcher,
+    snapshots: &'a BTreeMap<PathBuf, String>,
 }
 
 fn run_search(
     root: &Path,
     query: &Query,
+    snapshots: &BTreeMap<PathBuf, String>,
     external_cancel: Option<&AtomicBool>,
     cancelled: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<Match>),
@@ -128,6 +149,7 @@ fn run_search(
         bail!("{} is not a folder", root.display());
     }
 
+    let walk = walker_with_excludes(root, &query.exclude_globs)?;
     let local_stop = Arc::new(AtomicBool::new(false));
     let visits = Arc::new(VisitCounters::default());
     let (files, incoming) = sync_channel::<Vec<Match>>(FILES_IN_FLIGHT);
@@ -136,14 +158,16 @@ fn run_search(
     // no blocked `files.send` can stall worker shutdown.
     std::thread::scope(|scope| {
         let root_buf = root.to_owned();
-        let excludes = query.exclude_globs.clone();
         let stop_ref = Arc::clone(&local_stop);
         let visits_ref = Arc::clone(&visits);
         let walk_handle = scope.spawn(move || {
             walk_and_search(
-                &root_buf,
-                &excludes,
-                &matcher,
+                &Sources {
+                    root: &root_buf,
+                    matcher: &matcher,
+                    snapshots,
+                },
+                &walk,
                 &stop_ref,
                 external_cancel,
                 &visits_ref,
@@ -228,56 +252,64 @@ fn is_stopped(local: &AtomicBool, external: Option<&AtomicBool>) -> bool {
 /// The walk of one search: each walking thread searches the files it meets and sends each
 /// file's matches as one message.
 fn walk_and_search(
-    root: &Path,
-    exclude_globs: &[String],
-    matcher: &RegexMatcher,
+    sources: &Sources<'_>,
+    walk: &ignore::WalkBuilder,
     stop: &AtomicBool,
     external_cancel: Option<&AtomicBool>,
     visits: &VisitCounters,
     files: &SyncSender<Vec<Match>>,
 ) {
-    walker_with_excludes(root, exclude_globs)
-        .build_parallel()
-        .run(|| {
-            let _worker = WorkerGuard::enter();
-            let (matcher, files) = (matcher.clone(), files.clone());
-            Box::new(move |entry| {
-                if is_stopped(stop, external_cancel) {
-                    return WalkState::Quit;
-                }
-                let Some(path) = entry
-                    .ok()
-                    .as_ref()
-                    .and_then(|entry| regular_file(entry, root))
-                else {
-                    return WalkState::Continue;
-                };
-                if is_stopped(stop, external_cancel) {
-                    return WalkState::Quit;
-                }
-                let Ok(file) = File::open(root.join(&path)) else {
-                    return WalkState::Continue;
-                };
-                if is_stopped(stop, external_cancel) {
-                    visits.after_cancel.fetch_add(1, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
-                visits.before_cancel.fetch_add(1, Ordering::Relaxed);
+    let root = sources.root;
+    walk.build_parallel().run(|| {
+        let _worker = WorkerGuard::enter();
+        let (matcher, files) = (sources.matcher.clone(), files.clone());
+        Box::new(move |entry| {
+            if is_stopped(stop, external_cancel) {
+                return WalkState::Quit;
+            }
+            let Some(path) = entry
+                .ok()
+                .as_ref()
+                .and_then(|entry| regular_file(entry, root))
+            else {
+                return WalkState::Continue;
+            };
+            if is_stopped(stop, external_cancel) {
+                return WalkState::Quit;
+            }
+            let full = root.join(&path);
+            if let Some(text) = sources.snapshots.get(&full) {
                 let mut found = Vec::new();
-                // A read error ends this file only; what it matched before still counts.
-                let reader = Stoppable {
-                    file,
-                    stop,
-                    external_cancel,
+                let _ = crate::scan::scan_slice(&matcher, &path, text.as_bytes(), &mut found);
+                return if !found.is_empty() && files.send(found).is_err() {
+                    WalkState::Quit
+                } else {
+                    WalkState::Continue
                 };
-                let _ = scan_reader(&matcher, &path, reader, &mut found);
-                if !found.is_empty() && files.send(found).is_err() {
-                    // The search returned: nobody wants more.
-                    return WalkState::Quit;
-                }
-                WalkState::Continue
-            })
-        });
+            }
+            let Ok(file) = File::open(full) else {
+                return WalkState::Continue;
+            };
+            if is_stopped(stop, external_cancel) {
+                visits.after_cancel.fetch_add(1, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            visits.before_cancel.fetch_add(1, Ordering::Relaxed);
+            let mut found = Vec::new();
+            // A read error ends this file only; what it matched before still counts.
+            let reader = Stoppable {
+                file,
+                stop,
+                external_cancel,
+            };
+            let _ = scan_reader(&matcher, &path, reader, &mut found);
+            if !found.is_empty() && files.send(found).is_err() {
+                // The search returned: nobody wants more.
+                return WalkState::Quit;
+            }
+            WalkState::Continue
+        })
+    });
 }
 
 /// A file read that ends early once the search is stopped, so that a large file is not

@@ -15,7 +15,7 @@ A file with Git conflict markers shows **Current**, **Incoming**, and **Both**. 
 
 UTF-8 files up to 16 MiB open for editing, including after paste, find and replace, and plugin edits. Above 2,000 lines the editor draws the visible lines. From 16 MiB to 64 MiB, and text that is not UTF-8, open in a read-only viewer. Copy from that viewer stops at 1 MiB. A `.wasm` file lists its sections and instructions, and stops the listing after 8 MiB of text. Other binary files are refused.
 
-Autosave writes a temp file and renames it into place (`autosave_ms`, default 1000; `0` saves only when you ask). An outside change asks **Keep mine** or **Reload from disk**. **View: Show File Timeline** joins saves under `~/.tinyeditor/timeline/` with `git log --follow`. New, rename, duplicate, and delete undo with `Cmd/Ctrl+Z`. Deleted files stay in trash for 7 days, up to 1 GiB. **File: Restore Deleted...** brings one back.
+Autosave normally writes a temp file and renames it into place (`autosave_ms`, default 1000; `0` saves only when you ask). An outside change asks **Keep mine** or **Reload from disk**. **View: Show File Timeline** joins saves under `~/.tinyeditor/timeline/` with `git log --follow`. New, rename, duplicate, and delete undo with `Cmd/Ctrl+Z`. Deleted files stay in trash for 7 days, up to 1 GiB. **File: Restore Deleted...** brings one back.
 
 Markdown, HTML, and SVG stay as text until you choose **Preview** (`Cmd/Ctrl+Shift+V`). HTML and SVG preview only in a trusted folder. PNG, JPEG, GIF, WebP, ICO, BMP, and PDF use the system web view (WKWebView on macOS, WebView2 on Windows). **Browser: New Tab** opens a short-lived `http` or `https` page.
 
@@ -43,13 +43,19 @@ Commit, amend, or stage everything and commit. Switch or create a branch. Stash 
 
 ## Search and navigation
 
-`Cmd/Ctrl+Shift+F` searches every root and every unsaved tab. `Cmd/Ctrl+Shift+H` replaces. Smart case, whole word, and regular expressions are toggles. The search skips `.git`, binaries, symlinks, and `exclude_globs` (`node_modules`, `target`, `.venv`, `dist`, caches) even when the folder has no `.gitignore`.
+`Cmd/Ctrl+Shift+F` searches files across every root, using current open-editor contents in place of disk contents. Ignore rules still apply to open files; untitled files and files outside the roots are not included. `Cmd/Ctrl+Shift+H` replaces. Smart case, whole word, and regular expressions are toggles. The search skips `.git`, binaries, symlinks, and `exclude_globs` (`node_modules`, `target`, `.venv`, `dist`, caches) even when the folder has no `.gitignore`.
 
 `Cmd/Ctrl+P` opens a file. `app.rs:120` jumps to line 120. `Cmd/Ctrl+Shift+O` (`@` in Quick Open) jumps to a symbol in the file. `Cmd/Ctrl+T` searches symbols in the workspace before a language server has started.
+
+**Replace All** walks the current search scope afresh; the 5,000-result display limit does not limit replacements. Include/exclude fields and ignore rules apply. Replacement text is literal, including `$1`; regular-expression capture expansion, zero-width replacement, and multiline matching are not supported. Editable UTF-8 files are limited to 16 MiB, including the resulting text. Binary files are skipped and counted; oversized files are refused and reported.
+
+Open source buffers receive one edit and follow normal Save/autosave behavior; undo is available only within the 1 MiB undo limit. Closed files use staged writes with a content check immediately before rename. Changed buffers, changed disk contents, restricted roots, and failed writes are reported rather than overwritten silently. **Cancel Replace All** stops remaining work; completed edits remain. This is a per-file operation, not a workspace-wide transaction, and the content check cannot eliminate an external write racing the final rename.
 
 Search and Problems each have an **Edit … excerpts** button. The virtual list opens source editors as needed. Edit a line and choose **Apply** to create one source-file undo step and LSP delta; **Save** remains in the source tab. If the source changes, **Reload line** refreshes the excerpt before another edit. Undo is disabled above 1 MiB, including excerpt edits.
 
 ## Debugging
+
+See the [debugger guide and quality assessment](DEBUGGING.md) for supported operations, tested adapters, and current limits.
 
 In a trusted workspace, open **Debug: Open Debugger** from the command palette. The initial adapter is `python3 -m debugpy.adapter`; **Install debugpy** runs its installation in the integrated terminal. You can also select an enabled plugin's `[[adapter]]` or enter an installed adapter command.
 
@@ -70,6 +76,9 @@ Trackpad scroll is by the pixel. The grid draws true color, bold, italic, underl
 ## Language servers, themes, and notifications
 
 The editor detects a language server and can install it under `~/.tinyeditor/servers/`. You get diagnostics, go to definition (`F12`), go to declaration, go to type definition, go to implementation (`Cmd/Ctrl+F12`), references (`Shift+F12`), viewport inlay hints (`inlay_hints`), documentation on the symbol under the pointer, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates when you rename a file (`update_imports_on_rename`).
+
+Workspace text edits from rename and quick fixes respect the 16 MiB editor limit. Successful files remain applied when another file fails; the workspace-edit report names each failure. Closed-file writes check the source again before replacing it. File create/rename/delete resource operations in an LSP workspace edit are refused.
+
 
 Thirteen built-in themes, a live preview in **Preferences: Color Theme**, your own `~/.tinyeditor/themes/*.toml` files, and colors imported from a VS Code theme (`tinyeditor --install`).
 

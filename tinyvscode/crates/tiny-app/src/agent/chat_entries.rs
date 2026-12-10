@@ -2,6 +2,25 @@
 use super::{ChatEntry, MAX_CHAT_ENTRIES, SlotMut};
 use tiny_core::agent::acp::ToolUpdate;
 
+/// What a transcript note reports, so the transcript can style it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteKind {
+    Info,
+    Usage,
+    Stopped,
+    Interrupted,
+    Error,
+}
+
+impl ChatEntry {
+    pub(crate) fn note(kind: NoteKind, text: impl Into<String>) -> Self {
+        Self::Note {
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
 fn activity_id(generation: u64, slot: usize, session: Option<&str>, tool: &str) -> String {
     serde_json::json!(["acp", generation, slot, session, tool]).to_string()
 }
@@ -40,15 +59,19 @@ impl SlotMut<'_> {
         match reason {
             "end_turn" | "stop_sequence" => {}
             "cancelled" => {
-                self.push_entry(ChatEntry::Note("Stopped.".to_owned()));
+                self.push_entry(ChatEntry::note(NoteKind::Stopped, "Stopped."));
                 self.queue.stopped();
             }
-            _ => self.queue.hold(),
+            _ => {
+                self.push_entry(ChatEntry::note(NoteKind::Interrupted, interrupted(reason)));
+                self.queue.hold();
+            }
         }
         self.close_permissions();
+        self.compaction(false);
         *self.phase = super::AcpPhase::Idle;
         if let Some(usage) = usage {
-            self.push_entry(ChatEntry::Note(usage.label()));
+            self.push_entry(ChatEntry::note(NoteKind::Usage, usage.label()));
         }
     }
 
@@ -89,7 +112,7 @@ impl SlotMut<'_> {
                 tiny_core::agent::acp::PromptKind::Question => "Question dismissed",
                 tiny_core::agent::acp::PromptKind::Permission => "Permission request closed",
             };
-            self.push_entry(ChatEntry::Note(note.into()));
+            self.push_entry(ChatEntry::note(NoteKind::Info, note));
         }
     }
 
@@ -98,19 +121,30 @@ impl SlotMut<'_> {
         result: Result<serde_json::Value, String>,
     ) {
         *self.phase = super::AcpPhase::Idle;
-        let note = match result {
-            Ok(value) if value["compacted"] == true => tiny_core::agent::acp::checkpoint_label(
-                value["beforeBytes"]
-                    .as_u64()
-                    .zip(value["afterBytes"].as_u64()),
+        let (kind, note) = match result {
+            Ok(value) if value["compacted"] == true => (
+                NoteKind::Info,
+                tiny_core::agent::acp::checkpoint_label(
+                    value["beforeBytes"]
+                        .as_u64()
+                        .zip(value["afterBytes"].as_u64()),
+                ),
             ),
-            Ok(_) => "There is no earlier context to shorten with this summary.".to_owned(),
+            Ok(_) => (
+                NoteKind::Info,
+                "There is no earlier context to shorten with this summary.".to_owned(),
+            ),
             Err(message) => {
                 self.queue.hold();
-                message
+                (NoteKind::Error, message)
             }
         };
-        self.push_entry(ChatEntry::Note(note));
+        // The agent's checkpoint update may already have shown this receipt.
+        let shown =
+            matches!(self.entries.last(), Some(ChatEntry::Note { text, .. }) if *text == note);
+        if !shown {
+            self.push_entry(ChatEntry::note(kind, note));
+        }
     }
 
     pub(in crate::agent) fn failed_load(&mut self, error: &str) {
@@ -129,9 +163,10 @@ impl SlotMut<'_> {
         self.close_permissions();
         self.entries.clear();
         *self.omitted_entries = 0;
-        self.push_entry(ChatEntry::Note(format!(
-            "Could not reopen this chat. Choose a session or start a new chat. {error}"
-        )));
+        self.push_entry(ChatEntry::note(
+            NoteKind::Error,
+            format!("Could not reopen this chat. Choose a session or start a new chat. {error}"),
+        ));
     }
 
     pub(in crate::agent) fn switch_draft(&mut self, next: Option<&str>) {
@@ -154,8 +189,9 @@ impl SlotMut<'_> {
 
     pub(in crate::agent) fn append_image(&mut self, bytes: Option<std::sync::Arc<[u8]>>) {
         let Some(bytes) = bytes else {
-            self.push_entry(ChatEntry::Note(
-                "Image preview unavailable for this format or size.".into(),
+            self.push_entry(ChatEntry::note(
+                NoteKind::Info,
+                "Image preview unavailable for this format or size.",
             ));
             return;
         };
@@ -173,7 +209,10 @@ impl SlotMut<'_> {
             }
             if let ChatEntry::Image(image) = entry {
                 used -= image.encoded_bytes();
-                *entry = ChatEntry::Note("Earlier image is outside the preview budget.".into());
+                *entry = ChatEntry::note(
+                    NoteKind::Info,
+                    "Earlier image is outside the preview budget.",
+                );
             }
         }
         self.push_entry(ChatEntry::Image(crate::markdown::chat::Picture::inline(
@@ -229,6 +268,16 @@ impl SlotMut<'_> {
             );
         }
         event
+    }
+}
+
+/// The note for a turn that ended before the agent finished it.
+fn interrupted(reason: &str) -> String {
+    match reason {
+        "max_tokens" => "The response reached its length limit.".to_owned(),
+        "max_turn_requests" => "The turn reached its request limit.".to_owned(),
+        "refusal" => "The model declined to continue.".to_owned(),
+        other => format!("The turn ended early ({other})."),
     }
 }
 

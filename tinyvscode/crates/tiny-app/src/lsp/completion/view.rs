@@ -1,7 +1,7 @@
 //! Drawing the suggestion list under the word being typed, with the selected item's details
 //! beside it.
 
-use eframe::egui::{self, Context, Id, Order, ScrollArea, Ui};
+use eframe::egui::{self, Context, Id, Order, Ui};
 use tiny_core::lsp::Completion;
 
 use super::{Accept, List};
@@ -123,7 +123,7 @@ impl State {
                             ui.separator();
                             ui.vertical(|ui| {
                                 ui.set_width(design::SUGGEST_DOCS_WIDTH);
-                                ScrollArea::vertical()
+                                tiny_ui::scroll::vertical()
                                     .id_salt(("lsp-docs", drawn.editor))
                                     .max_height(docs_h)
                                     .show(ui, |ui| {

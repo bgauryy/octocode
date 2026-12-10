@@ -176,7 +176,10 @@ mod tests {
         let mut s = session.slot_mut(0).unwrap();
         s.start_user("Inspect");
         s.append_markdown("Checking.", false);
-        s.push_entry(ChatEntry::Note("Tool returned".into()));
+        s.push_entry(ChatEntry::note(
+            crate::agent::acp::NoteKind::Info,
+            "Tool returned",
+        ));
         s.append_markdown("Public thought.", true);
         s.append_markdown("Only part", false);
         assert_eq!(

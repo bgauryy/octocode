@@ -109,10 +109,15 @@ pub(crate) enum PermissionScope {
 impl PermissionScope {
     #[must_use]
     pub fn workspace_edit(cwd: &str, path: &str) -> Self {
+        // `./src/a.rs` is `src/a.rs`; a path the tools would refuse stays as given (sensitive).
+        let path = crate::paths::normalize_relative(path)
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| path.replace('\\', "/"));
         Self::WorkspaceEdit {
             cwd: cwd.to_owned(),
-            path: path.replace('\\', "/"),
-            sensitive: is_sensitive_path(path),
+            sensitive: is_sensitive_path(&path),
+            path,
         }
     }
 

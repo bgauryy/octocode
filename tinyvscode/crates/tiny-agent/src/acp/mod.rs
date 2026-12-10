@@ -7,8 +7,8 @@
 
 pub mod codex;
 mod compact;
-pub(crate) use compact::CHECKPOINT_UPDATE;
 pub use compact::checkpoint_label;
+pub(crate) use compact::{CHECKPOINT_UPDATE, COMPACTION_UPDATE};
 mod fs;
 mod image;
 mod listing;

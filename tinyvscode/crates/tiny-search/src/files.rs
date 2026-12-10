@@ -10,6 +10,26 @@ use ignore::WalkState;
 use crate::query::MAX_WALKED_FILES;
 use crate::walk::{BATCH_SIZE, regular_file, walker_with_excludes};
 
+/// Visits every regular file with the same ignore/include rules as search, without a
+/// result-list cap. The caller runs on a worker and owns cancellation/backpressure.
+/// Walk errors are returned rather than presenting an incomplete traversal as complete.
+pub fn visit_files(
+    root: &Path,
+    exclude_globs: &[String],
+    mut visit: impl FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    if !root.is_dir() {
+        bail!("{} is not a folder", root.display());
+    }
+    for entry in walker_with_excludes(root, exclude_globs)?.build() {
+        let entry = entry?;
+        if let Some(path) = regular_file(&entry, root) {
+            visit(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// One walking thread's paths, moved to the shared list a batch at a time and on drop.
 struct Flush<'a> {
     local: Vec<PathBuf>,
@@ -56,7 +76,7 @@ pub fn files_filtered(root: &Path, exclude_globs: &[String]) -> Result<Vec<PathB
     }
     let total = AtomicUsize::new(0);
     let collected: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    walker_with_excludes(root, exclude_globs)
+    walker_with_excludes(root, exclude_globs)?
         .build_parallel()
         .run(|| {
             let mut batch = Flush {

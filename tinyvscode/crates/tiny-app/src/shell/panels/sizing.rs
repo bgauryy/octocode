@@ -92,9 +92,9 @@ impl Dock {
                 );
             });
             ui.input_mut(|input| {
-                if input.consume_key(egui::Modifiers::NONE, decrease) {
+                if tiny_ui::input::take_key(input, egui::Modifiers::NONE, decrease) {
                     -design::ROW
-                } else if input.consume_key(egui::Modifiers::NONE, increase) {
+                } else if tiny_ui::input::take_key(input, egui::Modifiers::NONE, increase) {
                     design::ROW
                 } else {
                     0.0

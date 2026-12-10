@@ -102,6 +102,11 @@ pub(super) fn handle_parked(
                 &query,
             ));
         }
+        Call::Debug { reply, .. } => {
+            let _ = reply.send(Err(anyhow::anyhow!(
+                "Activate this workspace before debugging"
+            )));
+        }
         Call::Lsp { query, reply } => {
             let _ =
                 reply.send(parked.prepare_agent_lsp(&roots, env.catalog, env.config_lsp, &query));

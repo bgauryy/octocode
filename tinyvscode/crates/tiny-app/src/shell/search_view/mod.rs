@@ -3,12 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use eframe::egui::Context;
 use tiny_core::search::{Match, Query, Summary};
 
+#[cfg(test)]
 use crate::app::Msg;
 
 mod draw;
@@ -113,29 +116,19 @@ impl Drop for SearchState {
 }
 
 impl SearchState {
-    pub(crate) fn excerpts(&self, root: &Path) -> Vec<crate::app::excerpts::Row> {
+    pub(crate) fn excerpts(
+        &self,
+        resolve: impl Fn(&Path) -> PathBuf,
+    ) -> Vec<crate::app::excerpts::Row> {
         self.results
             .iter()
-            .map(|m| crate::app::excerpts::Row::new(root.join(&m.path), m.line))
+            .map(|m| crate::app::excerpts::Row::new(resolve(&m.path), m.line))
             .collect()
     }
 
     #[cfg(any(test, feature = "scripted"))]
     pub fn match_count(&self) -> usize {
         self.results.len()
-    }
-
-    /// Unique relative file paths represented in the current search results.
-    pub fn matched_paths(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::with_capacity(self.files);
-        for row in &self.rows {
-            if let Row::File { first, .. } = *row
-                && let Some(found) = self.results.get(first)
-            {
-                paths.push(found.path.clone());
-            }
-        }
-        paths
     }
 
     pub fn effective_query(&self) -> Query {
@@ -192,9 +185,8 @@ impl SearchState {
         self.rows.clear();
         self.files = 0;
         self.cursor = 0;
-        self.query = self.effective_query();
-        self.searched.clone_from(&self.query.text);
-        self.progress = if self.query.text.is_empty() {
+        self.searched = self.effective_query().text;
+        self.progress = if self.searched.is_empty() {
             Progress::Idle
         } else {
             Progress::Running
@@ -202,6 +194,7 @@ impl SearchState {
         (generation, Arc::clone(&self.generation))
     }
 
+    #[cfg(test)]
     pub fn start(&mut self, root: &Path, tx: &Sender<Msg>, ctx: &Context) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.typed_at = None;

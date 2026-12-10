@@ -70,7 +70,7 @@ impl App {
             }
         }
         Popup::menu(&menu).show(|ui| {
-            egui::ScrollArea::vertical()
+            tiny_ui::scroll::vertical()
                 .max_height(ui.ctx().content_rect().height() * 0.6)
                 .show(ui, |ui| {
                     for (name, profile) in &self.config.agent.profiles {

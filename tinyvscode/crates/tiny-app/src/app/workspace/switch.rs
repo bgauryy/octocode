@@ -38,6 +38,7 @@ impl App {
         self.menu = None;
         self.ui_state.debugger = super::super::debugger::Debugger::default();
         self.ui_state.excerpts = None;
+        self.ui_state.replacement = None;
         self.park_current_workspace();
 
         if target.is_empty() {

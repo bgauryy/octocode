@@ -3,6 +3,8 @@
 
 mod actions;
 mod autosave;
+#[cfg(test)]
+mod behavior;
 pub(crate) mod blame;
 mod debugger;
 mod dispatch;

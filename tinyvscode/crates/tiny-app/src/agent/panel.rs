@@ -3,9 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{
-    self, Align, Color32, Layout, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, UiBuilder, Vec2};
 use tiny_core::agent::event::{AgentEvent, Outcome};
 use tiny_core::git::DiffKind;
 
@@ -122,7 +120,7 @@ impl App {
         {
             clicked_target = Some((path.clone(), ev.line, ev.has_diff));
         }
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt("agent-activity-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {

@@ -30,16 +30,32 @@ for line in sys.stdin:
         send(dict(id=turn,result=dict(stopReason="cancelled")))
 "#;
 
-fn pump(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+pub(super) fn pump(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
+    // A deadlock bound, not a speed target: a passing wait returns as soon as it holds.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
     while !done(app) {
-        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out: {what} · {:?} · queued {:?} · held {} · {:?}",
+            app.agent.acp.phase,
+            app.agent.acp.queue.iter().collect::<Vec<_>>(),
+            app.agent.acp.queue.is_held(),
+            app.agent
+                .acp
+                .entries
+                .iter()
+                .filter_map(|e| match e {
+                    ChatEntry::Note { text, .. } | ChatEntry::Agent { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        );
         app.receive();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
-fn answers(app: &App) -> Vec<String> {
+pub(super) fn answers(app: &App) -> Vec<String> {
     app.agent
         .acp
         .entries
@@ -51,32 +67,42 @@ fn answers(app: &App) -> Vec<String> {
         .collect()
 }
 
-fn idle(app: &App) -> bool {
+pub(super) fn idle(app: &App) -> bool {
     app.agent.acp.phase == AcpPhase::Idle
 }
 
-#[test]
-fn messages_wait_for_the_turn_a_stop_holds_them_and_resume_or_send_now_delivers() {
+/// A trusted chat whose profile runs `source` as a Python ACP agent. The agent gets its home
+/// folder as `argv[1]`, where a test can drop files the agent waits for.
+pub(super) fn chat_with(source: &str) -> (tempfile::TempDir, tempfile::TempDir, App) {
     let (home, root) = (
         crate::agent::tests::tmp_dir(),
         crate::agent::tests::tmp_dir(),
     );
     let mut app = App::for_test(home.path().into(), root.path().into(), true);
     let script = home.path().join("agent.py");
-    std::fs::write(&script, AGENT).unwrap();
+    std::fs::write(&script, source).unwrap();
     app.config.agent.mcp = false;
     app.config.agent.profiles.insert(
         "q".into(),
         AgentProfile {
             kind: AgentKind::Acp,
             program: Some("python3".into()),
-            args: vec![script.to_string_lossy().into_owned()],
+            args: vec![
+                script.to_string_lossy().into_owned(),
+                home.path().to_string_lossy().into_owned(),
+            ],
             auth: AuthKind::External,
             ..AgentProfile::default()
         },
     );
     app.config.agent.default_profile = Some("q".into());
     app.sync_agent_profile();
+    (home, root, app)
+}
+
+#[test]
+fn messages_wait_for_the_turn_a_stop_holds_them_and_resume_or_send_now_delivers() {
+    let (_home, _root, mut app) = chat_with(AGENT);
 
     app.send_acp_prompt("hold first");
     pump(&mut app, "first turn", |app| {
@@ -107,4 +133,55 @@ fn messages_wait_for_the_turn_a_stop_holds_them_and_resume_or_send_now_delivers(
         idle(app) && answers(app).last().is_some_and(|a| a == "got:c")
     });
     assert!(app.agent.acp.queue.is_empty());
+}
+
+#[test]
+fn compaction_locks_the_chat_and_returns_to_the_turn_or_to_idle() {
+    let (home, root) = (
+        crate::agent::tests::tmp_dir(),
+        crate::agent::tests::tmp_dir(),
+    );
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    for (before, after) in [
+        (AcpPhase::Busy, AcpPhase::Busy),
+        (AcpPhase::Idle, AcpPhase::Idle),
+    ] {
+        app.agent.acp.phase = before;
+        let mut s = app.agent.acp.slot_mut(0).unwrap();
+        s.compaction(true);
+        assert_eq!(*s.phase, AcpPhase::Compacting);
+        s.compaction(true);
+        s.compaction(false);
+        assert_eq!(*s.phase, after, "compaction from {before:?}");
+    }
+    let mut s = app.agent.acp.slot_mut(0).unwrap();
+    *s.phase = AcpPhase::Busy;
+    s.compaction(true);
+    s.compact_between_turns();
+    s.compaction(false);
+    assert_eq!(
+        *s.phase,
+        AcpPhase::Idle,
+        "a manual compaction never resumes a turn"
+    );
+    *s.phase = AcpPhase::Cancelling;
+    s.compaction(true);
+    assert_eq!(*s.phase, AcpPhase::Cancelling);
+}
+
+#[test]
+fn at_references_to_workspace_files_reach_the_agent_and_others_stay_text() {
+    let (_home, root, mut app) = chat_with(AGENT);
+    std::fs::write(root.path().join("notes.md"), "plan").unwrap();
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src").join("main.rs"), "fn main() {}").unwrap();
+    app.send_acp_prompt("read @notes.md and @src/main.rs, not @missing.md or @../outside");
+    pump(&mut app, "reply", |app| {
+        idle(app) && !answers(app).is_empty()
+    });
+    let reply = &answers(&app)[0];
+    assert!(
+        reply.ends_with("Referenced workspace files:\n- notes.md\n- src/main.rs"),
+        "{reply}"
+    );
 }

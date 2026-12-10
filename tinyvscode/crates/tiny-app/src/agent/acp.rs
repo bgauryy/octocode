@@ -50,8 +50,11 @@ pub(crate) enum ChatEntry {
         outcome: super::chat_plan::PlanOutcome,
     },
     Tool(ToolUpdate),
-
-    Note(String),
+    Note {
+        #[allow(dead_code, reason = "the transcript styles notes by kind next (ui)")]
+        kind: NoteKind,
+        text: String,
+    },
 }
 
 pub(super) struct Permission {
@@ -188,6 +191,7 @@ pub(super) mod chat_text;
 
 #[path = "chat_entries.rs"]
 mod entries;
+pub(crate) use entries::NoteKind;
 
 impl App {
     pub(super) fn slot_accepts_event(&mut self, slot: usize, event: &AcpEvent) -> bool {

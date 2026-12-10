@@ -4,6 +4,9 @@ use egui::{Color32, Sense, TextStyle, Ui, Vec2, WidgetInfo, collapsing_header::C
 use crate::shell::smoke::publish_button;
 use tiny_ui::{design, theme::mix};
 
+/// The room between the reasoning's words and its thinking wave.
+const WAVE_GAP: f32 = 4.0 * design::UNIT;
+
 pub(super) fn show(
     ui: &mut Ui,
     scroll_id: egui::Id,
@@ -24,9 +27,10 @@ pub(super) fn show(
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
     let indent = super::GUTTER;
     ui.spacing_mut().indent = indent;
-    // While the agent thinks, its wave pulses after the words.
+    // While the agent thinks, its wave pulses after the words, a clear gap apart, so the
+    // band of light crossing the words and the wave read as two marks.
     let wave_room = if active {
-        design::loader::THINKING_WAVE_WIDTH + 2.0 * design::UNIT
+        design::loader::THINKING_WAVE_WIDTH + WAVE_GAP
     } else {
         0.0
     };
@@ -63,7 +67,7 @@ pub(super) fn show(
             rect.center().y - galley.size().y * 0.5,
         );
         let line = egui::Rect::from_min_size(pos, galley.size()).intersect(rect);
-        let after = line.right() + 2.0 * design::UNIT;
+        let after = line.right() + WAVE_GAP;
         design::loader::text_sweep(ui, pos, &galley, line, (ink, text), active);
         if active {
             let cell = egui::Rect::from_min_size(

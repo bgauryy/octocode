@@ -20,6 +20,7 @@ pub(crate) enum RightPanelFocus {
 
 #[derive(Debug)]
 pub(crate) struct UiState {
+    pub(crate) replacement: Option<super::dispatch::replace::Run>,
     pub(crate) debugger: super::debugger::Debugger,
     pub(crate) excerpts: Option<super::excerpts::Excerpts>,
     pub(crate) picked_code_size: PickedChoice<f32>,
@@ -53,6 +54,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             excerpts: None,
+            replacement: None,
             debugger: super::debugger::Debugger::default(),
             picked_code_size: PickedChoice::Unloaded,
             picked_theme: PickedChoice::Unloaded,

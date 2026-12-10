@@ -86,6 +86,10 @@ def scene(words=(), motion=None, chat=None, sweep=False, **smoke):
 
 
 SCENES = {
+    "debugger-help": scene(["Debug with confidence", "JavaScript", "Optional language adapters", "Download CodeLLDB"], ACTION="debugger:help"),
+    "debugger-inspect": scene(["BREAKPOINTS", "CALL STACK", "VARIABLES"], ACTION="debugger:inspect"),
+    "debugger-output": scene(["Debuggee output", "discarded"], ACTION="debugger:output"),
+    "debugger": scene(["RUN AND DEBUG", "Node.js", "sourceMap", "Start debugging", "Program to debug"], ACTION="debugger"),
     "empty": scene(["tinyeditor", "By Octocode", "Go to File", "Show All Commands"]),
     # The design system on one page: every token and shared control.
     "gallery": scene(["Hero", "Title", "background", "accent", "Primary", "Danger", "Selected row",

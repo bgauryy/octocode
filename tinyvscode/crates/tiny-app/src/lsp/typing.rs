@@ -35,19 +35,19 @@ impl State {
             if let Some(list) = list
                 && (focused || none_focused)
             {
-                while input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                while tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowDown) {
                     list.select(true);
                 }
-                while input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                while tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowUp) {
                     list.select(false);
                 }
-                if input.consume_key(Modifiers::NONE, Key::Enter)
-                    || input.consume_key(Modifiers::NONE, Key::Tab)
+                if tiny_ui::input::take_key(input, Modifiers::NONE, Key::Enter)
+                    || tiny_ui::input::take_key(input, Modifiers::NONE, Key::Tab)
                 {
                     accept = list.chosen();
                 }
             }
-            escape = input.consume_key(Modifiers::NONE, Key::Escape);
+            escape = tiny_ui::input::take_key(input, Modifiers::NONE, Key::Escape);
         });
         if accept.is_some() {
             self.close_list();

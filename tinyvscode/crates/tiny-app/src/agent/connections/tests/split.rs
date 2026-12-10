@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::acp::NoteKind;
 
 const AGENT: &str = r#"
 import sys,json
@@ -107,7 +108,7 @@ fn two_chat_panes_on(dock_profile: &str) {
             .acp
             .slot_mut(0)
             .unwrap()
-            .push_entry(ChatEntry::Note(i.to_string()));
+            .push_entry(ChatEntry::note(NoteKind::Info, i.to_string()));
     }
     let id = approval(&app).unwrap();
     app.answer_active_acp_permission(id, "yes");

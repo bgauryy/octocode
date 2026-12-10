@@ -1,5 +1,5 @@
 //! Let the reader inspect an expanding disclosure without the stream pulling it off screen.
-use egui::{Align, Id, Layout, ScrollArea, Ui, UiBuilder};
+use egui::{Align, Id, Layout, Ui, UiBuilder};
 
 use crate::shell::smoke::publish_button;
 
@@ -47,7 +47,7 @@ pub(in crate::agent) fn show(ui: &mut Ui, chat: Id, body: impl FnOnce(&mut Ui)) 
             .max_rect(rect),
     );
     reader.shrink_clip_rect(rect);
-    let output = ScrollArea::vertical()
+    let output = tiny_ui::scroll::vertical()
         .id_salt(chat)
         .stick_to_bottom(!holding || resume)
         .auto_shrink(false)

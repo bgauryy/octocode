@@ -34,8 +34,8 @@ mod walk;
 #[cfg(test)]
 mod test_support;
 
-pub use files::{files, files_filtered};
-pub use folder::{active_workers, search, search_cancellable, take_peak_workers};
+pub use files::{files, files_filtered, visit_files};
+pub use folder::{active_workers, search, search_cancellable, search_overlaid, take_peak_workers};
 pub use query::{
     MAX_MATCH_CHARS, MAX_MATCHES, MAX_WALKED_FILES, Match, Query, SearchMetrics, Summary,
 };

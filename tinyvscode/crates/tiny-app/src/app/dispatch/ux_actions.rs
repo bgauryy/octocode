@@ -1,16 +1,12 @@
 //! Dispatch for UX & navigation actions: in-buffer Find/Replace, workspace Replace All,
 //! `:line[:col]` jumps, 2-pane `EditorSplit`, `Alt+Z` soft wrap, and LSP refactoring hooks.
 
-use std::time::Instant;
-
 use eframe::egui::text_edit::TextEditState;
 
-use crate::editor::fileops::confined;
 use crate::editor::view::put_cursor;
 
 use super::super::App;
 use super::super::actions::Action;
-use super::super::msg::Msg;
 use super::super::tabs::{SideView, Tab};
 use super::super::terminals::TerminalDo;
 
@@ -303,70 +299,6 @@ impl App {
             Ok(None) => self.notify("Language server returned no rename edits", false),
             Err(err) => self.fail(err),
         }
-    }
-
-    pub(crate) fn apply_workspace_edit(&mut self, edit: tiny_core::lsp::WorkspaceEdit) {
-        if self.restricted {
-            self.notify("Trust this folder before applying workspace edits", true);
-            return;
-        }
-        if edit.has_unsupported_resource_ops {
-            self.notify(
-                "Refused workspace edit containing unsupported file create/rename/delete operations",
-                true,
-            );
-            return;
-        }
-        let mut validated = Vec::with_capacity(edit.changes.len());
-        for (target, edits) in edit.changes {
-            let Some((root, restricted)) = self.owning_root(&target) else {
-                self.notify(
-                    format!("Refused edit outside workspace roots: {}", target.display()),
-                    true,
-                );
-                return;
-            };
-            if restricted {
-                self.notify("Refused edit inside untrusted workspace root", true);
-                return;
-            }
-            let rel = target.strip_prefix(root).unwrap_or(&target);
-            let Ok(safe) = confined(root, rel) else {
-                self.notify(
-                    format!("Refused symlink/traversal edit path: {}", target.display()),
-                    true,
-                );
-                return;
-            };
-            validated.push((safe, edits));
-        }
-        // Open tabs change in memory and save after the pause as usual; the files no tab has
-        // open are read and written on a worker.
-        let now = Instant::now();
-        let mut open = 0usize;
-        let mut closed = Vec::new();
-        for (safe_path, edits) in validated {
-            let tab = super::super::tabs::editor_mut(&mut self.tabs, &safe_path);
-            if let Some(ed) = tab {
-                ed.text = tiny_core::lsp::apply_text_edits(&ed.text, &edits);
-                ed.changed(now);
-                open += 1;
-            } else {
-                closed.push((safe_path, edits));
-            }
-        }
-        self.spawn(move || {
-            let written = closed
-                .iter()
-                .filter(|(path, edits)| {
-                    std::fs::read_to_string(path).is_ok_and(|src| {
-                        let updated = tiny_core::lsp::apply_text_edits(&src, edits);
-                        crate::editor::files::write_file(path, updated.as_bytes()).is_ok()
-                    })
-                })
-                .count();
-            Msg::EditsApplied(open + written)
-        });
     }
 }
 

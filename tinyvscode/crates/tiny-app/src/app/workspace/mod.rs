@@ -5,6 +5,7 @@ pub(crate) mod handoff;
 mod multi_root;
 mod parked_agent;
 mod pool;
+mod search;
 mod switch;
 #[cfg(test)]
 mod tests;

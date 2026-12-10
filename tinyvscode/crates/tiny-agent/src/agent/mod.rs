@@ -142,6 +142,8 @@ pub(in crate::agent) struct State {
     pub(in crate::agent) bg_terminals: std::collections::BTreeSet<String>,
     pub(in crate::agent) swarm_workers: Vec<Arc<Mutex<State>>>,
     pub(in crate::agent) swarm_calls: usize,
+    /// File texts this turn read in full, for edit/write diff cards.
+    pub(in crate::agent) texts: tools::Texts,
 }
 
 pub struct Turn(pub(in crate::agent) Arc<Mutex<State>>);
@@ -301,7 +303,9 @@ impl Wire {
                 let mut body =
                     json!({"model":model,"system":system,"messages":rows,"max_tokens":max_tokens});
                 if adaptive_thinking {
-                    body["thinking"] = json!({"type":"adaptive"});
+                    // Adaptive models default to `display: "omitted"` (empty thinking text);
+                    // summarized thinking is what the chat shows as reasoning.
+                    body["thinking"] = json!({"type":"adaptive","display":"summarized"});
                 }
                 body
             }

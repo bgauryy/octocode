@@ -1,0 +1,51 @@
+{
+  "name": "codelldb",
+  "languages": [
+    "rs",
+    "c",
+    "cpp"
+  ],
+  "command": "codelldb",
+  "runtime": "none",
+  "install": [
+    {
+      "kind": "release",
+      "repo": "vadimcn/codelldb",
+      "tag": "v1.12.3",
+      "asset": [
+        {
+          "platform": "darwin-arm64",
+          "name": "codelldb-darwin-arm64.vsix",
+          "archive": "zip",
+          "bin": "extension/adapter/codelldb",
+          "size": 45390048,
+          "sha256": "2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91"
+        },
+        {
+          "platform": "darwin-x64",
+          "name": "codelldb-darwin-x64.vsix",
+          "archive": "zip",
+          "bin": "extension/adapter/codelldb",
+          "size": 47735596,
+          "sha256": "e25cc716b94c62c07fec268ff2785d2b797245b160502baef8b9c970a0c4d8e8"
+        },
+        {
+          "platform": "linux-arm64",
+          "name": "codelldb-linux-arm64.vsix",
+          "archive": "zip",
+          "bin": "extension/adapter/codelldb",
+          "size": 54544514,
+          "sha256": "0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101"
+        },
+        {
+          "platform": "linux-x64",
+          "name": "codelldb-linux-x64.vsix",
+          "archive": "zip",
+          "bin": "extension/adapter/codelldb",
+          "size": 55571094,
+          "sha256": "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1"
+        }
+      ]
+    }
+  ]
+}

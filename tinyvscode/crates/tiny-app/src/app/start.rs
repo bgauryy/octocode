@@ -85,17 +85,31 @@ impl App {
         let mut problems = Vec::new();
         let (config, config_file) = read_config(&home, &mut problems);
         let store = open_store(&home, &mut problems);
+        // Test fixtures inside a checkout must never expand to the enclosing repository.
+        // Keep a fixture's own repository, but do not read or mutate the developer's tree.
+        let folder = folder.canonicalize().unwrap_or(folder);
+        let mut workspace = prepare::Workspace::load(
+            WorkspaceSpec::SingleFolder(folder.clone()),
+            trust,
+            store.as_deref(),
+        );
+        let source_checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .expect("source checkout exists");
+        if workspace.root == source_checkout {
+            workspace.root = folder.clone();
+            workspace.spec = WorkspaceSpec::SingleFolder(folder);
+            workspace.repo = None;
+            workspace.session = None;
+        }
         Self::open(
             tiny_ui::typeface::test_context(),
             Start {
                 base_home: home.clone(),
                 active_profile: "default".to_owned(),
                 home,
-                workspace: prepare::Workspace::load(
-                    WorkspaceSpec::SingleFolder(folder),
-                    trust,
-                    store.as_deref(),
-                ),
+                workspace,
                 initial_file: None,
                 trust,
                 started: Instant::now(),

@@ -36,11 +36,12 @@ flowchart LR
   Prefix["Prefix assembly\n1. 13 Core tools + cache breakpoint\n2. System AGENT prompt\n3. 1h tier: skill_index + AGENTS.md + mcp:catalog\n4. Rolling tier: 1h-recency mcp:hot_schemas\n5. <untrusted_content> checkpoint + history + user turn"] --> Budget["Turn Circuit Breaker\nmax_turn_requests / max_turn_input_tokens"]
   Budget --> Stream["Provider SSE / JSON\nOpenAI · Anthropic · Gemini\n+ KMP secret redaction + pause_turn"]
   Stream -->|"tool batch"| Guard["Two-Tier LoopGuard\n3x reads OR 3x failing calls"]
-  Guard --> Perm["SessionPermissions\nprompt · auto_edit · read_only\n+ dot/key guard + globset"]
+  Guard --> Perm["SessionPermissions\nagent (edits allowed)\n+ dot/key guard + deny/guard globs"]
   Perm -->|"allow / ask"| Exec["Dispatch + >48 KiB Spill\nworkspace · bash · swarm · a2a · memory · MCP"]
-  Exec --> Commit["round_history + Auto-Compact (>=75%)\natomic journal write + _envelope stamp"]
+  Exec --> Commit["round_history + Auto-Compact (>=75% or overflow)\natomic journal write + _envelope stamp"]
   Commit --> Budget
-  Stream -->|"final text"| Done["Turn commit + TurnUsage receipt"]
+  Stream -->|"final text (may be empty after tools)"| Done["Turn commit + TurnUsage receipt"]
+  Stream -->|"error"| Failed["Journaled failure reply + RPC error"]
 ```
 
 Key execution invariants in [`src/agent/tools/mod.rs`](src/agent/tools/mod.rs), [`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs), [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs), and [`src/agent/server/mod.rs`](src/agent/server/mod.rs):
@@ -54,7 +55,13 @@ Key execution invariants in [`src/agent/tools/mod.rs`](src/agent/tools/mod.rs), 
 - **Crash-safe round journaling & `pause_turn` continuation:** Each tool result is atomically persisted to `~/.tinyeditor/agent-history/` before the next call starts; unexecuted calls in an interrupted batch carry an explicit unknown-outcome error ([`src/agent/tools/round_history.rs`](src/agent/tools/round_history.rs), [`src/agent/governance/history/recovery.rs`](src/agent/governance/history/recovery.rs)). Anthropic `pause_turn` responses append partial assistant blocks and continue seamlessly within the round cap.
 - **Hard turn circuit breaker (`max_turn_input_tokens` / `max_turn_requests`):** API profiles in `config.toml` can set optional per-turn request (`1..=64`, alongside `MAX_MODEL_REQUESTS = 64`) and cumulative input-token caps enforced across both parent rounds and `swarm` worker spend ([`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs)).
 - **Two-tier loop/stagnation guard & `> 48 KiB` reference-first spillover:** `LoopGuard` blocks both 3× identical idempotent reads (`readOnlyHint && idempotentHint`) and 3× identical failing tool calls, resetting only when a non-read call succeeds. Text tool outputs `> 48 KiB` (`<= 2 MiB`) spill losslessly to `.octocode/tmp/tool-outputs/<id>.txt` (`0700`/`0600`) returning `headPreview`, `tailPreview`, and an executable `search(action="read")` continuation ([`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs)).
-- **In-turn & `>= 75%` automatic compaction fallback:** Calling `compact` splices completed earlier turns into an `<untrusted_content>` checkpoint (anchoring unfinished `plan` steps) and recomputes remaining context bytes against the `4 MiB` ceiling ([`src/agent/context/compact.rs`](src/agent/context/compact.rs)). At `>= 512 KiB` or `>= 120k` input tokens, `harness:context_budget` prompts a clean `compact`; if a subsequent round exceeds `75%` of the model's context window (`150k`/`200k` or `750k`/`1M`, or `768 KiB` wire bytes), [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs) commits a server-side checkpoint and prunes older in-turn tool outputs while keeping recent rounds and tool-call IDs paired.
+- **Context pressure compacts and continues, never ends the turn:** Calling `compact` splices completed earlier turns into an `<untrusted_content>` checkpoint (anchoring unfinished `plan` steps) ([`src/agent/context/compact.rs`](src/agent/context/compact.rs)). At `>= 512 KiB` or `>= 120k` input tokens, `harness:context_budget` asks the model for a clean `compact`. [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs) compacts by itself — commits a server-side checkpoint with a deterministic summary, prunes older in-turn tool outputs (recent rounds and tool-call IDs stay paired), tells the model with `harness:auto_compact` and returns to the loop — when a round ends above `75%` of the model window (`150k`/`200k` or `750k`/`1M` tokens, or `768 KiB` wire bytes; it re-arms after `64 KiB` of growth), when the next request exceeds `3.5 MiB`, when a provider refuses the context size (Anthropic `prompt is too long`, `OpenAI` `context_length_exceeded`, Gemini token limit, HTTP `413`; the same round is retried once), and when a tool result cannot fit the `4 MiB` ceiling ([`src/agent/tools/batch.rs`](src/agent/tools/batch.rs)). A result that still does not fit returns an explicit error to the model instead of failing the turn. A new prompt that cannot fit beside earlier turns checkpoints them first ([`src/agent/server/prompt.rs`](src/agent/server/prompt.rs)).
+- **Compaction lock (`_tinyeditor/compaction`):** While a turn compacts, the server emits `session/update` `{"sessionUpdate":"_tinyeditor/compaction","status":"in_progress","reason":"threshold"|"overflow"}`, then `status` `completed` or `failed` with `beforeBytes`/`afterBytes` (prompt-time checkpoints send one `completed` with `reason` `prompt`). Each committed checkpoint also emits `_tinyeditor/context_checkpoint` `{bytes:[before, after]}` live, as on replay. A manual `_tinyeditor/session/compact` sent during a turn is kept and answered when the turn ends instead of being refused ([`src/agent/server/compact.rs`](src/agent/server/compact.rs)).
+- **Parallel independent reads:** Consecutive `read`, `search`, `context`, `lsp` and `diagnostics` calls in one batch run together (up to `4`, each on its own editor connection, pooled across rounds); every other call is a barrier that runs alone, in order. Results, loop-guard outcomes, context-byte checks and journaling stay in call order; each card updates as its call finishes; Stop shuts every connection ([`src/agent/tools/parallel.rs`](src/agent/tools/parallel.rs)).
+- **Bounded turn setup:** The editor `context` and `tools/list` calls a turn makes before its first model request fail after `30 s` with a visible error instead of leaving the turn silently pending ([`src/agent/tools/connector.rs`](src/agent/tools/connector.rs)). Tool calls, approvals and `ask` wait as long as their work takes; Stop ends them.
+- **Tool cards:** The opening `tool_call` carries `rawInput`, the same public projection as the request receipt (paths, actions and positions verbatim; contents, commands and queries as byte counts). A completed `edit` / `write` adds ACP `diff` content (`path`, `oldText`, `newText`), whole-file when the turn read the file in full at that revision, else the replaced region; `oldText` is `null` for a created file; above `256 KiB` a one-hunk excerpt with the full sizes replaces it ([`src/agent/tools/display/diff.rs`](src/agent/tools/display/diff.rs)). A running `swarm` call streams `tool_call_update` frames whose `_meta["tinyeditor/swarm"].workers[]` hold `id`, `role`, `mode`, `status`, `elapsedMs`, `rounds` and `lastAction` (at most every `250 ms`, plus a final frame; not journaled; [`src/agent/tools/swarm_progress.rs`](src/agent/tools/swarm_progress.rs)).
+- **Reasoning:** Adaptive Anthropic models request `thinking: {"type":"adaptive","display":"summarized"}` so thinking text streams as `agent_thought_chunk` on every round; signed thinking replays unchanged. OpenAI-compatible gateways' `reasoning_content`, `reasoning` and `reasoning_details` deltas stream the same way. A `refusal` stop says the model declined.
+- **Every turn ends visibly:** A model can close silently after its last tool result; the turn completes (no empty reply row is journaled). A failed turn answers the prompt with the error (provider status plus the provider's own message) and journals a visible failure reply with the turn closed, so a reloaded chat shows what happened instead of a silent interruption ([`src/agent/server/completion.rs`](src/agent/server/completion.rs)).
 
 ## Message authority levels and envelopes
 
@@ -74,23 +81,24 @@ Protocol framing in [`src/wire/rpc.rs`](src/wire/rpc.rs) caps lines at `16 MiB`,
 
 [`src/agent/governance/permissions/mod.rs`](src/agent/governance/permissions/mod.rs) and [`src/agent/governance/permissions/scope.rs`](src/agent/governance/permissions/scope.rs) gate every non-trivial action before dispatch and re-verify cancellation and account binding (`Binding::authorize`) after user consent:
 
-| Mode (`permission_mode`) | Safe reads, `ask`, `compact` | Non-guarded workspace `edit` | Guarded paths, `bash`, skills, `codemod`, external MCP |
-|---|---|---|---|
-| `prompt` (default) | Auto-allow | Prompt (`allow`, `allow_session`, `deny`, `deny_session`) unless matched by `allow_glob` | Prompt |
-| `auto_edit` | Auto-allow | Auto-allow (unless matched by `deny_glob`) | Prompt |
-| `read_only` (plan) | Auto-allow | Blocked by policy (`Denied`) | Skills prompt. Shell commands, codemods and remote calls are blocked. |
+Every Direct session runs as the agent; there is no user-selectable permission mode and no `permission_mode` configuration option. Swarm `research` workers alone run under an internal read-only policy that blocks mutations without prompting.
 
-Guardrails that cannot be bypassed by `auto_edit` or broad globs:
+| Policy | Safe reads, `ask`, `compact` | Non-guarded workspace `edit` and UI actions | Guarded paths, `bash`, skills, `codemod`, external MCP |
+|---|---|---|---|
+| Agent session | Auto-allow | Auto-allow (unless matched by `deny_glob`) | Prompt (`allow`, `allow_session`, `deny`, `deny_session`) |
+| Swarm research worker (internal) | Auto-allow | Blocked by policy (`Denied`) | Skills prompt. Shell commands, codemods and remote calls are blocked. |
+
+Guardrails that always apply:
 
 - **Structural path guard (`is_sensitive_path`):** Any non-normal path component, any hidden dot-segment (`.*` dotfiles and dot-directories such as `.env*`, `.git`, `.ssh`, `.aws`, `.agent`, `.agents`, `.claude`, `.codex`, `.cursor`), `mcp.json`, PKCS/SSH key globs (`*.{pem,key,p12,pfx,jks,keystore}`, `*id_{rsa,dsa,ecdsa,ed25519}*`), and custom `guard_glob` patterns always require per-call review and never offer `allow_session`.
 - **Approval scope:** Codemod requests require per-call review. `bash` session grants bind to the workspace and exact command. Skill grants bind to file and manifest digests. External MCP grants bind to the workspace, server, tool, and a digest of the connection and tool definition.
-- **Journal persistence & live control:** Mode and compiled `globset` rules (`allow_glob`, `deny_glob`, `guard_glob`) persist as zero-context-byte `_tinyeditor/session_permissions` journal receipts across `session/load`.
+- **Journal persistence & live control:** Compiled `globset` rules (`deny_glob`, `guard_glob`) persist as zero-context-byte `_tinyeditor/session_permissions` journal receipts across `session/load`; the `mode` and `allowGlobs` fields of older receipts are ignored.
 
 ## Complete tool catalog
 
 ### Workspace MCP tools (`TOOLS` in `src/mcp/tools/schemas.rs`)
 
-External agents access these `11` operations over `tinyeditor --mcp` (`notify` is system-only through `_tinyeditor/notify` on the private editor socket and never exposed to LLM agents).
+External agents access these `12` operations over `tinyeditor --mcp` (`notify` is system-only through `_tinyeditor/notify` on the private editor socket and never exposed to LLM agents).
 
 | Tool | `readOnly` | `idempotent` | Key parameters and contract |
 |---|---|---|---|
@@ -103,12 +111,13 @@ External agents access these `11` operations over `tinyeditor --mcp` (`notify` i
 | `ask` | `true` | `false` | `question`, `title`, `options[{ id, label, description }]` (`>= 2`) -> structured user decision; returns `answered` (`selectedId` or custom free-text `__custom__`) or `cancelled` at `user` trust level. |
 | `diagnostics` | `true` | `true` | `path`, `severity`, `waitForDiagnosticsMs` (`0..=5000`), `offset`, `limit` -> live LSP and plugin diagnostics without running a compiler. |
 | `lsp` | `true` | `true` | `action` (`symbols`, `documentSymbols`, `inlayHints`, `diagnostics`, `definition`, `typeDefinition`, `implementation`, `declaration`, `hover`, `references`), `query`, `path`, 1-based `line` & UTF-16 `column`, `severity`, `waitForDiagnosticsMs`, `offset`, `limit`. |
+| `debug` | `false` | `false` | Shared workspace debugger: status/start, breakpoints, stack/scopes/variables, stepping and stop. Controls require current session/state IDs and Tiny Agent approval; [debugger guide](../../docs/DEBUGGING.md). |
 | `wasm_eval` | `true` | `true` | Schema-enforced `oneOf` (`wasmBase64` XOR `wasmPath`), `inputJson` -> zero-import `wasmi` sandbox (`<= 2 MiB` module, `64 MiB` RAM, `200M` fuel). |
 | `a2a` | `false` | `false` | Shared repo-scoped `redb` A2A hub across main checkout + linked `git worktree` sandboxes: `peers`, `send` (`request` requires `goals`+`kpis`), `inbox`, `reply`, and `tasks` (`tasks[].status` defaults to `"pending"`). |
 
 ### Direct-agent tools
 
-Thirteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.rs):
+Fourteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.rs):
 
 | Tool | Scope | Purpose |
 |---|---|---|
@@ -123,6 +132,7 @@ Thirteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.
 | `ask` | Every Direct turn | Sole user-communication tool: present a structured decision (`>= 2` options plus custom free-text). |
 | `search` | Attached workspace | Unified read/search/context (`read`, `search`, `context` including `[tasks]`, active path `leases`, and `a2a` peer digest). |
 | `edit` | Attached workspace | Merged `replace` (`oldText` + `newText` + `expectedRevision`) and whole-file `write`. |
+| `debug` | Attached trusted workspace | Control and inspect the workspace-owned DAP debugger; cached reads, exact-command approval for controls, stale-state rejection and paged output. |
 | `lsp` | Attached workspace | Query `symbols`, `documentSymbols`, `inlayHints`, `diagnostics`, `definition`, `typeDefinition`, `implementation`, `declaration`, `references`, or `hover`. |
 | `codemod` | Trusted workspace | Transform supplied JSON/text in an isolated no-network, no-filesystem sandbox (`wasm`, `python`, or `node`) and apply results through `edit`. |
 

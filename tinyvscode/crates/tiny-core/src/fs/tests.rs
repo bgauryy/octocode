@@ -115,6 +115,9 @@ fn nothing_leaves_the_root_or_enters_git() {
         ".GIT/x",
         "src/.Git/hooks/x",
         "",
+        ".",
+        "./",
+        "./../x",
     ] {
         let err = message(create_file(&root, Path::new(path)));
         assert!(
@@ -123,6 +126,9 @@ fn nothing_leaves_the_root_or_enters_git() {
         );
     }
     assert!(create_folder(&root, Path::new(".git"), "hooks2").is_err());
+    // `.` segments stay inside the root.
+    let made = create_file(&root, Path::new("./sub/./dot.rs")).unwrap();
+    assert_eq!(made, root.join("sub/dot.rs"));
     assert!(create_folder(&root, Path::new(".GIT"), "hooks2").is_err());
     assert!(create_folder(&root, Path::new(""), ".Git").is_err());
     assert!(rename(&root, Path::new("a.rs"), ".GIT").is_err());

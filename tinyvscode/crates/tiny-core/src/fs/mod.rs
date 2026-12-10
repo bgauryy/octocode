@@ -40,10 +40,14 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// `relative` under `root`, when it stays inside: only plain components, none of them
 /// `.git`, and no symbolic link among the folders on the way. The last component may be a
 /// link: renaming or deleting one acts on the link itself.
+/// `.` components (`./a`, `a/./b`) stay where they are and are skipped.
 pub fn confined(root: &Path, relative: &Path) -> Result<PathBuf> {
     let shown = relative.display();
     let mut full = root.to_owned();
-    let mut parts = relative.components().peekable();
+    let mut parts = relative
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .peekable();
     if parts.peek().is_none() {
         bail!("the folder itself cannot be changed here");
     }
@@ -103,7 +107,7 @@ fn exists(path: &Path) -> bool {
 /// they are created.
 pub fn create_file(root: &Path, relative: &Path) -> Result<PathBuf> {
     let full = confined(root, relative)?;
-    for part in relative.components() {
+    for part in relative.components().filter(|part| *part != Component::CurDir) {
         if let Some(problem) = name_problem(&part.as_os_str().to_string_lossy()) {
             bail!("{problem}");
         }
@@ -151,7 +155,7 @@ pub fn save_content(
     create_only: bool,
 ) -> Result<PathBuf> {
     let full = confined(root, relative)?;
-    for part in relative.components() {
+    for part in relative.components().filter(|part| *part != Component::CurDir) {
         if let Some(problem) = name_problem(&part.as_os_str().to_string_lossy()) {
             bail!("{problem}");
         }

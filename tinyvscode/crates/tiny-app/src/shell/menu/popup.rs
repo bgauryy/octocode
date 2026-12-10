@@ -54,7 +54,7 @@ pub fn attach(ui: &Ui, response: &Response, key: Id, target: impl FnOnce() -> Ta
     let keyed = response.has_focus()
         && ui
             .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+            .input_mut(|i| tiny_ui::input::take_key(i, egui::Modifiers::SHIFT, egui::Key::F10));
     if scripted || keyed || response.secondary_clicked() {
         let pos = response
             .interact_pointer_pos()

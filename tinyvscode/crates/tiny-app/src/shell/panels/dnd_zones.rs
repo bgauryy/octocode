@@ -2,9 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{
-    self, Align2, Color32, DragAndDrop, FontId, Rect, Response, Sense, Stroke, Ui, Vec2,
-};
+use eframe::egui::{Align2, Color32, DragAndDrop, FontId, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 use crate::app::{Action, App};
 use crate::shell::dnd::{self, DragSource, UiDrag};
@@ -75,7 +73,7 @@ impl App {
         shown: Option<&Path>,
     ) -> Option<crate::editor::files::TreeAsk> {
         let mut multi_ask = None;
-        let out = egui::ScrollArea::vertical()
+        let out = tiny_ui::scroll::vertical()
             .id_salt("multi-root-files")
             .auto_shrink([false, false])
             .show(ui, |ui| {

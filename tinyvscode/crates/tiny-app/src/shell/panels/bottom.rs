@@ -2,7 +2,7 @@
 //! is hidden, compact terminal tabs) and its Problems view.
 
 use eframe::egui::{
-    self, Align, CornerRadius, Key, Layout, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2,
+    self, Align, CornerRadius, Key, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
 
 use super::glyphs::{procedural_icon_button, terminal_row_tooltip};
@@ -236,7 +236,7 @@ impl App {
         let (mut select, mut close, mut rename) = (None, None, None);
         ui.scope_builder(UiBuilder::new().max_rect(blank_rect), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(blank_rect));
-            ScrollArea::horizontal()
+            tiny_ui::scroll::horizontal()
                 .id_salt("terminal-tabs-horiz")
                 .min_scrolled_width(0.0)
                 .auto_shrink(false)

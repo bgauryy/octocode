@@ -1,7 +1,7 @@
 //! Extension Manager (`SideView::Plugins`): multi-source installer bar, permission/escalation
 //! consent cards & pre-install modal, `icon.png` plugin cards, settings/enable/reload/uninstall controls.
 
-use eframe::egui::{self, Align, Context, Key, Layout, RichText, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, Context, Key, Layout, RichText, Sense, Ui, Vec2};
 use tiny_core::plugin::Placement;
 
 use super::dialogs::ask;
@@ -35,32 +35,37 @@ impl App {
             let _ = p.icon_texture(&ctx);
         }
 
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            design::padded(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for index in 0..self.plugins.len() {
-                    if index > 0 {
-                        // A soft line between two plugins, with the same room on both sides.
+        tiny_ui::scroll::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                design::padded(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for index in 0..self.plugins.len() {
+                        if index > 0 {
+                            // A soft line between two plugins, with the same room on both sides.
+                            ui.add_space(2.5 * design::UNIT);
+                            let (line, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 1.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().hline(
+                                line.x_range(),
+                                line.center().y,
+                                design::soft_line(ui),
+                            );
+                        }
                         ui.add_space(2.5 * design::UNIT);
-                        let (line, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 1.0),
-                            Sense::hover(),
-                        );
-                        ui.painter()
-                            .hline(line.x_range(), line.center().y, design::soft_line(ui));
+                        self.draw_plugin_card(ui, index, &mut actions);
                     }
                     ui.add_space(2.5 * design::UNIT);
-                    self.draw_plugin_card(ui, index, &mut actions);
-                }
-                ui.add_space(2.5 * design::UNIT);
-            });
-            if self.plugins.iter().any(|p| p.has_views(Placement::Side)) {
-                ui.add_space(design::UNIT);
-                design::tight(ui, |ui| {
-                    self.plugin_views(ui, Placement::Side, &mut actions);
                 });
-            }
-        });
+                if self.plugins.iter().any(|p| p.has_views(Placement::Side)) {
+                    ui.add_space(design::UNIT);
+                    design::tight(ui, |ui| {
+                        self.plugin_views(ui, Placement::Side, &mut actions);
+                    });
+                }
+            });
         self.actions.extend(actions);
     }
 

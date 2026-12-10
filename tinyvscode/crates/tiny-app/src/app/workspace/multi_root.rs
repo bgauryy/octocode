@@ -2,7 +2,6 @@
 //! multi-root Quick Open / Search, and `.code-workspace` save / add / remove operations.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use tiny_core::config::WorkspaceSpec;
 use tiny_core::git::Repo;
@@ -152,84 +151,6 @@ impl App {
                 }
             }
             Msg::Files(Ok(combined))
-        });
-    }
-
-    /// Runs text search across single-root or multi-root workspaces.
-    pub(crate) fn start_workspace_search(&mut self) {
-        if self.workspace_spec.is_empty() {
-            return;
-        }
-        self.search.query.exclude_globs = self.config.exclude_globs.clone();
-        if self.extra_roots.is_empty() {
-            self.search.start(&self.root, &self.tx, &self.ctx);
-            return;
-        }
-        let query = self.search.query.clone();
-        if query.text.is_empty() {
-            self.search.start(&self.root, &self.tx, &self.ctx);
-            return;
-        }
-        let (generation, wanted) = self.search.prepare_external_run();
-        let roots: Vec<(String, PathBuf)> = self
-            .all_workspace_roots()
-            .into_iter()
-            .map(|(path, name, _)| (name, path))
-            .collect();
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            let mut total_matches = 0usize;
-            let mut more = false;
-            let mut cancelled = false;
-            for (prefix, root_path) in roots {
-                if wanted.load(std::sync::atomic::Ordering::Relaxed) != generation {
-                    cancelled = true;
-                    break;
-                }
-                let tx_batch = tx.clone();
-                let ctx_batch = ctx.clone();
-                let pref = PathBuf::from(&prefix);
-                let wanted_root = std::sync::Arc::clone(&wanted);
-                let res = tiny_core::search::search(
-                    &root_path,
-                    &query,
-                    &|| wanted_root.load(std::sync::atomic::Ordering::Relaxed) != generation,
-                    &mut |mut batch| {
-                        for m in &mut batch {
-                            m.path = pref.join(&m.path);
-                        }
-                        let _ = tx_batch.send(Msg::SearchBatch(generation, batch));
-                        ctx_batch.request_repaint();
-                    },
-                );
-                match res {
-                    Ok(sum) => {
-                        total_matches += sum.matches;
-                        more |= sum.more;
-                        cancelled |= sum.cancelled;
-                    }
-                    Err(err) => {
-                        let _ = tx.send(Msg::SearchDone {
-                            generation,
-                            result: Err(err),
-                            took: started.elapsed(),
-                        });
-                        ctx.request_repaint();
-                        return;
-                    }
-                }
-            }
-            let _ = tx.send(Msg::SearchDone {
-                generation,
-                result: Ok(tiny_core::search::Summary {
-                    matches: total_matches,
-                    more,
-                    cancelled,
-                }),
-                took: started.elapsed(),
-            });
-            ctx.request_repaint();
         });
     }
 

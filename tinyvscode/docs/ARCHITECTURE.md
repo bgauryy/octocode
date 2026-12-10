@@ -30,6 +30,14 @@ flowchart TB
   app <-->|"binary frames"| term
 ```
 
+## Scrolling and input ownership
+
+[`tiny-ui::scroll`](../crates/tiny-ui/src/scroll.rs) constructs every app scroll area, including virtual lists, editor panes, chat, popups and horizontal tab strips. Egui owns wheel smoothing, touch inertia, nested scroll propagation and repaint scheduling. Mouse drags keep selecting text; touch drags move content. The custom terminal consumes the same smoothed vertical delta once and leaves the horizontal axis available. Existing reduced-motion settings still govern animated reveals.
+
+[`tiny-ui::input`](../crates/tiny-ui/src/input.rs) consumes exact shortcut chords and tracks IME composition per widget. Shift/Alt variants and key releases remain available to their owners. Focus and modal routing stay with the app's command dispatcher and widgets; the focused terminal consumes its keyboard, clipboard and IME events without taking pointer events. Clippy rejects direct scroll constructors and loose `consume_key` calls in app views.
+
+The large editor selects its text window from the current scroll viewport and retains one viewport of overscan on each side. The window moves at viewport boundaries, so line-by-line wheel motion reuses its cached galley. Named row/gutter geometry prevents swapped dimensions; row height, display scale and glyph-atlas generation invalidate cached layouts when needed. Verify interaction behavior with the `tiny-ui` and `tiny-app` tests; measure actual frame latency with `scripts/frame-profile.sh` on an otherwise idle machine.
+
 ## Roots, workspaces, warm pool, and profiles
 
 Every window or parked slot holds a `WorkspaceSpec`:
@@ -62,7 +70,9 @@ sequenceDiagram
 | Flow | Steps and safety invariants |
 |---|---|
 | **Startup** | Opens the window and paints Frame 1 before loading fallback OS fonts, starting `--pty-daemon`, parsing the LSP catalog, or compiling WebAssembly plugins. |
-| **Edit, Save, and Save As** | Edits record one undo step and increment `Editor.revision`. Autosave stages bytes into a sibling temp file, syncs, and renames atomically; write or rename errors never fall back to truncating the original file. `Save As` writes once, then updates the path, disk stamp, built-in/plugin syntax language, view cache, and LSP registration in one step. |
+| **Edit, Save, and Save As** | Edits record one undo step and increment `Editor.revision`. Ordinary saves stage bytes into a sibling temp file, sync, and rename atomically; a staged write or rename failure preserves the original. Hard-linked or differently owned files, and writable files in directories that refuse sibling creation, use an in-place write instead (see `tiny-core/src/fs/save.rs`). `Save As` writes once, then updates the path, disk stamp, built-in/plugin syntax language, view cache, and LSP registration in one step. |
+| **Debugger** | The [shared debugger controller](../crates/tiny-lsp/src/dap/controller/mod.rs) owns one session group per workspace, including JS child targets and drives the UI-free [DAP transport](../crates/tiny-lsp/src/dap/mod.rs). Launch/attach, verified breakpoints, stepping, stack frames, nested variables and retained output are implemented. The JS/TS adapter is embedded; heavy adapters download only through explicit package installation. Workspace switches drop the session; restricted workspaces refuse adapter startup. See [debugger quality and agent-tool assessment](DEBUGGING.md). |
+| **Editable excerpts** | [Search and Problems excerpts](../crates/tiny-app/src/app/excerpts.rs) edit the owning source buffer after checking its identity, revision and original line. They emit an LSP delta and use the editor's undo policy; Save remains in the source tab. |
 | **Session persistence** | A background `SessionSaveQueue` serializes `state.redb` writes per `(home, WorkspaceSpec)`, coalesces rapid changes, retries failed commits even when the snapshot is unchanged, and flushes synchronously on window exit. |
 | **LSP sync and queries** | Sends incremental UTF-16 range deltas without re-hashing full documents on the worker; `seq`-tagged `textDocument/hover`, completion, and signature requests cancel superseded queries automatically. |
 | **Search** | Walks roots in parallel (`<= 4` threads, `64 KiB` SIMD chunked scanner with `16 MiB` line-buffer cap, NUL binary quit, and UTF-8/UTF-16 BOM decoding) using `ripgrep`'s `ignore` and `grep-regex` crates, overlays unsaved open tabs with `search_text`, caps merged hits at `5,000`, and carries `unreadBeyond` through the final MCP page when hit `5,001` exists. |

@@ -119,6 +119,11 @@ impl Wire {
             let Some(reason) = value.as_str() else {
                 anyhow::bail!("Provider stopped before completing the response");
             };
+            if reason == "refusal" {
+                anyhow::bail!(
+                    "The model declined this request (stop reason `refusal`). Rephrase it or choose another model."
+                );
+            }
             if !allowed.contains(&reason) {
                 let clean: String = reason
                     .chars()
@@ -134,7 +139,9 @@ impl Wire {
                 .and_then(Value::as_str)
                 .is_some_and(|r| !r.is_empty())
         {
-            anyhow::bail!("Provider stopped before completing the response (refusal)");
+            anyhow::bail!(
+                "The model declined this request (refusal). Rephrase it or choose another model."
+            );
         }
         Ok(())
     }

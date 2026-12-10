@@ -120,3 +120,25 @@ fn starting_a_new_search_while_one_runs_keeps_only_the_replacement() {
     assert_eq!(state.match_count(), 2);
     assert!(state.results.iter().all(|m| m.text.contains("beta_needle")));
 }
+
+#[test]
+fn external_runs_keep_filter_source_separate_and_resolve_excerpt_paths() {
+    let mut state = SearchState::default();
+    state.query.text = " needle ".to_owned();
+    state.include_files = "*.rs".to_owned();
+    state.exclude_files = "generated/**".to_owned();
+    let expected = state.effective_query();
+    state.prepare_external_run();
+    let (generation, _) = state.prepare_external_run();
+    assert_eq!(state.effective_query(), expected);
+    assert!(state.query.exclude_globs.is_empty());
+    state.add(generation, vec![found("secondary/file.rs", 1)]);
+    let resolved = std::cell::Cell::new(false);
+    let rows = state.excerpts(|path| {
+        assert_eq!(path, std::path::Path::new("secondary/file.rs"));
+        resolved.set(true);
+        "/actual/secondary/file.rs".into()
+    });
+    assert!(resolved.get());
+    assert_eq!(rows.len(), 1);
+}

@@ -75,13 +75,7 @@ impl Host {
         let turn = start_inner_with_thoughts(
             Request {
                 options: super::super::TurnOptions {
-                    role: if advisory {
-                        super::super::TurnRole::Advisory
-                    } else if is_warm_subagent {
-                        super::super::TurnRole::WarmSubagent
-                    } else {
-                        super::super::TurnRole::Agent
-                    },
+                    role: turn_role(advisory, is_warm_subagent),
                     one_hour: self.harness.anthropic_cache_one_hour,
                     cache_policy,
                     routing_key: Some(self.binding.routing_key(&session.cwd, advisory)),
@@ -114,6 +108,19 @@ impl Host {
         Ok(())
     }
 }
+
+const fn turn_role(advisory: bool, warm_subagent: bool) -> super::super::TurnRole {
+    if advisory {
+        super::super::TurnRole::Advisory
+    } else if warm_subagent {
+        super::super::TurnRole::WarmSubagent
+    } else {
+        super::super::TurnRole::Agent
+    }
+}
+
+/// The journal lock, model messages and any automatic checkpoint `(before, after)` bytes.
+type Begun = (std::fs::File, Vec<Message>, Option<(usize, usize)>);
 
 /// A prompt that only fit after an automatic checkpoint tells the client what was compacted.
 fn announce_checkpoint(sid: &str, compacted: Option<(usize, usize)>) -> Result<()> {
@@ -217,7 +224,7 @@ impl super::Session {
         (wire, secret): (crate::direct::Wire, Option<&str>),
         user_msg: Message,
         extra_bytes: usize,
-    ) -> Result<(std::fs::File, Vec<Message>, Option<(usize, usize)>)> {
+    ) -> Result<Begun> {
         let write_lock = journal.lock(sid)?;
         let interrupted = journal.unchanged(
             sid,
@@ -280,108 +287,5 @@ impl super::Session {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::direct::history::History;
-    #[test]
-    fn advisor_receives_only_current_explicit_task_and_attachment_stays_first_across_followups() {
-        let first = advisor_input("/delegate Review\n\nAttached editor context: a.rs\nrecord")
-            .unwrap()
-            .unwrap();
-        let second = advisor_input("/delegate Reconsider\n\nAttached editor context: a.rs\nrecord")
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!((&first[..], &second[..]), ([Message::User(a), Message::User(t)], [Message::User(b), Message::User(u)]) if a == b && a.contains("record") && t == "Review" && u == "Reconsider")
-        );
-        assert!(advisor_input("/delegate").is_err());
-        assert!(advisor_input("/delegate-skill args").unwrap().is_none());
-    }
-
-    #[test]
-    fn interrupted_task_survives_restart_and_enters_explicit_continuation_once() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.octocode/tmp/tiny-direct-tests");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(dir.path().to_owned());
-        let mut session = super::super::Session {
-            model: "model".into(),
-            cwd: "workspace".into(),
-            history: vec![],
-            pending: None,
-            external: vec![],
-            permissions: std::sync::Arc::default(),
-            cache_policy: crate::direct::CachePolicy::Short,
-        };
-        let key = "direct-recover";
-        journal
-            .write(key, &session.cwd, &[], false, &session.model)
-            .unwrap();
-        let (locked, first) = session
-            .begin(&journal, key, "model", "Original task".into(), 0)
-            .unwrap();
-        assert_eq!(first.len(), 1);
-        assert!(journal.lock(key).is_err());
-        drop(locked);
-        let (stored, pending, _) = journal.load(key, &session.cwd).unwrap();
-        assert!(pending);
-        assert!(matches!(stored.as_slice(),[Message::User(s)] if s=="Original task"));
-        session.history = stored;
-        let (_lock, next) = session
-            .begin(&journal, key, "model", "Continue".into(), 0)
-            .unwrap();
-        assert!(
-            matches!(next.as_slice(),[Message::User(first),Message::Assistant(warning),Message::User(last)] if first=="Original task" && warning==compact::INTERRUPTED && last=="Continue")
-        );
-    }
-
-    #[test]
-    fn subagent_slash_keeps_journal_clean_for_subsequent_agent_turns() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.octocode/tmp/tiny-direct-tests");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(dir.path().to_owned());
-        let mut session = super::super::Session {
-            model: "model".into(),
-            cwd: "workspace".into(),
-            history: vec![],
-            pending: None,
-            external: vec![],
-            permissions: std::sync::Arc::default(),
-            cache_policy: crate::direct::CachePolicy::Short,
-        };
-        let key = "direct-subagent";
-        journal
-            .write(key, &session.cwd, &[], false, &session.model)
-            .unwrap();
-        let raw = "/subagent Audit lock ordering";
-        let wrapped = crate::direct::warm_follow::parse_subagent_slash(raw)
-            .unwrap()
-            .unwrap();
-        let extra = wrapped.len().saturating_sub(raw.len());
-        let (_lock, mut messages) = session
-            .begin(&journal, key, "model", raw.into(), extra)
-            .unwrap();
-        apply_ephemeral_subagent(&mut messages, &session.history, wrapped);
-        assert!(
-            messages
-                .last()
-                .unwrap()
-                .parts()
-                .1
-                .contains("do NOT call any tools")
-        );
-        assert_eq!(session.history.last().unwrap().parts().1, raw);
-        let (reloaded, _, _) = journal.load(key, &session.cwd).unwrap();
-        assert!(
-            !reloaded
-                .last()
-                .unwrap()
-                .parts()
-                .1
-                .contains("do NOT call any tools")
-        );
-    }
-}
+#[path = "prompt_tests.rs"]
+mod tests;

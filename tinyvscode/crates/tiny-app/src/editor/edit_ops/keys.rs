@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{Context, Event, Id, ImeEvent, InputState, Key, Modifiers, Ui};
+use eframe::egui::{Context, Event, Id, InputState, Key, Modifiers, Ui};
 
 use super::{Block, Env, Op, Sel, apply};
 use crate::editor::files::Editor;
@@ -16,7 +16,10 @@ use crate::editor::indent::Indent;
 /// Takes an editing key from the widget `id`, whose text starts at character `offset` of the
 /// editor's text, and applies its operation. `true` when the text changed.
 pub(crate) fn take_keys(ui: &mut Ui, editor: &mut Editor, id: Id, offset: usize) -> bool {
-    if !ui.memory(|m| m.has_focus(id)) || composing(ui, id) || editor.view.multi.is_active() {
+    if !ui.memory(|m| m.has_focus(id))
+        || tiny_ui::input::composing(ui.ctx(), id)
+        || editor.view.multi.is_active()
+    {
         return false;
     }
     let pairs = crate::editor::prefs::EditorPrefs::current(ui).auto_closing_brackets;
@@ -31,7 +34,7 @@ pub(crate) fn take_keys(ui: &mut Ui, editor: &mut Editor, id: Id, offset: usize)
     };
     ui.input_mut(|i| match taken {
         Taken::Key(modifiers, key, _) => {
-            i.consume_key(modifiers, key);
+            tiny_ui::input::take_key(i, modifiers, key);
         }
         Taken::Text(_) => i.events.retain(|e| !matches!(e, Event::Text(_))),
     });
@@ -183,27 +186,6 @@ fn store_sel(ctx: &Context, id: Id, sel: Sel) {
     let range = CCursorRange::two(CCursor::new(sel.anchor), CCursor::new(sel.head));
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
-}
-
-/// Whether an input method is composing text in widget `id`; a frame with input-method events
-/// counts as composing, so Enter that commits a composition stays with the widget.
-fn composing(ui: &Ui, id: Id) -> bool {
-    let key = id.with("edit_ops_ime");
-    let (events, open) = ui.input(|i| {
-        let mut open = None;
-        let mut any = false;
-        for event in &i.events {
-            if let Event::Ime(ime) = event {
-                any = true;
-                open = Some(matches!(ime, ImeEvent::Preedit { text, .. } if !text.is_empty()));
-            }
-        }
-        (any, open)
-    });
-    if let Some(open) = open {
-        ui.data_mut(|d| d.insert_temp(key, open));
-    }
-    events || ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
 }
 
 fn signed(n: usize) -> isize {

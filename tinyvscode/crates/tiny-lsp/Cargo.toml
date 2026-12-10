@@ -12,6 +12,9 @@ serde_json.workspace = true
 # SHA-256 of release downloads (already in Cargo.lock).
 sha2.workspace = true
 toml.workspace = true
+zip.workspace = true
+# Select the workspace Rust decompressor for zip, including standalone crate tests.
+flate2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Safe process-group signaling (already in Cargo.lock), so Cancel stops children with zero `unsafe`.

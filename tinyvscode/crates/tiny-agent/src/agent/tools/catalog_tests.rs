@@ -146,7 +146,7 @@ fn stable_prefix(scope: &ToolScope, name: &str) {
                 names,
                 [
                     "skill", "memory", "a2a", "mcp", "bash", "swarm", "plan", "compact", "ask",
-                    "search", "edit", "lsp", "codemod"
+                    "search", "edit", "debug", "lsp", "codemod"
                 ]
             );
             assert!(!body["tools"].to_string().contains(name));

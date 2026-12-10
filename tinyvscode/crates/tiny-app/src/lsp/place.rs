@@ -2,7 +2,7 @@
 //! without ever covering the active line.
 
 use eframe::egui::text::CCursor;
-use eframe::egui::{self, Align2, Context, Id, Order, Pos2, Rect, ScrollArea, Ui, pos2};
+use eframe::egui::{self, Align2, Context, Id, Order, Pos2, Rect, Ui, pos2};
 
 use super::Drawn;
 use tiny_ui::design;
@@ -132,7 +132,7 @@ pub(crate) fn popup(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_height(slot.inner_max_height);
                 ui.set_max_width(width);
-                ScrollArea::vertical()
+                tiny_ui::scroll::vertical()
                     .id_salt(id.with("scroll"))
                     .max_height(slot.inner_max_height)
                     .show(ui, add);

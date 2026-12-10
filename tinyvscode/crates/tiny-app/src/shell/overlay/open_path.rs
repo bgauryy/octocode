@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Align2, Color32, Context, CornerRadius, Key, Margin, ScrollArea, Sense, Ui,
-};
+use eframe::egui::{self, Align2, Color32, Context, CornerRadius, Key, Margin, Sense, Ui};
 
 use super::{Overlay, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::workspace::PathPurpose;
@@ -158,21 +156,21 @@ impl Overlay {
         let mut submit = false;
         let mut tab_complete = false;
         ctx.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
                 self.cursor = (self.cursor + 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
                 self.cursor = (self.cursor + len - 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Tab) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Tab) {
                 tab_complete = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Enter) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) {
                 submit = true;
             }
         });
@@ -223,7 +221,7 @@ impl Overlay {
                 }
                 if !candidates.is_empty() {
                     design::tight(ui, |ui| {
-                        ScrollArea::vertical()
+                        tiny_ui::scroll::vertical()
                             .max_height(design::OVERLAY_ROWS * design::ROW)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {

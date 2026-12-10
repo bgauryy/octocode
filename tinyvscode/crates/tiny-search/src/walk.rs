@@ -21,7 +21,10 @@ pub(crate) const BATCH_SIZE: usize = 256;
 
 /// The walk of `root` with ripgrep's default rules, except that hidden files are included
 /// (as an editor's search does) and `.git` is skipped.
-pub(crate) fn walker_with_excludes(root: &Path, exclude_globs: &[String]) -> WalkBuilder {
+pub(crate) fn walker_with_excludes(
+    root: &Path,
+    exclude_globs: &[String],
+) -> anyhow::Result<WalkBuilder> {
     let threads = std::thread::available_parallelism()
         .map_or(2, |count| count.get().clamp(1, MAX_WALK_THREADS));
     let mut walk = walker_threads(root, threads);
@@ -40,15 +43,16 @@ pub(crate) fn walker_with_excludes(root: &Path, exclude_globs: &[String]) -> Wal
             } else {
                 format!("!{trimmed}")
             };
-            if !rule.is_empty() && overrides.add(&rule).is_ok() {
+            if !rule.is_empty() {
+                overrides.add(&rule)?;
                 any = true;
             }
         }
-        if any && let Ok(built) = overrides.build() {
-            walk.overrides(built);
+        if any {
+            walk.overrides(overrides.build()?);
         }
     }
-    walk
+    Ok(walk)
 }
 
 fn walker_threads(root: &Path, threads: usize) -> WalkBuilder {

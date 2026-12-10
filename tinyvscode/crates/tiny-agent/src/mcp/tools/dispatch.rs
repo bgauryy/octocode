@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
 use super::{json_content, text_content};
-use crate::paths::check_relative;
+use crate::paths::normalize_relative;
 use crate::search::Pages;
 use crate::window::{
     AskChoice, AskOutcome, AskPrompt, Button, CANCELLED, CUSTOM_OPTION_ID, CallContext, DISMISSED,
@@ -41,17 +41,17 @@ impl Args {
 }
 
 fn checked_path(args: &Args, key: &str) -> Result<String> {
-    let path = args.string(key);
-    check_relative(&path)?;
+    let path = normalize_relative(&args.string(key))?;
+    if path.is_empty() {
+        anyhow::bail!("`{key}` names the open folder itself; give a file inside it");
+    }
     Ok(path)
 }
 
 fn checked_opt_path(args: &Args, key: &str) -> Result<Option<String>> {
     match args.opt_string(key) {
-        Some(p) => {
-            check_relative(&p)?;
-            Ok(Some(p))
-        }
+        // `.`, `./` and "" mean the whole open folder.
+        Some(p) => Ok(Some(normalize_relative(&p)?).filter(|p| !p.is_empty())),
         None => Ok(None),
     }
 }
@@ -103,6 +103,9 @@ pub(super) fn run(
                 &window.write(call, &path, &args.string("content"), expected.as_deref())?,
             ))]
         }
+        "debug" => vec![json_content(
+            &window.debug(call, &Value::Object(map.clone()))?,
+        )],
         "context" => vec![json_content(&window.context(call)?)],
         "open" => {
             let path = checked_path(&args, "path")?;

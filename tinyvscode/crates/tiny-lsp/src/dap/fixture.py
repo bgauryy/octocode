@@ -22,13 +22,16 @@ while True:
         continue
     command = request['command']
     body = {}
+    if command == 'next' and '--reject-step' in sys.argv:
+        send({'type':'response','request_seq':request['seq'],'success':False,'message':'Step refused'})
+        continue
     if command == 'initialize':
-        body = {'supportsConfigurationDoneRequest': True}
+        body = {'supportsConfigurationDoneRequest': '--no-config-done' not in sys.argv}
     elif command == 'setBreakpoints':
         body = {'breakpoints': [{'verified': True, 'line': b['line']} for b in request['arguments']['breakpoints']]}
         configured = True
-    elif command == 'configurationDone' and not configured:
-        send({'type':'response','request_seq':request['seq'],'success':False,'message':'Missing breakpoint configuration'})
+    elif command == 'configurationDone' and '--no-config-done' in sys.argv:
+        send({'type':'response','request_seq':request['seq'],'success':False,'message':'configurationDone unsupported'})
         continue
     elif command == 'stackTrace':
         body = {'stackFrames':[{'id':7,'name':'main','line':2}]}
@@ -39,7 +42,7 @@ while True:
     send({'type':'response','request_seq':request['seq'],'success':True,'command':command,'body':body})
     if command in ('launch', 'attach'):
         send({'type':'event','event':'initialized'})
-    if command in ('configurationDone','next','stepIn','stepOut'):
+    if command in ('configurationDone','next','stepIn','stepOut') or (command == 'setExceptionBreakpoints' and '--no-config-done' in sys.argv):
         send({'type':'event','event':'stopped','body':{'threadId':1}})
     if command == 'continue':
         send({'type':'event','event':'continued'})

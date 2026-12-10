@@ -7,6 +7,11 @@ allow-print-in-tests = true
 too-many-lines-threshold = 100
 
 disallowed-methods = [
+    { path = "egui::InputState::consume_key", reason = "use tiny_ui::input::take_key for exact chords and single event ownership" },
+    { path = "egui::ScrollArea::new", reason = "use tiny_ui::scroll for shared scrolling and input policy" },
+    { path = "egui::ScrollArea::vertical", reason = "use tiny_ui::scroll::vertical" },
+    { path = "egui::ScrollArea::horizontal", reason = "use tiny_ui::scroll::horizontal" },
+    { path = "egui::ScrollArea::both", reason = "use tiny_ui::scroll::both" },
     { path = "egui::Ui::spinner", reason = "use tiny_ui::design::loader::wait_arc" },
     { path = "egui::Spinner::new", reason = "use tiny_ui::design::loader::wait_arc" },
     { path = "egui::Frame::window", reason = "use tiny_ui::design::overlay_frame" },

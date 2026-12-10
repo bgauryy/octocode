@@ -1,5 +1,6 @@
 //! Tool lookup, schema validation, and `tools/call` dispatch (built-in + `plugin__<id>__<tool>`).
 
+mod debug_schema;
 mod dispatch;
 mod schemas;
 mod validate;

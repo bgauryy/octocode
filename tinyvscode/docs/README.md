@@ -8,6 +8,7 @@
 |---|---|
 | [Quick start](../README.md) | Install, the workbench, size, shortcuts, and `~/.tinyeditor`. |
 | [Features and workflows](FEATURES.md) | Editing aids, multi-root workspaces, Source Control, search, persistent terminals, LSP, themes, and `config.toml` settings. |
+| [Debugger](DEBUGGING.md) | Launch, attach, breakpoints, stepping, validation, and the proposed Tiny Agent integration. |
 | [Coding agents](AGENTS.md) | Connecting Tiny Agent, Claude, Codex, Gemini, and Cursor; all 11 workspace MCP tools, A2A hub, and swarms; permissions; and CoW sandboxes. |
 | [Release tinyeditor](RELEASING.md) | Desktop installers (`.dmg`, `.tar.gz`, `.zip`) and release publishing steps. |
 
@@ -16,6 +17,8 @@
 | Guide | Covers |
 |---|---|
 | [Engineering rules](../AGENTS.md) | 10-crate ownership, build-slot commands, release ceilings, and code standards. |
+| [Behavioral testing](TESTING.md) | Widget events, disk workflows, native E2E, debugger subprocess checks, coverage boundaries and performance evidence. |
+| [Feature audit](FEATURE_AUDIT.md) | Code-backed ratings, executed checks, and explicit platform/integration coverage gaps. |
 | [Architecture and efficiency](ARCHITECTURE.md) | Process modes, crate boundaries, warm-workspace model, runtime flows, and memory/CPU bounds. |
 | [Plugin platform (`manifest_version = 1`)](PLUGINS.md) | Package layout, Ed25519 signing, `wasmi` ABI, `tiny.call` host operations, and [`create-plugin`](../skills/create-plugin/SKILL.md). |
 | [create-plugin toolkit](../skills/create-plugin/README.md) | `plugin-tool.mjs`: scaffold, validate, sign, pack. |

@@ -11,7 +11,7 @@ use tiny_core::agent::acp::{AcpCapabilities, AcpClient, AcpEvent, SessionSummary
 use tiny_core::git::{AgentSandbox, MAX_SANDBOXES_PER_REPO};
 
 use super::super::ListenerHandle;
-use super::{AcpPhase, ChatEntry};
+use super::{AcpPhase, ChatEntry, NoteKind};
 use crate::app::{App, Msg};
 
 #[path = "acp_slots/process.rs"]
@@ -192,10 +192,9 @@ impl App {
             }
             AcpEvent::PermissionsUpdated { result: Err(e), .. } => self.on_slot_error(slot, &e),
             AcpEvent::PermissionsUpdated { result: Ok(_), .. } => {}
+            AcpEvent::Compaction { active, .. } => self.on_slot(slot, |s| s.compaction(active)),
             AcpEvent::ContextCompacted { result, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.finish_compaction(result);
-                }
+                self.on_slot(slot, |s| s.finish_compaction(result));
             }
             AcpEvent::ModelError { message, .. } => self.on_slot_error(slot, &message),
             AcpEvent::Initialized(caps) => self.on_slot_initialized(slot, caps),
@@ -209,37 +208,22 @@ impl App {
                 sessions,
                 unreadable,
             } => self.finish_listing(slot, sessions, unreadable),
-            AcpEvent::Checkpoint { bytes, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.push_entry(ChatEntry::Note(tiny_core::agent::acp::checkpoint_label(
-                        bytes,
-                    )));
-                }
-            }
-            AcpEvent::Usage { report, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.push_entry(ChatEntry::Note(report.label()));
-                }
-            }
-            AcpEvent::UserChunk { text, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.append_user(&text);
-                }
-            }
+            AcpEvent::Checkpoint { bytes, .. } => self.on_slot(slot, |s| {
+                s.push_entry(ChatEntry::note(
+                    NoteKind::Info,
+                    tiny_core::agent::acp::checkpoint_label(bytes),
+                ));
+            }),
+            AcpEvent::Usage { report, .. } => self.on_slot(slot, |s| {
+                s.push_entry(ChatEntry::note(NoteKind::Usage, report.label()));
+            }),
+            AcpEvent::UserChunk { text, .. } => self.on_slot(slot, |s| s.append_user(&text)),
             AcpEvent::AgentChunk { text, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.append_markdown(&text, false);
-                }
+                self.on_slot(slot, |s| s.append_markdown(&text, false));
             }
-            AcpEvent::Image { bytes, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.append_image(bytes);
-                }
-            }
+            AcpEvent::Image { bytes, .. } => self.on_slot(slot, |s| s.append_image(bytes)),
             AcpEvent::ThoughtChunk { text, .. } => {
-                if let Some(mut s) = self.agent.acp.slot_mut(slot) {
-                    s.append_markdown(&text, true);
-                }
+                self.on_slot(slot, |s| s.append_markdown(&text, true));
             }
             AcpEvent::Plan {
                 entries, outcome, ..
@@ -282,6 +266,12 @@ impl App {
         }
     }
 
+    fn on_slot(&mut self, slot: usize, apply: impl FnOnce(&mut super::SlotMut<'_>)) {
+        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
+            apply(&mut s);
+        }
+    }
+
     fn on_slot_exit(&mut self, slot: usize, detail: Option<String>) {
         self.close_slot_tools(slot);
         if let Some(mut s) = self.agent.acp.slot_mut(slot) {
@@ -299,7 +289,8 @@ impl App {
             } else {
                 ["ACP agent exited", "Worktree ACP agent exited"][usize::from(slot > 0)]
             };
-            s.push_entry(ChatEntry::Note(
+            s.push_entry(ChatEntry::note(
+                NoteKind::Error,
                 detail.unwrap_or_else(|| fallback.to_owned()),
             ));
         }
@@ -361,7 +352,7 @@ impl App {
             s.settle_replies(super::chat_text::ReplyState::Partial);
             *s.phase = AcpPhase::Idle;
             s.close_permissions();
-            s.push_entry(ChatEntry::Note(err.to_owned()));
+            s.push_entry(ChatEntry::note(NoteKind::Error, err));
             match &s.sandbox_id {
                 Some(sb) => format!("Worktree ACP ({sb}): {err}"),
                 None => format!("ACP agent: {err}"),

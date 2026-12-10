@@ -336,8 +336,17 @@ impl App {
     }
 
     fn search_view(&mut self, ui: &mut Ui) {
+        if let Some(run) = &self.ui_state.replacement {
+            ui.label("Replacing across the workspace…");
+            if ui.button("Cancel Replace All").clicked() {
+                run.cancel();
+            }
+        }
         if ui.button("Edit result excerpts").clicked() {
-            self.edit_excerpts(self.search.excerpts(&self.root));
+            self.edit_excerpts(
+                self.search
+                    .excerpts(|path| self.resolve_workspace_path(path)),
+            );
         }
         let asked = self.search.show(ui, &self.theme);
         if asked.search {

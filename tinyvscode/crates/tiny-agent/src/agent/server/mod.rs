@@ -22,8 +22,10 @@ mod models;
 mod plan;
 mod prompt;
 mod tools;
+mod updates;
 mod warm;
 use tools::ToolRequest;
+use updates::{chunk, emit, emit_update, public_update};
 
 enum Event {
     Input(Incoming),
@@ -45,8 +47,7 @@ struct Pending {
     _write_lock: std::fs::File,
     display: Vec<Value>,
     partial_round: Option<usize>,
-    /// Manual `/compact` requests (`id`, params) received during this turn; they run, and are
-    /// answered, as soon as the turn ends instead of being refused.
+    /// Manual `/compact` requests (`id`, params) kept until the turn ends.
     queued_compact: Vec<(Value, Value)>,
 }
 
@@ -89,66 +90,6 @@ struct Host {
     tool_requests: BTreeMap<u64, ToolRequest>,
     pinned_hot_mcp: BTreeMap<String, BTreeMap<String, u64>>,
     aux_turns: BTreeMap<String, Vec<(Value, Turn)>>,
-}
-
-fn emit(value: &Value) -> Result<()> {
-    Ok(rpc::write_message(&mut io::stdout().lock(), value)?)
-}
-
-fn public_update(event: &Value) -> bool {
-    matches!(
-        event["sessionUpdate"].as_str(),
-        Some(
-            "agent_message_chunk"
-                | "agent_thought_chunk"
-                | "tool_call"
-                | "tool_call_update"
-                | crate::usage::HISTORY_UPDATE
-        )
-    )
-}
-
-fn chunk(id: &str, message: &Message) -> Result<()> {
-    if let Message::Checkpoint { bytes, .. } = message {
-        return emit(
-            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{
-                "sessionUpdate":crate::acp::CHECKPOINT_UPDATE,"bytes":bytes
-            }}}),
-        );
-    }
-    if let Message::ToolExchange { display, .. } = message {
-        for update in display.iter().filter(|event| public_update(event)) {
-            emit_update(id, update)?;
-        }
-        return Ok(());
-    }
-    if let Message::UserMedia { text, parts } = message {
-        for part in parts.iter() {
-            if let crate::direct::context::multimodal::MediaPart::Image { mime_type, data } = part {
-                emit(
-                    &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":mime_type,"data":data}}}}),
-                )?;
-            }
-        }
-        return emit(
-            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}}}}),
-        );
-    }
-    let (role, text) = message.parts();
-    let kind = if role == "user" {
-        "user_message_chunk"
-    } else {
-        "agent_message_chunk"
-    };
-    emit(
-        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}}),
-    )
-}
-
-fn emit_update(id: &str, update: &Value) -> Result<()> {
-    emit(
-        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":update}}),
-    )
 }
 
 impl Host {

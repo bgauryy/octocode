@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use egui::{Context, ScrollArea, Ui};
+use egui::{Context, Ui};
 use tiny_core::config::{AgentKind, PersonalSettings};
 
 use crate::app::{Action, App, Tab};
@@ -267,7 +267,7 @@ impl SettingsEditor {
         action: &mut Option<Action>,
         show_intro: bool,
     ) {
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt("settings-detail")
             .show(ui, |ui| {
                 // A workbench tab may inherit gapless chrome. Define controls inside the page.

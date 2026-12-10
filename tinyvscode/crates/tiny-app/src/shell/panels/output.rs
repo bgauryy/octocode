@@ -1,6 +1,6 @@
 //! A result tab (a plugin's output, a report): plain text, drawn by visible rows when long.
 
-use eframe::egui::{self, RichText, ScrollArea, Ui};
+use eframe::egui::{self, RichText, Ui};
 
 use tiny_ui::design;
 
@@ -27,7 +27,7 @@ const VIRTUALIZE_OVER: usize = 16 * 1024;
 pub(super) fn output_content(ui: &mut Ui, text: &str, active: usize) {
     ui.add_space(design::UNIT);
     if text.len() <= VIRTUALIZE_OVER {
-        ScrollArea::both()
+        tiny_ui::scroll::both()
             .id_salt(("output", active))
             .auto_shrink(false)
             .show(ui, |ui| {

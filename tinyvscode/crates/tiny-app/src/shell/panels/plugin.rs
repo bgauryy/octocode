@@ -3,7 +3,7 @@
 //! and legacy `Placement::Side` sections.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Popup, ScrollArea, Sense, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, FontId, Layout, Popup, Sense, Ui, UiBuilder, Vec2,
 };
 use tiny_core::plugin::Placement;
 
@@ -140,7 +140,7 @@ impl App {
                 self.refresh_plugin_view_by_id(plugin_id, view_id);
             }
         });
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt(("plugin-rail-scroll", plugin_id, view_id))
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -232,7 +232,7 @@ impl App {
             },
         );
 
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt((
                 "plugin-panel",
                 placement.name(),

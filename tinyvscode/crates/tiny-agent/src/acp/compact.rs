@@ -67,3 +67,5 @@ pub fn checkpoint_label(bytes: Option<(u64, u64)>) -> String {
 }
 
 pub(crate) const CHECKPOINT_UPDATE: &str = "_tinyeditor/context_checkpoint";
+/// Live in-turn compaction state (`status`: `in_progress` → `completed` / `failed`).
+pub(crate) const COMPACTION_UPDATE: &str = "_tinyeditor/compaction";

@@ -172,3 +172,45 @@ pub(in crate::agent) fn governed_external(
         &crate::direct::tests::request(String::new(), crate::direct::Wire::OpenAiChat),
     )
 }
+
+#[test]
+fn debug_approval_after_cancellation_cannot_start_adapter() {
+    let state = Mutex::new(State::default());
+    let mut statuses = Vec::new();
+    let (updates, received) = std::sync::mpsc::channel();
+    let mut scope = ToolScope {
+        client_name: "Tiny Agent".into(),
+        selected_skill: None,
+        harness: None,
+        cwd: "/workspace".to_owned(),
+        socket: Some(PathBuf::new()),
+        external: Vec::new(),
+        hot_mcp: std::collections::BTreeMap::new(),
+        can_bash: false,
+        permissions: std::sync::Arc::default(),
+        host_request: Box::new(|method, _, state| {
+            assert_eq!(method, "session/request_permission");
+            state.lock().unwrap().cancelled = true;
+            Ok(json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
+        }),
+        update: Box::new(move |update| Ok(updates.send(update)?)),
+    };
+    let call = ToolCall {
+        id: "one",
+        name: "debug",
+        args: json!({"action":"start","adapter":"python3 -m debugpy.adapter","arguments":{}}),
+    };
+    let mut connector = None;
+    let result = execute(
+        &mut scope,
+        &mut connector,
+        &mut Catalog::default(),
+        &call,
+        &state,
+        &crate::direct::tests::request(String::new(), crate::direct::Wire::OpenAiChat),
+    );
+    assert_eq!(result.unwrap_err().to_string(), "Turn cancelled");
+    assert!(connector.is_none());
+    statuses.extend(received.try_iter().map(|update| update["status"].clone()));
+    assert_eq!(statuses, ["pending", "failed"]);
+}

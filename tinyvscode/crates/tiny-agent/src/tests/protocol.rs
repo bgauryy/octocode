@@ -60,7 +60,7 @@ fn initialize_offers_latest_when_client_version_is_unknown() {
 }
 
 #[test]
-fn tools_list_exposes_all_ten_tools_with_schemas_and_annotations() {
+fn tools_list_exposes_all_registered_tools_with_schemas_and_annotations() {
     let mut session = Session::default();
     let mut win = FakeWindow::with_files(&[]);
     let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
@@ -68,7 +68,7 @@ fn tools_list_exposes_all_ten_tools_with_schemas_and_annotations() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let expected: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
-    assert_eq!(TOOLS.len(), 11);
+    assert!(expected.contains(&"debug"));
     assert!(expected.contains(&"ask"));
     assert!(expected.contains(&"a2a"));
     assert!(!expected.contains(&"notify"));

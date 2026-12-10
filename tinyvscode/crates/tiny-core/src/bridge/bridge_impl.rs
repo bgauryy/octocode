@@ -297,6 +297,16 @@ impl Window for Bridge {
         self.tracked(call, "diagnostics", query.path.as_deref(), None, false, res)
     }
 
+    fn debug(&mut self, call: &CallContext, args: &Value) -> Result<Value> {
+        anyhow::ensure!(!call.is_cancelled(), "debug cancelled");
+        Bridge::ask(self, |reply| Call::Debug {
+            args: args.clone(),
+            cancel: call.cancel.clone(),
+            reply,
+        })
+        .ok_or_else(|| no_answer("the workspace did not answer debug"))?
+    }
+
     fn lsp(&mut self, call: &CallContext, query: &LspQuery) -> Result<Value> {
         let q = query.clone();
         let res = (|| {

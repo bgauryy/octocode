@@ -175,7 +175,10 @@ pub enum Msg {
     /// What a worker found on disk for the open files that changed or went away.
     DiskSeen(Vec<crate::editor::files::DiskSeen>),
     /// A language server's workspace edit landed in this many files.
-    EditsApplied(usize),
+    EditsApplied {
+        files: usize,
+        errors: Vec<String>,
+    },
     /// A save after a pause finished writing `revision` of `path`.
     Saved {
         path: PathBuf,
@@ -186,7 +189,11 @@ pub enum Msg {
         result: Result<Option<tiny_core::fs::save::Stamp>>,
     },
     /// A Replace All finished writing the files no tab has open.
-    Replaced(super::dispatch::replace::ReplaceTally),
+    Replaced {
+        token: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        outcome: super::dispatch::replace::Outcome,
+    },
+    ReplaceCandidate(Box<super::dispatch::replace::Candidate>),
     /// A worker finished an agent changeset's Review or Revert.
     AgentChangeset(Box<crate::agent::revert::ChangesetWork>),
     /// The grouped language-server offer planned for this folder.

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Align2, Context, FontId, Key, Margin, ScrollArea, TextFormat};
+use eframe::egui::{self, Align2, Context, FontId, Key, Margin, TextFormat};
 
 use super::{NameFor, Overlay, OverlayKind, VISIBLE_ROWS, dim_behind, pressed_outside};
 use crate::app::symbols::{WorkspaceSymbol, scan_workspace_symbols_with_meta};
@@ -281,18 +281,18 @@ impl Overlay {
         let mut chosen: Option<usize> = None;
 
         ctx.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
                 cursor = (cursor + 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
                 cursor = (cursor + len - 1) % len;
                 self.follow = true;
             }
-            if input.consume_key(egui::Modifiers::NONE, Key::Enter) && cursor < len {
+            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) && cursor < len {
                 chosen = Some(indices[cursor]);
             }
         });
@@ -330,7 +330,7 @@ impl Overlay {
                     return;
                 }
                 design::tight(ui, |ui| {
-                    ScrollArea::vertical()
+                    tiny_ui::scroll::vertical()
                         .max_height(design::OVERLAY_ROWS * design::ROW)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {

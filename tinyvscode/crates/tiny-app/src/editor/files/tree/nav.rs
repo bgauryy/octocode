@@ -36,16 +36,15 @@ impl Node {
             .and_then(|sel| rows.iter().position(|(_, n)| &n.path == sel));
 
         let action = ctx.input_mut(|i| {
-            let nomod = i.modifiers.is_none();
-            if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && nomod {
+            if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowDown) {
                 Some(NavKey::Down)
-            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && nomod {
+            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowUp) {
                 Some(NavKey::Up)
-            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) && nomod {
+            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowRight) {
                 Some(NavKey::Right)
-            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) && nomod {
+            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowLeft) {
                 Some(NavKey::Left)
-            } else if i.consume_key(egui::Modifiers::NONE, Key::Enter) && nomod {
+            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::Enter) {
                 Some(NavKey::Enter)
             } else {
                 None

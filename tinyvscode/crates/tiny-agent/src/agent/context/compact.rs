@@ -94,7 +94,7 @@ impl Prefix {
 
 /// `session/update` kind the client renders as a locked "Compacting…" state while a turn
 /// checkpoints its context and then continues (`status`: `in_progress` → `completed`/`failed`).
-pub(in crate::agent) const STATUS_UPDATE: &str = "_tinyeditor/compaction";
+pub(in crate::agent) const STATUS_UPDATE: &str = crate::acp::COMPACTION_UPDATE;
 
 /// Why the agent compacted without being asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +118,13 @@ impl Reason {
 }
 
 /// The ephemeral compaction status update (never journaled; the checkpoint itself is).
-pub(in crate::agent) fn status(reason: Reason, outcome: &str, bytes: Option<(usize, usize)>) -> Value {
-    let mut update = json!({"sessionUpdate": STATUS_UPDATE, "status": outcome, "reason": reason.as_str()});
+pub(in crate::agent) fn status(
+    reason: Reason,
+    outcome: &str,
+    bytes: Option<(usize, usize)>,
+) -> Value {
+    let mut update =
+        json!({"sessionUpdate": STATUS_UPDATE, "status": outcome, "reason": reason.as_str()});
     if let Some((before, after)) = bytes {
         update["beforeBytes"] = json!(before);
         update["afterBytes"] = json!(after);

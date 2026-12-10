@@ -89,7 +89,7 @@ fn typing_waits_for_the_focused_composer_and_finishes_before_submit_or_capture()
     for _ in 0..2 {
         smoke.inject(&ctx, &mut input);
         ctx.run_ui(input.take(), |ui| {
-            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+            if ui.input_mut(|i| tiny_ui::input::take_key(i, Modifiers::COMMAND, Key::Enter)) {
                 submitted = Some(draft.clone());
             }
             ui.add(TextEdit::multiline(&mut draft).id(id));

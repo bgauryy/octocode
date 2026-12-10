@@ -243,3 +243,33 @@ fn cancellable_search_stops_walk_workers_and_reports_visit_counts() {
     );
     assert!(received > 0);
 }
+
+#[test]
+fn overlays_replace_disk_before_result_limits_and_obey_filters() {
+    let base =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../.octocode/tmp/tiny-leftovers");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let stale = dir.path().join("stale.rs");
+    let fresh = dir.path().join("fresh.rs");
+    let ignored = dir.path().join("ignored.txt");
+    std::fs::write(&stale, "needle\n".repeat(MAX_MATCHES + 1)).unwrap();
+    std::fs::write(&fresh, "no match").unwrap();
+    std::fs::write(&ignored, "no match").unwrap();
+    let snapshots = BTreeMap::from([
+        (stale, "removed unsaved".to_owned()),
+        (fresh, "unsaved needle".to_owned()),
+        (ignored, "needle".to_owned()),
+    ]);
+    let mut q = query("needle");
+    q.exclude_globs.push("+*.rs".to_owned());
+    let mut matches = Vec::new();
+    let summary = search_overlaid(dir.path(), &q, &snapshots, &|| false, &mut |batch| {
+        matches.extend(batch);
+    })
+    .unwrap();
+    assert_eq!(summary.matches, 1);
+    assert!(!summary.more);
+    assert_eq!(matches[0].path, PathBuf::from("fresh.rs"));
+    assert_eq!(matches[0].text, "unsaved needle");
+}

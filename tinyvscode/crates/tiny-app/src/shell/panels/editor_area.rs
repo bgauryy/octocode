@@ -1,7 +1,7 @@
 //! The editor area: tab strip, 2-pane side-by-side split (`Cmd/Ctrl+Alt+\`), and virtualized output / welcome views.
 
 use eframe::egui::{
-    self, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+    self, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
 use super::note;
@@ -95,8 +95,8 @@ impl App {
         if div_resp.has_focus() {
             let (left, right) = ui.input_mut(|i| {
                 (
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                    tiny_ui::input::take_key(i, egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    tiny_ui::input::take_key(i, egui::Modifiers::NONE, egui::Key::ArrowRight),
                 )
             });
             ratio += 0.05 * (f32::from(u8::from(right)) - f32::from(u8::from(left)));
@@ -288,7 +288,7 @@ impl App {
             .filter(|command| command.welcome)
             .collect();
         let text = design::points(entries.len()) * WELCOME_ROW + design::HERO + 10.0 * design::UNIT;
-        ScrollArea::vertical()
+        tiny_ui::scroll::vertical()
             .id_salt("empty-workbench")
             .auto_shrink(false)
             .show(ui, |ui| {

@@ -45,7 +45,10 @@ pub(super) fn exercise_native_tool_model(model: &TcpListener, wire: Wire) {
                 adaptive_thinking: true
             }
         ) {
-            assert_eq!(begin["thinking"], json!({"type":"adaptive"}));
+            assert_eq!(
+                begin["thinking"],
+                json!({"type":"adaptive","display":"summarized"})
+            );
         } else {
             assert!(begin.get("thinking").is_none());
         }
