@@ -1,8 +1,12 @@
 //! The batch warm-up: before a batch's rows run, what they share is asked
 //! once instead of once per row.
 //! - ghGetFileContent: each repository ref they name resolves once, and the
-//!   files of one repository ref (two or more) are read together in one
-//!   GraphQL request ([`octocode_github::GitHubProvider::warm_files_at_commits`]).
+//!   files of one repository ref are read together in one GraphQL request
+//!   ([`octocode_github::GitHubProvider::warm_files_at_commits`]): a lone
+//!   file too, whose folder's tree (its symlink check) and bytes come back in
+//!   that one request instead of two REST reads. Files at a ref that is no
+//!   commit SHA are read beside its resolution, not after it
+//!   ([`octocode_github::GitHubProvider::warm_files_at_refs`]).
 //! - ghGetHistoryItem: the first pages of the pull requests GraphQL serves
 //!   (two or more) are read in one aliased request
 //!   ([`gh_get_history_item::warm_pull_requests`]), and movable refs shared
@@ -234,8 +238,6 @@ impl BatchWarm {
                 refs.push(target);
             }
         }
-        // One file of a ref is its own read: nothing to share.
-        files.retain(|(_, paths)| paths.len() > 1);
         if refs.is_empty() && files.is_empty() {
             return None;
         }
@@ -315,7 +317,29 @@ impl GitHubServices {
         };
         handle.block_on(async {
             let request = &request;
-            let (resolved, repo_pages) = tokio::join!(
+            // Files at a ref are read beside the ref's resolution, through
+            // the commit the ref names then: they wait on no resolution.
+            let at_refs = warm
+                .files
+                .iter()
+                .filter(|(target, _)| target.resolves())
+                .map(|(target, paths)| {
+                    (
+                        target,
+                        octocode_github::FilesAtRef {
+                            owner: &target.owner,
+                            repo: &target.repo,
+                            reference: target.reference.as_deref(),
+                            paths,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let ref_groups = at_refs
+                .iter()
+                .map(|(_, group)| group.clone())
+                .collect::<Vec<_>>();
+            let (resolved, repo_pages, ahead) = tokio::join!(
                 join_all(warm.refs.iter().map(|target| async move {
                     let sha = self
                         .provider
@@ -335,7 +359,8 @@ impl GitHubServices {
                         .warm_repository_page(owner, repo, request)
                         .await;
                     (owner, repo, page)
-                }))
+                })),
+                self.provider.warm_files_at_refs(&ref_groups, request)
             );
             let commit_of = |target: &gh_get_file_content::WarmTarget| match &target.reference {
                 Some(sha) if !target.resolves() => Some(sha.to_ascii_lowercase()),
@@ -344,9 +369,18 @@ impl GitHubServices {
                     .find(|(known, _)| known.same_ref(target))
                     .and_then(|(_, sha)| sha.as_ref().ok().cloned()),
             };
+            // A ref whose read beside its resolution GraphQL failed is not
+            // asked again at its commit: its rows read by REST.
+            let unanswered = |target: &gh_get_file_content::WarmTarget| {
+                ahead
+                    .unanswered
+                    .iter()
+                    .any(|&group| at_refs[group].0.same_ref(target))
+            };
             let commits = warm
                 .files
                 .iter()
+                .filter(|(target, _)| !unanswered(target))
                 .filter_map(|(target, paths)| Some((target, paths, commit_of(target)?)))
                 .collect::<Vec<_>>();
             let groups = commits
@@ -358,7 +392,16 @@ impl GitHubServices {
                     paths,
                 })
                 .collect::<Vec<_>>();
-            self.provider.warm_files_at_commits(&groups, request).await;
+            // A credential the origin refused is refused on every row's read:
+            // each reports this refusal instead of sending it again. What the
+            // read beside the resolutions kept at their commits sends nothing.
+            let refused = match ahead.refused {
+                Some(refused) => Some(refused),
+                None => self.provider.warm_files_at_commits(&groups, request).await,
+            };
+            if let Some(refused) = refused {
+                warm.memo.record_files_refused(refused);
+            }
             if !warm.pull_requests.is_empty() {
                 gh_get_history_item::warm_pull_requests(
                     &self.provider.transport,

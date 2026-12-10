@@ -12,7 +12,7 @@ mod warm;
 use handler::Handler;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
-pub(super) use reply::reply;
+pub(super) use reply::{off_reactor, reply};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -113,9 +113,11 @@ pub(super) async fn run() -> ! {
             fail_startup(&format!("Server initialization failed: {}", error.message)).await
         }
     };
+    // Before the tool list: it names the languages whose server resolves.
+    super::keep_facts_for(&runtime);
     let warm = Arc::new(Warm::resolve(runtime.config()));
     let handler =
-        octocode_runtime_base::contracts::cli_presentation()
+        octocode_runtime_base::contracts::mcp_presentation()
             .map_err(str::to_owned)
             .and_then(|presentation| {
                 let mut listing = listing::build(presentation, &package.select(runtime.catalog()))?;

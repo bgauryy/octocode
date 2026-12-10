@@ -38,14 +38,18 @@ async fn capped_compare_with_a_path_leads_to_the_path_history() {
         input["queries"][0]["operation"] == "commit"
     });
     assert_eq!(lead["tool"], "ghSearchHistory", "{data}");
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/a/b/commits"))
-        .and(query_param("path", "lib/late.rs"))
-        .and(query_param("sha", HEAD_SHA))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the list's size read.
+    for (size_read, sent) in [(false, 1..=1), (true, 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/commits"))
+            .and(query_param("path", "lib/late.rs"))
+            .and(query_param("sha", HEAD_SHA))
+            .and(support::list_size_read(size_read))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let scoped = call(&runtime, "ghSearchHistory", lead["input"].clone())
         .await
         .expect("scoped history");
@@ -234,14 +238,18 @@ async fn compare_include_scopes_files_and_capped_scope_leads_to_path_history() {
     let lead = support::checks::related_call(&data, "ghSearchHistory", |input| {
         input["queries"][0]["operation"] == "commit"
     });
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/a/b/commits"))
-        .and(query_param("path", "lib/"))
-        .and(query_param("sha", HEAD_SHA))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the list's size read.
+    for (size_read, sent) in [(false, 1..=1), (true, 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/commits"))
+            .and(query_param("path", "lib/"))
+            .and(query_param("sha", HEAD_SHA))
+            .and(support::list_size_read(size_read))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let scoped = call(&runtime, "ghSearchHistory", lead["input"].clone())
         .await
         .expect("scoped history");

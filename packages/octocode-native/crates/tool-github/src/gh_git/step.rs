@@ -35,6 +35,11 @@ pub fn hardened(args: Vec<OsString>) -> Vec<OsString> {
         .collect()
 }
 
+/// The option that makes git send the credential with its first request to
+/// the remote ([`GitContext::proactive_auth`]): askpass answers it with the
+/// same prompts, for the same origin, as it answers a 401's retry.
+const PROACTIVE_AUTH_ARGS: [&str; 2] = ["-c", "http.proactiveAuth=basic"];
+
 /// Options that make git end an HTTP transfer which moves less than a byte
 /// per second for `network_timeout`: the stall bound of every network step.
 fn stall_args(network_timeout: Duration) -> Vec<OsString> {
@@ -94,12 +99,15 @@ pub(crate) fn run_with(
         stdin,
     } = step;
     let mut args = hardened(args);
-    if authorization_url.is_some() {
-        args.splice(0..0, stall_args(context.config.network_timeout));
-    }
     let authorization = context
         .credential
         .map(octocode_github::ResolvedCredential::expose_secret);
+    if authorization_url.is_some() {
+        args.splice(0..0, stall_args(context.config.network_timeout));
+        if context.proactive_auth && authorization.is_some() {
+            args.splice(0..0, PROACTIVE_AUTH_ARGS.iter().map(OsString::from));
+        }
+    }
     // Network git operations share the host/token executor: honor its
     // secondary-limit cooldown and cap concurrent clones via the `git` group.
     let _git_permit = match authorization_url {

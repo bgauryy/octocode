@@ -556,3 +556,143 @@ async fn checks_are_keyed_by_their_scorecard_name() {
         assert!(card.get(restated).is_none(), "{restated}: {served}");
     }
 }
+
+/// deps.dev states how long its answer stands (`max-age`), for a project it
+/// holds and for one it lacks: a repeat within it is answered by the kept
+/// answer, with nothing sent to deps.dev and nothing to disclose.
+#[tokio::test]
+async fn a_repeat_within_deps_devs_stated_lifetime_asks_deps_dev_nothing() {
+    for (http, status) in [
+        (RouteHttp::new().json(PROJECT, published()), "found"),
+        (
+            RouteHttp::new().status(PROJECT, 404, json!("project not found")),
+            "noneKnown",
+        ),
+    ] {
+        let http = http.header(PROJECT, "cache-control", "public, max-age=3600");
+        let answers = octocode_providers::saved_answers::KeptAnswers::new(None);
+        for _ in 0..2 {
+            let budget = test_budget();
+            let reused = ReusedSince::default();
+            let config = crate::security_check::tests::default_config();
+            let github = Double::repo(RepoRead::Found(facts(Visibility::Public))).page(
+                None,
+                Vec::new(),
+                None,
+            );
+            let mut net = net(&http, &budget, &reused, &config, &github);
+            net.answers = Some(&answers);
+            let data = crate::security_check::repository::run(
+                ("o", "r"),
+                None,
+                SecurityCheckView::Details,
+                &net,
+            )
+            .await
+            .expect("repository row");
+            assert_eq!(deps_dev_entry(&data)["status"], status, "{data}");
+            assert_eq!(reused.get(), None, "deps.dev vouched: nothing to disclose");
+        }
+        assert_eq!(asked_deps_dev(&http), 1, "{:?}", http.targets());
+    }
+}
+
+/// Holds OSV's answer back for a bounded number of scheduler turns until
+/// deps.dev was asked, and records, when OSV answers first, whether deps.dev
+/// and GitHub's database had been asked by then.
+struct BesideOsv<'a> {
+    inner: RouteHttp,
+    github: &'a Double,
+    deps_dev_asked: std::sync::atomic::AtomicBool,
+    /// At OSV's first answer: deps.dev asked, and GitHub database pages asked.
+    at_osv: std::sync::Mutex<Option<(bool, usize)>>,
+}
+
+/// Scheduler turns OSV's answer waits for deps.dev: every branch of the row's
+/// first reads takes a few, none waits on a clock.
+const TURNS_BESIDE_OSV: usize = 64;
+
+impl crate::artifact::ArtifactHttp for BesideOsv<'_> {
+    fn get<'a>(
+        &'a self,
+        request: crate::artifact::ArtifactHttpRequest,
+        budget: &'a octocode_io::budget::RequestBudget,
+    ) -> crate::artifact::ArtifactHttpFuture<'a> {
+        if request.url.path().starts_with("/v3/projects/") {
+            self.deps_dev_asked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.get(request, budget)
+    }
+
+    fn post<'a>(
+        &'a self,
+        request: crate::artifact::ArtifactHttpRequest,
+        body: Vec<u8>,
+        budget: &'a octocode_io::budget::RequestBudget,
+    ) -> crate::artifact::ArtifactHttpFuture<'a> {
+        Box::pin(async move {
+            for _ in 0..TURNS_BESIDE_OSV {
+                if self
+                    .deps_dev_asked
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            self.at_osv.lock().expect("at osv").get_or_insert((
+                self.deps_dev_asked
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                self.github.global_asked().len(),
+            ));
+            self.inner.post(request, body, budget).await
+        })
+    }
+}
+
+/// Neither the source repository's Scorecard nor GitHub's database at the
+/// confirmed version needs OSV's answer: both are asked while OSV is, not
+/// after it, and the row states what each said.
+#[tokio::test]
+async fn a_package_rows_scorecard_and_githubs_database_are_read_beside_osv() {
+    let github =
+        Double::repo(RepoRead::Found(facts(Visibility::Public))).page(None, Vec::new(), None);
+    let http = BesideOsv {
+        inner: package_registry()
+            .json(PROJECT, published())
+            .osv_pages(vec![(200, json!({}))]),
+        github: &github,
+        deps_dev_asked: std::sync::atomic::AtomicBool::new(false),
+        at_osv: std::sync::Mutex::new(None),
+    };
+    let budget = test_budget();
+    let reused = ReusedSince::default();
+    let config = crate::security_check::tests::default_config();
+    let row = net(&http.inner, &budget, &reused, &config, &github);
+    let net = crate::security_check::Net { http: &http, ..row };
+    let data = crate::security_check::package::run(
+        &crate::security_check::package::Package {
+            view: SecurityCheckView::Details,
+            ecosystem: crate::artifact::query::artifact_type::osv_ecosystem(
+                octocode_contract_types::ArtifactType::Npm,
+            ),
+            release: None,
+            name: "pkg",
+            version: Some("1.0.0"),
+            resume: None,
+        },
+        &net,
+    )
+    .await
+    .expect("package row");
+    assert_row_contract(ToolId::SecurityCheck, &data);
+    assert_eq!(
+        *http.at_osv.lock().expect("at osv"),
+        Some((true, 1)),
+        "deps.dev and GitHub's database asked by OSV's answer"
+    );
+    assert_eq!(asked_deps_dev(&http.inner), 1, "{:?}", http.inner.targets());
+    assert_eq!(github.global_asked().len(), 1, "asked once");
+    assert!(data["scorecard"]["score"].is_number(), "{data}");
+}

@@ -4,7 +4,7 @@
 use super::super::format::{GraphTables, SnapshotReader};
 use octocode_engine::memory::MEMORY;
 use octocode_engine::stamp::{Link, Proof};
-use octocode_io::memo::{MemoryBudget, PinnedShared, SharedCharge};
+use octocode_io::memo::{MemoryBudget, PinnedShared, Reservation, SharedCharge};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_tools_shared::page_memo::{PageMemo, Proven, Turn};
 use serde_json::{Value, json};
@@ -44,7 +44,44 @@ impl SnapshotReads {
         })
     }
 
-    pub(super) fn read(
+    fn mode(operation: &str) -> &'static str {
+        match operation {
+            "witnesses" => "witnesses",
+            "unresolved" => "unresolved",
+            _ => "topology",
+        }
+    }
+
+    /// The tables' key: the snapshot directory, its graph digest and build
+    /// identity. The proof of an entry covers the manifest's own bytes, so
+    /// an edited manifest is a miss without hashing it whole per query.
+    fn key(&self, dir: &Path, manifest: &Value, mode: &str) -> String {
+        octocode_runtime_base::digest::json_sha256(&json!([
+            self.policy,
+            dir,
+            manifest["graph"]["sha256"],
+            manifest["buildIdentity"],
+            mode
+        ]))
+    }
+
+    /// The snapshot's topology when an earlier query or reuse check retained
+    /// it: a point lookup answers from it instead of reading its lookup
+    /// sections. None is decoded here.
+    pub(in crate::ast_graph::store) fn retained_topology(
+        &self,
+        dir: &Path,
+        manifest: &Value,
+    ) -> Option<Tables> {
+        self.current(&self.key(dir, manifest, "topology"))
+            .map(Tables::Shared)
+    }
+
+    /// The tables `operation` reads of the snapshot in `dir`: retained ones
+    /// while their proof holds, else decoded through `reader` and retained
+    /// when the budget has room. graphBuild's reuse check reads topology
+    /// here too, so a query and a reuse check share one copy.
+    pub(in crate::ast_graph::store) fn read(
         &self,
         dir: &Path,
         manifest: &Value,
@@ -53,15 +90,8 @@ impl SnapshotReads {
         cancel: &dyn CancellationCheck,
     ) -> Result<Tables, String> {
         cancel.check()?;
-        let mode = match operation {
-            "witnesses" => "witnesses",
-            "unresolved" => "unresolved",
-            _ => "topology",
-        };
-        // Full manifest identity includes source root, config and analysis
-        // provenance; equal graph bytes alone do not make scopes identical.
-        let key =
-            octocode_runtime_base::digest::json_sha256(&json!([self.policy, dir, manifest, mode]));
+        let mode = Self::mode(operation);
+        let key = self.key(dir, manifest, mode);
         let leading = loop {
             cancel.check()?;
             if let Some(hit) = self.current(&key) {
@@ -105,8 +135,16 @@ impl SnapshotReads {
         let Some(reservation) = self.budget.reserve(table_bytes) else {
             return Ok(tables.into());
         };
-        let pinned = reservation
-            .into_pinned_shared(|charge| Cached { tables, charge }, |cached| &cached.charge);
+        let budget = self.budget;
+        let pinned = reservation.into_pinned_shared(
+            |charge| Cached {
+                tables,
+                charge,
+                budget,
+                sites: std::sync::OnceLock::new(),
+            },
+            |cached| &cached.charge,
+        );
         self.tables.put_proven(
             key,
             self.policy.clone(),
@@ -119,15 +157,43 @@ impl SnapshotReads {
     }
 }
 
-pub(super) struct Cached {
+pub(in crate::ast_graph::store) struct Cached {
     tables: GraphTables,
     charge: SharedCharge,
+    budget: &'static MemoryBudget,
+    /// Each edge's witness occurrences, counted by the first query that
+    /// needs them and kept with the tables, under their key and proof, while
+    /// the budget holds them.
+    sites: std::sync::OnceLock<(Arc<super::sites::Sites>, Reservation<'static>)>,
 }
 
-pub(super) enum Tables {
+pub(in crate::ast_graph::store) enum Tables {
     Owned(Box<GraphTables>),
     Shared(PinnedShared<Cached>),
 }
+impl Tables {
+    /// The edge sites kept with shared tables.
+    pub(super) fn kept_sites(&self) -> Option<Arc<super::sites::Sites>> {
+        match self {
+            Self::Shared(cached) => cached.sites.get().map(|(sites, _)| Arc::clone(sites)),
+            Self::Owned(_) => None,
+        }
+    }
+
+    /// Keeps `sites` with shared tables when the budget has room: every
+    /// later query of the snapshot reads them instead of its witnesses.
+    pub(super) fn keep_sites(&self, sites: &Arc<super::sites::Sites>) {
+        if let Self::Shared(cached) = self
+            && cached.sites.get().is_none()
+            && let Some(reservation) = cached.budget.reserve(sites.weight())
+        {
+            // A concurrent query kept its own first: this one's reservation
+            // is released with it.
+            let _ = cached.sites.set((Arc::clone(sites), reservation));
+        }
+    }
+}
+
 impl Default for Tables {
     fn default() -> Self {
         GraphTables::default().into()

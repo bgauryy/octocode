@@ -81,7 +81,7 @@ fn argument_extraction_deadline_is_explicit_and_wide_lists_are_complete() {
     let result = facts(&source, "rs");
     assert_eq!(slots(&result).len(), 1200);
     let cancelled = crate::signatures::graph_facts::extract_facts_before(
-        &source,
+        &octocode_engine::text::analysis::AdmittedSource::from_text(&source),
         "fixture.rs",
         "rs",
         std::time::Instant::now(),

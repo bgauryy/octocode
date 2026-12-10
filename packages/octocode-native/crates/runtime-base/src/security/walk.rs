@@ -48,7 +48,8 @@ impl Rewrite for Option<String> {
 /// Each object key's change within one walk, by key text. A sanitizer is a
 /// pure function of its text and path, and a key is scanned without a path,
 /// so a key every row repeats (`line`, `value`, `path`) is scanned once.
-type KeyChanges = HashMap<String, Option<String>>;
+/// Keys are short and looked up once per object entry: a fast hash.
+type KeyChanges = HashMap<String, Option<String>, foldhash::fast::RandomState>;
 
 /// A sanitizer failed on a leaf: the walk stops there, and the caller that
 /// adapted the sanitizer returns the error it kept.
@@ -173,18 +174,20 @@ fn judge_json(
     } else {
         judged.resolve(value)
     };
-    let judging = walk(value, None, &mut KeyChanges::new(), &mut |text: &str,
-                                                                  path: Option<
-        &str,
-    >| {
-        let source = marks.remove(&(text.as_ptr() as usize));
-        let clean = sanitize(text, path, source)?;
-        if let Some(clean) = &clean {
-            changed = true;
-            Hidden::of_leaf(text, clean, path, &mut redacted);
-        }
-        Ok(clean)
-    });
+    let judging = walk(
+        value,
+        None,
+        &mut KeyChanges::default(),
+        &mut |text: &str, path: Option<&str>| {
+            let source = marks.remove(&(text.as_ptr() as usize));
+            let clean = sanitize(text, path, source)?;
+            if let Some(clean) = &clean {
+                changed = true;
+                Hidden::of_leaf(text, clean, path, &mut redacted);
+            }
+            Ok(clean)
+        },
+    );
     let judging = judging.and_then(|()| {
         for (_, message) in &mut authored.0 {
             let Value::String(text) = message else {
@@ -221,28 +224,30 @@ fn judge_json(
             .or_default()
             .push(hidden);
     }
-    walk(value, None, &mut KeyChanges::new(), &mut |text: &str,
-                                                    path: Option<
-        &str,
-    >| {
-        let Some(secrets) = by_source.get(&path) else {
-            return Ok(None);
-        };
-        let mut changed: Option<String> = None;
-        let digest = std::cell::OnceCell::new();
-        for hidden in secrets {
-            if !hidden.reaches(text, &digest) {
-                continue;
+    walk(
+        value,
+        None,
+        &mut KeyChanges::default(),
+        &mut |text: &str, path: Option<&str>| {
+            let Some(secrets) = by_source.get(&path) else {
+                return Ok(None);
+            };
+            let mut changed: Option<String> = None;
+            let digest = std::cell::OnceCell::new();
+            for hidden in secrets {
+                if !hidden.reaches(text, &digest) {
+                    continue;
+                }
+                let current = changed.as_deref().unwrap_or(text);
+                if let Some(replaced) =
+                    own.replace_outside(current, &hidden.secret, &hidden.placeholder)
+                {
+                    changed = Some(replaced);
+                }
             }
-            let current = changed.as_deref().unwrap_or(text);
-            if let Some(replaced) =
-                own.replace_outside(current, &hidden.secret, &hidden.placeholder)
-            {
-                changed = Some(replaced);
-            }
-        }
-        Ok(changed)
-    })?;
+            Ok(changed)
+        },
+    )?;
     Ok(changed)
 }
 
@@ -370,18 +375,47 @@ fn walk(
             Ok(())
         }
         Value::Object(map) => {
-            // Read before any redaction rewrites the entry: only its extension
-            // is consulted.
-            let own = map.get("path").and_then(Value::as_str).map(str::to_owned);
-            let path = own.as_deref().or(path);
             sanitize_keys(map, keys, sanitize)?;
-            for child in map.values_mut() {
-                walk(child, path, keys, sanitize)?;
+            // An object's own `path` names the source of its leaves, read
+            // before any redaction rewrites it. Its buffer is taken out of its
+            // slot (the same bytes, no copy), so the leaves beside it borrow it
+            // while the walk rewrites them, and is put back afterwards.
+            let Some(Value::String(slot)) = map.get_mut("path") else {
+                for child in map.values_mut() {
+                    walk(child, path, keys, sanitize)?;
+                }
+                return Ok(());
+            };
+            let own = std::mem::take(slot);
+            let mut own_clean = None;
+            let walked = walk_beside(map, &own, &mut own_clean, keys, sanitize);
+            if let Some(Value::String(slot)) = map.get_mut("path") {
+                *slot = own_clean.unwrap_or(own);
             }
-            Ok(())
+            walked
         }
         _ => Ok(()),
     }
+}
+
+/// [`walk`] of the entries of an object whose own `path` value, `own`, is out
+/// of its slot: that entry's sanitized text goes to `own_clean` (unchanged:
+/// `None`), every other entry is walked with `own` as its path.
+fn walk_beside(
+    map: &mut Map<String, Value>,
+    own: &str,
+    own_clean: &mut Option<String>,
+    keys: &mut KeyChanges,
+    sanitize: &mut Sanitize<'_>,
+) -> Result<(), Refused> {
+    for (key, child) in map.iter_mut() {
+        if key == "path" {
+            *own_clean = sanitize(own, Some(own))?;
+        } else {
+            walk(child, Some(own), keys, sanitize)?;
+        }
+    }
+    Ok(())
 }
 
 /// Redact secrets in object keys (content-derived keys such as paths or ids

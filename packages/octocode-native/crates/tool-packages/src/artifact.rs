@@ -20,6 +20,7 @@ pub mod test_http;
 pub mod types;
 mod util;
 mod versions;
+mod view;
 
 use crate::artifact::query::artifact_search_query;
 use crate::artifact::query::artifact_type;
@@ -46,9 +47,10 @@ pub use types::{
 pub use util::release_ref_in;
 pub use util::{github_repository, github_slug};
 
-use http::RegistryClient;
+pub(crate) use http::{RegistryClient, RegistryLifetime, Reread};
 use octocode_io::budget::RequestBudget;
 pub use share::CallShare;
+pub(crate) use share::{Shared, SharedBody};
 use versions::is_range;
 pub use versions::suggested;
 #[cfg(test)]

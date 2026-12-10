@@ -600,3 +600,16 @@ fn text_falls_back_to_json_and_keeps_protocol_errors() {
         }
     }
 }
+
+/// A reply renders on a pool thread, never on the reactor's own.
+#[test]
+fn a_reply_renders_off_the_reactor() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let (reactor, rendered) = runtime.block_on(async {
+        let reactor = std::thread::current().id();
+        (reactor, off_reactor(|| std::thread::current().id()).await)
+    });
+    assert_ne!(rendered.expect("rendered"), reactor);
+}

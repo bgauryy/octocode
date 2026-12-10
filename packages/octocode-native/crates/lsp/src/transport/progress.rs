@@ -387,6 +387,17 @@ impl ProgressTracker {
         (self.work_begins(), open_work(&active) > 0)
     }
 
+    /// Wait until no progress token is open, at most `within`: a request the
+    /// server withdrew as stale (`ContentModified`) is asked again once the
+    /// work it reports has ended, at once when it reports none.
+    pub(crate) async fn until_idle_within(&self, within: Duration) {
+        let mut rx = self.count_rx.clone();
+        let _ = self
+            .clock
+            .timeout(within, rx.wait_for(|count| *count == 0))
+            .await;
+    }
+
     /// `true` while any progress token (or rust-analyzer's non-quiescent
     /// status) is open: the server says it is working.
     pub(crate) fn has_active(&self) -> bool {

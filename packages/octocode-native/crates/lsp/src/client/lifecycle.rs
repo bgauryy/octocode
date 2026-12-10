@@ -355,7 +355,8 @@ pub(super) async fn server_command(
             reason = "canonical LSP server spawn: validated executable, Job containment, pre-spawn memory cap, env_clear with LSP_SERVER_ENV_ALLOWLIST, and kill_on_drop"
         )
     )]
-    let mut command = tokio::process::Command::new(&command_program);
+    let mut command =
+        tokio::process::Command::from(octocode_engine::process::command(&command_program));
     octocode_engine::process::contain(command.as_std_mut());
     command
         .args(command_args)

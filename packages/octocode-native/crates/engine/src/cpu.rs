@@ -65,11 +65,22 @@ impl CpuBudget {
 }
 
 /// The host's cores; one when the count is unknown, so an unproven host
-/// never runs more threads than it can.
+/// never runs more threads than it can. Read once: the process's budget
+/// ([`host`]) is sized from the first reading, and on Linux a reading walks
+/// the cgroup files (`/proc/self/cgroup`, `cpu.max`) for every parallel run.
 #[must_use]
 pub fn host_cores() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from)
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        #[cfg(test)]
+        HOST_CORE_READS.fetch_add(1, Ordering::Relaxed);
+        std::thread::available_parallelism().map_or(1, usize::from)
+    })
 }
+
+/// How many times [`host_cores`] asked the system.
+#[cfg(test)]
+pub(crate) static HOST_CORE_READS: AtomicUsize = AtomicUsize::new(0);
 
 /// This process's budget over the host's cores.
 pub fn host() -> &'static CpuBudget {

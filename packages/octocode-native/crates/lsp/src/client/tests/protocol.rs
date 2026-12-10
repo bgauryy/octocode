@@ -261,7 +261,7 @@ fn a_server_that_registers_for_file_events_receives_them() {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
-                    previous.as_ref(),
+                    previous.as_deref(),
                     std::collections::BTreeMap::new(),
                     unchanged,
                 ))
@@ -273,7 +273,7 @@ fn a_server_that_registers_for_file_events_receives_them() {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
-                    previous.as_ref(),
+                    previous.as_deref(),
                     std::collections::BTreeMap::from([("new.ts".to_owned(), "new".to_owned())]),
                     unchanged,
                 ))
@@ -344,7 +344,7 @@ fn watched_snapshots_are_captured_in_commit_order() {
             WatchedFileUpdate::new(
                 first_root,
                 &[first_root.to_path_buf()],
-                previous.as_ref(),
+                previous.as_deref(),
                 BTreeMap::from([("a.rs".to_owned(), "one".to_owned())]),
                 |_, before, after| before == after,
             )
@@ -372,7 +372,7 @@ fn watched_snapshots_are_captured_in_commit_order() {
             std::future::ready(WatchedFileUpdate::new(
                 &root,
                 &[root.to_path_buf()],
-                previous.as_ref(),
+                previous.as_deref(),
                 BTreeMap::from([
                     ("a.rs".to_owned(), "one".to_owned()),
                     ("b.rs".to_owned(), "two".to_owned()),
@@ -420,7 +420,7 @@ fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
-                    previous.as_ref(),
+                    previous.as_deref(),
                     first.clone(),
                     |_, before, after| before == after,
                 ))
@@ -435,7 +435,7 @@ fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
                 std::future::ready(WatchedFileUpdate::new(
                     &root,
                     &[root.to_path_buf()],
-                    previous.as_ref(),
+                    previous.as_deref(),
                     BTreeMap::from([("a.rs".to_owned(), "after".to_owned())]),
                     |_, before, after| before == after,
                 ))
@@ -457,7 +457,8 @@ fn a_failed_watched_event_write_preserves_the_committed_snapshot() {
                 .watched_files
                 .lock()
                 .expect("snapshot")
-                .as_ref(),
+                .as_deref()
+                .map(|snapshot| &**snapshot),
             Some(&committed)
         );
     });
@@ -488,7 +489,7 @@ async fn a_failed_first_watched_capture_requires_a_fresh_session() {
             std::future::ready(WatchedFileUpdate::new(
                 &root,
                 &[root.to_path_buf()],
-                previous.as_ref(),
+                previous.as_deref(),
                 BTreeMap::new(),
                 |_, before, after| before == after,
             ))
@@ -512,7 +513,7 @@ async fn a_failed_first_watched_capture_requires_a_fresh_session() {
             std::future::ready(WatchedFileUpdate::new(
                 &root,
                 &[root.to_path_buf()],
-                previous.as_ref(),
+                previous.as_deref(),
                 BTreeMap::new(),
                 |_, before, after| before == after,
             ))

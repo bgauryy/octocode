@@ -15,9 +15,9 @@ use crate::lsp_search::anchor::Position;
 use crate::lsp_search::failure::{IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures};
 use crate::lsp_search::importers::Importers;
 use crate::lsp_search::locations::snapshot_changed;
-use crate::lsp_search::render::{into_items, symbol_kind_name, uri_to_path};
+use crate::lsp_search::render::{items, symbol_kind_name, uri_to_path};
 use crate::lsp_search::scope::Scope;
-use crate::lsp_search::source::{SourceCache, item_uri_is_authorized};
+use crate::lsp_search::source::{PathGate, SourceCache};
 use crate::lsp_search::test_scope::{self, ScopeLeft};
 use crate::lsp_search::{LspSearchQuery, Op, cancellable, lsp_search_query};
 use octocode_engine::symbol_kind;
@@ -70,38 +70,41 @@ async fn hierarchy_roots(
     }: Position<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<(Vec<Value>, &'static [Expansion]), LspFailure> {
-    let (prepared, expansions): (Value, &[Expansion]) = match lsp_search_query::op(query) {
-        Op::Callers | Op::Callees => (
-            cancellable(
-                cancel,
-                client.prepare_call_hierarchy(path.to_owned(), line, character),
-            )
-            .await??,
-            if lsp_search_query::op(query) == Op::Callers {
-                &[Expansion::IncomingCalls]
-            } else {
-                &[Expansion::OutgoingCalls]
-            },
-        ),
-        _ => (
-            cancellable(
-                cancel,
-                client.prepare_type_hierarchy(path.to_owned(), line, character),
-            )
-            .await??,
-            if lsp_search_query::op(query) == Op::Supertypes {
-                &[Expansion::Supertypes]
-            } else {
-                &[Expansion::Subtypes]
-            },
-        ),
-    };
+    let (prepared, expansions): (std::sync::Arc<Value>, &[Expansion]) =
+        match lsp_search_query::op(query) {
+            Op::Callers | Op::Callees => (
+                cancellable(
+                    cancel,
+                    client.prepare_call_hierarchy(path.to_owned(), line, character),
+                )
+                .await??,
+                if lsp_search_query::op(query) == Op::Callers {
+                    &[Expansion::IncomingCalls]
+                } else {
+                    &[Expansion::OutgoingCalls]
+                },
+            ),
+            _ => (
+                cancellable(
+                    cancel,
+                    client.prepare_type_hierarchy(path.to_owned(), line, character),
+                )
+                .await??,
+                if lsp_search_query::op(query) == Op::Supertypes {
+                    &[Expansion::Supertypes]
+                } else {
+                    &[Expansion::Subtypes]
+                },
+            ),
+        };
     let mut keys = NodeKeys::new(paths);
     let mut root_keys = HashSet::new();
-    let roots = into_items(prepared)
-        .into_iter()
-        .filter(|root| item_uri_is_authorized(root, paths))
+    let mut gate = PathGate::new(paths);
+    let roots = items(&prepared)
+        .iter()
+        .filter(|root| gate.item(root))
         .filter(|root| root_keys.insert(keys.key(root)))
+        .cloned()
         .collect::<Vec<_>>();
     Ok((roots, expansions))
 }
@@ -128,7 +131,7 @@ async fn dispatch_roots(
         &site,
     )
     .await?;
-    let paths = sources.policy();
+    let mut gate = PathGate::new(sources.policy());
     let (mut roots, mut failed) = (Vec::new(), Vec::new());
     for member in members {
         let Some(source) = sources.get(&member.path).await else {
@@ -156,9 +159,10 @@ async fn dispatch_roots(
         };
         match prepared {
             Ok(prepared) => roots.extend(
-                into_items(prepared)
-                    .into_iter()
-                    .filter(|root| item_uri_is_authorized(root, paths)),
+                items(&prepared)
+                    .iter()
+                    .filter(|root| gate.item(root))
+                    .cloned(),
             ),
             Err(_) => failed.push(member),
         }

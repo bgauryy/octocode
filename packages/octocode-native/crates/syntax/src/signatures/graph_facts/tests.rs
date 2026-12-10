@@ -1,6 +1,7 @@
 use super::references::inline_format_captures;
 use super::*;
 use octocode_engine::graph::GraphFactsDocument;
+use octocode_engine::text::analysis::AdmittedSource;
 use octocode_engine::text::extension_of;
 use serde_json::Value;
 
@@ -14,7 +15,11 @@ fn extract_graph_facts_with_metadata(
     file_path: &str,
 ) -> Option<crate::signatures::GraphFactsExtraction> {
     let extension = extension_of(file_path, true, "txt");
-    extract_graph_facts_with_metadata_with_extension(content, file_path, &extension)
+    extract_graph_facts_with_metadata_with_extension(
+        &AdmittedSource::from_text(content),
+        file_path,
+        &extension,
+    )
 }
 
 fn extract_graph_facts_before(
@@ -23,8 +28,13 @@ fn extract_graph_facts_before(
     deadline: std::time::Instant,
 ) -> Option<String> {
     let extension = extension_of(file_path, true, "txt");
-    extract_graph_facts_with_metadata_before(content, file_path, &extension, deadline)
-        .and_then(|extraction| serde_json::to_string(&extraction.facts).ok())
+    extract_graph_facts_with_metadata_before(
+        &AdmittedSource::from_text(content),
+        file_path,
+        &extension,
+        deadline,
+    )
+    .and_then(|extraction| serde_json::to_string(&extraction.facts).ok())
 }
 
 /// Reference count of the first declaration named `name`.
@@ -102,8 +112,13 @@ fn java_arity_counts_syntax_children_not_commas_in_types_or_expressions() {
 fn facts_with_load_proof_deadline(src: &str, path: &str) -> GraphFactsDocument {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let extension = extension_of(path, true, "txt");
-    let extraction = extract_graph_facts_with_metadata_before(src, path, &extension, deadline)
-        .expect("graph facts expected");
+    let extraction = extract_graph_facts_with_metadata_before(
+        &AdmittedSource::from_text(src),
+        path,
+        &extension,
+        deadline,
+    )
+    .expect("graph facts expected");
     extraction.facts
 }
 
@@ -169,6 +184,7 @@ mod go_facts;
 mod heritage_edges;
 mod language_facts;
 mod references;
+mod rust_bodies;
 mod rust_macro_calls;
 mod rust_modules;
 mod term_bindings;

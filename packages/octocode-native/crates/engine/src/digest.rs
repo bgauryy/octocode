@@ -9,13 +9,92 @@ pub use listed::ListedFiles;
 pub use listed::stamp_of;
 
 pub fn sha256(bytes: &[u8]) -> String {
+    #[cfg(any(test, feature = "test-hooks"))]
+    HASHED_BYTES.with(|hashed| hashed.set(hashed.get() + bytes.len()));
     hex::encode(Sha256::digest(bytes))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static HASHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Bytes [`sha256`] hashed on this thread so far: a test reads it before and
+/// after a call to count what the call hashed.
+#[cfg(any(test, feature = "test-hooks"))]
+#[must_use]
+pub fn hashed_bytes() -> usize {
+    HASHED_BYTES.with(std::cell::Cell::get)
 }
 
 /// The raw SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    #[cfg(any(test, feature = "test-hooks"))]
+    HASHED_BYTES.with(|hashed| hashed.set(hashed.get() + bytes.len()));
     Sha256::digest(bytes).into()
+}
+
+/// The SHA-256 of one read's bytes, hashed on first use and kept: the
+/// readers of one read of a file (a search's judge and the index record of
+/// its bytes) hash them once, and none when none needs the digest. A text
+/// decoded in place is the read itself or the read less its last byte (a
+/// search joins away a final line break): one pass gives both digests.
+pub struct LazyDigest<'a> {
+    bytes: &'a [u8],
+    /// The digest of the whole read, then of all but its last byte.
+    digests: std::cell::OnceCell<([u8; 32], [u8; 32])>,
+}
+
+impl<'a> LazyDigest<'a> {
+    #[must_use]
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            digests: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The bytes this digest is of.
+    #[must_use]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The SHA-256 of [`Self::bytes`].
+    #[must_use]
+    pub fn get(&self) -> [u8; 32] {
+        self.digests().0
+    }
+
+    /// The SHA-256 of `text` when it is these very bytes, or all of them but
+    /// the last (the same memory, not an equal copy); `None` for any other.
+    #[must_use]
+    pub fn of(&self, text: &[u8]) -> Option<[u8; 32]> {
+        if !std::ptr::eq(text.as_ptr(), self.bytes.as_ptr()) {
+            return None;
+        }
+        if text.len() == self.bytes.len() {
+            Some(self.digests().0)
+        } else if text.len().checked_add(1) == Some(self.bytes.len()) {
+            Some(self.digests().1)
+        } else {
+            None
+        }
+    }
+
+    fn digests(&self) -> &([u8; 32], [u8; 32]) {
+        self.digests.get_or_init(|| {
+            #[cfg(any(test, feature = "test-hooks"))]
+            HASHED_BYTES.with(|hashed| hashed.set(hashed.get() + self.bytes.len()));
+            let (head, last) = self.bytes.split_at(self.bytes.len().saturating_sub(1));
+            let mut hasher = Sha256::new();
+            hasher.update(head);
+            let shorter: [u8; 32] = hasher.clone().finalize().into();
+            hasher.update(last);
+            (hasher.finalize().into(), shorter)
+        })
+    }
 }
 
 /// The one streaming SHA-256: feed it pieces with [`HashWriter::update`],
@@ -251,10 +330,22 @@ pub fn source_matches_stamp_or_sha256(
     settled_stamp: Option<&crate::stamp::SourceStamp>,
 ) -> Option<bool> {
     let meta = std::fs::metadata(path).ok()?;
+    source_matches_metadata(path, &meta, digest, settled_stamp)
+}
+
+/// [`source_matches_stamp_or_sha256`] of a file whose metadata the caller
+/// already read (following links; an `lstat` of a file that is no link):
+/// no second stat.
+pub fn source_matches_metadata(
+    path: &std::path::Path,
+    meta: &std::fs::Metadata,
+    digest: &str,
+    settled_stamp: Option<&crate::stamp::SourceStamp>,
+) -> Option<bool> {
     if settled_stamp.is_some_and(|recorded| recorded.size != meta.len()) {
         return Some(false);
     }
-    if settled_stamp.is_some() && crate::stamp::SourceStamp::of(&meta).as_ref() == settled_stamp {
+    if settled_stamp.is_some() && crate::stamp::SourceStamp::of(meta).as_ref() == settled_stamp {
         return Some(true);
     }
     stream_regular_sha256(path, false, None, &|| false).map(|actual| actual == digest)

@@ -244,7 +244,8 @@ fn one_thousand_sequential_ts_parses_reuse_one_bounded_thread_arena() {
         let src = format!(
             "export interface Item{idx} {{ id: number }}\nexport function load{idx}(x: Item{idx}): number {{ return x.id + {idx}; }}\n"
         );
-        let extraction = extract_graph_facts_with_metadata_inner(&src, "item.ts", None)
+        let digest = octocode_engine::digest::sha256(src.as_bytes());
+        let extraction = extract_graph_facts_with_metadata_inner((&src, &digest), "item.ts", None)
             .expect("ts parse succeeds");
         assert!(extraction.facts.declarations.len() >= 2);
         let (ptr, used, cap) = THREAD_ALLOCATOR.with(|cell| {

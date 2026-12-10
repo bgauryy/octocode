@@ -329,6 +329,7 @@ mod pages;
 mod recovery;
 mod regex_reading;
 mod relevance;
+mod relevance_quality;
 mod row_facts;
 mod scope;
 mod secrets;

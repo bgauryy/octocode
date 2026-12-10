@@ -116,12 +116,15 @@ pub(super) trait HierarchySource {
 
 impl HierarchySource for NativeLspClient {
     async fn expand(&self, expansion: Expansion, item: Value) -> Result<Value, LspFailure> {
+        // The walk keeps each item it is given as a node: the answer is
+        // copied only when the response's recorded answers share it.
         match expansion {
             Expansion::IncomingCalls => self.incoming_calls(item).await,
             Expansion::OutgoingCalls => self.outgoing_calls(item).await,
             Expansion::Supertypes => self.type_hierarchy_supertypes(item).await,
             Expansion::Subtypes => self.type_hierarchy_subtypes(item).await,
         }
+        .map(std::sync::Arc::unwrap_or_clone)
         .map_err(LspFailure::from)
     }
 }

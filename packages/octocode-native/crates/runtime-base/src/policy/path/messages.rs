@@ -8,6 +8,11 @@ use octocode_engine::text::lexical;
 /// resolve against ([`PathPolicy::resolved_against`]).
 pub const RESOLVED_AGAINST_WORKSPACE: &str = " (resolved against the workspace root)";
 
+/// What a denial outside every root says first, as its class (`refused`)
+/// does: the path policy refuses the path, and no retry of it reads it.
+pub(super) const OUTSIDE_REFUSED: &str =
+    "the path policy refuses it, so tell the user: no retry of this path reads it";
+
 /// Most allowed folders of one parent a denial names one by one; more are named
 /// as their parent with a count.
 const SIBLINGS_LISTED: usize = 3;
@@ -51,9 +56,10 @@ impl PathPolicy {
         }
     }
 
-    /// The denial of a path outside every root: what works instead, with the
-    /// path built from the rejected one when a tail of it exists in the
-    /// workspace.
+    /// The denial of a path outside every root: refused, as its class
+    /// (`refused`) says ([`OUTSIDE_REFUSED`]); then, for a caller who meant a
+    /// workspace path, how to name one, built from the rejected path when a
+    /// tail of it exists in the workspace: another request, not a retry.
     pub(super) fn outside_roots(&self, input: &Path, absolute: &Path) -> String {
         let correction = if self.workspace_root.is_none() {
             String::new()
@@ -62,10 +68,12 @@ impl PathPolicy {
                 || "structureSearch path \".\" lists the root".to_owned(),
                 |tail| format!("\"{tail}\" exists there"),
             );
-            format!(" Use a path relative to the workspace root, or absolute inside it: {example}.")
+            format!(
+                " A path meant inside the workspace is relative to its root, or absolute inside it: {example}."
+            )
         };
         format!(
-            "Path '{}' is outside allowed directories.{correction}{}",
+            "Path '{}' is outside allowed directories: {OUTSIDE_REFUSED}.{correction}{}",
             self.display_requested(input, absolute),
             self.describe_roots()
         )

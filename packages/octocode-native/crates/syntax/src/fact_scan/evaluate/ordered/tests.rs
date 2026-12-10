@@ -53,6 +53,48 @@ fn the_first_error_by_walk_order_wins() {
     assert_eq!(results, Err(3));
 }
 
+/// A chunk nothing stops inside is claimed largest first, walk order among
+/// equals, and an unknown size counts as empty.
+#[test]
+fn an_unheld_chunk_is_claimed_largest_first() {
+    let order = largest_first([Some(10), None, Some(900), Some(10), Some(40)].into_iter());
+    assert_eq!(order, vec![2, 4, 0, 3, 1]);
+}
+
+/// Claimed in any order, every entry runs once and the results come back in
+/// walk order.
+#[test]
+fn claimed_out_of_order_every_entry_comes_back_in_walk_order() {
+    let entries = (0..300).collect::<Vec<usize>>();
+    let order = largest_first(entries.iter().map(|entry| Some(*entry as u64)));
+    let claimed = Mutex::new(Vec::new());
+    let results = in_claim_order::<_, _, ()>(&entries, &order, |entry| {
+        claimed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(*entry);
+        Ok(*entry)
+    });
+    assert_eq!(results, Ok(entries.clone()));
+    let mut claimed = claimed.into_inner().expect("not poisoned");
+    claimed.sort_unstable();
+    assert_eq!(claimed, entries, "every entry ran once");
+}
+
+/// Claimed largest first, the first error is still the first by walk order:
+/// every entry before a failed one runs, so an earlier failure is found.
+#[test]
+fn claimed_out_of_order_the_first_error_by_walk_order_wins() {
+    let entries = (0..64).collect::<Vec<usize>>();
+    let order = largest_first(entries.iter().map(|entry| Some(*entry as u64)));
+    for _ in 0..200 {
+        let results = in_claim_order(&entries, &order, |entry| {
+            if *entry >= 3 { Err(*entry) } else { Ok(*entry) }
+        });
+        assert_eq!(results, Err(3));
+    }
+}
+
 /// A panic in the work ends the watcher too: the panic comes back to the
 /// caller instead of the scope waiting forever for a watcher told nothing.
 #[test]

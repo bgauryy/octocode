@@ -236,7 +236,7 @@ async fn open_browser(url: &str) -> io::Result<()> {
             reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
         )
     )]
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = Command::from(octocode_engine::process::command("/usr/bin/open"));
     #[cfg(target_os = "windows")]
     let mut command = {
         #[cfg_attr(
@@ -246,7 +246,7 @@ async fn open_browser(url: &str) -> io::Result<()> {
                 reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
             )
         )]
-        let mut command = Command::new("rundll32.exe");
+        let mut command = Command::from(octocode_engine::process::command("rundll32.exe"));
         command.arg("url.dll,FileProtocolHandler");
         command
     };
@@ -258,7 +258,7 @@ async fn open_browser(url: &str) -> io::Result<()> {
             reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
         )
     )]
-    let mut command = Command::new("xdg-open");
+    let mut command = Command::from(octocode_engine::process::command("xdg-open"));
     command.env_clear().envs(
         OPENER_ENV
             .iter()

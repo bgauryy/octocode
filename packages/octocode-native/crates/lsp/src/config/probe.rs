@@ -162,7 +162,7 @@ pub fn is_command_available(command: &str, env: &impl EnvMap) -> Result<bool, Co
                 reason = "rust-analyzer --version probe runs with cleared secret-free toolchain env under probe_command caller-stop containment"
             )
         )]
-        let mut probe = Command::new(&command);
+        let mut probe = octocode_engine::process::command(&command);
         probe.env_clear().arg("--version").env(
             crate::client::NO_TOOLCHAIN_INSTALL.0,
             crate::client::NO_TOOLCHAIN_INSTALL.1,

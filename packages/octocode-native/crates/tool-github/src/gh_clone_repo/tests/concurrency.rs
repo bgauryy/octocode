@@ -33,6 +33,7 @@ fn concurrent_requests_replace_serially_and_validation_fails_closed() {
                     deadline: Instant::now() + Duration::from_secs(30),
                     path_policy: &policy,
                     git: runner.as_ref(),
+                    proactive_auth: false,
                 },
             )
             .expect("race clone")

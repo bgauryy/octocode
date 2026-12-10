@@ -9,20 +9,46 @@ pub const BYTES_PER_TOKEN: usize = 600;
 
 /// The tokens of `bytes`, counted as runs of word bytes and single other
 /// non-space bytes: what a grammar's lexer would cut it into, at most.
+///
+/// A token starts at a word byte after a non-word byte (or at the start) and
+/// at every other byte that is not whitespace, so each byte adds 0 or 1 by
+/// its own class and its predecessor's: no running state, which lets the
+/// count of each chunk sum in byte lanes the compiler vectorizes. Every scan
+/// that admits a file to a parse runs this over its whole text.
 #[must_use]
 pub(super) fn tokens(bytes: &[u8]) -> usize {
-    let (mut tokens, mut in_word) = (0usize, false);
-    for &byte in bytes {
-        let word = byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
-        if word {
-            tokens += usize::from(!in_word);
-            in_word = true;
-        } else {
-            in_word = false;
-            tokens += usize::from(!byte.is_ascii_whitespace());
+    /// Bytes summed in one `u8` before widening: each adds at most 1.
+    const CHUNK: usize = u8::MAX as usize;
+    let Some((&first, rest)) = bytes.split_first() else {
+        return 0;
+    };
+    let mut total = usize::from(word(first) | !space(first));
+    let before = &bytes[..rest.len()];
+    for (before, bytes) in before.chunks(CHUNK).zip(rest.chunks(CHUNK)) {
+        let mut chunk = 0_u8;
+        for (&previous, &byte) in before.iter().zip(bytes) {
+            let current = word(byte);
+            chunk += u8::from(current & !word(previous)) + u8::from(!current & !space(byte));
         }
+        total += usize::from(chunk);
     }
-    tokens
+    total
+}
+
+/// An identifier byte: ASCII letter or digit, `_`, or any byte of a non-ASCII
+/// character. Branch-free, so a loop over bytes vectorizes.
+#[inline]
+fn word(byte: u8) -> bool {
+    ((byte | 0x20).wrapping_sub(b'a') < 26)
+        | (byte.wrapping_sub(b'0') < 10)
+        | (byte == b'_')
+        | (byte >= 0x80)
+}
+
+/// [`u8::is_ascii_whitespace`], branch-free.
+#[inline]
+fn space(byte: u8) -> bool {
+    (byte == b' ') | (byte == b'\t') | (byte == b'\n') | (byte == 0x0C) | (byte == b'\r')
 }
 
 /// The memory a parse of `bytes` and the matching over it is estimated to hold.

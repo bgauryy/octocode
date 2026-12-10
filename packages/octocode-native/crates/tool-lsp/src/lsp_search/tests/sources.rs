@@ -6,6 +6,51 @@ use octocode_test_support::json_fixture;
 
 mod long_lines;
 
+/// One request reads a file once for its snippets and its sources: a file
+/// the snippets read is taken from them after the read-policy check, the
+/// anchor document read here is handed to the snippets, and a refused path
+/// is refused whatever the snippets hold.
+#[tokio::test(flavor = "current_thread")]
+async fn snippets_and_sources_share_one_read_per_file() {
+    let (_dir, root, paths) = temp_workspace();
+    let read_by_snippets = root.join("snippets.ts");
+    std::fs::write(&read_by_snippets, "export const s = 1;\n").expect("file");
+    let read_by_snippets = read_by_snippets.to_string_lossy().into_owned();
+    let anchor = root.join("anchor.ts").to_string_lossy().into_owned();
+    let snippets = snippet_policy(&paths).shared_reads();
+    snippets.share_text(
+        &read_by_snippets,
+        octocode_lsp::client::SharedText {
+            content: "export const s = 1;\n".to_owned(),
+            warning: None,
+            stamp: None,
+        },
+    );
+    snippets.share_text(
+        "/etc/hosts",
+        octocode_lsp::client::SharedText {
+            content: "outside".to_owned(),
+            warning: None,
+            stamp: None,
+        },
+    );
+    let mut sources = SourceCache::new(&paths);
+    sources.share_reads_with(&snippets);
+    let source = sources.get(&read_by_snippets).await.expect("shared source");
+    assert_eq!(source.content, "export const s = 1;\n");
+    assert_eq!(sources.reads(), 0, "the snippets' read is not repeated");
+    assert!(
+        sources.get("/etc/hosts").await.is_none(),
+        "the read policy decides first"
+    );
+    sources.insert(&anchor, "export const anchor = 1;\n".to_owned());
+    assert_eq!(
+        snippets.shared_text(&anchor).map(|text| text.content),
+        Some("export const anchor = 1;\n".to_owned()),
+        "the anchor document is the snippets' text"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn source_cache_reads_each_authorized_bounded_file_once() {
     let (_dir, root, paths) = temp_workspace();

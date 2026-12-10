@@ -277,11 +277,26 @@ pub(crate) fn relief_calls() -> usize {
     RELIEF_CALLS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Gives the system the large regions this process freed but its allocator
-/// still holds. A no-op where the allocator returns them itself.
+/// The binary's own allocator release ([`on_release`]).
+static RELEASE_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Have [`release_freed_memory`] also call `release`: the binary's global
+/// allocator returning the pages it holds free (mimalloc's `mi_collect`),
+/// which neither this crate nor the system allocator can reach. Set once,
+/// before the first tool runs; a later call is ignored.
+pub fn on_release(release: fn()) {
+    let _ = RELEASE_HOOK.set(release);
+}
+
+/// Gives the system the large regions this process freed but its allocators
+/// still hold: the binary's global allocator ([`on_release`]) and, on macOS,
+/// the system zones (C libraries and the OS frameworks allocate there).
 pub fn release_freed_memory() {
     #[cfg(test)]
     RELIEF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(release) = RELEASE_HOOK.get() {
+        release();
+    }
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -291,6 +306,162 @@ pub fn release_freed_memory() {
         // takes no pointer and frees only memory the allocator already holds free.
         unsafe {
             malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
+
+/// Bytes kept outside any memo that the memos give way to (the secret
+/// scan's search caches): one reservation against [`MEMORY`], grown and
+/// shrunk as its holders keep and drop.
+static KEPT: std::sync::Mutex<Option<octocode_io::memo::Reservation<'static>>> =
+    std::sync::Mutex::new(None);
+
+/// Count `bytes` more kept against [`MEMORY`]: memo entries give way to them
+/// as a reservation's do. `false` when they cannot fit even with every memo
+/// emptied, and the holder keeps nothing more.
+pub fn keep_bytes(bytes: usize) -> bool {
+    keep_in(&MEMORY, &KEPT, bytes)
+}
+
+/// Count `bytes` kept no longer ([`keep_bytes`]).
+pub fn unkeep_bytes(bytes: usize) {
+    unkeep_in(&KEPT, bytes);
+}
+
+fn keep_in(
+    budget: &'static MemoryBudget,
+    kept: &std::sync::Mutex<Option<octocode_io::memo::Reservation<'static>>>,
+    bytes: usize,
+) -> bool {
+    let mut kept = kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match kept.as_mut() {
+        Some(reservation) => reservation.grow(bytes),
+        None => budget
+            .reserve(bytes)
+            .map(|reservation| *kept = Some(reservation))
+            .is_some(),
+    }
+}
+
+fn unkeep_in(
+    kept: &std::sync::Mutex<Option<octocode_io::memo::Reservation<'static>>>,
+    bytes: usize,
+) {
+    if let Some(reservation) = kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        reservation.shrink(bytes);
+    }
+}
+
+/// The tool calls this process runs. When the last running one ends, the
+/// memory the calls grew the process by and freed goes back to the system
+/// ([`release_freed_memory`]): the allocator would otherwise keep it, freed,
+/// in the footprint until the process exits. Calls that grew it by no more
+/// than [`RELIEF_THRESHOLD_BYTES`] release nothing, so a small call pays no
+/// release.
+pub static CALLS: Calls = Calls::new(own_footprint);
+
+/// The binary's reader of this process's footprint ([`on_footprint`]).
+static FOOTPRINT: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+/// Have [`CALLS`] read this process's footprint with `read`
+/// ([`crate::process::own_memory_bytes`]): the process layer sits above this
+/// one, so the binary passes it in. Set once, before the first tool runs; a
+/// later call is ignored. Unset, no footprint is read and no call releases.
+pub fn on_footprint(read: fn() -> Option<u64>) {
+    let _ = FOOTPRINT.set(read);
+}
+
+/// This process's footprint ([`on_footprint`]); `None` where it cannot be
+/// read.
+fn own_footprint() -> Option<u64> {
+    FOOTPRINT.get().and_then(|read| read())
+}
+
+/// The calls a process runs at once, and its footprint, read by `footprint`,
+/// when the first of them started ([`CALLS`]).
+pub struct Calls {
+    /// `(calls running, footprint when the first of them started)`.
+    state: std::sync::Mutex<(usize, Option<u64>)>,
+    footprint: fn() -> Option<u64>,
+}
+
+impl Calls {
+    #[must_use]
+    pub const fn new(footprint: fn() -> Option<u64>) -> Self {
+        Self {
+            state: std::sync::Mutex::new((0, None)),
+            footprint,
+        }
+    }
+
+    /// A call starts. The first of calls that run together reads the
+    /// footprint they grow the process from.
+    pub fn start(&self) -> Call<'_> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.0 == 0 {
+            state.1 = (self.footprint)();
+        }
+        state.0 += 1;
+        Call {
+            calls: self,
+            open: true,
+        }
+    }
+
+    /// A call ended: whether it was the last running and the calls grew the
+    /// process by more than [`RELIEF_THRESHOLD_BYTES`].
+    fn end(&self) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 = state.0.saturating_sub(1);
+        if state.0 != 0 {
+            return false;
+        }
+        let Some(from) = state.1.take() else {
+            return false;
+        };
+        drop(state);
+        (self.footprint)().is_some_and(|now| {
+            now.saturating_sub(from) > crate::num::saturating_u64(RELIEF_THRESHOLD_BYTES)
+        })
+    }
+}
+
+/// One running call ([`Calls::start`]). Dropped without [`Call::ended`] (a
+/// cancelled call), it ends and releases nothing.
+#[must_use]
+pub struct Call<'a> {
+    calls: &'a Calls,
+    open: bool,
+}
+
+impl Call<'_> {
+    /// The call ended: `true` when it was the last one running and the calls
+    /// grew the process by more than [`RELIEF_THRESHOLD_BYTES`], so the caller
+    /// runs [`release_freed_memory`], off any async reactor (on a heap of
+    /// hundreds of MB it takes milliseconds).
+    #[must_use]
+    pub fn ended(mut self) -> bool {
+        self.open = false;
+        self.calls.end()
+    }
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.calls.end();
         }
     }
 }

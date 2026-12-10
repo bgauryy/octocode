@@ -37,9 +37,11 @@ pub(super) async fn search_counts(
         .map(|(at, term)| (format!("q{at}"), json!(term)))
         .collect::<serde_json::Map<_, _>>();
     let document = format!("query({params}) {{ {fields} }}");
+    // Counts are search answers: a repeat of the same counts inside the
+    // search window is answered by the kept one, disclosed as reused.
     let page = match provider
         .transport
-        .execute_graphql(&document, Value::Object(variables), context)
+        .execute_search_graphql(&document, Value::Object(variables), context)
         .await
     {
         Ok(page) => page,
@@ -80,9 +82,11 @@ pub(super) async fn owner_repositories(
          any: repositories(ownerAffiliations: OWNER{archived}) {{ totalCount }} \
          public: repositories(privacy: PUBLIC, ownerAffiliations: OWNER{archived}) {{ totalCount }} }} }}"
     );
+    // The total is the listing's count, kept and reused as a search's counts
+    // are for the search window, disclosed by when it was observed.
     let page = match provider
         .transport
-        .execute_graphql(&document, json!({ "login": owner }), context)
+        .execute_search_graphql(&document, json!({ "login": owner }), context)
         .await
     {
         Ok(page) => page,

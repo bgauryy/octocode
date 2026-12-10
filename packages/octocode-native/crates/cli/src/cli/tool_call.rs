@@ -4,7 +4,7 @@ use super::output::Printed;
 use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{Channel, HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 
@@ -46,19 +46,22 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
 /// The runtime a call runs on in this process, with `loaded` when the
 /// config files were read already. Progress (a build's stages, a
 /// rate-limit wait) goes to a terminal's stderr as notes; stdout keeps only
-/// the result. It ends with the command, so it starts no language server in
-/// the background ([`ToolRuntime::for_one_call`]).
+/// the result. It ends with the command ([`HostLifetime::OneCall`]): it
+/// starts no language server in the background and writes what it saves
+/// before it answers.
 pub(super) fn in_process_runtime(
     loaded: Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Result<ToolRuntime, RuntimeError> {
     if let Some(print) = progress_printer(stderr_is_terminal()) {
         octocode_io::notice::report_progress_to(print);
     }
-    ToolRuntime::from_host(HostOptions {
+    let runtime = ToolRuntime::from_host(HostOptions {
         loaded,
+        lifetime: HostLifetime::OneCall,
         ..cli_host()
-    })
-    .map(ToolRuntime::for_one_call)
+    })?;
+    super::keep_facts_for(&runtime);
+    Ok(runtime)
 }
 
 /// Where a CLI call's progress lines (a build's stages, a rate-limit wait, a

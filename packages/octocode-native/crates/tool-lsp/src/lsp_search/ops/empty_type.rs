@@ -25,7 +25,7 @@ impl Operation<'_, '_> {
                 .get_hover(self.path.to_owned(), self.line, self.character),
         )
         .await?
-        .unwrap_or(Value::Null);
+        .unwrap_or_default();
         let named = !hover.is_null() && !hover.to_string().contains(UNRESOLVED_TYPE);
         let definition = match self.location_request(LocationRequest::Definition).await {
             Ok(found) => found,

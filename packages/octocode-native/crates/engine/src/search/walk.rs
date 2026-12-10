@@ -31,6 +31,7 @@ mod global_ignore;
 mod ignore_rules;
 pub(crate) mod ordered;
 pub(crate) mod read_ahead;
+mod rule_files;
 pub mod snapshot;
 
 pub use entry_rule::is_hidden_name;
@@ -225,7 +226,7 @@ impl RootedPrune {
                     rules.in_repository().then_some(rules)
                 })
                 .as_ref()
-                .is_none_or(|rules| rules.why(path, true).is_some())
+                .is_none_or(|rules| rules.leaves_out(path, true))
     }
 }
 

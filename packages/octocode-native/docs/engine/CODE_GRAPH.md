@@ -71,9 +71,15 @@ cross-file callers and imports. Evidence paths still identify the original sourc
 CLI, `graphQuery` runs on the warm `octocode-mcp serve` server like every read-only tool.
 Each query authorizes and opens its selected snapshot. A runtime-owned cache shares
 immutable topology and occurrence tables across export pages, keyed by canonical
-snapshot directory, full manifest identity, read capability and runtime policy. A
-settled file-identity proof must still hold; changed or corrupt files reload through
-authenticated decoding. Point lookups remain selective. Readers, source blocks,
+snapshot directory, graph digest, build identity, read capability and runtime policy. A
+settled file-identity proof of `graph.bin` and the manifest must still hold; changed or
+corrupt files reload through authenticated decoding. Retained tables also keep each
+edge's witness counts (`sites`) once a query counted them, charged to the same budget.
+Point lookups stay selective unless the snapshot's topology is already retained, which
+then answers them. The parsed manifest, the home's snapshot index and each snapshot's
+verified section layout are kept per process under the same stamp proofs, shared
+without copies; a query with no explicit snapshot checks only the one `latest` names.
+Readers, source blocks,
 page/projection budgets and initial-walk freshness checks stay query-local. Retained
 tables use the shared memory budget and remain charged while readers hold them after
 eviction. This bounds retention, not transient decode or process RSS. Separate CLI
@@ -90,8 +96,14 @@ By default a build scans within the workspace and writes to `.octocode/graph`. S
 its newest snapshot instead of rebuilding (`store/ingest/unchanged.rs`): the snapshot
 must carry the same build identity (format, fact schema and analysis versions, package
 version, parser registry, `exclude`, the walk flags, language globs and Cargo setting), and the
-freshness check queries report as `fresh` must find no change. The reuse points
-`latest` at that snapshot and renews its read lease; any doubt rebuilds, and `refresh`
+freshness check queries report as `fresh` must find no change. The check decodes the
+snapshot's topology and checks its lookup once while `graph.bin` keeps its stamp; a
+later check of the same snapshot reuses that verdict. The freshness check resolves each
+directory once, takes one `lstat` per source (a settled stamp proves it unread), and
+checks sources on the engine CPU pool in index-ordered claims, so its first difference
+is the one a sequential pass finds. The reuse points
+`latest` at that snapshot unless it already names it (a reuse writes nothing it
+must sync) and renews its read lease; any doubt rebuilds, and `refresh`
 always rebuilds. A query that names no snapshot in another workspace's home is told
 the home it searched and every allowed `.octocode/graph` above the scope holding a
 snapshot of it, because the home follows the workspace the runtime starts in.
@@ -425,7 +437,9 @@ runtime frequency.
 | Runtime frequency | — | Not modeled: it needs observed profiles |
 
 `issues` keeps unit-weight PageRank over runtime imports for its `impact`
-term, so issue scores do not move with call counts.
+term, so issue scores do not move with call counts. PageRank sums each member's
+out-weight once, iterates over two swapped buffers, and polls cancellation every
+`POLL_STEPS` (256) edges (`ast_graph/limits.rs`).
 
 ### Recipes
 
@@ -542,7 +556,9 @@ The job records scan settings, source inventory, linking configuration and
 parser/registry versions. Each artifact binds its source digest and complete
 captured correspondence to the job. Artifacts are replaced atomically but not
 synced: a torn or lost artifact fails its header digest or identity check and is
-extracted again. Only the job record is synced, at each stage transition.
+extracted again. The job record is replaced atomically at each stage transition;
+only the settled record is synced, as an ordering barrier (`durable::GRAPH`). A
+lost earlier record leaves a job that resumes or is pruned, never wrong facts.
 Extraction uses bounded input batches. Linking reads facts kept decoded in memory
 up to 128 MiB of encoded artifacts, then restores one spilled file at a time. Secret-bearing artifacts stay in memory and must be
 parsed again after interruption. `checkpointedFiles`, `spilledBytes` and
@@ -554,10 +570,10 @@ complete, and the graphBuild receipt warns how many files an interrupted build
 would parse again. Atomic replacement can temporarily add one
 artifact of at most 64 MiB; retry removes leftover temporary job files before
 writing more. One unfinished job is retained per canonical scope root. Publication
-removes that build's extraction artifacts; a generation identity and the job lock
-prevent an older publication from removing another build's work. A durable
-completion marker makes artifacts ineligible for reuse if deletion is interrupted.
-Removed source artifacts are pruned on retry; `refresh` or a changed extraction
+settles that build's job as the scope's fact cache (`checkpoint::settle`): the next
+build of the scope reuses every artifact whose source bytes did not change. A
+generation identity and the job lock keep an older publication from settling
+another build's job. Removed source artifacts are pruned on retry; `refresh` or a changed extraction
 policy resets the job. This is not a global disk budget across scopes and does not
 bound linking or projection memory. A failed build leaves previously published
 snapshots available.
@@ -570,7 +586,7 @@ extraction job. Plain engine graph scans extract their selected sources afresh;
 there is no process-wide parsed-facts cache.
 Tests compare resumed extraction with a fresh binding and projection rebuild
 after source, file-inventory and resolution-configuration changes, and verify that
-completed artifacts cannot supply facts to the next build.
+a settled job supplies only unchanged files' facts to the next build.
 
 ## Persisted graphs
 
@@ -607,7 +623,8 @@ the snapshot's whole build scope through `build_scope::BuildScope`: walk flags,
 root. A snapshot truncated at its file limit is never
 reported fresh.
 
-`graph.bin` (format v19) is a sectioned, varint-coded file:
+`graph.bin` (format version `FORMAT_VERSION`, `store/format.rs`) is a sectioned,
+varint-coded file:
 
 - **Header:** magic `OCGRAPH\0`, format version, section count, and the
   SHA-256 of the section directory. This root is also recorded in the manifest.
@@ -663,7 +680,12 @@ decode counts exist only as test evidence (`validation`, `#[cfg(test)]`), and th
 read bytes exclude source-freshness reads. Agents judge coverage from `stats` and
 `coverage`, and currency from `freshness` and the `stale` operation.
 Publication writes encoded sections to a staged file, avoiding an additional
-whole-snapshot output buffer, and syncs the snapshot before publishing `latest`.
+whole-snapshot output buffer, and syncs each commit point once before publishing
+`latest`: the staged file, the manifest, the rename into the home, then `latest`.
+A snapshot is rebuilt when lost and hash-checked when read, so each sync is an
+ordering barrier (`durable::GRAPH`: `F_BARRIERFSYNC` on Apple, measured at about
+0.6 ms against 4.7 ms for a full `F_FULLFSYNC` flush; `fsync` elsewhere), never a
+flush of the device's whole cache.
 An unknown major version asks the user to re-ingest, and readers ignore unknown
 section tags.
 

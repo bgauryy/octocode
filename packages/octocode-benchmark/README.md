@@ -2,7 +2,7 @@
 
 Does Octocode give an AI agent accurate, source-backed answers with less latency, fewer failed tool calls, and clean token economics once MCP tool schemas are cached in the prompt cache? This package owns Octocode's checks, standardized question sets, isolated evaluation harness, and recorded release benchmarks.
 
-[Latest 3-way comparison (`COMPARISON.md`)](results/rounds/20.3.2-2026-12-08/COMPARISON.md) · [Release scorecard (`SCORECARD.md`)](results/rounds/20.3.2-2026-12-08/SCORECARD.md) · [Version timeline](results/README.md#version-timeline) · [Harness](harness/README.md) · [Question sets](questions/README.md)
+[Latest 3-way comparison (`COMPARISON.md`)](results/rounds/20.4.0-2026-12-10/COMPARISON.md) · [Release scorecard (`SCORECARD.md`)](results/rounds/20.4.0-2026-12-10/SCORECARD.md) · [Version timeline](results/README.md#version-timeline) · [Harness](harness/README.md) · [Question sets](questions/README.md)
 
 | Doc | What it owns |
 |---|---|
@@ -16,97 +16,69 @@ Does Octocode give an AI agent accurate, source-backed answers with less latency
 | [TESTING_ENV.md](TESTING_ENV.md) | Isolation rules: one fresh agent per question and arm, strict allowlists, pinned release binary, clean Octocode home, pinned clones |
 | [SKILLS.md](SKILLS.md) | Skill activation and workflow evaluation, paired with [questions/skills](questions/skills/README.md) |
 | [BROWSER.md](BROWSER.md) | Behavioral checks for `@octocodeai/octocode-browser-tools` |
-| [results/README.md](results/README.md) | Version timeline, per-question [baselines](results/baselines/), and [recorded rounds](results/rounds/20.3.2-2026-12-08/COMPARISON.md) |
+| [results/README.md](results/README.md) | Version timeline, per-question [baselines](results/baselines/), and [recorded rounds](results/rounds/20.4.0-2026-12-10/COMPARISON.md) |
 | [local/](local/README.md) | Pinned repository clones and commits, plus the [local flows benchmark](local/FLOWS.md) |
 
 ---
 
-## Published `20.3.2` benchmark (`@octocodeai/octocode-mcp@20.3.2` vs `octocode-mcp@19.1.0` vs `gh` CLI)
+## Local `20.4.0` release benchmark (`20.4.0+8cb37349` vs reused `octocode-mcp@19.1.0` & `gh` CLI)
 
-Measured **strictly one-by-one (`jobs: 1`)** on **Claude Code `2.1.339`** (`claude-sonnet-5-5` isolated runners, blind `claude-opus-5-5` judges with reverse-order swap confirmation across all **306** runs) in an isolated workspace outside this repository (`0` preloaded skills, `0` repository reads, warm prompt-cached MCP tool schemas with `0` cold sessions, `0` rate-limited calls, `0` timeouts, `0` empty answers).
+Measured **strictly one-by-one (`jobs: 1`, `warmup: true`)** in an isolated workspace outside this repository (`~/octocode-bench-20261210/`): local `v20.4.0+8cb37349` ran on **Claude Code `2.1.341`** (`102` new `claude-sonnet-5-5` runs; `0` cold sessions, `0` rate limits, `0` timeouts; `1` `end_turn` `noAnswer` on `wf-W10`), blind-judged with fresh `claude-opus-5-5` (`first` + `swap`) against the reused `v19.1.0` and read-only `gh` CLI `2.96.0` baselines recorded on **Claude Code `2.1.339`** (`2026-12-08`). *(Because host versions differ, cost and turn ratios across hosts are not directly comparable.)*
 
-**Bottom line:** Published **`@octocodeai/octocode-mcp@20.3.2`** (`20.3.2+705cdbab`, native SHA-256 `21da1898…049a6`) passed **`36 / 36` end-to-end CLI + MCP cases (`426 / 426` checks, `0` failed)**, beat `v19.1.0` **`9.43` vs `8.77` blind quality (`13W–55T–0L`, `0` wrong atomic facts across all 68 questions)** at **`0.65x` cost** (`61/68` cheaper), is the **fastest, `10x` safer, and most factually accurate agent on GitHub** (`242` right facts & `0` wrong vs `gh` `234` right & `3` wrong and `v19` `220` right & `4` wrong; `588 s` wall time, `82 s` tool time, `1.1%` failed calls vs `gh` `11.1%`), shrinks `v19.1.0`'s cached MCP schema by **`30.3%`** despite adding 4 tools, adds only **`+$0.009`/question** over bare `gh` CLI in a warm session, and sweeps all **30 local-disk questions** (**`9.97 / 10` blind score**, **`7.1x` faster tools**, **`3.0x` smaller replies**, **`1.4%` vs `35.6%` failed calls**, **`0.55x` cost — `30 / 30` wins**) plus **`10.00 / 10`** on local workflows.
+**Bottom line:** Local **`@octocodeai/octocode-mcp` `20.4.0+8cb37349`** (`profile: release`, native SHA-256 `e88722bb…b203a`) passed **`36 / 36` end-to-end CLI + MCP cases (`426 / 426` checks, `0` failed)** and **`27 / 27` skills (`0` errors, `0` warnings)**, beat `v19.1.0` **`9.76` vs `8.55` across all 68 questions** (`60/68` tens, `23W–44T–1L`, **`310` right & `0` wrong atomic facts** vs `256` right & `11` wrong; `33/43` vs `16/43` all-right answers, **`$0.146` vs `$0.178` per all-right**), swept all **30 local-disk questions with a perfect `10.00 / 10` (`30/30` tens, `0.0%` [`0/95`] vs `35.6%` [`48/135`] failed calls, `3.5x` faster median tool latency, `$1.77` vs `$1.94`)**, and beat both `gh` CLI and `v19.1.0` in simultaneous **3-way GitHub blind grading** (**`9.85`** vs `gh` `8.58` vs `v19` `7.68`, **`12W–16T–0L` vs `gh`**, **`19W–10T–0L` vs `v19`**, **`267` right & `0` wrong facts**; `github` 6-tool preset scored **`9.90 / 10`** across 34 GitHub + workflow questions with **`0.5%` [`1/204`] failed calls vs `gh`'s `12.8%`**).
 
 ```text
-Octocode v20.3.2 (12 tools) vs Octocode v19.1.0 vs gh CLI
+Octocode v20.4.0 (local release, CC 2.1.341) vs Octocode v19.1.0 & gh CLI (CC 2.1.339)
 
-68-Question Blind Score  v20.3.2 (12) █████████████████████░  9.43/10  (13W-55T-0L · 0 wrong facts)
-(higher is better)       v19.1.0 (8)  ███████████████████░░░  8.77/10  (10 wrong facts)
+68-Question Blind Score   v20.4.0 (12) ██████████████████████  9.76/10  (60/68 tens · 0 wrong facts)
+(higher is better)        v19.1.0 (8)  ███████████████████░░░  8.55/10  (11 wrong facts)
 
-30-Local Blind Score     v20.3.2 (12) ██████████████████████  9.97/10  (29/30 scored 10/10)
-(higher is better)       v19.1.0 (8)  ████████████████████░░  9.40/10
+30-Local Blind Score      v20.4.0 (12) ██████████████████████ 10.00/10  (30/30 PERFECT 10/10!)
+(higher is better)        v19.1.0 (8)  ████████████████████░░  9.32/10  (5 wrong facts)
 
-GitHub Right Facts (30q) v20.3.2 (12) ██████████████████████  242      (0 wrong · most accurate)
-(3-way blind, higher)    gh CLI       █████████████████████░  234      (3 wrong)
-                         v19.1.0 (8)  ████████████████████░░  220      (4 wrong)
+3-Way GitHub Score (30q)  v20.4.0 (12) ██████████████████████  9.85/10  (12W-0L vs gh · 19W-0L vs v19)
+(higher is better)        gh CLI       ███████████████████░░░  8.58/10
+                          v19.1.0 (8)  █████████████████░░░░░  7.68/10
 
-GitHub Wall Time         v20.3.2 (12) ██████████████████░░░░  588 s    (fastest; 0.84x v19)
-(lower is better)        gh CLI       ███████████████████░░░  614 s
-                         v19.1.0 (8)  ██████████████████████  686 s
+GitHub Right Facts (30q)  v20.4.0 (12) ██████████████████████  267      (0 wrong · 20/30 all-right)
+(3-way blind, higher)     gh CLI       ███████████████████░░░  237      (3 wrong · 10/30 all-right)
+                          v19.1.0 (8)  ██████████████████░░░░  220      (5 wrong · 5/30 all-right)
 
-GitHub Tool Latency      v20.3.2 (12) ██████████████░░░░░░░░   82 s    (0.64x gh · 0.61x v19)
-(lower is better)        gh CLI       █████████████████████░  117 s
-                         v19.1.0 (8)  ██████████████████████  124 s
+Local Failed Calls (30q)  v20.4.0 (12) ░░░░░░░░░░░░░░░░░░░░░░   0.0%    (0/95 failed!)
+(lower is better)         v19.1.0 (8)  ██████████████████████  35.6%    (48/135 failed)
 
-GitHub Failed Calls      v20.3.2 (12) ██░░░░░░░░░░░░░░░░░░░░   1.1%    (1/94 · 10x safer than gh)
-(lower is better)        v19.1.0 (8)  ████░░░░░░░░░░░░░░░░░░   2.1%    (2/96)
-                         gh CLI       ██████████████████████  11.1%    (12/108)
+GitHub Failed Calls (34)  v20 (gh 6)   █░░░░░░░░░░░░░░░░░░░░░   0.5%    (1/204 · 25x safer than gh)
+(lower is better)         v20.4.0 (12) ████░░░░░░░░░░░░░░░░░░   2.2%    (5/226)
+                          gh CLI       ██████████████████████  12.8%    (16/125)
 
-Cached MCP Prefix        gh CLI       ███░░░░░░░░░░░░░░░░░░░   4.3k    (Bash only)
-(lower is better)        v20 (github) █████████░░░░░░░░░░░░░  12.0k    (6 GitHub tools)
-                         v20.3.2 (12) ███████████████░░░░░░░  21.3k    (-30.3% vs v19, +4 tools)
-                         v19.1.0 (8)  ██████████████████████  30.5k
+Local Median Tool Time    v20.4.0 (12) ██████░░░░░░░░░░░░░░░░  0.30 s   (3.5x faster median)
+(lower is better)         v19.1.0 (8)  ██████████████████████  1.05 s
 
-Local Tool Time (30q)    v20.3.2 (12) ██░░░░░░░░░░░░░░░░░░░░    6 s    (7.1x faster · 0.14x, 29/30)
-(lower is better)        v19.1.0 (8)  ██████████████████████   56 s
+Local Wall Time (30q)     v20.4.0 (12) ████████████████████░░  554 s    (faster wall time)
+(lower is better)         v19.1.0 (8)  ██████████████████████  598 s
 
-Local Reply Chars (30q)  v20.3.2 (12) ████████░░░░░░░░░░░░░░ 121.5k    (3.0x smaller · 0.33x, 29/30)
-(lower is better)        v19.1.0 (8)  ██████████████████████ 335.9k
+Local Model Cost (30q)    v20.4.0 (12) ████████████████████░░  $1.77    (0.88x · cheaper despite CC 2.1.341)
+(lower is better)         v19.1.0 (8)  ██████████████████████  $1.94
 
-Local Model Cost (30q)   v20.3.2 (12) ████████████░░░░░░░░░░  $1.06    (0.55x · cheaper on 30/30!)
-(lower is better)        v19.1.0 (8)  ██████████████████████  $1.94
+Cost / All-Right (68q)    v20.4.0 (12) ██████████████████░░░░  $0.146   (33/43 all-right)
+(lower is better)         v19.1.0 (8)  ██████████████████████  $0.178   (16/43 all-right)
+
+Cached MCP Prefix         gh CLI       ███░░░░░░░░░░░░░░░░░░░   4.3k    (Bash only)
+(lower is better)         v20 (github) █████████░░░░░░░░░░░░░  12.0k    (6 GitHub tools)
+                          v20.4.0 (12) ███████████████░░░░░░░  21.3k    (-30.2% vs v19, +4 tools)
+                          v19.1.0 (8)  ██████████████████████  30.5k
+
+Local Tokens Excl. Cache  v20.4.0 (12) ██████████████████████ 291.9k    (cached re-reads: 2.50M, -41.7%)
+(new + output, 30q)       v19.1.0 (8)  ██████████████████████ 291.9k    (cached re-reads: 4.30M)
+
+GitHub Tokens Excl. Cache gh CLI       ██████░░░░░░░░░░░░░░░░ 193.6k    (CC 2.1.339)
+(new + output, 30q)*      v19.1.0 (8)  ███████████░░░░░░░░░░░ 337.9k    (CC 2.1.339)
+                          v20 (gh 6)   █████████████████████░ 670.8k    (CC 2.1.341)
+                          v20.4.0 (12) ██████████████████████ 697.5k    (CC 2.1.341)
 ```
+*\*Cross-host token and cost ratios (`CC 2.1.341` vs `CC 2.1.339`) are not directly comparable.*
 
-### Key takeaways across all three agents
-
-1. **`v20.3.2` (12 tools) is the fastest, most reliable, and most factually accurate agent on GitHub (`588 s` wall time, `82 s` tool time, `1.1%` failures, `242` right facts & `0` wrong)** — beating `gh` CLI (`614 s` wall, `117 s` tool time, `11.1%` failures, `234` right & `3` wrong) and `v19.1.0` (`686 s` wall, `124 s` tool time, `2.1%` failures, `220` right & `4` wrong), tying `gh` CLI on 3-way blind score (`8.73` vs `8.77`, `27/30` tied) while beating `v19.1.0` (`7.95`) by **`+0.78` points (`6W–24T–0L`)**, and generating the **fewest output tokens (`51.6k`)** and **fewest agent-turn tokens (`11.3k`)** of all three.
-2. **Once MCP schemas and instructions are cached, MCP overhead is pennies (`+$0.009`/question over `gh` CLI):**
-   - Even with all **12 tools** loaded, `v20.3.2`'s `21.3k` cached schema prefix + conversation re-reads add only **`+$0.19` across 30 questions** (`$0.006`/question) at `$0.10/M` cache-read pricing, while cutting `v19`'s schema footprint by **`30.3%`** despite adding 4 tools (`astSearch`, `structureSearch`, split GitHub tools). With `OCTOCODE_TOOLS_PRESET=github` (`6` tools), cached re-reads cost **`$0.17`** across 30 questions (`+$0.003`/question over `gh`).
-   - The remaining difference vs `gh` CLI is source-read text (`127.9k` vs `85.7k` reply tokens): `gh` strips context through `grep`/`sed` pipelines (suffering `11.1%` command failures), whereas `v20.3.2` returns exact numbered source windows with **`0.00%` walk-page line repeats**.
-3. **Across all 68 questions (`30` GitHub + `30` Local + `8` Workflows), `v20.3.2` (12 tools) dominates `v19.1.0` on every dimension:** **`9.43` vs `8.77` blind quality (`13W–55T–0L`, `0` wrong facts vs `10` wrong)**, **`0.31x` tool latency (`63/68` faster)**, **`0.41x` reply characters (`63/68` smaller)**, **`2.9%` vs `20.9%` failed calls**, and **`0.65x` cost (`$3.20` vs `$5.04`, `61/68` cheaper)** — including **`9.97 / 10` quality**, **`0.14x` tool latency (`7.1x` faster)**, and **`0.55x` cost (`30/30` wins)** across all 30 local questions plus **`10.00 / 10`** on local workflows.
-
-### 3-way GitHub research summary ([30 questions](questions/github/README.md), simultaneous 3-way blind grading)
-
-| Metric | `gh` CLI (`2.96.0`) | `v19.1.0` (`8` tools) | `v20.3.2` (`12` tools) | `v20.3.2 (12)` / `v19` (`95%` CI) | `v20.3.2 (12)` / `gh` (`95%` CI) |
-|---|---:|---:|---:|---:|---:|
-| **Blind Opus quality (`0–10` / `>= 8`)** | `8.77` (`28/30`) | `7.95` (`21/30`) | **`8.73` (`27/30`)** | **`+0.78` pts** (`6W–24T–0L`) | Parity (`27/30` tied) |
-| **Atomic facts (right / wrong / unsup.)** | `234 / 3 / 5` | `220 / 4 / 7` | **`242 / 0 / 2`** | **`+22` right, `0` wrong** | **`+8` right, `0` vs `3` wrong** |
-| **Tool calls (failed)** | `108` (`12` · `11.1%`) | `96` (`2` · `2.1%`) | **`94` (`1` · `1.1%`)** | **`0.97x`** (`0.86–1.11`) | **`0.88x`** (`10x` fewer failures) |
-| **Model turns** | `121` | **`105`** | `110` | `1.08x` (`0.99–1.19`) | **`0.93x`** (`0.83–1.04`) |
-| **Tool latency (median / total)** | `3.82 s` / `117 s` | `3.66 s` / `124 s` | **`2.41 s` / `82 s`** | **`0.61x`** (`27/30` faster) | **`0.64x`** (`24/30` faster) |
-| **Wall time (median / total)** | `18.75 s` / `614 s` | `22.00 s` / `686 s` | **`18.65 s` / `588 s`** | **`0.84x`** (`23/30` faster) | **`0.96x`** (`17/30` faster) |
-| **First-call cached prefix (`$0.10/M`)** | **`4,259` tok** | `30,514` tok | `21,281` tok (`11,964` on `github` 6) | **`0.70x`** (`-30.3%` schema) | `0` cold sessions across all runs |
-| **Reply characters (median / total)** | **`4,425` / `187.6k`** | `11,583` / `463.8k` | `5,555` / `266.3k` | **`0.51x`** (`27/30` smaller) | `1.41x` (`v19` was `2.75x`) |
-| **New input tokens (replies / turns)** | **`137.3k`** (`85.7k` / `16.3k`) | `274.7k` (`219.0k` / `12.0k`) | `201.3k` (`127.9k` / **`11.3k`**) | **`0.75x`** (`24/30` lower) | `1.46x` (`-30.6%` turn tokens) |
-| **Cached re-read tokens (`$0.10/M`)** | **`742.7k`** (`$0.07`) | `3.51M` (`$0.35`) | `2.64M` (`$0.26`) | **`0.78x`** (`23/30` lower) | `3.79x` (`+$0.19` across 30 q) |
-| **Output tokens (`$10.00/M`)** | `56,307` (`$0.56`) | `63,145` (`$0.63`) | **`51,625` (`$0.52`)** | **`0.81x`** (`24/30` lower) | **`0.92x`** (`19/30` lower) |
-| **Isolated / Warm-session cost** | **`$1.19` / `$1.19`** | `$2.08` / `$2.08` | `$1.58` / **`$1.48`** | **`0.77x` / `0.71x`** (`25/30`) | `1.35x` / **`1.24x`** (`+$0.009`/q) |
-
-On [multi-tool workflows](questions/workflows/README.md), `v20.3.2` (`github` preset) beat `gh` CLI on GitHub workflows (**`9.25 / 10` vs `9.13 / 10`**, **`0%` vs `23.5%` failed calls**, **`20.4%` faster wall time**), and `v20.3.2` (12 tools) scored a **perfect `10.00 / 10` across all 4 local multi-tool workflows** vs `v19.1.0`'s `9.00 / 10` at **`0.60x` cost** and **`0.38x` reply characters**.
-
-### Local code on disk summary ([all 30 local-core questions](questions/local-core/README.md))
-
-| Metric | `v19.1.0` (`8` tools) | `v20.3.2` (`12` tools) | Paired `v20.3.2` / `v19` (`95%` CI) | `v20.3.2` wins |
-|---|---:|---:|---:|---:|
-| **Blind Opus quality (`0–10` / `10/10`)** | `9.40` (`25/30` tens · `5` wrong facts) | **`9.97` (`29/30` tens · `0` wrong facts)** | **`+0.57` pts** | **`4W–26T–0L`** (`0` losses) |
-| **Tool calls (failed)** | `135` (`48` · **`35.6%`**) | **`74` (`1` · `1.4%`)** | **`0.52x`** (`0.42–0.63`) | **`25 / 30`** (`4` ties) |
-| **Tool latency (median / total)** | `1.05 s` / `56 s` | **`0.17 s` / `6 s`** | **`0.14x`** (`0.10–0.22` · **`7.1x` faster**) | **`29 / 30`** |
-| **Wall time (median / total)** | `19.10 s` / `598 s` | **`11.70 s` / `353 s`** | **`0.59x`** (`0.52–0.67`) | **`29 / 30`** |
-| **Reply characters** | `335,893` | **`121,532`** | **`0.33x`** (`0.26–0.41` · **`3.0x` smaller**) | **`29 / 30`** |
-| **New input / Cached / Output** | `234.8k` / `4.30M` / `57.1k` | **`132.5k` / `1.94M` / `33.5k`** | **`0.58x` / `0.45x` / `0.59x`** | **`29–30 / 30`** |
-| **Model cost (isolated / warm)** | `$1.94` / `$1.94` | **`$1.06` / `$0.96`** | **`0.55x`** (`0.48–0.62`; **`0.49x` warm**) | **`30 / 30`** |
-
-[Full per-question ledger, blind scores & cached-MCP surface breakdown (`COMPARISON.md`)](results/rounds/20.3.2-2026-12-08/COMPARISON.md) · [Release scorecard & 426-check E2E receipt (`SCORECARD.md`)](results/rounds/20.3.2-2026-12-08/SCORECARD.md)
+[Full per-question ledger, blind scores & cached-MCP surface breakdown (`COMPARISON.md`)](results/rounds/20.4.0-2026-12-10/COMPARISON.md) · [Release scorecard & 426-check E2E receipt (`SCORECARD.md`)](results/rounds/20.4.0-2026-12-10/SCORECARD.md)
 
 ---
 

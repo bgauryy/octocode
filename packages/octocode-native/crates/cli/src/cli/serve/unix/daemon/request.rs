@@ -232,13 +232,12 @@ async fn answer(
                 notices.run(call).await
             }
         };
-        Some(match surface {
-            Surface::Cli => {
-                let printed = Printed::finish(&tool, result, json_out, &query, cwd.as_deref());
-                let mut reply = printed.to_json();
-                reply["notices"] = json!(notices.notices());
-                ReplyFrame::Json(reply)
-            }
+        // Rendered off the reactor, which keeps serving the other
+        // connections meanwhile.
+        let rendered = crate::cli::mcp_server::off_reactor(move || match surface {
+            Surface::Cli => ReplyFrame::Json(
+                Printed::finish(&tool, result, json_out, &query, cwd.as_deref()).to_json(),
+            ),
             // The text the in-process MCP server sends, from the same
             // function in the session's `output.mcpResult` format; its
             // notices stay on the server.
@@ -246,6 +245,15 @@ async fn answer(
                 crate::cli::mcp_server::reply(&tool, result, mcp_format, &query),
                 mcp_format,
             ),
+        })
+        .await;
+        Some(match rendered {
+            Some(ReplyFrame::Json(mut reply)) if surface == Surface::Cli => {
+                reply["notices"] = json!(notices.notices());
+                ReplyFrame::Json(reply)
+            }
+            Some(frame) => frame,
+            None => ReplyFrame::Json(json!({ "fallback": "the warm server is stopping" })),
         })
     };
     let cancel = || {

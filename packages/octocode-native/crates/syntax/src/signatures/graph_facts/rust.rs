@@ -40,6 +40,9 @@ pub(super) struct RustContext {
     pub(super) unsupported: bool,
     /// A strict ancestor compiles only under test (its span is recorded).
     pub(super) test: bool,
+    /// Below a function body, not inside an item there
+    /// ([`super::rust_bodies::body_below`]).
+    pub(super) body: bool,
 }
 
 impl RustContext {
@@ -51,6 +54,7 @@ impl RustContext {
                 || matches!(kind, "block" | "function_item" | "impl_item"),
             unsupported: self.unsupported,
             test: self.test,
+            body: super::rust_bodies::body_below(self.body, kind),
         }
     }
 }
@@ -180,6 +184,7 @@ pub(super) fn rust_child_contexts(
             unsupported: inherited.unsupported || attributes.unsupported,
             block_local: inherited.block_local,
             test: inherited.test,
+            body: inherited.body,
             attributes,
         });
         match kind_of(child) {

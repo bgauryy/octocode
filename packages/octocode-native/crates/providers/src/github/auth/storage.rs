@@ -1,6 +1,7 @@
 use super::normalize_host;
 use octocode_github::{ProviderError, ProviderErrorKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub(crate) fn delete_platform_credential(host: &str) -> Result<(), ProviderError> {
     let Ok(entry) = platform_entry(host) else {
@@ -41,10 +42,41 @@ fn platform_entry(host: &str) -> Result<keyring_core::Entry, ProviderError> {
     }
 }
 
+/// Hosts whose platform entry this process found missing. The platform store
+/// only keeps logins older versions made: a login now writes the home store,
+/// which is read first, so a missing entry stays missing unless this process
+/// writes one ([`store_platform_credential`]). Each request of a host with no
+/// home login (a gh CLI user) then asks the keychain once per process, not
+/// once per request.
+static MISSING: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn missing() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    MISSING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn load_stored_credentials(
     host: &str,
 ) -> Result<Option<StoredCredentials>, ProviderError> {
-    Ok(load_platform_password(host)?.and_then(|blob| parse_stored_blob(&blob)))
+    unless_missing(host, load_platform_password)
+}
+
+/// The credentials `load` reads for `host`, unless this process found its
+/// entry missing ([`MISSING`]).
+fn unless_missing(
+    host: &str,
+    load: impl FnOnce(&str) -> Result<Option<String>, ProviderError>,
+) -> Result<Option<StoredCredentials>, ProviderError> {
+    let host = normalize_host(host);
+    if missing().contains(&host) {
+        return Ok(None);
+    }
+    let stored = load(&host)?.and_then(|blob| parse_stored_blob(&blob));
+    if stored.is_none() {
+        missing().insert(host);
+    }
+    Ok(stored)
 }
 
 /// A keychain blob as credentials: the stored JSON record. Anything else is no
@@ -118,7 +150,9 @@ pub(crate) fn store_platform_credential(
 fn set_platform_password(host: &str, payload: &str) -> Result<(), ProviderError> {
     platform_entry(host)?
         .set_password(payload)
-        .map_err(map_store_error)
+        .map_err(map_store_error)?;
+    missing().remove(&normalize_host(host));
+    Ok(())
 }
 
 fn map_store_error(error: keyring_core::Error) -> ProviderError {

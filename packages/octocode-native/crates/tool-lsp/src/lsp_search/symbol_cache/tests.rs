@@ -123,6 +123,54 @@ fn a_saved_answer_round_trips_on_disk_and_memory_storage_keeps_nothing() {
     assert!(memory.directory().is_none());
 }
 
+/// An answer whose key is already stored is not written again: the key
+/// names all the answer depends on, so the entry stands and only counts as
+/// used. A repeated live request costs no encode, compression or write.
+#[test]
+fn a_stored_key_is_not_rewritten() {
+    let dir = Fixture::new();
+    let root = dir.0.canonicalize().expect("root");
+    let config = server(&root);
+    let key = outline(&config, "fn a() {}\n");
+    let first = Saved {
+        answer: json!([{"name": "a", "kind": 12}]),
+        capped_at: None,
+    };
+    let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
+    let store = SavedSymbols::new(Some(store_dir.clone()));
+    assert!(store.save(&key, first.clone()));
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .expect("store")
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "entry"))
+            .map(|entry| {
+                (
+                    entry.path(),
+                    entry.metadata().expect("meta").modified().expect("mtime"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = entries(&store_dir);
+    let second = Saved {
+        answer: json!([{"name": "a", "kind": 12}, {"name": "b", "kind": 12}]),
+        capped_at: None,
+    };
+    assert!(store.save(&key, second), "the key stays stored");
+    assert_eq!(
+        store.load(&key),
+        Some(first.clone()),
+        "the stored entry stands"
+    );
+    assert_eq!(
+        SavedSymbols::new(Some(store_dir.clone())).load(&key),
+        Some(first),
+        "and on disk"
+    );
+    assert_eq!(entries(&store_dir).len(), before.len());
+}
+
 /// A saved outline is DEFLATE-framed on disk: a 100-symbol answer's
 /// `.entry` file, header included, is at least three times smaller than
 /// the answer's JSON, and reads back whole.

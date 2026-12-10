@@ -30,6 +30,14 @@ impl Sites {
         Self { by_edge }
     }
 
+    /// The bytes these counts hold.
+    pub(super) fn weight(&self) -> usize {
+        self.by_edge
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(EdgeKey, [u64; 2])>() + 1)
+            .saturating_add(std::mem::size_of::<Self>())
+    }
+
     /// The occurrences behind `edge` a filter admitting test edges
     /// (`tests`) or not counts: a production edge may also be written in
     /// test code, which a production ranking leaves out.
@@ -44,15 +52,19 @@ impl Sites {
 
 impl Graph {
     /// Each edge's source occurrences: from the decoded witness table, or
-    /// read once from the snapshot when the loaded tables carry none.
+    /// read once from the snapshot when the loaded tables carry none. Shared
+    /// tables keep them for every later query of the snapshot.
     pub(super) fn sites(
         &self,
         cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     ) -> Result<&Sites, GraphOutput> {
         if let Some(sites) = self.sites.get() {
-            return Ok(sites);
+            return Ok(&**sites);
         }
-        let sites = match &self.selective {
+        if let Some(sites) = self.t.kept_sites() {
+            return Ok(&**self.sites.get_or_init(|| sites));
+        }
+        let sites = std::sync::Arc::new(match &self.selective {
             Some(reader) if self.t.witnesses.is_empty() => {
                 let witnesses = reader
                     .borrow_mut()
@@ -61,7 +73,8 @@ impl Graph {
                 Sites::of(&witnesses)
             }
             _ => Sites::of(&self.t.witnesses),
-        };
-        Ok(self.sites.get_or_init(|| sites))
+        });
+        self.t.keep_sites(&sites);
+        Ok(&**self.sites.get_or_init(|| sites))
     }
 }

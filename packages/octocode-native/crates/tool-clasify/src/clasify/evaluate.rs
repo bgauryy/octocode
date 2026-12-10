@@ -179,6 +179,10 @@ pub(super) struct Prepared {
     /// A source's text cut into the units it is judged in ([`super::scout`]).
     scouted: Option<super::scout::Scouted>,
     questions: Vec<serde_json::Value>,
+    /// The bytes of the request sent ([`Evaluator::request_sizes`]): measured
+    /// once, for the plan and the check that the provider is not known to
+    /// refuse it.
+    sizes: std::sync::OnceLock<(usize, usize)>,
 }
 
 impl Prepared {
@@ -194,6 +198,18 @@ impl Prepared {
                 .map_or(&self.state, |located| &located.state),
             row.context.as_deref(),
         )
+    }
+
+    /// The bytes of `input`'s request ([`Self::sizes`]).
+    fn sizes(
+        &self,
+        evaluator: &Evaluator,
+        row: &Row,
+        input: EvaluationInput<'_>,
+    ) -> (usize, usize) {
+        *self
+            .sizes
+            .get_or_init(|| evaluator.request_sizes(input, row.model.as_deref()))
     }
 
     /// The evaluation sent, over `sent`.
@@ -226,7 +242,8 @@ impl Prepared {
             return scouted.plan(evaluator, row);
         }
         let sent = self.sent(row);
-        let sends = evaluator.sends(self.input(row, &sent, None), row.model.as_deref());
+        let input = self.input(row, &sent, None);
+        let sends = evaluator.sends_at(input, self.sizes(evaluator, row, input));
         super::admission::Plan {
             first: sends.first,
             at_most: sends.at_most,
@@ -372,6 +389,7 @@ fn prepare_with_state(
         located,
         scouted,
         questions,
+        sizes: std::sync::OnceLock::new(),
     })
 }
 
@@ -457,7 +475,8 @@ pub(super) fn judge_prepared(
     );
     // A state the provider is known to refuse at this size is not sent to
     // be refused again.
-    if evaluator.known_refused(input, row.model.as_deref()) {
+    let sizes = prepared.sizes(evaluator, row, input);
+    if evaluator.known_refused(input, row.model.as_deref(), sizes) {
         drop(sent);
         return rejected(known_too_large(), prepared.captured);
     }

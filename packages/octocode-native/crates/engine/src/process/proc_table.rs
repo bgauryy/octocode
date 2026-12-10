@@ -98,15 +98,67 @@ pub(super) fn read_proc_table(proc_root: &Path) -> Vec<ProcStat> {
 
 /// `pid → direct children` over a [`ProcStat`] snapshot.
 pub(super) fn children_from_table(table: Vec<ProcStat>) -> impl Fn(u32) -> Vec<Process> {
+    move |parent| children_in(&table, parent)
+}
+
+/// The direct children of `parent` in a [`ProcStat`] snapshot.
+fn children_in(table: &[ProcStat], parent: u32) -> Vec<Process> {
+    table
+        .iter()
+        .filter(|stat| stat.ppid == parent && stat.pid != parent)
+        .map(|stat| Process {
+            pid: stat.pid,
+            start: stat.start,
+        })
+        .collect()
+}
+
+/// The direct children of `parent` from its threads' `children` files
+/// (`/proc/<pid>/task/<tid>/children`, kernels built with
+/// `CONFIG_PROC_CHILDREN`): a read proportional to the tree, where a table
+/// scan reads every process on the host. Each listed pid is kept only while
+/// its own `stat` names `parent`. The kernel builds a list while children may
+/// exit, so a read can miss one: fit for sampling a tree, never for teardown.
+/// `None` when no thread of `parent` has the file, so the caller scans the
+/// table; `Some` and empty when `parent` is gone.
+pub(super) fn read_task_children(proc_root: &Path, parent: u32) -> Option<Vec<Process>> {
+    let process = proc_root.join(parent.to_string());
+    let Ok(tasks) = std::fs::read_dir(process.join("task")) else {
+        return (!process.exists()).then(Vec::new);
+    };
+    let mut listed = false;
+    let mut children = Vec::new();
+    for task in tasks.flatten() {
+        let Ok(list) = std::fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        listed = true;
+        children.extend(
+            list.split_whitespace()
+                .filter_map(|pid| pid.parse::<u32>().ok())
+                .filter_map(|pid| read_proc_stat(proc_root, pid))
+                .filter(|stat| stat.ppid == parent && stat.pid != parent)
+                .map(|stat| Process {
+                    pid: stat.pid,
+                    start: stat.start,
+                }),
+        );
+    }
+    listed.then_some(children)
+}
+
+/// `pid → direct children` for sampling a tree: each parent's `children`
+/// files ([`read_task_children`]), and one table scan, made on first need,
+/// for a parent the kernel lists none for.
+pub(super) fn sampled_children(proc_root: &Path) -> impl FnMut(u32) -> Vec<Process> + '_ {
+    let mut table: Option<Vec<ProcStat>> = None;
     move |parent| {
-        table
-            .iter()
-            .filter(|stat| stat.ppid == parent && stat.pid != parent)
-            .map(|stat| Process {
-                pid: stat.pid,
-                start: stat.start,
-            })
-            .collect()
+        read_task_children(proc_root, parent).unwrap_or_else(|| {
+            children_in(
+                table.get_or_insert_with(|| read_proc_table(proc_root)),
+                parent,
+            )
+        })
     }
 }
 

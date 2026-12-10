@@ -176,10 +176,12 @@ fn held_answers_never_reach_the_persistent_store() {
     .expect("owned");
     let key = key("policy", Some("identity"), &owned.digest);
     retain(&sealed_store, &held_store, None, key.clone(), owned);
-    let whole = open(&sealed_store, &held_store, &key).expect("whole");
+    let opened: Store<ProviderEvidence> = Store::new(config.clone(), None);
+    let whole = open(&sealed_store, &held_store, &opened, &key).expect("whole");
     assert_eq!(whole.answers, vec![clean.clone(), raw]);
-    let restarted: Store<ProviderEvidence> = Store::new(config, None);
-    let saved = open(&sealed_store, &restarted, &key).expect("sealed part");
+    let restarted: Store<ProviderEvidence> = Store::new(config.clone(), None);
+    let reopened: Store<ProviderEvidence> = Store::new(config, None);
+    let saved = open(&sealed_store, &restarted, &reopened, &key).expect("sealed part");
     assert_eq!(saved.answers, vec![clean]);
     let mut entries = 0usize;
     for entry in std::fs::read_dir(dir.path()).expect("entries").flatten() {

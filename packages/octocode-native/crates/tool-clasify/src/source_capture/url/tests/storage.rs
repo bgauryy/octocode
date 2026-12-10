@@ -224,3 +224,37 @@ fn the_capture_byte_budget_holds_at_each_write_oldest_first() {
     assert!(large.exists());
     assert!(!older.exists() && !newest.exists());
 }
+
+/// A store counts what it writes: a row saving several captures walks the
+/// captures' directory once while its count stays within the budget, and
+/// the same bytes saved again add nothing to the count.
+#[test]
+fn a_store_walks_the_captures_once_while_its_count_holds_the_budget() {
+    let home = Home::new();
+    let walks = || super::super::store::WALKS.with(std::cell::Cell::get);
+    let before = walks();
+    let size = 1_000u64;
+    let store = Store::at(
+        capture_root(&home.home),
+        Duration::from_secs(3_600),
+        &home.policy,
+        size * 3,
+    )
+    .unwrap();
+    for fill in *b"abac" {
+        store
+            .save_bytes(&vec![fill; 1_000], "image.png")
+            .expect("saved");
+    }
+    assert_eq!(walks() - before, 1, "three captures within the budget");
+    store
+        .save_bytes(&vec![b'd'; 1_000], "image.png")
+        .expect("saved");
+    assert_eq!(
+        walks() - before,
+        2,
+        "past the budget, the directory is walked"
+    );
+    let kept = std::fs::read_dir(capture_root(&home.home)).unwrap().count();
+    assert_eq!(kept, 3, "the budget held at the write past it");
+}

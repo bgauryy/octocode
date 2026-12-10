@@ -15,6 +15,7 @@ mod no_stat;
 mod options;
 mod permissions;
 mod resume;
+mod shared_rules;
 mod walk_order;
 
 fn query_file_system_inner(

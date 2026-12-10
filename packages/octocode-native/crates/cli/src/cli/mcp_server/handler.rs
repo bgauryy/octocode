@@ -98,6 +98,9 @@ impl Handler {
         if let Some(served) = self.warm.call(tool, &input, &cancelled).await {
             return served;
         }
+        // Served here, not by the warm server: what the call grows this
+        // process by and frees goes back to the system after it.
+        let call = octocode_engine::memory::CALLS.start();
         let request = format!("mcp-{}", self.next_request.fetch_add(1, Ordering::Relaxed));
         let admission = self.runtime.admit_with(request.clone(), None);
         let format = self.runtime.config().resolved.output.mcp_result;
@@ -118,7 +121,25 @@ impl Handler {
             }
             Err(error) => Err(error),
         };
-        super::reply(tool, result, format, query.as_ref().unwrap_or(&Value::Null))
+        let tool = tool.to_owned();
+        let reply = super::reply::off_reactor(move || {
+            super::reply(
+                &tool,
+                result,
+                format,
+                query.as_ref().unwrap_or(&Value::Null),
+            )
+        })
+        .await
+        .unwrap_or_else(|| Err(RuntimeError::cancelled()));
+        // The last running call that grew the process releases, after its
+        // reply is built and without delaying it.
+        if call.ended() {
+            drop(tokio::task::spawn_blocking(
+                octocode_engine::memory::release_freed_memory,
+            ));
+        }
+        reply
     }
 }
 

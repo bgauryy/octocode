@@ -529,3 +529,52 @@ fn a_missing_root_with_a_repeated_folder_names_the_one_that_exists() {
     assert_eq!(missing.code, PolicyErrorCode::NotFound);
     assert!(!missing.message.contains("exists"), "{}", missing.message);
 }
+
+#[cfg(unix)]
+#[test]
+fn validated_metadata_is_the_canonical_entrys_and_refusals_are_unchanged() {
+    let root = fixture();
+    let file = root.join("source.rs");
+    std::fs::write(&file, "safe").expect("path policy test setup should succeed");
+    std::fs::create_dir(root.join("dir")).expect("path policy test setup should succeed");
+    std::os::unix::fs::symlink(&file, root.join("link.rs"))
+        .expect("path policy test setup should succeed");
+    std::fs::write(root.join(".env"), "TOKEN=x").expect("path policy test setup should succeed");
+    std::os::unix::fs::symlink(root.join(".env"), root.join("alias"))
+        .expect("path policy test setup should succeed");
+    let policy = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(root.clone()),
+        ..Default::default()
+    })
+    .expect("path policy test setup should succeed");
+    let (validated, meta) = policy
+        .validate_with_metadata(root.join("link.rs"))
+        .expect("a link to a workspace file validates");
+    let on_disk = std::fs::symlink_metadata(&validated.canonical)
+        .expect("path policy test setup should succeed");
+    assert!(meta.is_file() && on_disk.is_file());
+    assert_eq!(meta.len(), on_disk.len());
+    assert!(
+        policy
+            .validate_with_metadata(root.join("dir"))
+            .expect("a directory validates")
+            .1
+            .is_dir()
+    );
+    // The same refusals as `validate`: a withheld file, by its name or a link.
+    for withheld in [root.join(".env"), root.join("alias")] {
+        let plain = policy.validate(&withheld).expect_err("withheld");
+        let with_meta = policy
+            .validate_with_metadata(&withheld)
+            .expect_err("withheld");
+        assert_eq!(plain.code, with_meta.code);
+        assert_eq!(plain.message, with_meta.message);
+    }
+    assert_eq!(
+        policy
+            .validate_read(root.join("dir"))
+            .expect_err("not a file")
+            .code,
+        PolicyErrorCode::NotRegular
+    );
+}

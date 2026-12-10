@@ -27,8 +27,8 @@ pub(super) fn row_offset(q: &GhSearchRepoQuery) -> usize {
         octocode_engine::num::saturating_usize(offset.get())
     })
 }
-/// The caller's `limit`: the rows a first page holds at most. A later page
-/// fills the row's share of the response page.
+/// The caller's `limit`: the rows each page holds at most, a cursor page as
+/// the first; without it a page fills the row's share of the response page.
 pub(super) fn limit(q: &GhSearchRepoQuery) -> Option<usize> {
     let limit = match q {
         GhSearchRepoQuery::Search(q) => q.limit,

@@ -7,9 +7,11 @@ use std::time::{Duration, SystemTime};
 
 mod capacity;
 mod read;
+#[cfg(any(test, feature = "test-support"))]
+pub use capacity::RESERVATIONS;
+pub(super) use capacity::{CANCEL_SLICE, REUSE_LOCK_WAIT, StagedFile, Wait};
 #[cfg(test)]
-pub(super) use capacity::SCANS;
-pub(super) use capacity::{CANCEL_SLICE, REUSE_LOCK_WAIT, Wait};
+pub(super) use capacity::{RESCANS, SCANS};
 
 #[cfg(test)]
 thread_local! {
@@ -74,6 +76,16 @@ impl DiskHeader {
     /// is skew while it stays within the class's own lifetime; past it the
     /// date cannot be true, so the entry is as old as that lifetime and
     /// expires like any other ([`Self::skewed`]).
+    pub(super) fn age(&self, file: &fs::File, now: u64) -> Duration {
+        let used = self
+            .class
+            .idle()
+            .and_then(|_| file.metadata().and_then(|meta| meta.modified()).ok());
+        self.age_at(used, now)
+    }
+
+    /// [`Self::age`] with the entry file's modification time already read
+    /// (`used`; only an idle class reads it).
     #[cfg_attr(
         octocode_clippy_ratchet,
         expect(
@@ -81,9 +93,9 @@ impl DiskHeader {
             reason = "Converts stored unix-second header timestamps into entry age Duration"
         )
     )]
-    pub(super) fn age(&self, file: &fs::File, now: u64) -> Duration {
+    pub(super) fn age_at(&self, used: Option<SystemTime>, now: u64) -> Duration {
         if self.class.idle().is_some()
-            && let Ok(used) = file.metadata().and_then(|meta| meta.modified())
+            && let Some(used) = used
         {
             return match SystemTime::now().duration_since(used) {
                 Ok(age) => age,
@@ -190,6 +202,10 @@ fn touch_file(file: &fs::File, path: &std::path::Path) {
 pub struct Disk {
     dir: PathBuf,
     min_ttl: Option<Duration>,
+    /// Entry files this store published or tried to ([`Disk::publish`]):
+    /// tests count the writes a call makes through one store.
+    #[cfg(any(test, feature = "test-support"))]
+    writes: std::sync::atomic::AtomicUsize,
 }
 
 /// Outcome of [`Disk::touch`].
@@ -201,11 +217,22 @@ pub(super) enum TouchResult {
 
 impl Disk {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, min_ttl: None }
+        Self::with_min_ttl(dir, None)
     }
 
     pub fn with_min_ttl(dir: PathBuf, min_ttl: Option<Duration>) -> Self {
-        Self { dir, min_ttl }
+        Self {
+            dir,
+            min_ttl,
+            #[cfg(any(test, feature = "test-support"))]
+            writes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Entry files this store published or tried to publish.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn writes(&self) -> usize {
+        self.writes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn set_min_ttl(&mut self, min_ttl: Option<Duration>) {
@@ -294,7 +321,39 @@ impl Disk {
             }
         };
         touch_file(&file, &path);
-        DiskHeader::split(&bytes).map(|(_, value)| value.to_vec())
+        // The value in place: the header goes, with no second buffer.
+        let header = bytes.len() - DiskHeader::split(&bytes)?.1.len();
+        let mut value = bytes;
+        value.drain(..header);
+        Some(value)
+    }
+
+    /// Whether this directory still links `key`, counting as a use of the
+    /// link as [`Self::read_link`] does, without reading it: a link used less
+    /// than its lifetime over [`TOUCH_FRACTION`] ago keeps that use.
+    pub fn refresh_link(&self, key: &CacheKey) -> bool {
+        let path = self.link_file(key);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|used| SystemTime::now().duration_since(used).ok());
+        let lifetime = crate::cache::CONTINUATION_IDLE;
+        if age.is_some_and(|age| age < lifetime / TOUCH_FRACTION) {
+            return true;
+        }
+        // A link past its lifetime is gone to the next scan: no use restarts it.
+        if age.is_some_and(|age| age >= lifetime) {
+            return false;
+        }
+        crate::private_file::open_no_follow(&path, false)
+            .map(|file| touch_file(&file, &path))
+            .is_ok()
     }
 
     fn link_file(&self, key: &CacheKey) -> PathBuf {
@@ -361,14 +420,43 @@ impl Disk {
         wait: Wait,
     ) -> Result<(), NotStored> {
         let path = self.file(key);
-        let header = DiskHeader {
-            class,
-            stored_at_unix: now_unix(),
-        };
-        let Ok(mut bytes) = serde_json::to_vec(&header) else {
-            return Err(NotStored::Refused);
-        };
-        bytes.push(b'\n');
+        let bytes = header_line(class)?;
         self.publish(&path, [&bytes, value], config, wait)
     }
+
+    /// [`Self::write`] up to the lock: `value`'s entry for `key`, encoded
+    /// and written to its temp file, for [`Self::publish_staged`] to admit.
+    pub(super) fn stage_value<V, C: DiskCodec<V>>(
+        &self,
+        key: &CacheKey,
+        value: &V,
+        class: CacheClass,
+        config: &CacheConfig,
+        wait: Wait,
+    ) -> Result<StagedFile, NotStored> {
+        let Some(value) = C::encode(value, config.disk_bytes) else {
+            return Err(NotStored::Refused);
+        };
+        let bytes = header_line(class)?;
+        self.stage(&self.file(key), [&bytes, &value], config, wait)
+    }
+
+    /// Whether `other` keeps its entries in this store's directory, under
+    /// its one lock and accounting.
+    pub(super) fn shares_directory(&self, other: &Self) -> bool {
+        self.dir == other.dir
+    }
+}
+
+/// An entry file's first line, its newline included, for `class` stored now.
+fn header_line(class: CacheClass) -> Result<Vec<u8>, NotStored> {
+    let header = DiskHeader {
+        class,
+        stored_at_unix: now_unix(),
+    };
+    let Ok(mut bytes) = serde_json::to_vec(&header) else {
+        return Err(NotStored::Refused);
+    };
+    bytes.push(b'\n');
+    Ok(bytes)
 }

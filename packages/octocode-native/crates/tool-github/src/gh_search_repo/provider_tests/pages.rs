@@ -122,10 +122,10 @@ async fn search_index(server: &MockServer, rows: Vec<Value>) {
         .await;
 }
 
-/// A `limit` sizes the first page only: the next page fills the window, and
-/// the walk lists every repository once, in GitHub's order.
+/// A `limit` sizes every page, a cursor page as the first, and the walk
+/// lists every repository once, in GitHub's order.
 #[tokio::test]
-async fn a_limit_sizes_the_first_page_and_later_pages_fill_the_window() {
+async fn a_limit_sizes_every_page() {
     const ROWS: usize = 139;
     let server = MockServer::builder().start().await;
     search_index(&server, index(ROWS)).await;
@@ -136,9 +136,10 @@ async fn a_limit_sizes_the_first_page_and_later_pages_fill_the_window() {
         window,
     )
     .await;
-    assert_eq!(pages[0].rows.len(), 5, "{}", pages[0].data);
-    assert!(pages[1].rows.len() > 5, "{}", pages[1].data);
-    each_page_filled(&pages[1..], window);
+    for page in &pages[..pages.len() - 1] {
+        assert_eq!(page.rows.len(), 5, "{}", page.data);
+    }
+    assert_eq!(pages.len(), ROWS.div_ceil(5));
     let listed = pages
         .iter()
         .flat_map(|page| page.rows.clone())

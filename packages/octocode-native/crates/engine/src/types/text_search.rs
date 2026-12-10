@@ -404,7 +404,13 @@ pub type JudgeHeldSource = dyn Fn(&std::path::Path, &[u8]) -> Option<ServedText>
 
 /// [`JudgeHeldSource`] with an optional settled [`crate::stamp::SourceStamp`]
 /// for single-read whole-file judging and stamp-verified pass memoization.
-pub(super) type JudgeStampedSource = dyn Fn(&std::path::Path, Option<crate::stamp::SourceStamp>, &[u8]) -> Option<ServedText>
+/// The read's bytes come with their digest, hashed at most once for the
+/// judge and the index record of the read together.
+pub(super) type JudgeStampedSource = dyn Fn(
+        &std::path::Path,
+        Option<crate::stamp::SourceStamp>,
+        &crate::digest::LazyDigest<'_>,
+    ) -> Option<ServedText>
     + Send
     + Sync;
 

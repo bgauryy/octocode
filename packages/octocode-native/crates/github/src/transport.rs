@@ -70,6 +70,11 @@ pub struct RequestSpec {
     /// stands, the lifetime GitHub states for that pull request's REST read
     /// ([`GitHubTransport::reuse_window`]).
     reads_pull_request: bool,
+    /// A GraphQL read that is part of a search's answer (repositories counted
+    /// by a query, facts of the pull requests a search page lists): kept and
+    /// reused as a REST search's answer is, for the search window
+    /// ([`SEARCH_REUSE_WINDOW`]), disclosed by when it was observed.
+    reads_search: bool,
     /// A GraphQL read of git objects named by their ids, which cannot
     /// change: its answer, once its caller found every object in it, is kept
     /// pinned like a REST read at a commit ([`GitHubTransport::execute_object_graphql`]).
@@ -92,6 +97,7 @@ impl RequestSpec {
             headers: HeaderMap::new(),
             file: None,
             reads_pull_request: false,
+            reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
             download: false,
@@ -105,6 +111,7 @@ impl RequestSpec {
             headers: HeaderMap::new(),
             file: None,
             reads_pull_request: false,
+            reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
             download: false,
@@ -138,6 +145,12 @@ impl RequestSpec {
     /// This query reads one pull request.
     pub(crate) fn reading_pull_request(mut self) -> Self {
         self.reads_pull_request = true;
+        self
+    }
+
+    /// This query is a search.
+    pub(crate) fn reading_search(mut self) -> Self {
+        self.reads_search = true;
         self
     }
 

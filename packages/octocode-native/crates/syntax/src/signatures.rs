@@ -112,7 +112,7 @@ pub const TYPE_DECLARATION_KINDS: &[&str] =
     &["class", "interface", "struct", "trait", "type", "enum"];
 
 /// An empty native syntax facts document for `file`, parsed as `language`
-/// by oxc.
+/// by oxc for `operation`, from `content` and its SHA-256 `digest`.
 #[expect(
     clippy::expect_used,
     reason = "source templates address u32 offsets; oxc spans are u32, so its admitted input fits them"
@@ -120,20 +120,22 @@ pub const TYPE_DECLARATION_KINDS: &[&str] =
 fn native_graph_facts(
     language: String,
     file: &str,
-    content: &str,
+    (content, digest): (&str, &str),
+    operation: octocode_engine::text::analysis::AnalysisOperation,
 ) -> octocode_engine::graph::GraphFactsDocument {
-    let source_templates = octocode_engine::text::analysis::SourceTemplates::new(
+    let source_templates = octocode_engine::text::analysis::SourceTemplates::with_digest(
         content,
+        digest,
         octocode_engine::text::analysis::Producer::new(format!("oxc-facts:{language}"), "6"),
-        octocode_engine::text::analysis::AnalysisOperation::GraphFacts,
+        operation,
     )
     .expect("oxc input fits u32 offsets");
     graph_facts_document(language, file, source_templates)
 }
 
 /// An empty facts document for `file` whose source correspondence is
-/// `source_templates`: the source digest is the one those templates hashed,
-/// so each extraction hashes its source once.
+/// `source_templates`: the source digest is the one those templates hold, so
+/// each extraction names its source by one digest.
 fn graph_facts_document(
     language: String,
     file: &str,
@@ -161,12 +163,38 @@ pub(crate) struct GraphFactsExtraction {
     pub reference_counts: Vec<octocode_engine::graph::GraphReferenceCount>,
 }
 
+/// [`graph_facts_extraction_of`] of a text no scan admitted.
+#[cfg(test)]
 pub(crate) fn extract_graph_facts_with_metadata_inner(
     content: &str,
     file_path: &str,
 ) -> Option<GraphFactsExtraction> {
-    js_oxc::extract_graph_facts_with_metadata(content, file_path)
-        .or_else(|| unless_stopped(|| tree_sitter_graph_facts(content, file_path)))
+    graph_facts_extraction_of(
+        &octocode_engine::text::analysis::AdmittedSource::from_text(content),
+        file_path,
+        None,
+    )
+}
+
+/// The graph facts of an admitted source, read with the grammar of
+/// `extension` when one is given (a `language` override: the override
+/// selects the grammar, and the extraction stays with that grammar's owner),
+/// else the path's own. The source's digest, which a scan that admitted it
+/// already holds, names the facts' source: the text is hashed at most once.
+pub(crate) fn graph_facts_extraction_of(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+    extension: Option<&str>,
+) -> Option<GraphFactsExtraction> {
+    let digest = source.text_digest();
+    js_oxc::extract_graph_facts_as(source.text(), digest, file_path, extension).or_else(|| {
+        unless_stopped(|| match extension {
+            Some(extension) => graph_facts::extract_graph_facts_with_metadata_with_extension(
+                source, file_path, extension,
+            ),
+            None => tree_sitter_graph_facts(source, file_path),
+        })
+    })
 }
 
 /// `fallback`, unless the caller's work was stopped: an oxc job it cancelled
@@ -178,30 +206,16 @@ fn unless_stopped<T>(fallback: impl FnOnce() -> Option<T>) -> Option<T> {
     fallback()
 }
 
-/// [`extract_graph_facts_with_metadata_inner`] parsed as `extension` (a
-/// `language` override) instead of the path's own: the override selects the
-/// grammar, and the extraction stays with that grammar's owner.
-pub(crate) fn extract_graph_facts_parsed_as(
-    content: &str,
-    file_path: &str,
-    extension: &str,
-) -> Option<GraphFactsExtraction> {
-    js_oxc::extract_graph_facts_as(content, file_path, Some(extension)).or_else(|| {
-        unless_stopped(|| {
-            graph_facts::extract_graph_facts_with_metadata_with_extension(
-                content, file_path, extension,
-            )
-        })
-    })
-}
-
 /// Tree-sitter graph facts with the grammar chosen from the path, except that
 /// Flow-typed JavaScript is read with the TSX grammar: the JS grammar recovers
 /// Flow annotations as garbage declarations (`if` "functions").
-fn tree_sitter_graph_facts(content: &str, file_path: &str) -> Option<GraphFactsExtraction> {
+fn tree_sitter_graph_facts(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+) -> Option<GraphFactsExtraction> {
     let ext = extension_of(file_path, true, "txt");
-    let grammar = crate::grammar::grammar_extension(content, &ext);
-    graph_facts::extract_graph_facts_with_metadata_with_extension(content, file_path, grammar)
+    let grammar = crate::grammar::grammar_extension(source.text(), &ext);
+    graph_facts::extract_graph_facts_with_metadata_with_extension(source, file_path, grammar)
 }
 
 /// The doc line of `declaration`: the doc comment above its header (the
@@ -254,14 +268,11 @@ pub fn extract_declarations_document(
     content: &str,
     file_path: &str,
 ) -> Option<octocode_engine::graph::GraphFactsDocument> {
-    js_oxc::extract_declarations(content, file_path)
-        .or_else(|| unless_stopped(|| tree_sitter_declarations(content, file_path)))
-        .map(|mut facts| {
-            if let Some(unit) = facts.source_templates.units.first_mut() {
-                unit.operation = octocode_engine::text::analysis::AnalysisOperation::Declarations;
-            }
-            facts
-        })
+    extract_declarations_of(
+        &octocode_engine::text::analysis::AdmittedSource::from_text(content),
+        file_path,
+        None,
+    )
 }
 
 /// [`extract_declarations_document`] parsed with the grammar of `extension`
@@ -274,17 +285,40 @@ pub fn extract_declarations_document_with_extension(
     file_path: &str,
     extension: &str,
 ) -> Option<octocode_engine::graph::GraphFactsDocument> {
-    if let Some(facts) = js_oxc::extract_declarations_as(content, file_path, Some(extension)) {
+    extract_declarations_of(
+        &octocode_engine::text::analysis::AdmittedSource::from_text(content),
+        file_path,
+        Some(extension),
+    )
+}
+
+/// [`extract_declarations_document`] of an admitted source, parsed with the
+/// grammar of `extension` when one is given, else the path's own. The
+/// source's digest, which a scan that admitted it already holds, names the
+/// document's source: the text is hashed at most once.
+#[must_use]
+pub fn extract_declarations_of(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+    extension: Option<&str>,
+) -> Option<octocode_engine::graph::GraphFactsDocument> {
+    let digest = source.text_digest();
+    if let Some(facts) =
+        js_oxc::extract_declarations_as(source.text(), digest, file_path, extension)
+    {
         return Some(facts);
     }
     if octocode_engine::deep_stack::caller_stopped() {
         return None;
     }
+    let path_extension = extension_of(file_path, true, "txt");
+    let grammar = extension
+        .unwrap_or_else(|| crate::grammar::grammar_extension(source.text(), &path_extension));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         graph_facts::extract_facts_before(
-            content,
+            source,
             file_path,
-            extension,
+            grammar,
             extractor::whole_file_deadline(),
             true,
         )
@@ -293,23 +327,25 @@ pub fn extract_declarations_document_with_extension(
     .map(|extraction| extraction.facts)
 }
 
-/// [`tree_sitter_graph_facts`] without call facts (see
-/// [`extract_declarations_document_with_extension`]).
-fn tree_sitter_declarations(
-    content: &str,
-    file_path: &str,
-) -> Option<octocode_engine::graph::GraphFactsDocument> {
-    let ext = extension_of(file_path, true, "txt");
-    let grammar = crate::grammar::grammar_extension(content, &ext);
-    extract_declarations_document_with_extension(content, file_path, grammar)
-}
-
 #[must_use]
 pub fn extract_graph_facts(
     content: &str,
     file_path: &str,
 ) -> Option<octocode_engine::graph::GraphFactsDocument> {
-    extract_graph_facts_with_metadata_inner(content, file_path).map(|extraction| extraction.facts)
+    extract_graph_facts_of(
+        &octocode_engine::text::analysis::AdmittedSource::from_text(content),
+        file_path,
+    )
+}
+
+/// [`extract_graph_facts`] of an admitted source, named by its digest
+/// ([`extract_declarations_of`]).
+#[must_use]
+pub fn extract_graph_facts_of(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+) -> Option<octocode_engine::graph::GraphFactsDocument> {
+    graph_facts_extraction_of(source, file_path, None).map(|extraction| extraction.facts)
 }
 
 /// The declarations of `content` whose `extends`/`implements` clause names

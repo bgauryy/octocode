@@ -1,6 +1,7 @@
 //! Which nodes declare what: declaration kinds, the name and extent of a
 //! declaration, C-family declarators, and export visibility.
 
+use crate::signatures::node_kinds::kind_of;
 use tree_sitter::Node;
 
 use super::{name_node, node_text};
@@ -60,7 +61,8 @@ pub(super) fn declaration_kind(kind: &str) -> Option<&'static str> {
         | "type_spec" => Some("type"),
         "macro_definition" => Some("macro"),
         // Generic Assembly grammars model navigation anchors as labels rather
-        // than high-level function declarations.
+        // than high-level function declarations; a Rust label names a loop or
+        // block (only where it is defined: `declaration_given`).
         "label" => Some("label"),
         _ => None,
     }
@@ -116,11 +118,11 @@ pub(in crate::signatures) fn member_field<'t>(
     mut parents: impl Iterator<Item = Node<'t>>,
 ) -> Option<Node<'t>> {
     // Only a declarator or a name is one; other nodes ask for no parent.
-    if !(is_declarator_leaf(node.kind()) || node.kind().ends_with("_declarator")) {
+    if !(is_declarator_leaf(kind_of(node)) || kind_of(node).ends_with("_declarator")) {
         return None;
     }
     let parent = parents.next()?;
-    match parent.kind() {
+    match kind_of(parent) {
         // A field that holds a parse error is recovery, not a member: a
         // macro line with no semicolon (Qt's `Q_OBJECT`) reads as a field
         // named by the next word.
@@ -135,10 +137,10 @@ pub(in crate::signatures) fn member_field<'t>(
             ((in_field("declarator") && !is_function_declarator(node)) || in_field("name"))
                 .then_some(parent)
         }
-        "variable_declaration" if node.kind() == "variable_declarator" => {
+        "variable_declaration" if kind_of(node) == "variable_declarator" => {
             parents.next().filter(|field| {
                 matches!(
-                    field.kind(),
+                    kind_of(field),
                     "field_declaration" | "event_field_declaration"
                 )
             })
@@ -173,7 +175,7 @@ pub(in crate::signatures) fn function_typed(
 ) -> bool {
     // `int (*fp)(int);`: a field's function declarator declares a pointer
     // (a member function is no data member).
-    if matches!(language, FunctionTypes::CFamily) && node.kind() == "function_declarator" {
+    if matches!(language, FunctionTypes::CFamily) && kind_of(node) == "function_declarator" {
         return true;
     }
     let ty = written.child_by_field_name("type").or_else(|| {
@@ -181,7 +183,7 @@ pub(in crate::signatures) fn function_typed(
         let mut cursor = written.walk();
         written
             .named_children(&mut cursor)
-            .find(|child| child.kind() == "variable_declaration")?
+            .find(|child| kind_of(child) == "variable_declaration")?
             .child_by_field_name("type")
     });
     let Some(ty) = ty else {
@@ -189,7 +191,7 @@ pub(in crate::signatures) fn function_typed(
         if matches!(language, FunctionTypes::Scala) {
             return written
                 .child_by_field_name("value")
-                .is_some_and(|value| value.kind() == "lambda_expression");
+                .is_some_and(|value| kind_of(value) == "lambda_expression");
         }
         return false;
     };
@@ -204,7 +206,7 @@ pub(in crate::signatures) fn function_typed(
     match language {
         #[cfg(feature = "tree-sitter-scala")]
         FunctionTypes::Scala => {
-            ty.kind() == "function_type"
+            kind_of(ty) == "function_type"
                 || name == "PartialFunction"
                 || name.strip_prefix("Function").is_some_and(|arity| {
                     !arity.is_empty() && arity.bytes().all(|b| b.is_ascii_digit())
@@ -221,13 +223,13 @@ pub(in crate::signatures) fn function_typed(
 fn at_file_scope(mut parent: Option<Node<'_>>) -> bool {
     while let Some(block) = parent.filter(|block| {
         matches!(
-            block.kind(),
+            kind_of(block),
             "preproc_ifdef" | "preproc_if" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
         )
     }) {
         parent = block.parent();
     }
-    parent.is_some_and(|parent| matches!(parent.kind(), "translation_unit" | "declaration_list"))
+    parent.is_some_and(|parent| matches!(kind_of(parent), "translation_unit" | "declaration_list"))
 }
 
 fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
@@ -236,14 +238,15 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
     content: &str,
 ) -> Option<(&'static str, Node<'t>)> {
     let parent = || parents().next();
-    let node_kind = node.kind();
+    let node_kind = kind_of(node);
     if let Some(field) = member_field(node, parents()) {
-        let name = if is_declarator_leaf(node.kind()) {
+        let name = if is_declarator_leaf(kind_of(node)) {
             Some(node)
         } else {
             declarator_name(node)
         }?;
-        let constant = field.kind() == "constant_declaration" || is_constant_field(field, content);
+        let constant =
+            kind_of(field) == "constant_declaration" || is_constant_field(field, content);
         return Some((if constant { "constant" } else { "property" }, name));
     }
     // A namespace keeps its whole qualified name. An unnamed C-family
@@ -260,7 +263,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
                 }
                 let mut cursor = node.walk();
                 node.children(&mut cursor)
-                    .find(|child| child.kind() == "namespace" && !child.is_missing())
+                    .find(|child| kind_of(child) == "namespace" && !child.is_missing())
             })
             .map(|name| ("namespace", name));
     }
@@ -270,7 +273,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
         let mut cursor = node.walk();
         if node
             .named_children(&mut cursor)
-            .any(|child| matches!(child.kind(), "type_spec" | "type_alias" | "const_spec"))
+            .any(|child| matches!(kind_of(child), "type_spec" | "type_alias" | "const_spec"))
         {
             return None;
         }
@@ -280,8 +283,8 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
     // `enumerator_list` (through preprocessor blocks) declares a member.
     if node_kind == "enumerator"
         && parents()
-            .find(|parent| !parent.kind().starts_with("preproc_"))
-            .is_none_or(|parent| parent.kind() != "enumerator_list")
+            .find(|parent| !kind_of(parent).starts_with("preproc_"))
+            .is_none_or(|parent| kind_of(parent) != "enumerator_list")
     {
         return None;
     }
@@ -297,12 +300,21 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
     // A Go type names what it declares, as gopls and lspSearch do: a
     // struct, an interface, else a type (an alias, a defined type).
     if node_kind == "type_spec" {
-        let kind = match node.child_by_field_name("type").map(|ty| ty.kind()) {
+        let kind = match node.child_by_field_name("type").map(kind_of) {
             Some("struct_type") => "struct",
             Some("interface_type") => "interface",
             _ => "type",
         };
         return node.child_by_field_name("name").map(|name| (kind, name));
+    }
+    // A Rust label is declared where `'name:` opens a loop or block; the
+    // `'name` of a `break` or `continue` only uses it.
+    if node_kind == "label"
+        && parent().is_some_and(|parent| {
+            matches!(kind_of(parent), "break_expression" | "continue_expression")
+        })
+    {
+        return None;
     }
     if let Some(kind) = declaration_kind(node_kind) {
         // C/C++ definitions carry no `name` field: the name sits in the
@@ -331,7 +343,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
         // block, as a local of any other grammar is.
         "val_definition" | "var_definition"
             if !parent()
-                .is_some_and(|parent| matches!(parent.kind(), "block" | "indented_block")) =>
+                .is_some_and(|parent| matches!(kind_of(parent), "block" | "indented_block")) =>
         {
             let kind = if node_kind == "val_definition" {
                 "constant"
@@ -339,7 +351,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
                 "variable"
             };
             node.child_by_field_name("pattern")
-                .filter(|pattern| pattern.kind() == "identifier")
+                .filter(|pattern| kind_of(pattern) == "identifier")
                 .map(|name| (kind, name))
         }
         "preproc_def" | "preproc_function_def" => {
@@ -350,7 +362,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
             .and_then(|_| node.child_by_field_name("attribute"))
             .map(|name| ("property", name)),
         // A TypeScript enum member written without a value is its name alone.
-        "property_identifier" if parent().is_some_and(|parent| parent.kind() == "enum_body") => {
+        "property_identifier" if parent().is_some_and(|parent| kind_of(parent) == "enum_body") => {
             Some(("enumMember", node))
         }
         // A Go embedded field: a field declaration of a type alone, named
@@ -382,14 +394,14 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
             // tree-sitter finds a node's parent by searching from the root.
             let assignment = node
                 .named_child(0)
-                .filter(|child| child.kind() == "assignment")?;
+                .filter(|child| kind_of(child) == "assignment")?;
             let left = assignment
                 .child_by_field_name("left")
-                .filter(|left| left.kind() == "identifier")?;
+                .filter(|left| kind_of(left) == "identifier")?;
             let mut parents = parents();
-            let unwritten = match parents.next()?.kind() {
+            let unwritten = match kind_of(parents.next()?) {
                 "module" => "variable",
-                "block" if parents.next()?.kind() == "class_definition" => "property",
+                "block" if kind_of(parents.next()?) == "class_definition" => "property",
                 _ => return None,
             };
             let name = node_text(left, content)?;
@@ -404,7 +416,7 @@ fn declaration_given<'t, P: Iterator<Item = Node<'t>> + Clone>(
 /// The name of the type a Go embedded field embeds: `Reader` of
 /// `io.Reader`, `Base` of `*Base`, `List` of `List[int]`.
 fn embedded_type_name(ty: Node<'_>) -> Option<Node<'_>> {
-    match ty.kind() {
+    match kind_of(ty) {
         "type_identifier" => Some(ty),
         "qualified_type" => ty.child_by_field_name("name"),
         "pointer_type" => ty.named_child(0).and_then(embedded_type_name),
@@ -437,46 +449,46 @@ pub(in crate::signatures) fn instance_attribute<'t>(
 ) -> Option<InstanceAttribute<'t>> {
     let object = node
         .child_by_field_name("object")
-        .filter(|object| object.kind() == "identifier")?;
+        .filter(|object| kind_of(object) == "identifier")?;
     // A target, possibly inside a tuple or list target, of an assignment
     // that may be the value of another (chained), of one statement.
     let mut child = node;
     let mut parent = parents.next()?;
     while matches!(
-        parent.kind(),
+        kind_of(parent),
         "pattern_list" | "tuple_pattern" | "list_pattern"
     ) {
         child = parent;
         parent = parents.next()?;
     }
-    if parent.kind() != "assignment" || parent.child_by_field_name("left") != Some(child) {
+    if kind_of(parent) != "assignment" || parent.child_by_field_name("left") != Some(child) {
         return None;
     }
     loop {
         child = parent;
         parent = parents.next()?;
-        if parent.kind() != "assignment" || parent.child_by_field_name("right") != Some(child) {
+        if kind_of(parent) != "assignment" || parent.child_by_field_name("right") != Some(child) {
             break;
         }
     }
-    if parent.kind() != "expression_statement" {
+    if kind_of(parent) != "expression_statement" {
         return None;
     }
     let method = parents.find(|parent| {
         matches!(
-            parent.kind(),
+            kind_of(parent),
             "function_definition" | "class_definition" | "lambda" | "module"
         )
     })?;
-    if method.kind() != "function_definition" {
+    if kind_of(method) != "function_definition" {
         return None;
     }
     let mut owner = parents.next()?;
-    if owner.kind() == "decorated_definition" {
+    if kind_of(owner) == "decorated_definition" {
         let mut cursor = owner.walk();
         let is_static = owner
             .children(&mut cursor)
-            .filter(|child| child.kind() == "decorator")
+            .filter(|child| kind_of(child) == "decorator")
             .filter_map(|decorator| node_text(decorator, content))
             .any(|decorator| decorator.trim_start_matches('@').trim() == "staticmethod");
         if is_static {
@@ -486,15 +498,15 @@ pub(in crate::signatures) fn instance_attribute<'t>(
     }
     let class = parents
         .next()
-        .filter(|class| class.kind() == "class_definition")?;
-    if owner.kind() != "block" {
+        .filter(|class| kind_of(class) == "class_definition")?;
+    if kind_of(owner) != "block" {
         return None;
     }
     // The receiver is the method's first parameter, whatever its name.
     let receiver = method
         .child_by_field_name("parameters")?
         .named_child(0)
-        .and_then(|parameter| match parameter.kind() {
+        .and_then(|parameter| match kind_of(parameter) {
             "identifier" => Some(parameter),
             "typed_parameter" => parameter.named_child(0),
             _ => None,
@@ -524,7 +536,7 @@ pub(in crate::signatures) fn init_attribute_names(
     while path.len() > 1 || descended {
         if descended {
             let node = cursor.node();
-            if node.kind() == "attribute"
+            if kind_of(node) == "attribute"
                 && instance_attribute(node, parents_of(node, &path), content)
                     .is_some_and(|attribute| attribute.class == class && attribute.in_init)
                 && let Some(name) = node
@@ -572,7 +584,7 @@ pub(in crate::signatures) fn declaration_extent_from_parents<'t>(
     parents
         .take_while(|parent| {
             matches!(
-                parent.kind(),
+                kind_of(parent),
                 "template_declaration" | "decorated_definition"
             )
         })
@@ -583,7 +595,7 @@ pub(in crate::signatures) fn declaration_extent_from_parents<'t>(
 fn modifier_words<'c>(node: Node<'_>, content: &'c str) -> Vec<&'c str> {
     let mut cursor = node.walk();
     node.children(&mut cursor)
-        .filter(|child| matches!(child.kind(), "modifiers" | "modifier"))
+        .filter(|child| matches!(kind_of(child), "modifiers" | "modifier"))
         .filter_map(|child| node_text(child, content))
         .flat_map(str::split_whitespace)
         .collect()
@@ -597,7 +609,7 @@ fn is_constant_field(node: Node<'_>, content: &str) -> bool {
     let mut cursor = node.walk();
     let static_storage = node
         .children(&mut cursor)
-        .filter(|child| child.kind() == "storage_class_specifier")
+        .filter(|child| kind_of(child) == "storage_class_specifier")
         .any(|child| node_text(child, content) == Some("static"));
     has("const")
         || (has("static") && (has("final") || has("readonly")))
@@ -607,7 +619,7 @@ fn is_constant_field(node: Node<'_>, content: &str) -> bool {
 fn has_const_qualifier(node: Node<'_>, content: &str) -> bool {
     let mut cursor = node.walk();
     node.children(&mut cursor)
-        .filter(|child| child.kind() == "type_qualifier")
+        .filter(|child| kind_of(child) == "type_qualifier")
         .filter_map(|child| node_text(child, content))
         .any(|text| matches!(text, "const" | "constexpr"))
 }
@@ -623,18 +635,18 @@ fn is_function_prototype(node: Node<'_>) -> bool {
 fn is_function_declarator(declarator: Node<'_>) -> bool {
     let mut current = Some(declarator);
     while let Some(declarator) = current {
-        match declarator.kind() {
+        match kind_of(declarator) {
             "function_declarator" => {
                 return declarator
                     .child_by_field_name("declarator")
-                    .is_some_and(|inner| inner.kind() != "parenthesized_declarator");
+                    .is_some_and(|inner| kind_of(inner) != "parenthesized_declarator");
             }
             "pointer_declarator" | "reference_declarator" => {
                 let mut cursor = declarator.walk();
                 current = declarator.child_by_field_name("declarator").or_else(|| {
                     declarator
                         .named_children(&mut cursor)
-                        .find(|child| child.kind().ends_with("_declarator"))
+                        .find(|child| kind_of(child).ends_with("_declarator"))
                 });
             }
             _ => return false,
@@ -657,7 +669,7 @@ fn is_declarator_leaf(kind: &str) -> bool {
 fn declarator_name(node: Node<'_>) -> Option<Node<'_>> {
     let mut current = node;
     for _ in 0..8 {
-        let next = if current.kind() == "qualified_identifier" {
+        let next = if kind_of(current) == "qualified_identifier" {
             current.child_by_field_name("name")
         } else {
             current.child_by_field_name("declarator").or_else(|| {
@@ -665,15 +677,17 @@ fn declarator_name(node: Node<'_>) -> Option<Node<'_>> {
                 // `reference_declarator` (C++ `T& f()`) holds its inner
                 // declarator as an unnamed child.
                 current.named_children(&mut cursor).find(|child| {
-                    matches!(child.kind(), "variable_declaration" | "variable_declarator")
-                        || child.kind().ends_with("_declarator")
-                        || (current.kind() == "reference_declarator"
-                            && is_declarator_leaf(child.kind()))
+                    matches!(
+                        kind_of(child),
+                        "variable_declaration" | "variable_declarator"
+                    ) || kind_of(child).ends_with("_declarator")
+                        || (kind_of(current) == "reference_declarator"
+                            && is_declarator_leaf(kind_of(child)))
                 })
             })
         };
         match next {
-            Some(child) if is_declarator_leaf(child.kind()) => return Some(child),
+            Some(child) if is_declarator_leaf(kind_of(child)) => return Some(child),
             Some(child) => current = child,
             None => break,
         }
@@ -684,7 +698,7 @@ fn declarator_name(node: Node<'_>) -> Option<Node<'_>> {
             let mut cursor = current.walk();
             current
                 .named_children(&mut cursor)
-                .find(|child| child.kind() == "identifier")
+                .find(|child| kind_of(child) == "identifier")
         })
-        .filter(|name| matches!(name.kind(), "identifier" | "field_identifier"))
+        .filter(|name| matches!(kind_of(name), "identifier" | "field_identifier"))
 }

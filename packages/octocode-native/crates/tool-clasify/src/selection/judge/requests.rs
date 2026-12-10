@@ -158,7 +158,7 @@ impl Group {
 /// A numbered line's bytes in a shared state's `lines`: `<n>\t<text>` and
 /// its newline, as JSON escapes them.
 fn line_bytes(line: u64, text: &str) -> usize {
-    bytes_of(&json!(format!("{line}\t{text}\n"))).saturating_sub(2)
+    bytes_of(format!("{line}\t{text}\n").as_str()).saturating_sub(2)
 }
 
 /// `line 14: <its text>`, `lines 14-16: <its text>`, then the declaration
@@ -232,8 +232,10 @@ pub(super) fn unit_identity(state: &Value) -> String {
 /// the part's identity in its questions ([`unit_identity`]).
 pub(crate) const LINES: &str = "lines";
 
-fn bytes_of(value: &Value) -> usize {
-    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+/// `value`'s JSON bytes, counted without writing them out (`0` for one
+/// that does not serialize).
+fn bytes_of(value: &(impl serde::Serialize + ?Sized)) -> usize {
+    octocode_engine::json_size::bytes(value).unwrap_or(0)
 }
 
 /// What a question adds to a request besides itself: its key in the
@@ -425,7 +427,7 @@ pub(super) fn pack<'v>(
             let name = unit_identity(&compact);
             // The unit's questions at the id it would take in this group.
             let ask = |id: usize| (asking.ask)(Some(&unit_label(id, &name)));
-            let line = bytes_of(&json!(unit_line(units_group.units.len() + 1, &compact)));
+            let line = bytes_of(&unit_line(units_group.units.len() + 1, &compact));
             let mut sizes = ask(units_group.units.len() + 1)?
                 .iter()
                 .map(question_bytes)
@@ -435,7 +437,7 @@ pub(super) fn pack<'v>(
                 sizes = ask(1)?.iter().map(question_bytes).collect();
             }
             let at = units_group.units.len();
-            let line = bytes_of(&json!(unit_line(at + 1, &compact)));
+            let line = bytes_of(&unit_line(at + 1, &compact));
             units_group.push(
                 GroupUnit {
                     state: compact,

@@ -446,9 +446,11 @@ async fn a_public_repository_s_scorecard_is_deps_dev_s_record_through_the_transp
         .filter(|request| request.url.path().starts_with("/v3/"))
         .map(|request| request.url.path().to_owned())
         .collect::<Vec<_>>();
-    // One read per row that scored it, never one for the private repository.
+    // One read for the public repository: the second row that scores it reuses
+    // the answer inside the disclosed reuse window. Never one for the private
+    // repository.
     assert!(asked.iter().all(|asked| asked == project), "{asked:?}");
-    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
     let card = &details["scorecard"];
     assert_eq!(card["score"], scorecard["overallScore"], "{details}");
     assert_eq!(

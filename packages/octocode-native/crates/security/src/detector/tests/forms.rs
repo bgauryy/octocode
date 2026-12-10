@@ -1,8 +1,7 @@
-//! Which compiled form of the patterns a text is searched in, and the handles
-//! a thread searches them through.
+//! Which compiled form of the patterns a text is searched in.
 
 use super::super::regex_forms::{
-    Classes, ascii_classes, ascii_pattern_regex, pattern_regex, with_handles,
+    CachePool, Classes, Search, ascii_classes, ascii_pattern_regex, pattern_regex,
 };
 use super::*;
 
@@ -111,7 +110,7 @@ fn each_pattern_finds_in_ascii_form_what_its_full_form_finds_beside_symbols() {
                     continue;
                 }
                 compared += 1;
-                let groups = |regex: &regex::Regex| {
+                let groups = |regex: &Regex| {
                     regex
                         .captures_iter(&text)
                         .map(|captures| {
@@ -134,32 +133,10 @@ fn each_pattern_finds_in_ascii_form_what_its_full_form_finds_beside_symbols() {
     assert!(compared > PATTERNS.len(), "{compared} texts compared");
 }
 
-/// A thread searches through handles of its own: the same handle on each of
-/// its searches, never the regex every thread shares, and never another
-/// thread's.
-#[test]
-fn a_thread_searches_each_pattern_through_its_own_handle() {
-    let handle = |idx: usize| {
-        with_handles(|handles| std::ptr::from_ref(handles.regex(Classes::Ascii, idx)) as usize)
-    };
-    for idx in [0, PATTERNS.len() - 1] {
-        let first = handle(idx);
-        assert_eq!(handle(idx), first);
-        assert_ne!(
-            first,
-            std::ptr::from_ref(Classes::Ascii.regex(idx)) as usize
-        );
-        let other = std::thread::spawn(move || handle(idx))
-            .join()
-            .expect("searching thread");
-        assert_ne!(other, first);
-    }
-}
-
 /// Patterns whose spelling uses none of `\w`, `\d` or `\s` share their ASCII
-/// compiled program and thread handle even when a text selects Unicode classes.
+/// compiled program and search cache even when a text selects Unicode classes.
 #[test]
-fn unicode_free_patterns_share_their_ascii_program_and_handle() {
+fn unicode_free_patterns_share_their_ascii_program_and_cache() {
     let unicode_free = (0..PATTERNS.len())
         .find(|&idx| {
             let wb = super::super::regex_forms::ascii_word_boundaries(PATTERNS[idx].regex);
@@ -170,9 +147,11 @@ fn unicode_free_patterns_share_their_ascii_program_and_handle() {
         std::ptr::from_ref(pattern_regex(unicode_free)),
         std::ptr::from_ref(ascii_pattern_regex(unicode_free)),
     );
-    with_handles(|handles| {
-        let ascii_ptr = std::ptr::from_ref(handles.regex(Classes::Ascii, unicode_free));
-        let unicode_ptr = std::ptr::from_ref(handles.regex(Classes::Unicode, unicode_free));
-        assert_eq!(ascii_ptr, unicode_ptr);
-    });
+    let pool = CachePool::new();
+    let mut scan = pool.hold();
+    let ascii = std::ptr::from_ref(scan.search(Classes::Ascii, unicode_free).0);
+    let unicode = std::ptr::from_ref(scan.search(Classes::Unicode, unicode_free).0);
+    assert_eq!(ascii, unicode);
+    drop(scan);
+    assert_eq!(pool.made(), 1, "one cache serves both forms");
 }

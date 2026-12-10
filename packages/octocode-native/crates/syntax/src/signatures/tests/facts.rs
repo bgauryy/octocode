@@ -72,8 +72,13 @@ fn declaration_facts_equal_the_graph_facts_without_call_or_argument_observations
         ),
     ];
     for (path, source) in cases {
-        let full = tree_sitter_graph_facts(source, path).expect(path).facts;
-        let lean = tree_sitter_declarations(source, path).expect(path);
+        let full = tree_sitter_graph_facts(
+            &octocode_engine::text::analysis::AdmittedSource::from_text(source),
+            path,
+        )
+        .expect(path)
+        .facts;
+        let lean = extract_declarations_document(source, path).expect(path);
         assert!(!lean.declarations.is_empty(), "{path}");
         assert!(lean.calls.is_empty(), "{path}");
         assert!(lean.argument_sites.is_empty(), "{path}");

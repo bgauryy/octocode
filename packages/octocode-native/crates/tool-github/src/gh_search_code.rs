@@ -302,8 +302,13 @@ async fn execute_within(
     SearchWindow::PageEnd.reject(current, per_search(query, per))?;
     // A ref search's lines are read at the ref's commit. It resolves before
     // the index search is sent: a ref that names no branch, tag or commit
-    // fails the row with no code search spent or waited for.
-    let commit = code_output::line_commit(provider, query, context).await;
+    // fails the row with no code search spent or waited for. The
+    // default-branch head its index warning names resolves beside it.
+    let (commit, index_head) = futures_util::future::join(
+        code_output::line_commit(provider, query, context),
+        code_output::index_head(provider, query, context),
+    )
+    .await;
     if let (Some(Err(error)), Some(repo), Some(reference)) = (
         commit.as_ref(),
         query.repo.as_deref(),
@@ -444,7 +449,7 @@ async fn execute_within(
     let head = if items.is_empty() || data.read.is_some() {
         None
     } else {
-        code_output::index_head(provider, query, context).await?
+        index_head?
     };
     // The rest of a part's page is the same page again (`add_next` names
     // the page after the one it is given), carrying what its parts showed.

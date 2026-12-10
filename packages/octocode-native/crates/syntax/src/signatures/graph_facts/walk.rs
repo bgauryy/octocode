@@ -139,6 +139,14 @@ pub(super) fn visit_node(
     #[cfg(feature = "tree-sitter-scala")]
     let mut scala_terms = (!acc.declarations_only && super::scala::is_scala(&acc.ext))
         .then(receiver::ScalaTerms::default);
+    // An outline of a well-formed Rust file skips what a body declares
+    // nothing in ([`super::rust_bodies`]).
+    let marks =
+        (rust && acc.declarations_only && !root.has_error() && skips_bodies()).then(|| {
+            std::sync::Arc::clone(acc.item_marks.get_or_insert_with(|| {
+                std::sync::Arc::new(super::rust_bodies::ItemMarks::of(content))
+            }))
+        });
     let mut frames = vec![Frame::Enter(root, RustContext::default(), 0, None)];
     let mut declarations: Vec<(String, String)> = outer_declaration.into_iter().cloned().collect();
     // Names of the enclosing `mod` items, outermost first.
@@ -163,6 +171,8 @@ pub(super) fn visit_node(
                     )
                 )]
                 path.truncate(depth);
+                #[cfg(test)]
+                crate::signatures::tests::VISITED_NODES.with(|count| count.set(count.get() + 1));
                 acc.leading_start = leading.map(|start| (node.id(), start));
                 note_name_token(acc, node, &path, rust);
                 (node, context)
@@ -294,12 +304,41 @@ pub(super) fn visit_node(
                 .iter()
                 .zip(contexts)
                 .zip(leading_annotation_starts(&children))
-                .filter(|((child, _), _)| entered(acc, **child))
+                .filter(|((child, context), _)| {
+                    entered(acc, **child) && !declares_nothing(marks.as_deref(), **child, context)
+                })
                 .map(|((child, context), leading)| Frame::Enter(*child, context, depth, leading)),
         );
         frames[children_start..].reverse();
     }
     std::time::Instant::now() < deadline
+}
+
+/// Whether an outline may skip `child` of a body whole: no item word, `#` or
+/// `'` is in its bytes and no `#[cfg(test)]` is written before it
+/// ([`super::rust_bodies`]). `marks` is `None` when the walk reads every node.
+fn declares_nothing(
+    marks: Option<&super::rust_bodies::ItemMarks>,
+    child: Node<'_>,
+    context: &RustContext,
+) -> bool {
+    marks.is_some_and(|marks| {
+        context.body
+            && !context.attributes.cfg_test
+            && !marks.within(child.start_byte(), child.end_byte())
+    })
+}
+
+/// Whether outlines skip bodies; a test compares them with a walk that reads
+/// every node.
+#[cfg(not(test))]
+const fn skips_bodies() -> bool {
+    true
+}
+
+#[cfg(test)]
+fn skips_bodies() -> bool {
+    !crate::signatures::tests::READ_EVERY_BODY.with(std::cell::Cell::get)
 }
 
 /// The carried context of each of `children`: a Rust file's attribute and

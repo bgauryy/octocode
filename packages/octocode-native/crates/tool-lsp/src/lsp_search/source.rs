@@ -10,6 +10,8 @@
 
 use super::render::decode_uri_path;
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+use futures_util::{StreamExt, stream};
+use octocode_engine::stamp::SourceStamp;
 use octocode_engine::text::LineIndex;
 use octocode_lsp::client::SnippetReadPolicy;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -96,6 +98,27 @@ pub(super) fn admitted_text(bytes: &[u8]) -> Result<SourceText, octocode_engine:
     })
 }
 
+/// [`read_bounded_source`] of the canonical `path` on the blocking pool,
+/// with the file's settled stamp taken before the read
+/// ([`Source::stamp`]): a write racing the read leaves a stamp a later
+/// check sees changed.
+async fn read_stamped_source(path: PathBuf) -> Result<Source, SourceReadError> {
+    tokio::task::spawn_blocking(super::observation::carried(super::worker_clock::carried(
+        move || {
+            let stamp = std::fs::metadata(&path).ok().and_then(|meta| {
+                SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock())
+            });
+            read_bounded_source(&path).map(|read| Source::stamped(read, stamp))
+        },
+    )))
+    .await
+    .unwrap_or_else(|error| {
+        Err(SourceReadError::Unreadable(format!(
+            "source read task failed: {error}"
+        )))
+    })
+}
+
 /// [`read_bounded_source`] on the blocking pool, so a slow filesystem never
 /// stalls an async worker.
 pub(super) async fn read_bounded_source_async(
@@ -118,6 +141,10 @@ pub(super) struct Source {
     pub(super) content: String,
     /// How a non-UTF-8 file was decoded ([`SourceText::warning`]).
     pub(super) warning: Option<&'static str>,
+    /// The file's settled stamp, taken before the read: while the file
+    /// still has it, it still holds `content`. `None` for a source not read
+    /// from disk here, or one written within the settle window.
+    pub(super) stamp: Option<SourceStamp>,
     line_starts: Vec<usize>,
 }
 
@@ -138,7 +165,25 @@ impl Source {
         Self {
             content,
             warning,
+            stamp: None,
             line_starts,
+        }
+    }
+
+    /// This source as the request's snippet reads share it.
+    fn shared_text(&self) -> octocode_lsp::client::SharedText {
+        octocode_lsp::client::SharedText {
+            content: self.content.clone(),
+            warning: self.warning,
+            stamp: self.stamp,
+        }
+    }
+
+    /// The source read from a file that had `stamp` before the read.
+    fn stamped(read: impl Into<SourceText>, stamp: Option<SourceStamp>) -> Self {
+        Self {
+            stamp,
+            ..Self::new(read)
         }
     }
 
@@ -174,6 +219,11 @@ impl Source {
 /// than dropped as if the policy had refused them.
 pub struct SourceCache<'a> {
     paths: &'a PathPolicy,
+    /// The request's snippet reads ([`SnippetReadPolicy::shared_reads`]),
+    /// under the same read policy: a file a response's snippets read is not
+    /// read again here, and the anchor document read here is not read again
+    /// for snippets.
+    shared: Option<SnippetReadPolicy>,
     sources: HashMap<String, Option<Arc<Source>>>,
     authorized: HashMap<String, bool>,
     /// Paths whose file is larger than any source a language server is sent
@@ -188,6 +238,7 @@ impl<'a> SourceCache<'a> {
     pub fn new(paths: &'a PathPolicy) -> Self {
         Self {
             paths,
+            shared: None,
             sources: HashMap::new(),
             authorized: HashMap::new(),
             too_large: HashSet::new(),
@@ -200,10 +251,25 @@ impl<'a> SourceCache<'a> {
         self.paths
     }
 
+    /// Share this request's reads with its snippet reads (`snippets`, built
+    /// with [`SnippetReadPolicy::shared_reads`] over the same read policy):
+    /// each file is read once for both.
+    pub(super) fn share_reads_with(&mut self, snippets: &SnippetReadPolicy) {
+        for (path, source) in &self.sources {
+            if let Some(source) = source {
+                snippets.share_text(path, source.shared_text());
+            }
+        }
+        self.shared = Some(snippets.clone());
+    }
+
     /// Seed the cache with a source this request already read (the anchor
     /// document), so later windows reuse exactly the text sent in `didOpen`.
     pub(super) fn insert(&mut self, path: &str, read: impl Into<SourceText>) -> Arc<Source> {
         let source = Arc::new(Source::new(read));
+        if let Some(shared) = &self.shared {
+            shared.share_text(path, source.shared_text());
+        }
         self.sources
             .insert(path.to_owned(), Some(Arc::clone(&source)));
         self.authorized.insert(path.to_owned(), true);
@@ -217,29 +283,101 @@ impl<'a> SourceCache<'a> {
         if let Some(cached) = self.sources.get(path) {
             return cached.clone();
         }
-        let validated = self.paths.validate_read(path).ok();
-        self.authorized
-            .entry(path.to_owned())
-            .or_insert(validated.is_some());
-        let source = match validated {
-            Some(validated) => {
+        let canonical = self.validated(path)?;
+        if let Some(source) = self.shared_source(path) {
+            return Some(source);
+        }
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        let read = read_stamped_source(canonical).await;
+        self.keep(path, read)
+    }
+
+    /// The source the request's snippet reads already hold for `path`
+    /// (passed by the read policy first), kept here.
+    fn shared_source(&mut self, path: &str) -> Option<Arc<Source>> {
+        let text = self.shared.as_ref()?.shared_text(path)?;
+        let source = Arc::new(Source::stamped(
+            SourceText {
+                text: text.content,
+                warning: text.warning,
+            },
+            text.stamp,
+        ));
+        self.sources
+            .insert(path.to_owned(), Some(Arc::clone(&source)));
+        Some(source)
+    }
+
+    /// [`Self::get`] of each of `paths`: the ones not yet read are read side
+    /// by side on blocking workers (the call's share of the cores at a
+    /// time), each after its read-policy check. A caller then takes each
+    /// from the cache.
+    pub(super) async fn read_all<'p>(&mut self, paths: impl IntoIterator<Item = &'p str>) {
+        let mut asked = Vec::new();
+        for path in paths {
+            if self.sources.contains_key(path) || asked.iter().any(|(asked, _)| *asked == path) {
+                continue;
+            }
+            if let Some(canonical) = self.validated(path)
+                && self.shared_source(path).is_none()
+            {
                 #[cfg(test)]
                 {
                     self.reads += 1;
                 }
-                match read_bounded_source_async(validated.canonical).await {
-                    Ok(read) => Some(Arc::new(Source::new(read))),
-                    Err(SourceReadError::TooLarge(_)) => {
-                        self.too_large.insert(path.to_owned());
-                        None
-                    }
-                    Err(_) => None,
-                }
+                asked.push((path, canonical));
             }
-            None => None,
+        }
+        let width = octocode_engine::cpu::host().share();
+        let read =
+            stream::iter(asked.into_iter().map(|(path, canonical)| async move {
+                (path, read_stamped_source(canonical).await)
+            }))
+            .buffered(width)
+            .collect::<Vec<_>>()
+            .await;
+        for (path, read) in read {
+            self.keep(path, read);
+        }
+    }
+
+    /// The canonical path the read policy validates `path` as, recording
+    /// its decision; `None` (and the path kept unreadable) when refused.
+    fn validated(&mut self, path: &str) -> Option<PathBuf> {
+        let validated = self.paths.validate_read(path).ok();
+        self.authorized
+            .entry(path.to_owned())
+            .or_insert(validated.is_some());
+        if validated.is_none() {
+            self.sources.insert(path.to_owned(), None);
+        }
+        Some(validated?.canonical)
+    }
+
+    fn keep(&mut self, path: &str, read: Result<Source, SourceReadError>) -> Option<Arc<Source>> {
+        let source = match read {
+            Ok(source) => Some(Arc::new(source)),
+            Err(SourceReadError::TooLarge(_)) => {
+                self.too_large.insert(path.to_owned());
+                None
+            }
+            Err(_) => None,
         };
         self.sources.insert(path.to_owned(), source.clone());
         source
+    }
+
+    /// Whether `path`, as the read policy validates it, still has `stamp`:
+    /// then it holds the text read at that stamp, without a read. A refused
+    /// path, a missing file or any other stamp is not proven.
+    pub(super) fn still_stamped(&self, path: &str, stamp: &SourceStamp) -> bool {
+        self.paths.validate_read(path).is_ok_and(|validated| {
+            std::fs::metadata(&validated.canonical)
+                .is_ok_and(|meta| SourceStamp::of(&meta).as_ref() == Some(stamp))
+        })
     }
 
     /// Whether [`Self::get`] found `path` larger than any source a language
@@ -293,34 +431,63 @@ pub(super) fn snippet_policy(paths: &PathPolicy) -> SnippetReadPolicy {
 /// URI fails the read policy is dropped. An item with no embedded location
 /// carries no file path to leak and is kept.
 pub(super) fn item_uri_is_authorized(item: &Value, paths: &PathPolicy) -> bool {
-    const URI_POINTERS: [&str; 5] = [
-        "/uri",
-        "/location/uri",
-        "/from/uri",
-        "/to/uri",
-        "/targetUri",
-    ];
-    URI_POINTERS.iter().all(|pointer| {
-        item.pointer(pointer)
-            .and_then(Value::as_str)
-            .is_none_or(|uri| {
-                decode_uri_path(uri)
-                    .ok()
-                    .is_some_and(|path| paths.validate_read(path).is_ok())
-            })
-    })
+    PathGate::new(paths).item(item)
+}
+
+/// [`item_uri_is_authorized`] over many items, the read policy asked once
+/// per distinct URI: a server's answer names the same few files many times
+/// (a workspace-symbol answer, every symbol of a file), and each policy
+/// check resolves the path on disk.
+pub(super) struct PathGate<'a> {
+    paths: &'a PathPolicy,
+    known: HashMap<String, bool>,
+}
+
+impl<'a> PathGate<'a> {
+    pub(super) fn new(paths: &'a PathPolicy) -> Self {
+        Self {
+            paths,
+            known: HashMap::new(),
+        }
+    }
+
+    /// Whether every file URI `item` embeds passes the read policy (see
+    /// [`item_uri_is_authorized`]).
+    pub(super) fn item(&mut self, item: &Value) -> bool {
+        const URI_POINTERS: [&str; 5] = [
+            "/uri",
+            "/location/uri",
+            "/from/uri",
+            "/to/uri",
+            "/targetUri",
+        ];
+        URI_POINTERS.iter().all(|pointer| {
+            item.pointer(pointer)
+                .and_then(Value::as_str)
+                .is_none_or(|uri| self.uri(uri))
+        })
+    }
+
+    fn uri(&mut self, uri: &str) -> bool {
+        if let Some(known) = self.known.get(uri) {
+            return *known;
+        }
+        let allowed = decode_uri_path(uri)
+            .ok()
+            .is_some_and(|path| self.paths.validate_read(path).is_ok());
+        self.known.insert(uri.to_owned(), allowed);
+        allowed
+    }
 }
 
 /// Drop array entries whose embedded URI is not authorized. Non-array values
 /// (e.g. `null`) pass through unchanged for the downstream `as_array` handling.
 pub(super) fn filter_authorized_items(value: Value, paths: &PathPolicy) -> Value {
     match value {
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .filter(|item| item_uri_is_authorized(item, paths))
-                .collect(),
-        ),
+        Value::Array(items) => {
+            let mut gate = PathGate::new(paths);
+            Value::Array(items.into_iter().filter(|item| gate.item(item)).collect())
+        }
         other => other,
     }
 }

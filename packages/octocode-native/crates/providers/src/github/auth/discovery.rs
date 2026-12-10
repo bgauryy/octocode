@@ -172,7 +172,7 @@ pub(super) async fn gh_token<'a>(
             reason = "gh auth token discovery: env_clear with token vars stripped, discovery_path, Job containment, and RequestBudget deadline"
         )
     )]
-    let mut command = tokio::process::Command::new("gh");
+    let mut command = tokio::process::Command::from(octocode_engine::process::command("gh"));
     command
         .args(["auth", "token", "--hostname", host])
         .env_clear()

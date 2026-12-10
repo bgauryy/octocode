@@ -161,12 +161,17 @@ impl ChannelRun {
             structured.edit(|output| {
                 continuations::hoist(output, &walks, self.id, &token);
             });
+            if handles.len() > 1 {
+                pending.forget_unnamed(&handles, structured);
+            }
         }
         let budget = self.options.response_chars.unwrap_or(page);
         if budget == 0 {
             return Ok(false);
         }
-        if !self.options.pages(structured, page) {
+        let units = std::cell::OnceCell::new();
+        let units = || *units.get_or_init(|| json_units(structured));
+        if !self.options.pages_measured(page, units) {
             // Rows that continue leave the measure to the stage.
             return Ok(!(continues_page || together));
         }
@@ -175,9 +180,9 @@ impl ChannelRun {
         }
         // The rows filled the page with the room their echoes leave
         // (`execute_ordinary_queries`): the page holds them as published.
-        Ok(!self
-            .options
-            .pages(&self.published(structured, queries), page))
+        Ok(!self.options.pages_measured(page, || {
+            units().saturating_sub(self.echo_units(structured, queries))
+        }))
     }
 
     /// The page this call's reply fills when the caller sized none: the
@@ -192,24 +197,26 @@ impl ChannelRun {
         match fills {
             Fills::OnePage => automatic,
             Fills::BoundedPage => bounded,
-            Fills::Bounded
-                if self.options.pages(structured, automatic)
-                    && !self
-                        .options
-                        .pages(&self.published(structured, queries), bounded) =>
-            {
-                bounded
+            Fills::Bounded => {
+                let units = std::cell::OnceCell::new();
+                let units = || *units.get_or_init(|| json_units(structured));
+                if self.options.pages_measured(automatic, units)
+                    && !self.options.pages_measured(bounded, || {
+                        units().saturating_sub(self.echo_units(structured, queries))
+                    })
+                {
+                    bounded
+                } else {
+                    automatic
+                }
             }
-            Fills::Bounded => automatic,
         }
     }
 
-    /// `structured` as a fresh request's first page publishes it: without
+    /// The units a fresh request's first page leaves out of `structured`:
     /// the fields that repeat its `queries` ([`pages::drop_echoes`]).
-    fn published(&self, structured: &Value, queries: &[Value]) -> Value {
-        let mut published = structured.clone();
-        pages::drop_echoes(self.id, &mut published, queries, &self.row_indices);
-        published
+    fn echo_units(&self, structured: &Value, queries: &[Value]) -> usize {
+        pages::echo_units(self.id, structured, queries, &self.row_indices)
     }
 
     /// Every read of a section plan restarts its idle lifetime: a page read
@@ -260,4 +267,9 @@ impl ChannelRun {
             Ok(())
         })
     }
+}
+
+/// `structured`'s UTF-16 size as a page measures it.
+fn json_units(structured: &Value) -> usize {
+    octocode_engine::json_size::utf16_units(structured).unwrap_or(0)
 }

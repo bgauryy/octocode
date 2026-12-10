@@ -29,12 +29,14 @@ pub(super) fn language_name(extension: &str) -> &'static str {
 
 /// Servers return fuzzy matches in their own order (rust-analyzer:
 /// alphabetical), which can bury the exact name past the first page. Public
-/// rows are ranked by `symbolName` tier; within a tier, declarations come
-/// before variable bindings (tsserver lists every `import { Scene }` as a
-/// `variable` named Scene ahead of `class Scene`). Stable sort keeps server
-/// order otherwise.
-pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str) {
-    symbols.sort_by_key(|symbol| {
+/// rows are ranked by `symbolName` tier; within a tier, a declaration in the
+/// source of the workspace at `root` comes before one in a build output
+/// ([`build_output`]), and declarations before variable bindings (tsserver
+/// lists every `import { Scene }` as a `variable` named Scene ahead of
+/// `class Scene`). No row is dropped; a stable sort keeps server order
+/// otherwise.
+pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str, root: &str) {
+    symbols.sort_by_cached_key(|symbol| {
         (
             match_tier(
                 symbol
@@ -43,9 +45,29 @@ pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str) {
                     .unwrap_or(""),
                 name,
             ),
+            build_output(
+                symbol.get("path").and_then(Value::as_str).unwrap_or(""),
+                root,
+            ),
             binding_rank(symbol.get("kind").and_then(Value::as_str).unwrap_or("")),
         )
     });
+}
+
+/// Whether `path` lies in a build output of the workspace at `root`: under
+/// a directory the default walk prunes (`dist/`, `build/`, `target/`, …),
+/// named below `root` (a pruned name above the workspace is not the row's).
+pub(super) fn build_output(path: &str, root: &str) -> bool {
+    let path = std::path::Path::new(path);
+    let below = path.strip_prefix(root).unwrap_or(path);
+    let mut dirs = below
+        .parent()
+        .into_iter()
+        .flat_map(std::path::Path::components);
+    dirs.any(|part| {
+        matches!(part, std::path::Component::Normal(name)
+            if octocode_runtime_base::policy::prune::defaults().any(|pruned| name == pruned))
+    })
 }
 
 /// Bindings (variables, fields, properties) rank after declarations of the
@@ -98,18 +120,21 @@ impl WorkspaceSymbols<'_, '_> {
     /// it reached (`capped_at`).
     pub(in crate::lsp_search) async fn render(
         self,
-        symbols: Value,
+        symbols: &Value,
         name: &str,
         capped_at: Option<(usize, &str)>,
     ) -> Value {
         let query = self.query;
         // workspace/symbol URIs are server-controlled and span the whole
         // project; drop any that fall outside the read policy before emitting.
-        let mut symbols = items(&filter_authorized_items(symbols, self.sources.policy()))
+        // The raw answer is only read: each public row is built anew.
+        let mut gate = PathGate::new(self.sources.policy());
+        let mut symbols = items(symbols)
             .iter()
+            .filter(|symbol| gate.item(symbol))
             .map(public_workspace_symbol)
             .collect::<Vec<_>>();
-        rank_workspace_symbols(&mut symbols, name);
+        rank_workspace_symbols(&mut symbols, name, &self.scope.root);
         let exact = symbols
             .iter()
             .any(|symbol| symbol.get("symbolName").and_then(Value::as_str) == Some(name));
@@ -416,7 +441,7 @@ impl Operation<'_, '_> {
         });
         if warnings.is_empty() && withheld.is_empty() && !found.is_empty() && !declaration_file {
             super::super::symbol_cache::received(
-                &serde_json::to_value(&found).unwrap_or_default(),
+                std::sync::Arc::new(serde_json::to_value(&found).unwrap_or_default()),
                 None,
             );
         }
@@ -503,20 +528,19 @@ impl Operation<'_, '_> {
                 .get_hover(self.path.to_owned(), self.line, self.character),
         )
         .await??;
-        Ok(match hover {
-            Value::Null => no_answer(
+        Ok(if hover.is_null() {
+            no_answer(
                 query,
                 "noHover",
                 "hoverProvider returned no hover at this position",
-            ),
-            hover => {
-                Box::pin(self.note_declaring_files()).await?;
-                json!({
-                    "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
-                    "operation": "hover",
-                    "hover": public_hover(hover)
-                })
-            }
+            )
+        } else {
+            Box::pin(self.note_declaring_files()).await?;
+            json!({
+                "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
+                "operation": "hover",
+                "hover": public_hover(std::sync::Arc::unwrap_or_clone(hover))
+            })
         })
     }
 
@@ -590,7 +614,11 @@ impl Operation<'_, '_> {
                     &members.searched,
                 )
                 .await?;
-                (answer.symbols, answer.capped, answer.unloaded)
+                (
+                    std::sync::Arc::new(answer.symbols),
+                    answer.capped,
+                    answer.unloaded,
+                )
             }
             None => {
                 let symbols =
@@ -605,7 +633,7 @@ impl Operation<'_, '_> {
         // The server's own cap is judged on its raw answer, before the
         // read policy drops any rows.
         let capped_at = capped.map(|limit| (limit, self.client.workspace_symbol_cap_advice()));
-        super::super::symbol_cache::received(&symbols, capped_at);
+        super::super::symbol_cache::received(std::sync::Arc::clone(&symbols), capped_at);
         let mut row = WorkspaceSymbols {
             query,
             sources: self.sources,
@@ -615,7 +643,7 @@ impl Operation<'_, '_> {
             budget: self.budget,
             cancel: self.cancel,
         }
-        .render(symbols, &name, capped_at)
+        .render(&symbols, &name, capped_at)
         .await;
         if !unloaded.is_empty() {
             octocode_runtime_base::response::paging::mark_partial(

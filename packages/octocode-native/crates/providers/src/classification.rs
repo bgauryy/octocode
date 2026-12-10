@@ -10,6 +10,8 @@
 mod jev;
 mod request;
 
+pub use request::Singles;
+
 pub mod gate;
 pub mod transport;
 

@@ -76,7 +76,7 @@ octocode-engine = { path = "../engine" }
 octocode-syntax = { path = "../syntax" }
 octocode-lsp = { path = "../lsp" }
 octocode-github = { path = "../github" }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
+tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 # Only for `dev-unify`: the features the dev-dependencies (wiremock) turn on,
 # so a dev build shares hyper's units with the test build. No code names them.
 hyper = { workspace = true, features = ["full"], optional = true }
@@ -105,6 +105,8 @@ octocode-engine = { path = "../engine", features = ["test-hooks"] }
 octocode-security = { path = "../security" }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
+# Tests and benches drive multi-thread runtimes; the binary runs current-thread ones.
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 # Inherits the shared floor from [workspace.lints] (root Cargo.toml). The runtime
 # keeps the existing shared policy; the engine library owns its stricter

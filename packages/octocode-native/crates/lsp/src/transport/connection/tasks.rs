@@ -1,7 +1,7 @@
 //! The connection's two tasks: the single writer that owns the server's stdin
 //! and the reader that owns stdout and routes every inbound message.
 
-use super::super::codec::{Frame, encode_frame, read_frame};
+use super::super::codec::{Frame, OFF_REACTOR_FRAME_BYTES, encode_frame, read_frame};
 use super::super::progress::{HealthLevel, ProgressTracker, ServerHealth};
 use super::super::server_requests::{
     ClientRequestContext, client_response_for, declined_build_import,
@@ -119,11 +119,20 @@ pub(super) async fn read_loop<R>(
                 return;
             }
         };
-        let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(&body) else {
+        // The loop waits for each parse, so frames are dispatched in the
+        // order the server wrote them wherever they are parsed.
+        let parsed = if body.len() >= OFF_REACTOR_FRAME_BYTES {
+            tokio::task::spawn_blocking(move || serde_json::from_slice::<Value>(&body).ok())
+                .await
+                .ok()
+                .flatten()
+        } else {
+            serde_json::from_slice::<Value>(&body).ok()
+        };
+        let Some(Value::Object(message)) = parsed else {
             shared.unparseable_frames.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        drop(body);
         if let Err(reason) = dispatch(message, &shared, &context, &progress).await {
             exit.reason = reason;
             return;

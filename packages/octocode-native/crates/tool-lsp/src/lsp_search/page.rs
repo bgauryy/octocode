@@ -230,7 +230,11 @@ pub(super) async fn run_target(
     // Read the anchor document once (bounded, regular files only). The same
     // text is sent in didOpen, resolves the anchor, and serves same-file
     // context windows; a bad document or anchor costs no server start.
+    // One request reads each file once, however many responses name it and
+    // whatever reads it (snippets, resolvers, judges, digests).
+    let snippet_policy = snippet_policy(paths).shared_reads();
     let mut sources = SourceCache::new(paths);
+    sources.share_reads_with(&snippet_policy);
     let document = read_anchor_document(query, target, &mut sources).await?;
     let text = document.as_deref().map(|source| source.content.as_str());
     let anchor = anchor::resolve_anchor(query, &target.path, &target.uri, text)
@@ -317,9 +321,6 @@ pub(super) async fn run_target(
     if let Some(row) = memo.as_ref().and_then(|key| key.kept(&session.client)) {
         return Ok(row);
     }
-    // One request reads each snippet file once, however many responses
-    // name it.
-    let snippet_policy = snippet_policy(paths).shared_reads();
     let load_deadline = session.client.load_deadline();
     // The raw answer the operation receives, for the saved answers.
     let received = symbol_cache::Received::default();
@@ -483,9 +484,12 @@ pub(super) async fn run_target(
     if let Some(lookup) = saved
         && session.fell_back_from.is_none()
     {
-        lookup
-            .keep(saved_symbols, &row, &session.client, &received, cancel)
-            .await?;
+        // A write the store does after the reply runs on without it.
+        drop(
+            lookup
+                .keep(saved_symbols, &row, &session.client, &received, cancel)
+                .await?,
+        );
     }
     Ok(row)
 }

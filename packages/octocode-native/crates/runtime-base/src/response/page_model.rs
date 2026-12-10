@@ -60,13 +60,18 @@ impl ResponsePageOptions {
         self.paging = true;
     }
     pub fn pages(&self, structured: &Value, auto_page: usize) -> bool {
+        self.pages_measured(auto_page, || {
+            octocode_engine::json_size::utf16_units(structured).unwrap_or(0)
+        })
+    }
+    /// [`Self::pages`] of a response whose UTF-16 size `units` measures,
+    /// asked only when a budget applies.
+    pub fn pages_measured(&self, auto_page: usize, units: impl FnOnce() -> usize) -> bool {
         self.paging
             || self
                 .response_chars
                 .or((auto_page != 0).then_some(auto_page))
-                .is_some_and(|budget| {
-                    octocode_engine::json_size::utf16_units(structured).unwrap_or(0) > budget
-                })
+                .is_some_and(|budget| units() > budget)
     }
     pub(crate) fn auto_paginate(&mut self, structured: &Value, auto_page: usize) {
         if self.paging || self.fits_page {

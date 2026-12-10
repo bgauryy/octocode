@@ -7,6 +7,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod bounded;
 mod capped;
+mod movable_head;
 mod pages;
 mod patches;
 
@@ -29,8 +30,9 @@ async fn mount_capped_compare(server: &MockServer) {
             .map(|n| json!({"sha":format!("{:040x}", page * 1000 + n),"commit":{"message":format!("c{n}\n\nWhy: detail {n}"),"author":{"name":"a","date":"2024-01-01T00:00:00Z"}}}))
             .collect::<Vec<_>>();
         Mock::given(method("GET"))
+            // By name (the head resolves beside it) or at the commits.
             .and(path_regex(format!(
-                "^/api/v3/repos/a/b/compare/(v1|{BASE_SHA})\\.\\.\\.{HEAD_SHA}$"
+                "^/api/v3/repos/a/b/compare/(v1|{BASE_SHA})\\.\\.\\.(v2|{HEAD_SHA})$"
             )))
             .and(query_param("page", page.to_string()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({

@@ -29,7 +29,7 @@ through `NtSetInformationFile`. Directory sharing restrictions also prevent rena
 confinement does not depend on those restrictions blocking attribute-only changes.
 Other non-Unix targets retain the checked-path fallback.
 
-`materialize` acquires bytes through git before REST. `materialize/blobs.rs` takes blob ids from the REST listing (`TreeEntry.oid`), groups files into waves bounded by the call's read limit, and asks `gh_git/blobs.rs` (the shared git module: the `SystemGit` runner `ghCloneRepo` also uses, under its limiter and askpass credentials) to `fetch --stdin` them into a per-call bare store under `<home>/tmp/materialize-git/` and stream them back with `cat-file --batch` into the unchanged writer. Admission, outcomes, manifest and layout stay in `materialize`. Any git unavailability leaves the entries to per-file REST reads. Behavior and request cost: [ghStructure](../../docs/OCTOCODE_TOOLS.md#ghstructure); store lifecycle: [storage](../../docs/STORAGE_AND_LIMITS.md#materialize-git-store).
+`materialize` acquires bytes through git before REST. `materialize/blobs.rs` takes blob ids from the REST listing (`TreeEntry.oid`), groups files into waves bounded by the call's read limit, and asks `gh_git/blobs.rs` (the shared git module: the `SystemGit` runner `ghCloneRepo` also uses, under its limiter and askpass credentials) to `fetch --stdin` them into a per-call bare store under `<home>/tmp/materialize-git/` (no auto gc or maintenance after the fetch) and stream them back with `cat-file --batch --buffer` (every id is written at once, so output flushes by buffer, not per object) into the unchanged writer. Admission, outcomes, manifest and layout stay in `materialize`. Any git unavailability leaves the entries to per-file REST reads. Behavior and request cost: [ghStructure](../../docs/OCTOCODE_TOOLS.md#ghstructure); store lifecycle: [storage](../../docs/STORAGE_AND_LIMITS.md#materialize-git-store).
 
 ## Public catalog
 
@@ -115,19 +115,41 @@ locks so concurrent blob/page writes do not serialize across unrelated digests) 
 GitHub and registry responses by origin and exact
 credential, and `SavedAnswer::reuse` applies the origin's rule: a SHA-named read
 needs no question, `max-age` holds until it lapses, a validator asks (GitHub's 304
-costs no rate limit), and only GitHub search, which offers neither (repository,
-issue and commit searches state `no-cache`), takes a chosen window
-(`SEARCH_REUSE_WINDOW`, `SavedAnswer::search_reuse`). Every search sends its
+costs no rate limit), and an answer that offers neither takes a chosen, disclosed
+window (`SEARCH_REUSE_WINDOW`, `SavedAnswer::search_reuse`): GitHub search
+(repository, issue and commit searches state `no-cache`) and the GraphQL reads that
+are part of a search's answer (`execute_search_graphql`: a capped repository
+search's split counts, which count up to the end of the window a call falls in so a
+repeat asks the same counts, and the facts of the pull requests a page lists),
+registry and deps.dev
+answers that state no lifetime, and download counts whatever freshness they state
+(`RegistryClient::counts`). A registry 404 or 410 is kept only when it states a
+lifetime; a read through a typed view (`artifact/view.rs`) is kept as that view,
+under a key no whole-document read shares. Every search sends its
 ANDed terms in one order (`canonical_terms`), so every term order of it shares
 one request; a code search also asks GitHub's largest page whatever its
 `limit`, while other searches ask for the page their caller needs. A missing tag is kept as long as the registry answer that named the
 release stands (`GitHubTransport::keep_absent`). Before batch rows run, `runtime::github::BatchWarm`
 resolves shared repository refs once (`ghGetFileContent`, `ghStructure`), warms
-multi-file commit reads across concurrent GraphQL chunks with tree-entry vouching
-(`GitHubProvider::warm_files_at_commits`, also used by `ghSearchCode`'s `LinePlan`),
+commit file reads across concurrent GraphQL chunks with tree-entry vouching
+(`GitHubProvider::warm_files_at_commits`, also used by `ghSearchCode`'s `LinePlan`):
+a lone file too, whose folder's tree and blob come back in one request instead of
+two REST reads, and a regular file whose bytes it cannot vouch for (binary, cut
+past GitHub's 512 KB text) keeps the tree's proof alone, so its read asks REST for
+the bytes and no tree,
 and batches aliased pull-request first pages (`ghGetHistoryItem`). Reuse without asking is disclosed on the row by the
 time it was observed. Answers the output gate would rewrite stay in process memory,
-so no credential a provider returned reaches a file.
+so no credential a provider returned reaches a file. On disk, a save or forget leaves
+the request path: it waits in the store's pending changes, which every read in the
+process sees first, while one writer on the blocking pool applies them in order
+(the gate, the body's one hash and the store writes run there). An answer's new
+body, the list naming it and its sealed record are one store batch
+(`cache::Batch`): staged to temp files, then one hold of the store's lock and one
+capacity reservation admit them, renamed in that order so no record names a
+missing body; a batch that does not fit the budget keeps none of them. The writer is
+tracked with the rate-limit writes (`GitHubBudget::detach_write`), so
+`ToolRuntime::close` flushes it before the CLI or MCP server exits;
+`KeptAnswers::settle` waits for it where a caller names a kept body's file.
 
 Continuation storage has one authoritative location. Persistent stores read disk
 on every access and hold no duplicate in-process copy; memory-only stores retain
@@ -220,14 +242,18 @@ matching; `ghSearchCode` blob line scanning likewise uses a byte-level literal a
 and lazy per-line lowercasing so non-matching lines never allocate strings. Classification
 request sizing (`ClassificationProvider::request_sizes`) and single-question group splits
 (`ClassificationProvider::build_singles`) sanitize evidence once and measure compact JSON
-wire lengths without intermediate buffers (`json_size::bytes`), while `clasify` `sections`
+wire lengths without intermediate buffers (`json_size::bytes`); a split builds each
+request as the sender takes it (`Singles`), so only the requests in flight hold a copy of
+the state, while `clasify` `sections`
 captures resources, builds AST-grouped section units and prices pending sections in parallel
 while admitting capture and retained-plan byte budgets in deterministic input order. A request passes its parsed declaration
 document explicitly to consumers. Source edits invalidate continuation snapshots.
 A fresh request may reuse in-memory outlines, parsed declarations and name
 mentions keyed by the digest of the text they came from (or the listing that
-proves it unchanged), within the process memory budget and idle retention;
-continuation stores stay keyed by their snapshot.
+proves it unchanged), and a structureSearch page's folder counts under one proof
+of the counted folders, the directories between them and the listed root, and the
+ignore inputs they read (`structure_search/folder_counts.rs`), within the process
+memory budget and idle retention; continuation stores stay keyed by their snapshot.
 
 ## GitHub authentication
 
@@ -276,7 +302,11 @@ The CLI and MCP use the same native credential resolver. It tracks source, host,
 LSP fallbacks. Importer checks share that document between name matching and
 module reachability; each consumer keeps its own parse-quality policy. AST symbol
 requests retain declaration-only extraction, while graph scans retain reference
-counts from the same extraction.
+counts from the same extraction. A Rust outline skips function-body statements
+whose bytes hold no item keyword, attribute (`#`) or label (`'`), so they
+declare nothing; recovered parses, everything after `#[cfg(test)]`, and item
+contents (fields, variants, impl, trait, mod and extern items) are still read
+in full.
 
 `engine::text::analysis` binds immutable parser templates to each admitted raw source and composes observed spans through representation maps. The base's `response::source_evidence` projects complete origins and descriptor closures through generated wire types; graph storage persists captured correspondence instead of reconstructing it from current files. [Source correspondence](docs/engine/SOURCE_CORRESPONDENCE.md) owns public coordinate meanings, paging and resource limits.
 

@@ -85,6 +85,8 @@ pub fn external_ignore_inputs_with(root: &Path, global: GlobalIgnore) -> Vec<Pat
 /// load lazily and are cached for the life of the value.
 pub struct IgnoreRules {
     root: PathBuf,
+    /// The global ignore rules these were built under ([`Self::covers`]).
+    global_ignore: GlobalIgnore,
     /// `root` with symlinks resolved: the directories above it are read along
     /// its real path, as the walker reads them.
     real_root: Option<PathBuf>,
@@ -122,15 +124,28 @@ impl IgnoreRules {
             .flat_map(|real| real.ancestors().skip(1))
             .map(Level::load)
             .collect();
+        let global_ignore = global.clone();
         let global = PerRepository::new(global);
         Self {
             root: root.to_path_buf(),
+            global_ignore,
             real_root,
             outer_git: outer.iter().any(|level| level.has_git),
             outer,
             global,
             inner: RwLock::default(),
         }
+    }
+
+    /// Whether these rules decide every entry of a walk of `root` under
+    /// `global` as that walk's own rules would: `root` is this value's root
+    /// or a directory below it, under the same global rules. A directory
+    /// between the two is read as a walked one (its rules on its lexical
+    /// path) instead of as one above the walk (on its real path): the same
+    /// rule files, matched against the same entries. Walks of several
+    /// folders under one root then share every rule file above them.
+    pub fn covers(&self, root: &Path, global: &GlobalIgnore) -> bool {
+        root.starts_with(&self.root) && self.global_ignore == *global
     }
 
     /// The rule chain of `dir` (the root or a directory below it), built
@@ -250,25 +265,42 @@ impl IgnoreRules {
     /// entry on the way to it that a walk leaves out (a walk never enters an
     /// ignored directory). `None` when a walk reaches it.
     pub fn why(&self, path: &Path, is_dir: bool) -> Option<IgnoreReason> {
+        let (entry, (source, pattern)) = self.left_out_at(path, is_dir, |glob| {
+            (
+                glob.from().map(Path::to_path_buf),
+                glob.original().to_owned(),
+            )
+        })?;
+        Some(IgnoreReason {
+            entry,
+            line: source.as_deref().and_then(|file| rule_line(file, &pattern)),
+            source: source.map(|file| self.lexical(&file)),
+            pattern,
+        })
+    }
+
+    /// Whether a walk leaves `path` out ([`Self::why`] is `Some`), without
+    /// naming the rule: no rule file is read for its line.
+    pub fn leaves_out(&self, path: &Path, is_dir: bool) -> bool {
+        self.left_out_at(path, is_dir, |_| ()).is_some()
+    }
+
+    /// The topmost entry on the way to `path` that a walk leaves out, and
+    /// what `rule` reads of the rule that decides it.
+    fn left_out_at<T>(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        rule: impl Fn(&ignore::gitignore::Glob) -> T,
+    ) -> Option<(PathBuf, T)> {
         let relative = path.strip_prefix(&self.root).ok()?;
         let parts = relative.components().count();
         let mut prefix = self.root.clone();
         for (index, part) in relative.components().enumerate() {
             prefix.push(part);
             let prefix_is_dir = index + 1 < parts || is_dir;
-            let decided = self.decide(&prefix, prefix_is_dir, |glob| {
-                (
-                    glob.from().map(Path::to_path_buf),
-                    glob.original().to_owned(),
-                )
-            });
-            if let Match::Ignore((source, pattern)) = decided {
-                return Some(IgnoreReason {
-                    entry: prefix,
-                    line: source.as_deref().and_then(|file| rule_line(file, &pattern)),
-                    source: source.map(|file| self.lexical(&file)),
-                    pattern,
-                });
+            if let Match::Ignore(found) = self.decide(&prefix, prefix_is_dir, &rule) {
+                return Some((prefix, found));
             }
         }
         None

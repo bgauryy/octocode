@@ -44,3 +44,34 @@ fn only_a_json_record_parses_as_stored_credentials() {
     assert_eq!(parse_stored_blob("  gho_x \n"), None);
     assert_eq!(parse_stored_blob("   "), None);
 }
+
+/// A missing platform entry is asked once per process: no login writes one
+/// now. An error is no answer and is asked again; once this process writes
+/// the entry (which takes it off the record), the next request asks again.
+#[test]
+fn a_missing_platform_entry_is_asked_once() {
+    // A host no other test names: the record of missing entries is the process's.
+    let host = "missing-once.storage.test";
+    let asked = std::cell::Cell::new(0);
+    let ask = |answer: Result<Option<String>, ProviderError>| {
+        let asked = &asked;
+        move |_: &str| {
+            asked.set(asked.get() + 1);
+            answer
+        }
+    };
+    let locked = || {
+        Err(ProviderError::new(
+            ProviderErrorKind::CredentialStoreUnavailable,
+            "locked",
+        ))
+    };
+    assert!(unless_missing(host, ask(locked())).is_err());
+    for _ in 0..3 {
+        assert!(unless_missing(host, ask(Ok(None))).unwrap().is_none());
+    }
+    assert_eq!(asked.get(), 2);
+    missing().remove(host);
+    assert!(unless_missing(host, ask(Ok(None))).unwrap().is_none());
+    assert_eq!(asked.get(), 3);
+}

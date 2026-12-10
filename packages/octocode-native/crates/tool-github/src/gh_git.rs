@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use process::{GitOutput, GitRunControl, GitRunRequest, GitRunner, SystemGit};
+pub use process::{
+    GitOutput, GitRunControl, GitRunRequest, GitRunner, PROACTIVE_AUTH_FLOOR, SystemGit,
+};
 
 /// Root of the shared object stores under the Octocode home. Never a read
 /// root: local tools see checkouts, not the object store behind them.
@@ -99,6 +101,7 @@ impl GitSetup {
             deadline: self.deadline,
             path_policy: &self.path_policy,
             git: self.git.as_ref(),
+            proactive_auth: false,
         }
     }
 
@@ -168,6 +171,11 @@ pub struct GitContext<'a> {
     pub deadline: Instant,
     pub path_policy: &'a PathPolicy,
     pub git: &'a dyn GitRunner,
+    /// The remote is a repository REST reported private, and the git that
+    /// runs sends a credential with its first request
+    /// ([`PROACTIVE_AUTH_FLOOR`]): each network step sends the credential
+    /// with that request instead of after GitHub's 401 to an anonymous one.
+    pub proactive_auth: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

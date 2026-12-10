@@ -35,7 +35,7 @@ pub(super) async fn request(
             reason = "invokes this binary's own `config --manage` endpoint with kill_on_drop, MAX_RESPONSE cap, and REQUEST_TIMEOUT"
         )
     )]
-    let mut child = Command::new(executable)
+    let mut child = Command::from(octocode_engine::process::command(executable))
         .args(["config", "--manage"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

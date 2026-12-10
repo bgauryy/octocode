@@ -54,6 +54,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | Dependency | Owned job |
 |---|---|
 | `regex` | The known secret-format patterns |
+| `regex-automata` | Searching the secret-format patterns with lazy-DFA caches kept between scans and threads, charged to the memory budget |
 | `regex-syntax` (normal, build) | Deriving the prescan literals from the pattern table at build time (`build.rs`), and the regex-spelling check of request strings |
 | `aho-corasick`, `memchr` | The literal prescan that picks the candidate patterns of a text |
 | `serde` | `SanitizationResult` derives |
@@ -69,6 +70,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `regex`, `regress` | Native patterns; `regress` runs the contract's ECMAScript patterns during validation |
 | `url` | Endpoint and URI validation |
 | `base64`, `hex` | Encodings, snapshots, and receipts |
+| `sha1` | Git blob ids of the files a local row reads lines from, so each file's `worktree` state is compared with its commit by hash, no blob read (`response/checkout/objects.rs`) |
 | `secrecy` | Credential secrecy in the request lifecycle |
 | `globset` | Path-policy prune globs (`policy/prune.rs`) |
 | `flate2`, `crc32fast` | The `OCZ1` frame of persistent cache values: zlib-rs DEFLATE and a CRC-32 of the inflated bytes (`cache/compressed.rs`) |
@@ -270,13 +272,13 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 - `octocode-io`: optional `reqwest` client policy, `http` and `hyper-util` behind its `http` feature (URI and system-proxy resolution, enabled only by network crates so local tool crates link no HTTP stack), `bytes`, `futures-util`, `secrecy`, `tokio-util`, `foldhash` and `parking_lot` (the shared bounded memo and its budget), `getrandom`, `hex`, `libc` (Unix), and `tokio`. Development: `flate2`, `tempfile`, and `wiremock`.
 - `octocode-lsp`: `indexmap` with `foldhash` for the pool's bounded least-recently-used start backoffs (no LRU crate), `rustc-hash`, `simdutf8`, and `hex` for JSON-RPC framing, workspace maps, and digests; `tokio`, `serde`/`serde_json`, `toml`, `globset`, `ignore`, `url`, `which`, `libc` (Unix), `windows-sys` (Windows), `tree-sitter`, and internal crates (`octocode-io`, `octocode-engine`, `octocode-syntax`, `octocode-security`) for the language-server client, its process pool, transport and workspace discovery. Development: `tempfile`.
 - `octocode-cli` (the `octocode-mcp` binary):
-  - `clap` for arguments; `tokio` for the async runtime.
+  - `clap` for arguments; `tokio` for the async runtime (a current-thread reactor; tool work runs on its blocking pool).
   - `flate2`, `zip`, `reqwest`, `futures-util` and `url` for managed language-server downloads and installs.
   - `hyper`, `hyper-util`, `http-body-util`, `bytes`, `tokio-util`, `getrandom`, `base64` and `subtle` for the private loopback server of `octocode-mcp config view`: one-time tokens, compared in constant time.
   - `rmcp` (`server`, `transport-io`) for `octocode-mcp mcp`, the stdio MCP server: protocol framing and both protocol eras; tool listing and execution stay in this crate and the runtime.
   - `serde`, `serde_json` and `toml` for MCP client configs and skill bundles.
   - `tempfile` to stage a skill install beside its destination, so a failed replace rolls back.
-  - `junction` (Windows) for skill directory links; `libc` (Unix) for the warm server: detaching its session, its owner check, and file timestamps; `mimalloc` (Linux `musl` targets) so multi-threaded rayon/tokio allocations avoid `musl`'s global allocator lock.
+  - `junction` (Windows) for skill directory links; `libc` (Unix) for the warm server: detaching its session, its owner check, and file timestamps; `mimalloc` on every target so multi-threaded rayon/tokio allocations avoid system allocator lock contention (and glibc's per-thread arenas holding freed memory); `libmimalloc-sys` (`extended`) for the same allocator's C entry points: `tree-sitter`'s parse trees, queries and parser stacks allocate through it (`tree-sitter`, a direct dependency for `set_allocator` at startup), and `mi_collect` returns its free pages to the system when the engine releases memory.
   - Internal crates: `octocode-native`, `octocode-runtime-base`, `octocode-providers`, `octocode-github`, `octocode-lsp`, `octocode-engine`, `octocode-security`, `octocode-io`, and `octocode-contract-types`.
   - Development: `wiremock` and `octocode-test-support`.
 

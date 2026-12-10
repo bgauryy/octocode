@@ -389,3 +389,43 @@ fn selected_provider_answers_roundtrip_without_loss() {
     let answers: ProviderAnswers = serde_json::from_value(raw.clone()).expect("answers");
     assert_eq!(serde_json::to_value(answers).expect("serialized"), raw);
 }
+
+/// One request's answer key names the server configuration, never the
+/// order a map of it was built in: two clients of one configuration, their
+/// environments filled in different orders, key every request alike, so a
+/// later client (after an idle restart, or in a process restoring a
+/// continuation) finds the answers an earlier one recorded.
+#[test]
+fn answer_keys_do_not_depend_on_environment_order() {
+    let names = (0..32)
+        .map(|n| format!("OCTO_ENV_{n:02}"))
+        .collect::<Vec<_>>();
+    let environment = |order: &mut dyn Iterator<Item = &String>| {
+        let mut env = std::collections::HashMap::new();
+        for name in order {
+            env.insert(name.clone(), format!("value of {name}"));
+        }
+        LspLanguageServerConfig {
+            env: Some(env),
+            initialization_options: Some(json!({"b": 1, "a": {"y": 2, "x": 3}})),
+            ..ts_config()
+        }
+    };
+    let forward = NativeLspClient::new(environment(&mut names.iter()));
+    let backward = NativeLspClient::new(environment(&mut names.iter().rev()));
+    let params =
+        json!({"textDocument": {"uri": "file:///a.ts"}, "position": {"line": 1, "character": 2}});
+    for settle in [None, Some(Duration::from_millis(5))] {
+        assert_eq!(
+            forward.answer_key("textDocument/references", &params, settle),
+            backward.answer_key("textDocument/references", &params, settle),
+        );
+    }
+    // A configuration that differs keys differently.
+    let mut other = environment(&mut names.iter());
+    other.args = Some(vec!["--stdio".into(), "--other".into()]);
+    assert_ne!(
+        forward.answer_key("textDocument/references", &params, None),
+        NativeLspClient::new(other).answer_key("textDocument/references", &params, None),
+    );
+}

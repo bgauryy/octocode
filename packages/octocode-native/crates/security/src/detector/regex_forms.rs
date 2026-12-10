@@ -1,5 +1,5 @@
-//! The compiled forms of each secret pattern, and the handles a thread searches
-//! them through.
+//! The compiled forms of each secret pattern, and the search caches a scan
+//! runs them with.
 //!
 //! A pattern's Unicode classes are most of the detector's memory: `[\\w-]{80,120}`
 //! expands a Unicode class 120 times (6.6 MB for one pattern, against 19 KB in
@@ -13,17 +13,19 @@
 //! secrets: a token with one accented letter, or a key name or spacing outside
 //! ASCII, stops matching.
 //!
-//! A compiled regex keeps a search cache for each thread that searches it at once:
-//! its lazy DFAs' tables, sized by the pattern's NFA states when the cache is made,
-//! and the states they build as they search. A thread reaches each pattern through
-//! its own handle ([`with_handles`]), a clone that shares the compiled program and
-//! owns its cache, so the cache ends with the thread: the threads of one search
-//! take theirs with them, instead of leaving one per thread in the process.
+//! Every thread searches the one compiled regex of a pattern, each search with
+//! a cache of its own: its lazy DFAs' tables, sized by the pattern's NFA states
+//! when the cache is made, and the states they build as they search. A search
+//! takes a cache of its pattern from the process's pool ([`CACHES`]) and puts it
+//! back when it ends, so a later search of the pattern, on any thread, in this
+//! call or a later one, runs with the states earlier searches built, and a
+//! pattern holds only as many caches as searches of it ever ran at once, at most
+//! one per core of the host.
 use super::super::patterns::PATTERNS;
-use regex::Regex;
+use regex_automata::meta::{self, Cache, Regex};
+use regex_automata::util::syntax;
 use regex_syntax::hir::{Class, HirKind};
-use std::cell::Cell;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 type Cells = LazyLock<Vec<OnceLock<Regex>>>;
 
@@ -125,14 +127,14 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
     // CRLF mode: a multi-line `$` also ends a line before `\r\n`, so a value
     // in a CRLF file ends where it does in an LF one.
     cells[idx].get_or_init(|| {
-        builder(&source(), LAZY_DFA_BYTES)
-            .build()
+        builder(LAZY_DFA_BYTES)
+            .build(&source())
             .expect(PATTERNS[idx].name)
     })
 }
 
-/// Each per-thread lazy DFA's cache, at most: below the 2 MiB default so
-/// worker handles stay lean, and large enough that every pattern searches
+/// Each search cache's lazy DFA, at most: below the 2 MiB default so kept
+/// caches stay lean, and large enough that every pattern searches
 /// with one. A cache too small for a pattern's states (the labelled
 /// assignments' did not fit 256 KiB) leaves it to the PikeVM on every text:
 /// measured on 6 MB of this repository's source, 1.85 s for the patterns'
@@ -140,11 +142,24 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
 /// grows only as a search builds states.
 const LAZY_DFA_BYTES: usize = 1024 * 1024;
 
-/// The builder of a pattern's regex from `source`, with a lazy DFA cache of
-/// `dfa_bytes` at most.
-fn builder(source: &str, dfa_bytes: usize) -> regex::RegexBuilder {
-    let mut builder = regex::RegexBuilder::new(source);
-    builder.crlf(true).dfa_size_limit(dfa_bytes);
+/// The NFA size a pattern may compile to: the `regex` crate's default.
+const NFA_BYTES: usize = 10 * (1 << 20);
+
+/// The builder of a pattern's regex, with a lazy DFA cache of `dfa_bytes` at
+/// most: configured as the `regex` crate configures a `Regex` (leftmost-first,
+/// UTF-8, no empty match inside a character), plus CRLF mode, so a pattern
+/// matches what it matched through that crate.
+pub(super) fn builder(dfa_bytes: usize) -> meta::Builder {
+    let mut builder = meta::Builder::new();
+    builder
+        .configure(
+            meta::Config::new()
+                .match_kind(regex_automata::MatchKind::LeftmostFirst)
+                .utf8_empty(true)
+                .nfa_size_limit(Some(NFA_BYTES))
+                .hybrid_cache_capacity(dfa_bytes),
+        )
+        .syntax(syntax::Config::new().utf8(true).crlf(true));
     builder
 }
 
@@ -230,31 +245,265 @@ impl Classes {
             Self::Unicode => pattern_regex(idx),
         }
     }
+
+    /// The form pattern `idx` is searched in for a text this form serves: a
+    /// pattern without Unicode classes has only its ASCII form.
+    fn effective(self, idx: usize) -> Self {
+        if self == Self::Unicode && NEEDS_UNICODE[idx] {
+            Self::Unicode
+        } else {
+            Self::Ascii
+        }
+    }
 }
 
-/// One thread's handles on the compiled patterns, by form and pattern index:
-/// each made on the thread's first search of that pattern in that form.
-#[derive(Default)]
-pub(super) struct Handles {
-    ascii: Vec<Option<Regex>>,
-    unicode: Vec<Option<Regex>>,
+/// What a scan searches pattern `idx` with, in the form `classes` serves: the
+/// regex, and a cache made from that regex.
+pub(super) trait Search {
+    fn search(&mut self, classes: Classes, idx: usize) -> (&Regex, &mut Cache);
 }
 
-impl Handles {
-    /// Handles on every pattern in both forms whose lazy DFA may hold at most
-    /// `dfa_bytes`: a search through them runs another engine when that is too
-    /// small for a pattern.
+/// The caches of one pattern in one form that no search holds now, each with
+/// the bytes it counts against the budget ([`KeptBytes`]).
+type Kept = Mutex<Vec<(Cache, usize)>>;
+
+/// What the search caches kept between scans count against
+/// ([`on_kept_caches`]).
+#[derive(Clone, Copy, Debug)]
+pub struct KeptBytes {
+    /// Count `bytes` more kept; `false` when they do not fit, and the cache is
+    /// dropped instead of kept.
+    pub admit: fn(usize) -> bool,
+    /// Count `bytes` no longer kept.
+    pub release: fn(usize),
+}
+
+static KEPT_BYTES: OnceLock<KeptBytes> = OnceLock::new();
+
+/// Count the search caches the detector keeps between scans against `budget`:
+/// the binary's memory budget, which other holders give way to. Set once,
+/// before the first scan; a later call is ignored. Unset, each pattern keeps
+/// at most one cache per core and nothing more bounds them.
+pub fn on_kept_caches(budget: KeptBytes) {
+    let _ = KEPT_BYTES.set(budget);
+}
+
+fn process_budget() -> Option<KeptBytes> {
+    KEPT_BYTES.get().copied()
+}
+
+/// The search caches kept between searches, by form and pattern: a search
+/// takes one of its pattern's kept caches, or makes one when none is free, and
+/// puts it back when it ends, unless it panicked. A pattern keeps at most one
+/// cache per core: more searches than that never run in parallel on the host,
+/// so a cache past it is dropped. Each kept cache counts its bytes against the
+/// pool's budget, which may refuse it: then it is dropped too.
+pub(super) struct CachePool {
+    kept: LazyLock<[Vec<Kept>; 2]>,
+    budget: fn() -> Option<KeptBytes>,
+    /// The caches made so far.
     #[cfg(test)]
+    made: std::sync::atomic::AtomicUsize,
+}
+
+/// The process's pool: every scan of [`super::secret_spans_in`] searches through it.
+pub(super) static CACHES: CachePool = CachePool::charged_to(process_budget);
+
+/// The cores of the host: the most searches that run in parallel.
+pub(super) fn cores() -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES
+        .get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
+}
+
+fn kept_tables() -> [Vec<Kept>; 2] {
+    let table = || PATTERNS.iter().map(|_| Kept::default()).collect();
+    [table(), table()]
+}
+
+impl CachePool {
+    /// A pool whose kept caches count against nothing.
+    #[cfg(test)]
+    pub(super) const fn new() -> Self {
+        Self::charged_to(|| None)
+    }
+
+    /// A pool whose kept caches count against what `budget` names.
+    pub(super) const fn charged_to(budget: fn() -> Option<KeptBytes>) -> Self {
+        Self {
+            kept: LazyLock::new(kept_tables),
+            budget,
+            #[cfg(test)]
+            made: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn slot(&self, form: Classes, idx: usize) -> &Kept {
+        &self.kept[usize::from(form == Classes::Unicode)][idx]
+    }
+
+    /// A cache of pattern `idx` in `form`, and the bytes it counts already.
+    fn take(&self, form: Classes, idx: usize) -> (Cache, usize) {
+        let kept = self
+            .slot(form, idx)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        kept.unwrap_or_else(|| {
+            #[cfg(test)]
+            self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (form.regex(idx).create_cache(), 0)
+        })
+    }
+
+    /// Keep `cache`, which counts `charged` bytes already, when the pattern has
+    /// room for it and the budget admits what it grew by since; else drop it
+    /// and give back what it counted.
+    fn keep(&self, form: Classes, idx: usize, cache: Cache, charged: usize) {
+        let bytes = cache.memory_usage();
+        let slot = self.slot(form, idx);
+        let budget = (self.budget)();
+        let room = slot.lock().unwrap_or_else(PoisonError::into_inner).len() < cores();
+        let admitted = room
+            && (bytes <= charged || budget.is_none_or(|budget| (budget.admit)(bytes - charged)));
+        // What the budget counts for the cache now.
+        let counted = bytes.max(charged);
+        if admitted {
+            let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.len() < cores() {
+                kept.push((cache, bytes));
+                drop(kept);
+                // A cache that holds less than it counted gives the rest back.
+                self.discard(counted - bytes);
+                return;
+            }
+        }
+        self.discard(if admitted { counted } else { charged });
+    }
+
+    /// Give back the `charged` bytes of a cache that is dropped.
+    fn discard(&self, charged: usize) {
+        if let Some(budget) = (self.budget)()
+            && charged > 0
+        {
+            (budget.release)(charged);
+        }
+    }
+
+    /// A scan's hold on this pool: it holds one cache at a time, its current
+    /// search's.
+    pub(super) fn hold(&self) -> Held<'_> {
+        Held {
+            pool: self,
+            current: None,
+        }
+    }
+
+    /// The caches made so far.
+    #[cfg(test)]
+    pub(super) fn made(&self) -> usize {
+        self.made.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The bytes the kept caches count against the budget.
+    #[cfg(test)]
+    pub(super) fn charged(&self) -> usize {
+        self.kept
+            .iter()
+            .flatten()
+            .map(|kept| {
+                let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.iter().map(|(_, charged)| charged).sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// The caches kept now, and the bytes they hold.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> (usize, usize) {
+        self.kept
+            .iter()
+            .flatten()
+            .fold((0, 0), |(count, bytes), kept| {
+                let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                let held: usize = kept.iter().map(|(cache, _)| cache.memory_usage()).sum();
+                (count + kept.len(), bytes + held)
+            })
+    }
+
+    /// The most caches one pattern keeps in one form.
+    #[cfg(test)]
+    pub(super) fn most_kept(&self) -> usize {
+        self.kept
+            .iter()
+            .flatten()
+            .map(|kept| kept.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// One scan's hold on a [`CachePool`]: the cache of its current search, put
+/// back when the next search starts or the scan ends.
+pub(super) struct Held<'p> {
+    pool: &'p CachePool,
+    /// The current search's pattern, form, cache and the bytes it counts.
+    current: Option<(Classes, usize, Cache, usize)>,
+}
+
+impl Held<'_> {
+    fn put_back(&mut self) {
+        if let Some((form, idx, cache, charged)) = self.current.take() {
+            self.pool.keep(form, idx, cache, charged);
+        }
+    }
+}
+
+impl Search for Held<'_> {
+    fn search(&mut self, classes: Classes, idx: usize) -> (&Regex, &mut Cache) {
+        self.put_back();
+        let form = classes.effective(idx);
+        let (cache, charged) = self.pool.take(form, idx);
+        let (_, _, cache, _) = self.current.insert((form, idx, cache, charged));
+        (form.regex(idx), cache)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.put_back();
+        } else if let Some((_, _, _, charged)) = self.current.take() {
+            // A scan that panicked may have left its cache mid-search: it is
+            // dropped.
+            self.pool.discard(charged);
+        }
+    }
+}
+
+/// Every pattern compiled in both forms with a lazy DFA of `dfa_bytes` at
+/// most, with caches of its own: a search through them runs another engine
+/// when that is too small for a pattern.
+#[cfg(test)]
+pub(super) struct Compiled {
+    ascii: Vec<(Regex, Cache)>,
+    unicode: Vec<Option<(Regex, Cache)>>,
+}
+
+#[cfg(test)]
+impl Compiled {
     pub(super) fn with_dfa_limit(dfa_bytes: usize) -> Self {
         let compile = |source: String| {
-            builder(&source, dfa_bytes)
-                .build()
-                .unwrap_or_else(|error| panic!("{error}"))
+            let regex = builder(dfa_bytes)
+                .build(&source)
+                .unwrap_or_else(|error| panic!("{error}"));
+            let cache = regex.create_cache();
+            (regex, cache)
         };
         Self {
             ascii: PATTERNS
                 .iter()
-                .map(|p| Some(compile(ascii_classes(&ascii_word_boundaries(p.regex)))))
+                .map(|p| compile(ascii_classes(&ascii_word_boundaries(p.regex))))
                 .collect(),
             unicode: PATTERNS
                 .iter()
@@ -263,44 +512,19 @@ impl Handles {
                 .collect(),
         }
     }
+}
 
-    /// No handle yet.
-    const NONE: Self = Self {
-        ascii: Vec::new(),
-        unicode: Vec::new(),
-    };
-
-    /// This thread's handle on pattern `idx` compiled as `classes` says.
-    pub(super) fn regex(&mut self, classes: Classes, idx: usize) -> &Regex {
-        let effective = if classes == Classes::Unicode && NEEDS_UNICODE[idx] {
-            Classes::Unicode
-        } else {
-            Classes::Ascii
+#[cfg(test)]
+impl Search for Compiled {
+    fn search(&mut self, classes: Classes, idx: usize) -> (&Regex, &mut Cache) {
+        let found = match classes.effective(idx) {
+            Classes::Unicode => self.unicode[idx].as_mut(),
+            Classes::Ascii => None,
         };
-        let handles = match effective {
-            Classes::Ascii => &mut self.ascii,
-            Classes::Unicode => &mut self.unicode,
+        let (regex, cache) = match found {
+            Some(found) => found,
+            None => &mut self.ascii[idx],
         };
-        if handles.is_empty() {
-            handles.resize_with(PATTERNS.len(), || None);
-        }
-        handles[idx].get_or_insert_with(|| effective.regex(idx).clone())
+        (&*regex, cache)
     }
-}
-
-thread_local! {
-    /// The handles of the thread: dropped, with the caches they own, when it ends.
-    static HANDLES: Cell<Handles> = const { Cell::new(Handles::NONE) };
-}
-
-/// `search` run with this thread's [`Handles`]. They are taken out of the
-/// thread's slot for the search and put back after it, so a search never
-/// finds the slot in use; a thread whose slot is gone (it is ending) searches
-/// through handles of its own for this search.
-pub(super) fn with_handles<R>(search: impl FnOnce(&mut Handles) -> R) -> R {
-    let mut handles = HANDLES.try_with(Cell::take).unwrap_or_default();
-    let found = search(&mut handles);
-    // A slot that is gone takes nothing back: the handles drop here.
-    let _ = HANDLES.try_with(|slot| slot.set(handles));
-    found
 }

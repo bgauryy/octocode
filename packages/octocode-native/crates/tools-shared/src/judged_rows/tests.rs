@@ -79,7 +79,9 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
 
     // 1. `redacted_text_stamped` (localSearch) scans once and populates STAMPED_PASSES.
     let before = scanned();
-    assert!(redacted_text_stamped(clean_src, &clean_path, Some(stamp_one), &security).is_none());
+    assert!(
+        redacted_text_stamped(clean_src, &clean_path, Some(stamp_one), &security, None).is_none()
+    );
     assert_eq!(scanned() - before, clean_src.len());
 
     // 2. `judged_text_stamped` (astSearch / lspSearch) and `scanned_whole_stamped`
@@ -162,12 +164,12 @@ fn inodeless_stamps_verify_content_digest_on_same_size_same_mtime_overwrite() {
     };
 
     // Seed STAMPED_PASSES with the clean source at `inode == 0`.
-    assert!(redacted_text_stamped(&clean_src, &path, Some(inodeless), &security).is_none());
+    assert!(redacted_text_stamped(&clean_src, &path, Some(inodeless), &security, None).is_none());
     assert!(!judged_text_stamped(&clean_src, &path, Some(inodeless), &security).is_redacted());
 
     // Overwriting with a secret of the exact same byte length and identical
     // inodeless stamp MUST NOT reuse the clean pass and leak the raw secret.
-    let redacted = redacted_text_stamped(&secret_src, &path, Some(inodeless), &security)
+    let redacted = redacted_text_stamped(&secret_src, &path, Some(inodeless), &security, None)
         .expect("secret overwrite must be redacted");
     assert!(redacted.is_redacted());
     assert!(!redacted.lines(1, 1).expect("line 1").contains(&secret));
@@ -175,4 +177,29 @@ fn inodeless_stamps_verify_content_digest_on_same_size_same_mtime_overwrite() {
     let fetched = scanned_whole_stamped(&secret_src, &path, Some(inodeless), &security);
     assert!(!fetched.contains(&secret), "{fetched}");
     assert!(known_settled_lines(&path, inodeless).is_none());
+}
+
+#[test]
+fn a_stamped_judgment_of_a_read_takes_its_digest_from_the_read() {
+    let security = ContentSecurity::new();
+    let root = tempfile::tempdir().expect("fixture");
+    let path = root.path().join("read_once.rs");
+    let bytes = b"pub fn read_once() -> u8 { 1 }\n";
+    // No reliable inode: the stamp needs the digest too.
+    let stamp = octocode_engine::stamp::SourceStamp {
+        size: bytes.len() as u64,
+        modified_ns: 20_000,
+        changed_ns: 20_000,
+        inode: 0,
+    };
+    let read = octocode_engine::digest::LazyDigest::new(bytes);
+    let whole = read.get();
+    let text = std::str::from_utf8(bytes)
+        .expect("utf-8")
+        .strip_suffix('\n')
+        .expect("final line break");
+    let before = octocode_engine::digest::hashed_bytes();
+    assert!(redacted_text_stamped(text, &path, Some(stamp), &security, Some(&read)).is_none());
+    assert_eq!(octocode_engine::digest::hashed_bytes() - before, 0);
+    assert_eq!(read.get(), whole);
 }

@@ -40,8 +40,8 @@ pub use budget::{
     AuthAdmission, ClientWait, ClientWaitKind, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey,
 };
 pub use content::{
-    ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, GitHubProvider, Submodule,
-    decode_content, is_full_sha,
+    ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, FilesAtRef, GitHubProvider,
+    ReadAhead, Submodule, decode_content, is_full_sha,
 };
 pub use endpoint::{
     Deployment, GitHubEndpoint, api_base_for_host, credential_host, is_loopback, names_localhost,

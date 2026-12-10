@@ -243,7 +243,7 @@ fn constructor_recovery_never_taints_a_healthy_neighbor() {
         octocode_engine::graph::GraphParseAssessment::Parsed { .. }
     ));
     let expired = extract_graph_facts_with_metadata_before(
-        source,
+        &octocode_engine::text::analysis::AdmittedSource::from_text(source),
         "a.java",
         "java",
         std::time::Instant::now() - std::time::Duration::from_millis(1),
@@ -315,7 +315,7 @@ fn every_installed_call_adapter_has_a_positive_and_declaration_only_control() {
             == octocode_engine::graph::GraphCallBinding::SyntaxLookup
             && call.callee == "work"));
         let lean = super::super::extract_facts_before(
-            source,
+            &octocode_engine::text::analysis::AdmittedSource::from_text(source),
             &path,
             ext,
             crate::signatures::extractor::whole_file_deadline(),

@@ -37,6 +37,10 @@ pub struct RefMemo {
     /// ([`crate::GitHubProvider::warm_files_at_commits`]): a row's file read
     /// waits for that before it asks for itself.
     warms_files: bool,
+    /// The origin refused the credential when the batch read its rows'
+    /// files ahead: each row's file read is that refusal, with nothing sent
+    /// ([`Self::files_warmed`]).
+    files_refused: Mutex<Option<ProviderError>>,
     /// The batch also reads its rows' pull requests in one GraphQL request:
     /// each row's own first-page read, by its document and variables (the
     /// request body), answered from it ([`Self::record_pull_request`]).
@@ -59,6 +63,7 @@ impl RefMemo {
             repositories: Mutex::default(),
             observed: Mutex::default(),
             warms_files: false,
+            files_refused: Mutex::default(),
             warms_pull_requests: false,
             pull_requests: Mutex::default(),
         }
@@ -82,10 +87,31 @@ impl RefMemo {
 
     /// Waits until the batch's warm-up is done when it reads files ahead,
     /// so a row's read finds what it kept instead of racing it.
-    pub(crate) async fn files_warmed(&self) {
-        if self.warms_files {
-            let _ = self.known.subscribe().wait_for(|known| *known).await;
+    ///
+    /// When the origin refused the credential on that read, the row's read is
+    /// that refusal: the same credential is refused whatever it asks.
+    pub(crate) async fn files_warmed(&self) -> Result<(), ProviderError> {
+        if !self.warms_files {
+            return Ok(());
         }
+        let _ = self.known.subscribe().wait_for(|known| *known).await;
+        match &*self
+            .files_refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            Some(refused) => Err(refused.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// The origin refused the credential when the batch read its rows'
+    /// files ahead ([`crate::GitHubProvider::warm_files_at_commits`]).
+    pub fn record_files_refused(&self, refused: ProviderError) {
+        self.files_refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(refused);
     }
 
     /// The answer the batch's aliased read gave a row's own pull-request

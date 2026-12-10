@@ -77,6 +77,111 @@ fn tool_spans(text: &str, tools: &[Value]) -> Result<Vec<(usize, usize)>, Box<dy
     Ok(spans)
 }
 
+/// Byte span of top-level field `field_name` inside a compact JSON object,
+/// verified to parse back to `expected`.
+fn object_field_span(
+    object_text: &str,
+    field_name: &str,
+    expected: &Value,
+    label: &str,
+) -> Result<(usize, usize), Box<dyn Error>> {
+    let bytes = object_text.as_bytes();
+    let (mut depth, mut index) = (0usize, 0usize);
+    let (mut current_key, mut after_colon) = ("", false);
+    let mut target_start: Option<usize> = None;
+    let mut found: Option<(usize, usize)> = None;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                let open = index + 1;
+                index = open;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                if depth == 1 {
+                    if !after_colon {
+                        current_key = &object_text[open..index];
+                    } else if current_key == field_name && target_start.is_none() {
+                        found = Some((open - 1, index + 1));
+                        after_colon = false;
+                    } else {
+                        after_colon = false;
+                    }
+                }
+            }
+            b':' if depth == 1 => {
+                after_colon = true;
+            }
+            b',' if depth == 1 => {
+                after_colon = false;
+            }
+            b'{' | b'[' => {
+                if depth == 1 && after_colon && current_key == field_name {
+                    target_start = Some(index);
+                }
+                depth += 1;
+            }
+            b'}' | b']' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid(format!("{label} JSON is unbalanced")))?;
+                if depth == 1 {
+                    if let Some(start) = target_start.take() {
+                        found = Some((start, index + 1));
+                    }
+                    after_colon = false;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let (start, end) =
+        found.ok_or_else(|| invalid(format!("{label} lacks field {field_name:?}")))?;
+    if serde_json::from_str::<Value>(&object_text[start..end])? != *expected {
+        return Err(invalid(format!(
+            "{label} span for {field_name:?} does not parse back to expected value"
+        )));
+    }
+    Ok((start, end))
+}
+
+/// `(name, start, end)` spans of each presentation tool's `mcp` object inside
+/// compact `presentation_text`.
+fn presentation_mcp_spans(
+    presentation_text: &str,
+    presentation: &Value,
+) -> Result<String, Box<dyn Error>> {
+    let tools = presentation
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
+    let spans = tool_spans(presentation_text, tools)?;
+    let mut out = Vec::with_capacity(tools.len());
+    for (index, ((t_start, t_end), tool)) in spans.iter().zip(tools).enumerate() {
+        let name = string(
+            tool.get("name")
+                .ok_or_else(|| invalid(format!("cli presentation tools[{index}] has no name")))?,
+            "cli presentation tool name",
+        )?;
+        let mcp = tool
+            .get("mcp")
+            .ok_or_else(|| invalid(format!("cli presentation tools[{index}] has no mcp")))?;
+        let (rel_start, rel_end) = object_field_span(
+            &presentation_text[*t_start..*t_end],
+            "mcp",
+            mcp,
+            "cli presentation tool",
+        )?;
+        out.push(format!(
+            "({name:?}, {}, {})",
+            t_start + rel_start,
+            t_start + rel_end
+        ));
+    }
+    Ok(out.join(", "))
+}
+
 /// The CLI presentation parts every command line reads, so a CLI process
 /// never parses the whole presentation (its `schema` views) to build its
 /// flags: each tool's `name`, `cli` and `selection.cli` as compact JSON, and
@@ -205,13 +310,26 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
     }
     // CLI discovery content (`schema`, `<tool> --help`) is projected from the
     // same core contract; a different fingerprint means a partial regeneration.
-    let presentation_text = fs::read_to_string(file("cli-presentation.json"))?;
-    let presentation: Value = serde_json::from_str(&presentation_text)?;
+    // Re-serialize compactly so embedded `.rodata` drops indentation whitespace
+    // and byte spans below match the exact embedded bytes.
+    let raw_presentation_bytes = fs::read(file("cli-presentation.json"))?;
+    let presentation: Value = serde_json::from_slice(&raw_presentation_bytes)?;
     if presentation.get("fingerprint").and_then(Value::as_str) != Some(fingerprint) {
         return Err(invalid(
             "octocode-config contract/cli-presentation.json does not match tool-contract.json; run `yarn workspace @octocodeai/config generate:tool-contract`",
         ));
     }
+    let presentation_text = serde_json::to_string(&presentation)?;
+    let instructions_value = presentation
+        .get("instructions")
+        .ok_or_else(|| invalid("cli presentation has no instructions"))?;
+    let (inst_start, inst_end) = object_field_span(
+        &presentation_text,
+        "instructions",
+        instructions_value,
+        "cli presentation",
+    )?;
+    let mcp_spans = presentation_mcp_spans(&presentation_text, &presentation)?;
     let cli_help = cli_tool_help(&presentation)?;
     let cli_triggers = cli_tool_triggers(&presentation)?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
@@ -246,6 +364,10 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
          pub const CONTRACT_TOOL_SPANS: [(usize, usize); {}] = [{}];\n\
          /// CLI discovery content projected from the same contract by octocode-config.\n\
          pub const CLI_PRESENTATION_JSON: &str = {};\n\
+         /// Byte span of `instructions` in `CLI_PRESENTATION_JSON`.\n\
+         pub const CLI_PRESENTATION_INSTRUCTIONS_SPAN: (usize, usize) = ({inst_start}, {inst_end});\n\
+         /// `(name, start, end)` byte span of each presentation tool's `mcp` object in `CLI_PRESENTATION_JSON`.\n\
+         pub const CLI_PRESENTATION_MCP_SPANS: &[(&str, usize, usize)] = &[{mcp_spans}];\n\
          /// Each presentation tool's `<tool> --help` section, by name.\n\
          pub const CLI_TOOL_HELP: &[(&str, &str)] = &[{}];\n\
          /// When to use each presentation tool, by name.\n\

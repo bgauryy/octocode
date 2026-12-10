@@ -10,6 +10,7 @@
 //! own. It sits with the providers, below both tools, so each tool imports it
 //! and it imports neither.
 use super::{ArtifactError, ArtifactHttpResponse};
+use octocode_github::AnswerBody;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::{OnceCell, Semaphore, SemaphorePermit};
@@ -21,8 +22,9 @@ use tokio::sync::{OnceCell, Semaphore, SemaphorePermit};
 pub struct CallShare {
     /// Upstream requests by what they ask: a registry read (origin,
     /// credential, URL, media type and validator), an OSV query body or
-    /// record read. The raw answer is shared; each row reads it as its own.
-    pub(crate) requests: Flights<Result<ArtifactHttpResponse, ArtifactError>>,
+    /// record read. The raw answer is shared ([`Shared`]); each row reads
+    /// it as its own.
+    pub(crate) requests: Flights<Result<Shared, ArtifactError>>,
     /// Facts derived from one immutable registry resource (a crate
     /// release's VCS info).
     pub(crate) facts: Flights<Option<String>>,
@@ -47,6 +49,53 @@ impl CallShare {
             .acquire()
             .await
             .ok()
+    }
+}
+
+/// An upstream answer as a call's rows share it: each asker of a request
+/// ([`Flights::once`]) gets a handle on the one body received, never a copy
+/// (a registry document can run to megabytes).
+#[derive(Clone, Debug)]
+pub(crate) struct Shared {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: SharedBody,
+}
+
+/// A shared answer's body: text, as kept answers hold it (keeping it shares
+/// the buffer), else the bytes received.
+#[derive(Clone)]
+pub(crate) enum SharedBody {
+    Text(AnswerBody),
+    Bytes(Arc<Vec<u8>>),
+}
+
+impl SharedBody {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
+impl std::fmt::Debug for SharedBody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "SharedBody({} bytes)", self.bytes().len())
+    }
+}
+
+impl From<ArtifactHttpResponse> for Shared {
+    fn from(response: ArtifactHttpResponse) -> Self {
+        let body = match String::from_utf8(response.body) {
+            Ok(text) => SharedBody::Text(AnswerBody::from(text)),
+            Err(error) => SharedBody::Bytes(Arc::new(error.into_bytes())),
+        };
+        Self {
+            status: response.status,
+            headers: response.headers,
+            body,
+        }
     }
 }
 

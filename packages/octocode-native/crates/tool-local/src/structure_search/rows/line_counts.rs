@@ -57,7 +57,7 @@ impl Lines {
 /// reads files, and kernel time grows with concurrent openers while wall
 /// time levels off: over 2,280 files (warm cache, 12 cores, macOS) 4 workers
 /// took 38-42 ms wall and 0.13 s sys, 12 workers 54-57 ms and 0.55-0.62 s.
-const FILE_OPEN_WORKERS: usize = 4;
+pub(in crate::structure_search) const FILE_OPEN_WORKERS: usize = 4;
 
 /// Workers for counting `entries` files ([`octocode_tools_shared::workers::workers`]),
 /// at most [`FILE_OPEN_WORKERS`].
@@ -237,11 +237,9 @@ fn line_count_at(
     // Revalidate immediately before reading: discovery authorization is not
     // permission to follow a changed link or open a special file: a link to
     // a directory has no lines, and `open_regular` refuses any other
-    // non-regular target (a FIFO).
-    let Ok(validated) = paths.validate(path) else {
-        return Ok(Some(Lines::Unreadable));
-    };
-    let Ok(meta) = std::fs::symlink_metadata(&validated.canonical) else {
+    // non-regular target (a FIFO). The check's own stat of the canonical
+    // path (which holds no link) is the entry's metadata: no second stat.
+    let Ok((validated, meta)) = paths.validate_with_metadata(path) else {
         return Ok(Some(Lines::Unreadable));
     };
     if meta.is_dir() {

@@ -237,6 +237,20 @@ test('every cargo-xwin job, build or check, holds one exclusive machine-wide loc
   assert.equal(kinds.size, 1, [...kinds].join(', '));
 });
 
+test('orderTargetsForParallelism never queues two win32 targets back to back while others remain', () => {
+  const { orderTargetsForParallelism } = require('../scripts/build-native.cjs');
+  const { PLATFORMS } = require('../bin/platform.cjs');
+  const targets = Object.keys(PLATFORMS);
+  const ordered = orderTargetsForParallelism(targets);
+  assert.deepEqual([...ordered].sort(), [...targets].sort());
+  const isWin = target => target.startsWith('win32-');
+  const others = targets.filter(target => !isWin(target)).length;
+  const wins = targets.length - others;
+  assert.ok(wins >= 2 && others >= wins - 1);
+  for (let i = 1; i < ordered.length; i++) assert.ok(!(isWin(ordered[i]) && isWin(ordered[i - 1])), ordered.join());
+  assert.deepEqual(orderTargetsForParallelism(['a', 'b']), ['a', 'b']);
+});
+
 test('only a staged release --all build drops its platform build dir; target/ itself never', () => {
   const { buildDirToDrop, targetDir } = require('../scripts/build-native.cjs');
   const all = { all: true, release: true, check: false };

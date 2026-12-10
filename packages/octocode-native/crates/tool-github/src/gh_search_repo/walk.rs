@@ -1,6 +1,6 @@
 //! The repositories one page may show, read from its row offset in GitHub's
 //! order: provider pages of one size for the whole walk, read until they hold
-//! more rows than the page can show, the first page's `limit`, or the end.
+//! more rows than the page can show, the page's `limit`, or the end.
 use crate::gh_shared::SearchWindow;
 use octocode_github::{
     GitHubProvider, ProviderError, RepositorySearchItem, RepositorySearchRequest, RequestContext,
@@ -14,7 +14,7 @@ pub struct Candidate {
 }
 
 /// Whether the rows read so far are enough for the page: more than it can
-/// show, or the first page's `limit`. Reading stops there.
+/// show, or the page's `limit`. Reading stops there.
 pub trait Enough {
     fn holds(&mut self, rows: &[Candidate]) -> bool;
 }
@@ -23,8 +23,7 @@ pub trait Enough {
 /// shaped row without `owner`, which a page whose rows share it states once
 /// (`/data/owner`), and with it once two of them name different owners,
 /// since no page showing both states it once. Rows past the window are
-/// surely past what the page shows; a first page also stops at `limit`
-/// rows.
+/// surely past what the page shows; a page also stops at `limit` rows.
 pub(super) struct Window<'a> {
     chars: usize,
     limit: Option<usize>,

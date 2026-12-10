@@ -93,9 +93,15 @@ fn explicit_grammar_and_source_changes_are_read_directly() {
         octocode_syntax::signatures::extract_declarations_document(source, "script").as_ref(),
         "extensionless behavior belongs to the grammar owner"
     );
-    let parsed = document(source, "script", Some("ts")).expect("override");
+    let parsed =
+        document(&AdmittedSource::from_text(source), "script", Some("ts")).expect("override");
     assert!(parsed.declarations.iter().any(|d| d.name == "hello"));
-    let edited = document("export function changed() {}", "script", Some("ts")).expect("edit");
+    let edited = document(
+        &AdmittedSource::from_text("export function changed() {}"),
+        "script",
+        Some("ts"),
+    )
+    .expect("edit");
     assert!(edited.declarations.iter().any(|d| d.name == "changed"));
     assert!(!edited.declarations.iter().any(|d| d.name == "hello"));
 }

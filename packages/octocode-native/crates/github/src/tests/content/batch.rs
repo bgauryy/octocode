@@ -128,6 +128,27 @@ impl Answers {
 /// group of a document's `r{g}` alias found by its owner variable `o{g}`.
 struct Repositories(Vec<(&'static str, &'static str, Answers)>);
 
+impl Answers {
+    /// The commit object a ref (`c{g}`) names: [`COMMIT`], each file and
+    /// folder read through it (`file(path:)`, the root the empty path).
+    fn at_ref(&self, variables: &serde_json::Map<String, Value>) -> Value {
+        let mut commit = serde_json::Map::new();
+        commit.insert("oid".into(), json!(COMMIT));
+        for (alias, at) in variables {
+            let Some(at) = at.as_str() else { continue };
+            let object = if alias.starts_with('f') {
+                self.files.get(at).map(|(_, blob)| blob.clone())
+            } else if alias.starts_with('d') {
+                Some(json!({"entries": self.entries(at)}))
+            } else {
+                continue;
+            };
+            commit.insert(alias.clone(), json!({ "object": object }));
+        }
+        Value::Object(commit)
+    }
+}
+
 impl Respond for Repositories {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&request.body).expect("graphql body");
@@ -143,6 +164,13 @@ impl Respond for Repositories {
                 continue;
             };
             let alias = format!("r{group}");
+            if variables.contains_key(&format!("c{group}")) {
+                data.insert(
+                    alias,
+                    json!({ format!("c{group}"): answers.at_ref(variables) }),
+                );
+                continue;
+            }
             let objects = answers.answer(commit, variables, &mut errors, &alias);
             data.insert(alias, Value::Object(objects));
         }
@@ -456,4 +484,207 @@ async fn files_spanning_multiple_graphql_chunks_all_warm_and_read_with_zero_rest
         assert_eq!(read(&provider, path, &context).await, text.as_bytes());
     }
     assert_eq!(rest_requests(&server).await, 0);
+}
+
+/// A regular file whose bytes the answer cannot vouch for (cut past GitHub's
+/// text limit, or binary) is still typed by its folder's tree in that answer:
+/// its read asks REST for its bytes alone, never for a tree. A link entry is
+/// typed by no such proof, so its read checks the path by REST as before.
+#[tokio::test]
+async fn an_unvouched_regular_file_is_read_with_its_contents_request_alone() {
+    let text = "x\n";
+    let cases: [Case; 2] = [
+        (
+            "a cut text",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| blob["isTruncated"] = json!(true))
+            }),
+        ),
+        (
+            "a binary blob",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| {
+                    blob["isBinary"] = json!(true);
+                    blob["text"] = Value::Null;
+                })
+            }),
+        ),
+    ];
+    for (case, alter) in cases {
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            alter(Answers::default().file("src/x.rs", text)),
+            GitRepository::new().file("src/x.rs", text),
+        )
+        .await;
+        let (provider, _) = keeping_provider(&server).await;
+        let context = context();
+        warm(&provider, &paths(&["src/x.rs"]), &context).await;
+        assert_eq!(graphql_requests(&server).await, 1, "{case}");
+        assert_eq!(read(&provider, "src/x.rs", &context).await, text.as_bytes());
+        let rest = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() != "/api/graphql")
+            .map(|request| request.url.path().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(rest.len(), 1, "{case}: {rest:?}");
+        assert!(rest[0].contains("/contents/"), "{case}: {rest:?}");
+    }
+    // A link entry proves nothing: the read asks the tree itself.
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        Answers::default()
+            .file("src/x.rs", text)
+            .mode("src/x.rs", 0o120_000),
+        GitRepository::new().file("src/x.rs", text),
+    )
+    .await;
+    let (provider, _) = keeping_provider(&server).await;
+    let context = context();
+    warm(&provider, &paths(&["src/x.rs"]), &context).await;
+    assert_eq!(read(&provider, "src/x.rs", &context).await, text.as_bytes());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|request| request.url.path().contains("/git/trees/")),
+        "the link check is REST's"
+    );
+}
+
+/// GitHub refusing the credential itself (a 401) is returned to the caller,
+/// which hands it to the reads it warmed for: they would meet it too. Any
+/// other failure returns nothing, and the reads ask REST as before.
+#[tokio::test]
+async fn a_refused_credential_is_returned_and_any_other_failure_is_not() {
+    for (status, refused) in [(401, true), (502, false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"message": "Bad credentials"})),
+            )
+            .mount(&server)
+            .await;
+        let (provider, _) = keeping_provider(&server).await;
+        let group = crate::FilesAtCommit {
+            owner: "a",
+            repo: "b",
+            commit: COMMIT,
+            paths: &paths(&["src/a.rs"]),
+        };
+        let returned = provider.warm_files_at_commits(&[group], &context()).await;
+        assert_eq!(
+            returned.is_some_and(|error| error.kind == ProviderErrorKind::Authentication),
+            refused,
+            "{status}"
+        );
+    }
+}
+
+/// `a/b`'s default branch resolving to [`COMMIT`], an answer GitHub lets a
+/// repeat revalidate.
+async fn mount_head(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/HEAD"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"head\"")
+                .insert_header("cache-control", "private, max-age=60, s-maxage=60")
+                .set_body_string(COMMIT),
+        )
+        .mount(server)
+        .await;
+}
+
+/// Reads `files` of `a/b` at its default branch ahead.
+async fn warm_at_head(
+    provider: &GitHubProvider,
+    files: &[String],
+    context: &RequestContext,
+) -> crate::ReadAhead {
+    let group = crate::FilesAtRef {
+        owner: "a",
+        repo: "b",
+        reference: None,
+        paths: files,
+    };
+    provider.warm_files_at_refs(&[group], context).await
+}
+
+/// Files at a ref are read in one request that names the ref, not its
+/// commit, and kept at the commit the answer states: their reads at that
+/// commit send nothing. A ref whose resolution is held (fresh or to
+/// revalidate) is not read ahead: its files are read at the commit it
+/// names, where they may already be kept.
+#[tokio::test]
+async fn files_at_a_ref_are_read_through_its_commit_unless_its_resolution_is_held() {
+    let server = MockServer::start().await;
+    let files = [("src/a.rs", "fn a() {}\n"), ("README.md", "# a\n")];
+    let mut answers = Answers::default();
+    let mut rest = GitRepository::new();
+    for (path, text) in files {
+        answers = answers.file(path, text);
+        rest = rest.file(path, text);
+    }
+    mount(&server, answers, rest).await;
+    mount_head(&server).await;
+    let (provider, _) = keeping_provider(&server).await;
+    let context = context();
+    let names = paths(&files.map(|(path, _)| path));
+    let ahead = warm_at_head(&provider, &names, &context).await;
+    assert!(
+        ahead.refused.is_none() && ahead.unanswered.is_empty(),
+        "{ahead:?}"
+    );
+    let sent = server.received_requests().await.unwrap_or_default();
+    assert_eq!(sent.len(), 1, "one GraphQL read and nothing else");
+    let body: Value = serde_json::from_slice(&sent[0].body).expect("body");
+    assert_eq!(body["variables"]["c0"], "HEAD", "{body}");
+    assert!(!body.to_string().contains(COMMIT), "{body}");
+    for (path, text) in files {
+        assert_eq!(read(&provider, path, &context).await, text.as_bytes());
+    }
+    assert_eq!(
+        rest_requests(&server).await,
+        0,
+        "every read was vouched for"
+    );
+    // Once the ref's resolution is held, nothing is read ahead at the ref.
+    let resolved = provider
+        .resolve_reference("a", "b", None, &context)
+        .await
+        .expect("resolved");
+    assert_eq!(resolved, COMMIT);
+    let ahead = warm_at_head(&provider, &names, &context).await;
+    assert!(ahead.unanswered.is_empty(), "{ahead:?}");
+    assert_eq!(graphql_requests(&server).await, 1);
+}
+
+/// A ref GraphQL names no commit for (or a request it fails) is stated
+/// unanswered: its files are not asked of GraphQL again.
+#[tokio::test]
+async fn a_ref_the_answer_names_no_commit_for_is_unanswered() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"data": {"r0": {"c0": null}}, "errors": [
+                {"message": "missing", "path": ["r0", "c0"]}
+            ]}),
+        ))
+        .mount(&server)
+        .await;
+    let (provider, _) = keeping_provider(&server).await;
+    let context = context();
+    let ahead = warm_at_head(&provider, &paths(&["src/a.rs"]), &context).await;
+    assert_eq!(ahead.unanswered, vec![0], "{ahead:?}");
+    assert_eq!(graphql_requests(&server).await, 1);
 }

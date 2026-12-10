@@ -111,7 +111,7 @@ pub(in crate::structural::octo) fn collect_kind_matches(
     // Built on the first match: most parsed files have none.
     let line_index = std::cell::OnceCell::new();
     tree.visit_nodes(deadline, &mut |candidate, _, seen| {
-        if candidate.kind() != kind {
+        if crate::signatures::node_kinds::kind_of(candidate) != kind {
             return Ok(());
         }
         if seen == Seen::Unreadable {

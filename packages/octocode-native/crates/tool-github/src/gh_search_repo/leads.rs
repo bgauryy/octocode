@@ -82,6 +82,22 @@ fn created_bounds(query: &GhSearchRepoQuery, now_secs: i64) -> (i64, i64) {
     (low, high)
 }
 
+/// The newest creation moment a split counts up to, for a call at
+/// `now_secs`: `now_secs` rounded up to the next whole search window
+/// ([`octocode_github::SEARCH_REUSE_WINDOW`]). Nothing is created after now,
+/// so every count up to it is the count up to now, and the last part has no
+/// upper bound; the split's counts are then the same searches for a whole
+/// window, so a repeat inside it reuses them as it reuses the page.
+pub(super) fn split_moment(now_secs: i64) -> i64 {
+    let window = i64::try_from(octocode_github::SEARCH_REUSE_WINDOW.as_secs())
+        .unwrap_or(i64::MAX)
+        .max(1);
+    match now_secs.rem_euclid(window) {
+        0 => now_secs,
+        past => now_secs.saturating_add(window - past),
+    }
+}
+
 /// The search with its creation range set to `from..=to` (`None` keeps
 /// that end as the search has it).
 fn created_within(query: &GhSearchRepoQuery, from: Option<i64>, to: Option<i64>) -> Value {

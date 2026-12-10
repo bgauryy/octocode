@@ -150,6 +150,9 @@ pub struct TreeEntry {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RepositoryMetadata {
     pub default_branch: String,
+    /// GitHub states the repository private.
+    #[serde(default)]
+    pub private: bool,
     #[serde(default)]
     pub full_name: Option<String>,
     #[serde(default)]

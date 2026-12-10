@@ -293,13 +293,11 @@ async fn a_search_without_a_validator_reuses_within_its_window_and_says_so() {
     );
     let observed = reused.reused_since().expect("a reuse is disclosed");
     assert!(observed <= before);
+    let resumed = request("t").resuming(Arc::new(reused.evidence()));
+    transport.execute(spec(), &resumed).await.unwrap();
     assert_eq!(
-        reused
-            .evidence()
-            .notes
-            .get("reusedSince")
-            .map(String::as_str),
-        Some(observed.to_string().as_str()),
+        resumed.reused_since(),
+        Some(observed),
         "a continuation of this search discloses the same time"
     );
     memory.age_all(SEARCH_REUSE_WINDOW);
@@ -311,6 +309,89 @@ async fn a_search_without_a_validator_reuses_within_its_window_and_says_so() {
         "past the window it searches again"
     );
     assert_eq!(again.reused_since(), None);
+}
+
+/// A continuation holds what every row of its call reused: a row resuming it
+/// states the moments of the answers it used itself, replayed ones included,
+/// never another row's; an answer GitHub gives again states none.
+#[tokio::test]
+async fn a_resumed_request_states_only_the_moments_of_the_answers_it_used() {
+    let server = MockServer::start().await;
+    for route in ["repositories", "code"] {
+        Mock::given(path(format!("/api/v3/search/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+                r#"{"total_count": 1, "incomplete_results": false, "items": []}"#,
+            )))
+            .mount(&server)
+            .await;
+    }
+    let (transport, endpoint, memory) = keeping(&server);
+    let spec = |route: &str| RequestSpec::get(endpoint.rest(&["search", route]).unwrap());
+    // The repository search was observed a minute before the code search.
+    transport
+        .execute(spec("repositories"), &request("t"))
+        .await
+        .unwrap();
+    memory.age_all(Duration::from_secs(60));
+    transport
+        .execute(spec("code"), &request("t"))
+        .await
+        .unwrap();
+    // One row reuses the older answer; the continuation holds it.
+    let older = request("t");
+    transport
+        .execute(spec("repositories"), &older)
+        .await
+        .unwrap();
+    let older_moment = older.reused_since().expect("the older answer is reused");
+    let evidence = Arc::new(older.evidence());
+    let newer = request("t").resuming(evidence.clone());
+    transport.execute(spec("code"), &newer).await.unwrap();
+    assert!(
+        newer
+            .reused_since()
+            .is_some_and(|moment| moment >= older_moment + 60_000),
+        "a row states the answer it reused, not another row's: {:?} vs {older_moment}",
+        newer.reused_since()
+    );
+    let replayed = request("t").resuming(evidence.clone());
+    transport
+        .execute(spec("repositories"), &replayed)
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed.reused_since(),
+        Some(older_moment),
+        "a replayed answer is as old as its reuse"
+    );
+    assert_eq!(
+        requests(&server).await.len(),
+        2,
+        "every repeat sent nothing"
+    );
+    // Past its window GitHub answers again: no moment, here or carried on.
+    memory.age_all(SEARCH_REUSE_WINDOW);
+    let asked = request("t").resuming(Arc::new(crate::ProviderEvidence {
+        answers: Vec::new(),
+        notes: evidence.notes.clone(),
+    }));
+    transport
+        .execute(spec("repositories"), &asked)
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await.len(), 3, "GitHub was asked");
+    assert_eq!(asked.reused_since(), None, "GitHub answered it just now");
+    let again = request("t").resuming(Arc::new(asked.evidence()));
+    transport
+        .execute(spec("repositories"), &again)
+        .await
+        .unwrap();
+    assert_eq!(
+        requests(&server).await.len(),
+        3,
+        "the continuation replays it"
+    );
+    assert_eq!(again.reused_since(), None, "its replay states no reuse");
 }
 
 /// A rate limit that outlasts the call answers with the last answer GitHub

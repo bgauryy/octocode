@@ -4,8 +4,11 @@
 //! probe an empty listing. An operation contributes only its
 //! query: the walk it asks the engine for ([`Listing`]).
 use super::probe::{FilterProbe, broaden_empty, deepen_empty, note_empty, note_path_in_name_regex};
+use super::rows::Row;
 use super::walked::{PageForm, Walked, push_warnings};
-use super::{listing_prefix, memo, restart_if_stale, rows, validated_root, walked, windows};
+use super::{
+    Source, listing_prefix, memo, restart_if_stale, rows, validated_root, walked, windows,
+};
 use octocode_runtime_base::response::result::ToolError;
 use octocode_tools_shared::empty_walk::Walk;
 use serde_json::{Value, json};
@@ -27,6 +30,7 @@ use walk::walk_listing;
 /// ([`listing_fields!`]) and what the operation decides itself.
 pub(super) trait Listing:
     Clone
+    + Sync
     + serde::Serialize
     + serde::de::DeserializeOwned
     + Into<octocode_contract_types::StructureSearchQuery>
@@ -233,7 +237,18 @@ pub(super) fn execute_listing<Q: Listing>(
     ]);
     let policy = paths.identity();
     let offset = q.row_offset();
-    let (walk, stored) = walked(offset, q.snapshot(), &policy, || {
+    // A first page's walk is the same for the same query, whatever the
+    // window it is served in.
+    // Only at the core's own budget: a tighter one is a test's or a caller's
+    // wish to see the walk cut where it would cut.
+    let query =
+        (offset == 0 && q.snapshot().is_none() && budget == super::WALK_BUDGET).then(|| {
+            memo::query_key(&octocode_runtime_base::digest::json_sha256(&json!([
+                &identity,
+                Q::LAYOUT,
+            ])))
+        });
+    let (walk, source) = walked(offset, (q.snapshot(), query.as_deref()), &policy, || {
         windows::ranked_window(q, (root, security), &policy, requested).map_or_else(
             || {
                 walk_listing(
@@ -285,6 +300,7 @@ pub(super) fn execute_listing<Q: Listing>(
         form: &form,
         root,
         requested,
+        sparse: std::cell::OnceCell::new(),
     };
     let (mut out, more) = page.fitted(
         window,
@@ -292,8 +308,15 @@ pub(super) fn execute_listing<Q: Listing>(
         paths,
     )?;
     // A later page of this window reads the walk this one stored.
-    if !stored && more {
-        memo::put(page.snapshot, policy, paths, root, &walk);
+    if source != Source::Snapshot {
+        let whole = walk.meta.time_cut.is_none()
+            && walk.meta.pinned_before.is_none()
+            && walk.meta.pins_through.is_none();
+        let query = query.filter(|_| whole && source == Source::Fresh);
+        let snapshot = more.then(|| page.snapshot.clone());
+        if query.is_some() || snapshot.is_some() {
+            memo::put((snapshot, query), &policy, paths, root, &walk);
+        }
     }
     let walk_flags = q.walk().under(paths.global_ignore());
     note_path_in_name_regex(&mut out, q);
@@ -312,6 +335,9 @@ struct Page<'a, Q: Listing> {
     form: &'a PageForm,
     root: &'a std::path::Path,
     requested: usize,
+    /// What a sparse checkout leaves out of the listing: looked up once,
+    /// though fitting the page builds it several times.
+    sparse: std::cell::OnceCell<Option<String>>,
 }
 
 impl<Q: Listing> Page<'_, Q> {
@@ -346,45 +372,129 @@ impl<Q: Listing> Page<'_, Q> {
         paths: &PathPolicy,
     ) -> Result<(Value, bool), ToolError> {
         let start = self.start();
+        let total = self.walk.rows.len();
         let rows = &self.walk.rows[start..];
-        let candidates = super::fit::candidates(rows, self.form.view, window)
-            .min(self.page_rows().unwrap_or(usize::MAX).max(1));
-        let candidates = &rows[..candidates.min(rows.len())];
-        let mut entries =
-            rows::page_entries(candidates, self.form.view, detail, cancel, index_store)?;
-        super::folder_counts::counted(self.q, candidates, &mut entries, paths, cancel)?;
-        // The time every candidate shares is stated once by the page.
-        let time = rows::shared_time(candidates, self.form.view);
-        if let Some(time) = &time {
-            for (_, entry) in &mut entries {
-                *entry = rows::without_time(entry, time);
-            }
-        }
+        // Rows past `limit` are never shown: their text is not built.
+        let rows = &rows[..rows
+            .len()
+            .min(self.page_rows().unwrap_or(usize::MAX).max(1))];
+        // No row of the window follows these: a page listing them all names
+        // no next page of it.
+        let last = start + rows.len() == total;
+        let view = self.form.view;
         let asked = octocode_runtime_base::response::result::query_value(self.q);
-        // The page may list every row left in the window: then it names no
-        // next page of the window.
-        let rest = entries.len() == rows.len();
         // The entries are named below the listed path, a flat listing's
         // below its own spelling of it.
-        let prefix = self
-            .form
-            .flat
-            .as_ref()
-            .map_or(self.form.prefix.as_str(), |(flat, _)| flat.as_str());
-        let shown = super::fit::rows_within(
-            &entries,
-            (prefix, self.form.flat.is_some(), rest),
-            window,
-            |count| {
-                let page = self.build(&entries[..count], time.as_deref(), cancel)?;
-                Ok(super::publish::published_chars(&page, paths, &asked))
-            },
-        )?;
-        let more = start + shown < self.walk.rows.len();
-        Ok((
-            self.build(&entries[..shown], time.as_deref(), cancel)?,
-            more,
-        ))
+        let (prefix, flat) = (
+            self.form
+                .flat
+                .as_ref()
+                .map_or(self.form.prefix.as_str(), |(flat, _)| flat.as_str()),
+            self.form.flat.is_some(),
+        );
+        let measure = |entries: &[(String, String)], time: Option<&str>, end: usize| {
+            let page = self.page_to(entries, time, end, cancel)?;
+            Ok::<_, ToolError>(super::publish::published_chars(&page, paths, &asked))
+        };
+        let entries_of = |part: &[Row], texts: Vec<String>| {
+            let mut entries = rows::page_entries(part, texts, view, detail, cancel, index_store)?;
+            super::folder_counts::counted(
+                self.q,
+                (self.root, part, &self.snapshot),
+                &mut entries,
+                paths,
+                cancel,
+            )?;
+            Ok::<_, ToolError>(entries)
+        };
+        // Every page lists its first row, whatever the window.
+        let mut pricing = super::fit::Pricing::new(view, prefix, flat);
+        let first = pricing.more(&rows[..rows.len().min(1)], window, false, &mut |_, _| Ok(0))?;
+        let mut raw = entries_of(&rows[..first.len()], first)?;
+        let Some((first, row)) = raw.first().cloned().zip(rows.first()) else {
+            return Ok((self.build(&[], None, cancel)?, false));
+        };
+        // What a page of `count` rows adds to its entries, measured on the
+        // page listing the first of them with the end the others give it:
+        // it differs only where its count and next row offset gain a digit,
+        // where it is the window's last and where a redacted row joins it.
+        let time = row.time();
+        let alone = [first.clone()];
+        let sharing = [(first.0, rows::without_time(&first.1, &time))];
+        let redacted = rows.iter().position(|row| row.redacted);
+        let digits = |n: usize| n.checked_ilog10().unwrap_or(0);
+        let mut known = std::collections::HashMap::new();
+        let mut pages = |count: usize, shared: bool| {
+            let end = start + count;
+            let key = (
+                digits(count),
+                digits(end),
+                end == total,
+                redacted.is_some_and(|at| at < count),
+                shared,
+            );
+            if let Some(&chars) = known.get(&key) {
+                return Ok(chars);
+            }
+            let (entry, time) = if shared {
+                (&sharing[..], Some(time.as_str()))
+            } else {
+                (&alone[..], None)
+            };
+            let chars = measure(entry, time, end)?
+                .saturating_sub(super::fit::costs(entry, prefix, flat)[1]);
+            known.insert(key, chars);
+            Ok(chars)
+        };
+        let mut skeleton = true;
+        loop {
+            let from = pricing.priced();
+            let texts = if skeleton {
+                pricing.more(rows, window, last, &mut pages)?
+            } else {
+                pricing.more(rows, window, last, &mut |_, _| Ok(0))?
+            };
+            if !texts.is_empty() {
+                let fresh = entries_of(&rows[from..pricing.priced()], texts)?;
+                raw.extend(fresh);
+            }
+            // The rows sharing the first row's time are listed stating it
+            // once, unless a page of one more, each entry stating its own,
+            // fits: that page lists more rows.
+            let shared = rows::shared_prefix(&rows[..raw.len()], view);
+            let beyond = shared >= 2
+                && shared < raw.len()
+                && measure(&raw[..=shared], None, start + shared + 1)? <= window;
+            let (entries, time): (std::borrow::Cow<'_, [(String, String)]>, _) =
+                if shared >= 2 && !beyond {
+                    let time = rows[0].time();
+                    let entries = raw[..shared]
+                        .iter()
+                        .map(|(dir, entry)| (dir.clone(), rows::without_time(entry, &time)))
+                        .collect();
+                    (std::borrow::Cow::Owned(entries), Some(time))
+                } else {
+                    (std::borrow::Cow::Borrowed(&raw[..]), None)
+                };
+            let shown = super::fit::rows_within(
+                &entries,
+                (prefix, flat, start + entries.len() == total),
+                window,
+                |count| measure(&entries[..count], time.as_deref(), start + count),
+            )?;
+            // A row past the window that a measured page holds after all
+            // ends the pricing by skeleton: the rows after it are priced by
+            // their entries alone, and only those not yet priced are read.
+            if skeleton && pricing.past() && shown == raw.len() {
+                skeleton = false;
+                continue;
+            }
+            let more = start + shown < total;
+            return Ok((
+                self.build(&entries[..shown], time.as_deref(), cancel)?,
+                more,
+            ));
+        }
     }
 
     /// The response for the page listing `entries`, the rows from
@@ -395,11 +505,25 @@ impl<Q: Listing> Page<'_, Q> {
         time: Option<&str>,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolError> {
+        self.page_to(entries, time, self.start() + entries.len(), cancel)
+    }
+
+    /// The response for the page of the rows from [`Self::start`] to
+    /// `end` that lists `entries`, the first of them as the view shows them:
+    /// one that lists fewer is measured for what the page adds to its
+    /// entries ([`super::fit::Skeleton`]), never published.
+    fn page_to(
+        &self,
+        entries: &[(String, String)],
+        time: Option<&str>,
+        end: usize,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<Value, ToolError> {
         cancel.check().map_err(ToolError::cancelled)?;
         let (q, walk) = (self.q, self.walk);
         let total = walk.rows.len();
         let start = self.start();
-        let shown = start..start + entries.len();
+        let shown = start..end;
         let prefix = self.form.prefix.as_str();
         let flat = self.form.flat.as_ref();
         let cut = walk.cut(
@@ -485,9 +609,13 @@ impl<Q: Listing> Page<'_, Q> {
         }
         // A sparse checkout holds only some of its repository: a listing of it
         // shows none of the rest.
-        warnings.extend(octocode_tools_shared::clone_scope::sparse_miss::coverage(
-            self.root,
-        ));
+        warnings.extend(
+            self.sparse
+                .get_or_init(|| {
+                    octocode_tools_shared::clone_scope::sparse_miss::coverage(self.root)
+                })
+                .clone(),
+        );
         // The walk's summary, what it skipped and its retries describe the
         // whole listing: a window's first page states them once, and a sorted
         // walk states them when it ends (its paused windows carry them there).

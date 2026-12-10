@@ -149,7 +149,9 @@ async fn sibling_cache_clear_bumps_epoch_and_next_execute_invalidates_warm_ram_s
         "runtime_a KeptAnswers must not return cleared answers"
     );
 
-    // Subsequent `execute` without another `cache clear` does not re-invalidate.
+    // Subsequent `execute` without another `cache clear` does not re-invalidate,
+    // nor read the unchanged epoch file again.
+    let reads = runtime_a.maintenance.cache_epoch_reads();
     let steady_outcome = runtime_a
         .execute(
             runtime_a.admit("steady-fetch".into()).expect("admit"),
@@ -161,4 +163,5 @@ async fn sibling_cache_clear_bumps_epoch_and_next_execute_invalidates_warm_ram_s
         .expect("steady localFetch");
     assert!(!steady_outcome.is_error(), "{steady_outcome:?}");
     assert_eq!(runtime_a.maintenance.cache_epoch_invalidations(), 1);
+    assert_eq!(runtime_a.maintenance.cache_epoch_reads(), reads);
 }

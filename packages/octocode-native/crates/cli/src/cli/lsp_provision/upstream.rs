@@ -225,7 +225,8 @@ impl Upstream for GitHub {
                 reason = "gh release verify runs with cleared GH_ATTEST_ENV allowlist, kill_on_drop, and READ_TIMEOUT bound"
             )
         )]
-        let mut command = tokio::process::Command::new(&self.gh);
+        let mut command =
+            tokio::process::Command::from(octocode_engine::process::command(&self.gh));
         command
             .env_clear()
             .envs(

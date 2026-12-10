@@ -289,8 +289,16 @@ pub(super) const RANK_TIE: f64 = 1e-9;
 /// weights; one without positive out-weight (dangling) spreads it evenly over
 /// every member, as the undamped share is. Members' ranks sum to 1; any other
 /// node ranks 0. Unit weights give the classic, unweighted PageRank.
-pub(super) fn page_rank(len: usize, members: &[u32], out: &[Vec<(u32, f64)>]) -> Vec<f64> {
-    personalized_page_rank(len, members, out, None)
+/// `stopped` is polled every [`crate::ast_graph::limits::POLL_STEPS`] edges;
+/// once it answers true the ranks of the last whole iteration return, and
+/// the caller, which asked, discards them.
+pub(super) fn page_rank(
+    len: usize,
+    members: &[u32],
+    out: &[Vec<(u32, f64)>],
+    stopped: &dyn Fn() -> bool,
+) -> Vec<f64> {
+    personalized_page_rank(len, members, out, None, stopped)
 }
 
 /// [`page_rank`] whose undamped share and dangling rank return to the
@@ -303,6 +311,7 @@ pub(super) fn personalized_page_rank(
     members: &[u32],
     out: &[Vec<(u32, f64)>],
     teleport: Option<&[f64]>,
+    stopped: &dyn Fn() -> bool,
 ) -> Vec<f64> {
     let count = members.len().max(1) as f64;
     let mut rank = vec![0.0; len];
@@ -310,13 +319,30 @@ pub(super) fn personalized_page_rank(
         rank[*node as usize] = teleport.map_or(1.0 / count, |t| t[*node as usize]);
     }
     let edges = |node: u32| out.get(node as usize).map_or(&[][..], Vec::as_slice);
+    // Each member's out-weight, summed once in edge order: the sum every
+    // iteration took, so the ranks are the same to the bit.
+    let totals = members
+        .iter()
+        .map(|node| edges(*node).iter().map(|(_, weight)| *weight).sum::<f64>())
+        .collect::<Vec<_>>();
+    let poll = crate::ast_graph::limits::POLL_STEPS as usize;
+    let mut steps = 0_usize;
+    // Two buffers, swapped: an iteration allocates nothing.
+    let mut next = vec![0.0; len];
     for _ in 0..ITERATIONS {
-        let mut next = vec![0.0; len];
+        next.fill(0.0);
         let mut dangling = 0.0;
-        for node in members {
+        for (node, total) in members.iter().zip(&totals) {
             let targets = edges(*node);
-            let r = rank[*node as usize];
-            let total = targets.iter().map(|(_, weight)| *weight).sum::<f64>();
+            // A member without edges is a step too.
+            steps += targets.len().max(1);
+            if steps >= poll {
+                steps = 0;
+                if stopped() {
+                    return rank;
+                }
+            }
+            let (r, total) = (rank[*node as usize], *total);
             if total > 0.0 {
                 let share = r / total;
                 for (target, weight) in targets {
@@ -335,7 +361,7 @@ pub(super) fn personalized_page_rank(
             delta += (value - rank[*node as usize]).abs();
             next[*node as usize] = value;
         }
-        rank = next;
+        std::mem::swap(&mut rank, &mut next);
         if delta < CONVERGED {
             break;
         }

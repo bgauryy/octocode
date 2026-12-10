@@ -227,22 +227,41 @@ pub(super) fn listing_prefix(
         .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
+/// Where a page's walk came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    /// Walked now.
+    Fresh,
+    /// A continuation's stored walk.
+    Snapshot,
+    /// A repeat of the first page's query, its stored walk still proven.
+    Query,
+}
+
 /// The walk for this page: a continuation (`rowOffset` > 0) reuses the walk
-/// its window's first page stored when the listed entries are unchanged;
-/// otherwise walk now.
+/// its window's first page stored, and a repeat of a first page reuses the
+/// walk of the same query (`query`), each when the listed entries are
+/// unchanged; otherwise walk now.
 fn walked(
     row_offset: usize,
-    snapshot: Option<&str>,
+    (snapshot, query): (Option<&str>, Option<&str>),
     policy: &str,
     walk: impl FnOnce() -> Result<Walked, ToolError>,
-) -> Result<(std::sync::Arc<Walked>, bool), ToolError> {
+) -> Result<(std::sync::Arc<Walked>, Source), ToolError> {
     if row_offset > 0
         && let Some(snapshot) = snapshot
         && let Some(stored) = memo::get(snapshot, policy)
     {
-        return Ok((stored, true));
+        return Ok((stored, Source::Snapshot));
     }
-    walk().map(|walk| (std::sync::Arc::new(walk), false))
+    if row_offset == 0
+        && snapshot.is_none()
+        && let Some(query) = query
+        && let Some(stored) = memo::get_query(query, policy)
+    {
+        return Ok((stored, Source::Query));
+    }
+    walk().map(|walk| (std::sync::Arc::new(walk), Source::Fresh))
 }
 
 /// A walk-order walk cut by time lists at most `window_end` rows (the

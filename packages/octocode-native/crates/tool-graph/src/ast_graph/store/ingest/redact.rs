@@ -181,7 +181,8 @@ pub(in crate::ast_graph::store) fn redact_secrets(
 ) -> Result<(), Unscanned> {
     #[cfg(test)]
     PASSES.with(|passes| passes.set(passes.get() + 1));
-    for source in &mut tables.sources.descriptors.snapshots {
+    // A build's catalog is its own: nothing shares it yet.
+    for source in &mut std::sync::Arc::make_mut(&mut tables.sources.descriptors).snapshots {
         if let std::borrow::Cow::Owned(path) = security.sanitize_text(&source.path, None).content {
             source.path = path;
         }

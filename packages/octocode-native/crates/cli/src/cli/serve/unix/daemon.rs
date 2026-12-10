@@ -261,6 +261,7 @@ impl Daemon {
                 .await
                 .map_err(|_| not_started.to_owned())?
                 .map_err(|error| format!("{not_started}: {}", error.message))?;
+            crate::cli::keep_facts_for(&runtime);
             let built = call_identity(runtime.config());
             if built != identity {
                 runtime.close().await;
@@ -449,6 +450,7 @@ pub(super) async fn serve_on_since(
         let (daemon, state) = (Rc::clone(daemon), Rc::clone(&state));
         tokio::task::spawn_local(async move {
             let _permit = permit;
+            let call = std::cell::Cell::new(None);
             let outcome = request::handle_with_window(
                 &daemon,
                 stream,
@@ -458,6 +460,7 @@ pub(super) async fn serve_on_since(
                 || {
                     let (connected, calls, last) = state.get();
                     state.set((connected, calls + 1, last));
+                    call.set(Some(octocode_engine::memory::CALLS.start()));
                 },
             )
             .await;
@@ -469,6 +472,17 @@ pub(super) async fn serve_on_since(
                         calls.saturating_sub(1),
                         std::time::Instant::now(),
                     ));
+                    // The last running call ended and the calls grew the
+                    // process: what they freed goes back to the system now,
+                    // not at idle exit. A small call releases nothing.
+                    if call
+                        .take()
+                        .is_some_and(octocode_engine::memory::Call::ended)
+                    {
+                        drop(tokio::task::spawn_blocking(
+                            octocode_engine::memory::release_freed_memory,
+                        ));
+                    }
                 }
                 request::Outcome::Stop | request::Outcome::Silent => {
                     let (connected, calls, last) = state.get();

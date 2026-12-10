@@ -98,35 +98,64 @@ pub(super) fn prescan_candidates(content: &str) -> PatternSet {
     }
     // A fallback pattern has no prefix literal, but may still require some text
     // in every match (its weak gate): without that text its regex cannot match.
-    for (idx, needles) in WEAK_GATES.iter() {
-        if needles.is_empty()
-            || needles
-                .iter()
-                .any(|needle| needle.find(content.as_bytes()).is_some())
-        {
+    for (idx, gate) in WEAK_GATES.iter() {
+        if gate.admits(content.as_bytes()) {
             candidates.insert(*idx);
         }
     }
     candidates
 }
 
-/// Each fallback pattern with a searcher per weak-gate needle, built once:
-/// `memmem` searches in `memchr`'s own compiled code, vectorized for any
-/// needle length, so each needle a text lacks costs one fast pass over it and
-/// no searcher is built per text.
-static WEAK_GATES: LazyLock<Vec<(usize, Vec<memchr::memmem::Finder<'static>>)>> =
-    LazyLock::new(|| {
-        gates::FALLBACK_GATES
-            .iter()
-            .map(|&(idx, needles)| {
-                let finders = needles
-                    .iter()
-                    .map(|needle| memchr::memmem::Finder::new(needle.as_bytes()))
-                    .collect();
-                (idx, finders)
-            })
-            .collect()
-    });
+/// A fallback pattern's weak gate: whether a text holds one of its needles,
+/// byte for byte. Only that some needle occurs matters, so the first match
+/// decides; which needle, or where, never does.
+enum WeakGate {
+    /// No needle: the pattern is always a candidate.
+    Always,
+    /// One needle: a `memmem` search, in `memchr`'s own compiled code,
+    /// vectorized for any needle length.
+    One(memchr::memmem::Finder<'static>),
+    /// Several needles: one automaton over all of them, so a text that lacks
+    /// every one costs one pass over it instead of a pass per needle.
+    Any(AhoCorasick),
+}
+
+impl WeakGate {
+    fn of(needles: &[&'static str]) -> Self {
+        match needles {
+            [] => Self::Always,
+            [needle] => Self::One(memchr::memmem::Finder::new(needle.as_bytes())),
+            several => {
+                // Exact-byte needles from the pattern table cannot fail to build.
+                #[expect(
+                    clippy::expect_used,
+                    reason = "built from static patterns, valid by construction"
+                )]
+                let automaton = AhoCorasickBuilder::new()
+                    .build(several)
+                    .expect("weak-gate automaton must build");
+                Self::Any(automaton)
+            }
+        }
+    }
+
+    fn admits(&self, text: &[u8]) -> bool {
+        match self {
+            Self::Always => true,
+            Self::One(finder) => finder.find(text).is_some(),
+            Self::Any(automaton) => automaton.is_match(text),
+        }
+    }
+}
+
+/// Each fallback pattern with its weak gate, built once: no searcher is
+/// built per text.
+static WEAK_GATES: LazyLock<Vec<(usize, WeakGate)>> = LazyLock::new(|| {
+    gates::FALLBACK_GATES
+        .iter()
+        .map(|&(idx, needles)| (idx, WeakGate::of(needles)))
+        .collect()
+});
 
 #[cfg(test)]
 pub(super) mod tests;

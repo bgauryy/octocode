@@ -8,22 +8,26 @@
 //! site targets is the server's definition at the site: when that is not
 //! the anchor and the declarations parse of its file shows an interface or
 //! trait member, or a member declared `abstract` or `virtual`, the site
-//! dispatches through it. Only the sites of the page being returned are
-//! asked, after the page is cut, so rows, order and pages stay what they
-//! were; each answer is kept in the response scope for later pages. A site
-//! whose document cannot be opened, or whose definition fails or names
-//! nothing, is left unmarked and counted in a warning, never failing the
-//! row.
+//! dispatches through it. Every site of the answer is asked once, before the
+//! page is cut: the marks change no row, order or page, and no later page
+//! asks the server again (each answer is kept in the response scope). A
+//! server that answers requests concurrently is asked about several files'
+//! sites at once, a batch of files open at a time; answers keep site order.
+//! A site whose document cannot be opened, or whose definition fails or
+//! names nothing, is left unmarked and counted in a warning, never failing
+//! the row.
 use super::failure::LspFailure;
 use super::recovery::get_locations;
 use super::render::uri_to_path;
 use super::scope::canonical;
 use super::source::SourceCache;
+use futures_util::{StreamExt, stream};
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::types::LspCodeSnippet;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A declaration's place: its canonical file and zero-based name line.
@@ -106,28 +110,81 @@ impl<'a> Dispatch<'a> {
     /// unmarked and counted, and once the request is cancelled no further
     /// site is asked.
     pub(super) async fn resolve(&self, sources: &mut SourceCache<'_>, sites: &[Site]) -> Resolved {
-        let mut parses = Parses::default();
-        let mut asked: HashMap<&Site, Option<Option<Value>>> = HashMap::new();
-        let mut through = Vec::with_capacity(sites.len());
-        let mut unresolved = 0;
-        let mut cancelled = false;
+        // The distinct sites by file, files in first-seen order.
+        let mut seen: HashSet<&Site> = HashSet::new();
+        let mut files: Vec<(&str, Vec<&Site>)> = Vec::new();
+        let mut file_of: HashMap<&str, usize> = HashMap::new();
         for site in sites {
-            let found = match asked.get(site) {
-                Some(found) => found.clone(),
-                None if cancelled => None,
-                None => {
-                    let found = self
-                        .target(sources, &mut parses, site)
-                        .await
-                        .unwrap_or_else(|_| {
+            if !seen.insert(site) {
+                continue;
+            }
+            let file = *file_of.entry(site.path.as_str()).or_insert_with(|| {
+                files.push((site.path.as_str(), Vec::new()));
+                files.len() - 1
+            });
+            files[file].1.push(site);
+        }
+        // A server that answers concurrently is asked about a batch of files
+        // at once, each opened first; otherwise one file at a time, as the
+        // server works through requests in order anyway.
+        let width = if self.client.serves_requests_concurrently() {
+            super::importers::CONCURRENT_FILE_VERIFICATIONS
+        } else {
+            1
+        };
+        let mut parses = Parses::default();
+        let mut found: HashMap<&Site, Option<Option<Value>>> = HashMap::new();
+        let mut cancelled = false;
+        for batch in files.chunks(width) {
+            if cancelled {
+                break;
+            }
+            let mut asked = Vec::new();
+            for (path, file_sites) in batch {
+                match self.open(sources, path).await {
+                    Ok(true) => asked.extend(file_sites.iter().copied()),
+                    Ok(false) => {}
+                    Err(_) => {
+                        cancelled = true;
+                        break;
+                    }
+                }
+            }
+            if cancelled {
+                break;
+            }
+            let mut answers = stream::iter(asked)
+                .map(|site| async move { (site, self.definition(site).await) })
+                .buffered(width);
+            let mut defined = Vec::new();
+            while let Some((site, answer)) = answers.next().await {
+                match answer {
+                    Ok(targets) => defined.push((site, targets)),
+                    Err(_) => {
+                        cancelled = true;
+                        break;
+                    }
+                }
+            }
+            drop(answers);
+            for (site, targets) in defined {
+                let through = match targets {
+                    Some(targets) => match self.dispatched(sources, &mut parses, &targets).await {
+                        Ok(through) => Some(through),
+                        Err(_) => {
                             cancelled = true;
                             None
-                        });
-                    asked.insert(site, found.clone());
-                    found
-                }
-            };
-            match found {
+                        }
+                    },
+                    None => None,
+                };
+                found.insert(site, through);
+            }
+        }
+        let mut through = Vec::with_capacity(sites.len());
+        let mut unresolved = 0;
+        for site in sites {
+            match found.get(site).cloned().flatten() {
                 Some(found) => through.push(found),
                 None => {
                     unresolved += 1;
@@ -141,29 +198,25 @@ impl<'a> Dispatch<'a> {
         }
     }
 
-    /// The declaration `site` dispatches through: `Some(None)` when it
-    /// targets the anchor or a declaration that dispatches nothing, `None`
-    /// when the server named no target. Only cancellation fails.
-    async fn target(
-        &self,
-        sources: &mut SourceCache<'_>,
-        parses: &mut Parses,
-        site: &Site,
-    ) -> Result<Option<Option<Value>>, LspFailure> {
-        // A server answers at a position of a document it has open.
-        let Some(source) = sources.get(&site.path).await else {
-            return Ok(None);
+    /// Open `path` on the server, which answers at a position of a document
+    /// it has open: false when its source cannot be read or opened. Only
+    /// cancellation fails.
+    async fn open(&self, sources: &mut SourceCache<'_>, path: &str) -> Result<bool, LspFailure> {
+        let Some(source) = sources.get(path).await else {
+            return Ok(false);
         };
         let opened = super::cancellable(
             self.cancel,
-            self.client
-                .open_document(site.path.clone(), &source.content),
+            self.client.open_document(path.to_owned(), &source.content),
         )
         .await?;
-        if opened.is_err() {
-            return Ok(None);
-        }
-        let found = match get_locations(
+        Ok(opened.is_ok())
+    }
+
+    /// The server's definition targets at `site`, `None` when it names
+    /// none or the request fails. Only cancellation fails.
+    async fn definition(&self, site: &Site) -> Result<Option<Vec<LspCodeSnippet>>, LspFailure> {
+        match get_locations(
             self.client,
             self.snippet_policy,
             self.cancel,
@@ -174,13 +227,22 @@ impl<'a> Dispatch<'a> {
         )
         .await
         {
-            Ok(found) => found,
-            Err(failure) if failure.is_cancelled() => return Err(failure),
-            Err(_) => return Ok(None),
-        };
-        if found.is_empty() {
-            return Ok(None);
+            Ok(found) if found.is_empty() => Ok(None),
+            Ok(found) => Ok(Some(found)),
+            Err(failure) if failure.is_cancelled() => Err(failure),
+            Err(_) => Ok(None),
         }
+    }
+
+    /// The declaration a site whose definition is `found` dispatches
+    /// through: `None` when it targets the anchor or a declaration that
+    /// dispatches nothing. Only cancellation fails.
+    async fn dispatched(
+        &self,
+        sources: &mut SourceCache<'_>,
+        parses: &mut Parses,
+        found: &[LspCodeSnippet],
+    ) -> Result<Option<Value>, LspFailure> {
         let direct = found.iter().any(|target| {
             let path = canonical(&uri_to_path(&target.uri));
             self.anchors.iter().any(|anchor| {
@@ -189,21 +251,21 @@ impl<'a> Dispatch<'a> {
             })
         });
         if direct {
-            return Ok(Some(None));
+            return Ok(None);
         }
-        for target in &found {
+        for target in found {
             let place = Place::of_uri(&target.uri, target.range.start.line);
             if let Some(member) = parses.member_at(sources, self.cancel, &place).await?
                 && member.dispatched
             {
-                return Ok(Some(Some(json!({
+                return Ok(Some(json!({
                     "symbolName": member.name,
                     "line": member.line + 1,
                     "path": place.path,
-                }))));
+                })));
             }
         }
-        Ok(Some(None))
+        Ok(None)
     }
 }
 

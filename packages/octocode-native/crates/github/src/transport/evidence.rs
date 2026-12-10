@@ -28,7 +28,10 @@ impl AnswerBody {
     }
 
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).unwrap_or_default()
+        // SAFETY: every value holds UTF-8: `from_utf8` checks its bytes, the
+        // `String` and `&str` conversions (and so deserialization) take a
+        // string's, the default is empty, and the bytes are never changed.
+        unsafe { std::str::from_utf8_unchecked(&self.0) }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -228,6 +231,12 @@ pub(super) fn answer_of(request: &str, page: &ResponsePage) -> Option<ProviderAn
     })
 }
 
+/// The fact naming when the answer to `request` (a request key) that
+/// answered without asking was observed: it travels with that answer.
+fn reused_note(request: &str) -> String {
+    format!("reusedAt:{request}")
+}
+
 struct Recorded {
     request: Arc<str>,
     answer: Result<ResponsePage, ProviderError>,
@@ -250,6 +259,9 @@ pub(crate) struct Journal {
     saved_requests: Mutex<HashMap<String, usize>>,
     recorded: Mutex<RecordedPages>,
     notes: Mutex<BTreeMap<String, String>>,
+    /// When each answer this request used without asking was observed, by
+    /// request key: this request's own uses, never what it resumed.
+    reused: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Journal {
@@ -267,6 +279,7 @@ impl Journal {
             saved: Some(saved),
             saved_requests: Mutex::new(saved_requests),
             recorded: Mutex::default(),
+            reused: Mutex::default(),
         }
     }
 
@@ -291,6 +304,13 @@ impl Journal {
     pub(crate) fn replay(&self, spec: &RequestSpec) -> Option<Result<ResponsePage, ProviderError>> {
         let request = request_key(spec);
         let answer = self.saved_answer(&request)?;
+        // A replayed answer is as old as the reuse that first answered it.
+        if let Some(observed) = self
+            .note(&reused_note(&request))
+            .and_then(|observed| observed.parse().ok())
+        {
+            self.use_reused(&request, observed);
+        }
         if let Some(error) = &answer.not_found {
             self.push(request, Err(error.clone()));
             return Some(Err(error.clone()));
@@ -372,6 +392,45 @@ impl Journal {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);
+    }
+
+    /// The answer to `request` (a request key), observed at `observed_ms`,
+    /// answered this request without asking: its continuation's replay of
+    /// that answer states the same moment ([`Self::replay`]).
+    pub(crate) fn record_reused(&self, request: &str, observed_ms: u64) {
+        let oldest = self.use_reused(request, observed_ms);
+        self.set_note(reused_note(request), oldest.to_string());
+    }
+
+    /// The origin answered `request` just now: no reuse is stated for it,
+    /// here or in a continuation.
+    pub(crate) fn record_answered_now(&self, request: &str) {
+        self.reused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(request);
+        self.remove_note(&reused_note(request));
+    }
+
+    /// When the oldest answer this request used without asking was observed.
+    pub(crate) fn reused_since(&self) -> Option<u64> {
+        self.reused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .min()
+            .copied()
+    }
+
+    /// Count `request`'s answer, observed at `observed_ms`, among this
+    /// request's own reuses; returns the oldest moment it holds for it.
+    fn use_reused(&self, request: &str, observed_ms: u64) -> u64 {
+        let mut reused = self.reused.lock().unwrap_or_else(PoisonError::into_inner);
+        let oldest = reused
+            .get(request)
+            .map_or(observed_ms, |&known| known.min(observed_ms));
+        reused.insert(request.to_owned(), oldest);
+        oldest
     }
 
     /// What this request observed so far: its text answers (a cookie is

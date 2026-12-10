@@ -62,6 +62,8 @@ pub struct RouteHttp {
     post_bodies: Mutex<Vec<serde_json::Value>>,
     /// GETs of these targets fail in the transport with this code.
     get_failures: Vec<(String, ErrorCode)>,
+    /// Response headers answered with each target's route.
+    headers: Vec<(String, (String, String))>,
 }
 
 impl RouteHttp {
@@ -116,6 +118,13 @@ impl RouteHttp {
             status,
             body: serde_json::to_vec(&body).expect("test body"),
         });
+        self
+    }
+
+    /// Answers `target` with the response header `name: value` besides.
+    pub fn header(mut self, target: &str, name: &str, value: &str) -> Self {
+        self.headers
+            .push((target.to_owned(), (name.to_owned(), value.to_owned())));
         self
     }
 
@@ -207,6 +216,12 @@ impl ArtifactHttp for RouteHttp {
             .iter()
             .find(|(wanted, _)| *wanted == target || *wanted == path)
             .map(|(_, code)| *code);
+        let headers = self
+            .headers
+            .iter()
+            .filter(|(wanted, _)| *wanted == target || *wanted == path)
+            .map(|(_, header)| header.clone())
+            .collect::<Vec<_>>();
         Box::pin(async move {
             if let Some(code) = failure {
                 return Err(super::ArtifactError::new(
@@ -218,7 +233,7 @@ impl ArtifactHttp for RouteHttp {
                 Some((status, body)) => ArtifactHttpResponse {
                     status,
                     body,
-                    headers: Vec::new(),
+                    headers,
                 },
                 None => ArtifactHttpResponse {
                     status: 404,

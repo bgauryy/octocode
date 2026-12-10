@@ -69,17 +69,82 @@ pub fn create_new(path: &Path, mode: u32) -> io::Result<File> {
     options.open(path)
 }
 
+/// How far a write is pushed toward the storage device before the call
+/// returns. `false` and `true` name [`Durability::Cached`] and
+/// [`Durability::Full`], so a caller that only asks "durable or not" passes a
+/// `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// Left to the page cache: a crash may lose or reorder the write.
+    Cached,
+    /// On the device and ordered: what was written before reaches the
+    /// device before anything written after, but a power loss may still drop
+    /// the newest writes from the device's cache. For state that is rebuilt
+    /// when lost and checked when read. Apple: `F_BARRIERFSYNC`, measured at
+    /// about 0.6 ms against 4.7 ms for `F_FULLFSYNC` (2026-12-10); where no
+    /// barrier exists, `fsync`, which already orders writes.
+    Ordered,
+    /// On stable storage, surviving a power loss: [`File::sync_all`]
+    /// (`F_FULLFSYNC` on Apple).
+    Full,
+}
+
+impl From<bool> for Durability {
+    fn from(durable: bool) -> Self {
+        if durable { Self::Full } else { Self::Cached }
+    }
+}
+
+/// Push `file`'s data and metadata as far as `durability` asks; nothing for
+/// [`Durability::Cached`].
+pub fn sync_file(file: &File, durability: Durability) -> io::Result<()> {
+    match durability {
+        Durability::Cached => Ok(()),
+        Durability::Full => file.sync_all(),
+        Durability::Ordered => barrier(file),
+    }
+}
+
+/// `F_BARRIERFSYNC`: the file reaches the device and the device orders it
+/// before later writes, without flushing the device's whole cache. A file
+/// system that refuses the barrier gets the full flush instead.
+#[cfg(target_vendor = "apple")]
+fn barrier(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `fcntl` with `F_BARRIERFSYNC` takes no pointer argument and only
+    // reads the descriptor, which `file` keeps open for the whole call.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn barrier(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 /// Replace `path` with `bytes` through an owner-only temporary file in the
 /// same directory, so readers see the old or the new content, never a mix.
-/// `durable` syncs the file before the rename and the directory after it.
-pub fn write_atomic(path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> {
-    write_atomic_mode(path, bytes, 0o600, durable)
+/// A `durability` past [`Durability::Cached`] syncs the file before the
+/// rename and the directory after it, as far as it asks.
+pub fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    durability: impl Into<Durability>,
+) -> io::Result<()> {
+    write_atomic_mode(path, bytes, 0o600, durability)
 }
 
 /// [`write_atomic`] with the owner bits in `mode`, such as `0o700` for an
 /// executable installed for the owner only.
-pub fn write_atomic_mode(path: &Path, bytes: &[u8], mode: u32, durable: bool) -> io::Result<()> {
-    write_atomic_with(path, mode, durable, |file| file.write_all(bytes))
+pub fn write_atomic_mode(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    durability: impl Into<Durability>,
+) -> io::Result<()> {
+    write_atomic_with(path, mode, durability, |file| file.write_all(bytes))
 }
 
 /// [`write_atomic_mode`] for content streamed by `write` into the temporary
@@ -88,9 +153,10 @@ pub fn write_atomic_mode(path: &Path, bytes: &[u8], mode: u32, durable: bool) ->
 pub fn write_atomic_with<T>(
     path: &Path,
     mode: u32,
-    durable: bool,
+    durability: impl Into<Durability>,
     write: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
+    let durability = durability.into();
     struct TempGuard<'a> {
         path: Option<&'a Path>,
     }
@@ -110,9 +176,7 @@ pub fn write_atomic_with<T>(
         let mut file = create_new(&temporary, mode)?;
         guard.path = Some(&temporary);
         let written = write(&mut file)?;
-        if durable {
-            file.sync_all()?;
-        }
+        sync_file(&file, durability)?;
         drop(file);
         fs::rename(&temporary, path)?;
         guard.path = None;
@@ -120,21 +184,27 @@ pub fn write_atomic_with<T>(
     };
     // The rename already happened; a directory that cannot be synced does not
     // undo it, so this step is best effort.
-    if durable && let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+    if durability != Durability::Cached
+        && let Some(parent) = path.parent()
+    {
+        let _ = sync_dir(parent, durability);
     }
     Ok(written)
 }
 
-/// Flush the directory `path` to disk, so an entry created, renamed or removed
-/// in it survives a crash. The one owner of this durability rule: callers map
-/// the error to their own. A no-op where a directory cannot be opened for
-/// syncing (non-Unix).
-pub fn sync_dir(path: &Path) -> io::Result<()> {
+/// Push the directory `path` as far as `durability` asks, so an entry
+/// created, renamed or removed in it survives a crash ([`Durability::Full`])
+/// or is ordered before later writes ([`Durability::Ordered`]). The one owner
+/// of this durability rule: callers map the error to their own. A no-op for
+/// [`Durability::Cached`] and where a directory cannot be opened for syncing
+/// (non-Unix).
+pub fn sync_dir(path: &Path, durability: Durability) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(path)?.sync_all()?;
+    if durability != Durability::Cached {
+        sync_file(&File::open(path)?, durability)?;
+    }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (path, durability);
     Ok(())
 }
 

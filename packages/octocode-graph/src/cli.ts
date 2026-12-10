@@ -65,6 +65,47 @@ const runtimeCommands = new Set(
   Object.keys(COMMANDS).filter(name => !Object.hasOwn(usage, name))
 );
 
+// Commands whose entry module returns once the command is done (the viewer and chat reply stay separate processes).
+const IN_PROCESS = new Set([
+  'build',
+  'cache',
+  'check',
+  'diff',
+  'events',
+  'link',
+  'locate',
+  'query',
+  'refresh',
+  'render',
+  'wiki',
+]);
+let runs = 0;
+
+// A command entry reads process.argv and reports through process.exitCode: give it both, then put them back.
+async function runInProcess(
+  entryUrl: string,
+  args: readonly string[]
+): Promise<number> {
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  process.argv = [argv[0], fileURLToPath(entryUrl), ...args];
+  process.exitCode = undefined;
+  try {
+    // A fresh URL runs the entry again when this process runs more than one command.
+    runs += 1;
+    await import(`${entryUrl}?run=${runs}`);
+    const code = process.exitCode;
+    return typeof code === 'number'
+      ? code
+      : code
+        ? Number.parseInt(code, 10) || 1
+        : 0;
+  } finally {
+    process.argv = argv;
+    process.exitCode = exitCode;
+  }
+}
+
 export async function runGraphCli(args: readonly string[]): Promise<number> {
   const topic = args[0] === 'help' ? args[1] : args[0];
   if (runtimeCommands.has(topic)) {
@@ -90,10 +131,13 @@ export async function runGraphCli(args: readonly string[]): Promise<number> {
       await serve(topic, { exitOnClose: false });
       return 0;
     }
-    const entry = fileURLToPath(import.meta.resolve(`#graph-runtime/${topic}`));
+    const entryUrl = import.meta.resolve(`#graph-runtime/${topic}`);
+    const entryArgs = args[0] === 'help' ? ['--help'] : args.slice(1);
+    // Commands that end when their work does run in this process: a second Node boot is ~45 ms of nothing.
+    if (IN_PROCESS.has(topic)) return runInProcess(entryUrl, entryArgs);
     return delegateToNative(process.execPath, [
-      entry,
-      ...(args[0] === 'help' ? ['--help'] : args.slice(1)),
+      fileURLToPath(entryUrl),
+      ...entryArgs,
     ]);
   }
   if (

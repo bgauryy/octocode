@@ -379,6 +379,7 @@ fn extending_saved_response_pages_retains_earlier_source_work() {
 #[cfg(unix)]
 mod evidence_bodies;
 mod handles;
+mod rewrites;
 mod turns;
 
 /// A write the store's filesystem refuses (a full or read-only disk) is a

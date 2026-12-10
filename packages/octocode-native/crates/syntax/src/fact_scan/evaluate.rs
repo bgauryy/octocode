@@ -89,11 +89,22 @@ pub(super) fn evaluate_walk_with_registry<T: Send>(
             break;
         }
         let chunk = &rest[..pacer.next_chunk().min(rest.len())];
+        // A scan that holds nothing runs the whole chunk: its largest files
+        // start first (sizes from the walk), so none starts last and runs on alone.
+        let order = if hold.is_none() {
+            ordered::largest_first(
+                chunk
+                    .iter()
+                    .map(|entry| entry.size.and_then(|size| u64::try_from(size).ok())),
+            )
+        } else {
+            Vec::new()
+        };
         let outcomes = watch_stop(stop, &stopped, &|| {
             ordered::weighed_chunk(
                 chunk,
                 (held, limit),
-                hold,
+                (hold, &order),
                 |entry| {
                     octocode_engine::deep_stack::while_stoppable(&stopped, || {
                         evaluator.evaluate(entry)
@@ -402,7 +413,7 @@ impl<T> EntryEvaluator<'_, T> {
         if let FactsSource::Declarations(extract) = self.source {
             let Some(facts) = extracted!(
                 relative_path,
-                Ok::<_, GraphScanError>(extract(content, path, parser))
+                Ok::<_, GraphScanError>(extract(admitted, path, parser))
             ) else {
                 return outcome(
                     "graph.scan.extractFailed",

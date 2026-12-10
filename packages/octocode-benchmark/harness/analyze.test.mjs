@@ -338,6 +338,11 @@ test('analyze: per arm, the reply characters that resend source lines the sessio
     const paged = structuredClone(numbers);
     for (const group of Object.values(paged.groups)) group.arms.tool.resent.chars.walkPages = 0;
     assert.doesNotMatch(tables(paged), /pages of one walk resent/i);
+    assert.match(text, /Non-cached \(new \+ out\)/);
+    const armTool = numbers.groups.s.arms.tool;
+    assert.equal(armTool.nonCachedTotal, armTool.newTotal + armTool.outputTotal);
+    assert.equal(armTool.smartTokens.nonCached, armTool.nonCachedTotal);
+    assert.equal(armTool.smartTokens.totalInclCache, armTool.nonCachedTotal + armTool.cachedTotal);
   } finally {
     cleanup();
   }

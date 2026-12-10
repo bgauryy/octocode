@@ -39,7 +39,7 @@ export interface Context {
 }
 
 /** The runnable entry script: every bundle of this package puts `communication.js` next to its chunks. */
-const ENTRY = fileURLToPath(new URL('./communication.js', import.meta.url));
+export const ENTRY = fileURLToPath(new URL('./communication.js', import.meta.url));
 
 /** Waiting for a full non-blocking pipe to drain. */
 const DRAIN = new Int32Array(new SharedArrayBuffer(4));

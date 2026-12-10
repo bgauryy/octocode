@@ -273,7 +273,7 @@ pub(crate) fn run(
         only.iter().any(|o| o == name) || (only.is_empty() && !INFORMATIONAL.contains(&name))
     };
     let mut c = Ctx {
-        v: View::new(t, entries),
+        v: View::new(t, entries, stopped),
         findings: Vec::new(),
         notes: Vec::new(),
         file_level: Vec::new(),

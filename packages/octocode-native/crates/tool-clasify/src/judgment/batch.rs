@@ -175,7 +175,7 @@ fn fits_long_window(
     if !input.long_window_takes() {
         return false;
     }
-    let (all, _) = provider.request_sizes(input.state, input.questions, model);
+    let (all, _) = request_sizes(input.state, input.questions, model, provider);
     fits_long_window_bytes(input, all, provider)
 }
 
@@ -289,8 +289,10 @@ async fn answer_inner(
             (!selected.is_empty()).then_some(Value::Object(selected))
         })
     };
-    let built_requests = provider.build_singles(input.state, asked, model, &assets_for);
-    let singles = stream::iter(asked.iter().zip(built_requests))
+    // Each request is built as the stream takes it: at most the requests in
+    // flight hold a copy of the state.
+    let requests = provider.build_singles(input.state, asked, model, &assets_for);
+    let singles = stream::iter(asked.iter().zip(requests))
         .map(|(question, request)| async move {
             let assets = request.get("assets").cloned();
             let single = EvaluationInput {
@@ -366,13 +368,17 @@ pub(crate) fn never_refused(
 }
 
 /// The bytes of `state` asked `questions`, and of `state` asked only the
-/// largest of them.
+/// largest of them. Measuring screens the whole request (the payload a send
+/// uses), so a row measures it once for its plan and its checks
+/// ([`crate::judgment::Evaluator::request_sizes`]).
 pub(crate) fn request_sizes(
     state: &Value,
     questions: &[Value],
     model: &str,
     provider: &ClassificationProvider,
 ) -> (usize, usize) {
+    #[cfg(test)]
+    tests::MEASURED.with(|measured| measured.set(measured.get() + 1));
     provider.request_sizes(state, questions, model)
 }
 
@@ -382,8 +388,21 @@ pub(crate) fn sends(
     model: &str,
     provider: &ClassificationProvider,
 ) -> Sends {
+    sends_at(
+        input,
+        provider,
+        request_sizes(input.state, input.questions, model, provider),
+    )
+}
+
+/// What `input` sends ([`Sends`]), its request measured `(all, one)`
+/// ([`request_sizes`]).
+pub(crate) fn sends_at(
+    input: EvaluationInput<'_>,
+    provider: &ClassificationProvider,
+    (all, one): (usize, usize),
+) -> Sends {
     let asked = u64::try_from(input.asked().len()).unwrap_or(u64::MAX);
-    let (all, one) = request_sizes(input.state, input.questions, model, provider);
     let grouped = input.questions.len() > 1 && all <= MAX_REQUEST_BYTES;
     // An image's tokens follow its pixels: no byte count bounds them.
     let images = input.images();
@@ -429,9 +448,11 @@ pub(crate) fn sends(
 /// it ([`super::windows`]): the default one, and the long one when a refusal
 /// would be retried there. An image request is never known: its size says
 /// nothing of its tokens.
+/// `all`: the request's bytes ([`request_sizes`]).
 pub(crate) fn known_refused(
     input: EvaluationInput<'_>,
     model: &str,
+    all: usize,
     base_url: &str,
     provider: &ClassificationProvider,
     windows_store: Option<&std::path::Path>,
@@ -439,7 +460,6 @@ pub(crate) fn known_refused(
     if input.assets.is_some() {
         return false;
     }
-    let (all, _) = provider.request_sizes(input.state, input.questions, model);
     if all == usize::MAX {
         return false;
     }
@@ -558,4 +578,4 @@ async fn post_once(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

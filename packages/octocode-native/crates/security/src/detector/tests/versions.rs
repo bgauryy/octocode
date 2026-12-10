@@ -7,7 +7,7 @@
 use super::sampling::Lcg;
 use super::*;
 use crate::patterns::VERSION_OR_SPECIFIER;
-use regex::Regex;
+use regex_automata::meta::Regex;
 use std::ops::Range;
 
 /// The labelled rules: the patterns of the `labelled_values` slice.
@@ -131,7 +131,7 @@ fn no_labelled_rule_hides_a_version_or_specifier() {
                         matched = true;
                         let secret = secret_of(&captures, &groups, &templates);
                         assert_eq!(
-                            secret.map(|secret| secret.as_str()),
+                            secret.and_then(|secret| line.get(secret.range())),
                             None,
                             "{}: {line}",
                             PATTERNS[idx].name
@@ -294,10 +294,8 @@ fn a_specifier_or_url_that_carries_a_credential_stays_hidden() {
 
 /// A labelled rule compiled from `source` as the detector compiles it.
 fn compile(source: &str) -> Regex {
-    regex::RegexBuilder::new(&super::super::regex_forms::ascii_word_boundaries(source))
-        .crlf(true)
-        .dfa_size_limit(4 << 20)
-        .build()
+    super::super::regex_forms::builder(4 << 20)
+        .build(&super::super::regex_forms::ascii_word_boundaries(source))
         .expect("labelled rule")
 }
 
@@ -313,9 +311,15 @@ fn secrets_by(regex: &Regex, text: &str, form: ValueForm) -> Vec<Range<usize>> {
     };
     regex
         .captures_iter(text)
-        .filter(|captures| !bare.iter().any(|&group| captures.get(group).is_some()))
+        .filter(|captures| {
+            !bare
+                .iter()
+                .any(|&group| captures.get_group(group).is_some())
+        })
         .filter_map(|captures| secret_of(&captures, &groups, &templates))
-        .filter(|secret| !secret.is_empty() && !is_hidden(secret.as_str()))
+        .filter(|secret| {
+            !secret.is_empty() && !is_hidden(text.get(secret.range()).unwrap_or_default())
+        })
         .map(|secret| secret.range())
         .collect()
 }
@@ -371,18 +375,20 @@ fn released_by_declared_forms(
     text: &str,
     span: &Range<usize>,
 ) -> bool {
-    let names: Vec<Option<&str>> = after.capture_names().collect();
+    let names: Vec<Option<&str>> = group_names(after).collect();
     after.captures_iter(text).any(|captures| {
-        let whole = captures.get(0).expect("match");
-        whole.start() <= span.start
-            && span.end <= whole.end()
+        let whole = captures.get_group(0).expect("match");
+        whole.start <= span.start
+            && span.end <= whole.end
             && names.iter().enumerate().any(|(group, name)| {
-                let Some(found) = captures.get(group) else {
+                let Some(found) = captures.get_group(group) else {
                     return false;
                 };
                 match name {
                     Some("template_coordinate") => true,
-                    Some("template" | "template_query") => declared.is_match(found.as_str()),
+                    Some("template" | "template_query") => {
+                        declared.is_match(text.get(found.range()).unwrap_or_default())
+                    }
                     _ => false,
                 }
             })

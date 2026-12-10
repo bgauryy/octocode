@@ -109,8 +109,10 @@ pub(super) async fn read(
     let nodes = if ids.is_empty() || !transport.graphql_available(context) {
         HashMap::new()
     } else {
+        // Part of the search page's answer: a repeat of the page inside the
+        // search window reuses these facts with it.
         match transport
-            .execute_graphql(&wanted.document(), json!({ "ids": ids }), context)
+            .execute_search_graphql(&wanted.document(), json!({ "ids": ids }), context)
             .await
         {
             Ok(page) => nodes_of(page.data.as_ref()),

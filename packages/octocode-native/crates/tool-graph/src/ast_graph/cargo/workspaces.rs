@@ -129,7 +129,7 @@ fn metadata(
             reason = "cargo metadata --offline --no-deps runs with cleared CALL_ENV allowlist via run_bounded"
         )
     )]
-    let mut command = std::process::Command::new(cargo.unwrap_or("cargo"));
+    let mut command = octocode_engine::process::command(cargo.unwrap_or("cargo"));
     command.env_clear();
     for key in octocode_engine::process_env::CALL_ENV {
         if let Some(val) = std::env::var_os(key) {

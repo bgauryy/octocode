@@ -2,7 +2,9 @@
 //! grammar: a grammar names its own comment and literal nodes, so raw strings,
 //! lifetimes, regexes and template literals are right by construction.
 
-use tree_sitter::{Language, Tree};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tree_sitter::{Language, Node, Tree};
 
 use super::apply::WhitespaceOnly;
 use super::grammars::{self, Spacing};
@@ -61,14 +63,15 @@ pub(super) fn lex(
             // the next grammar may read it, else it is whitespace only.
             Err(ParseFailure::Unbounded | ParseFailure::Language(_)) => continue,
         };
-        let (mut regions, unread) = regions_of(&tree, source);
+        let kinds = grammar_kinds(grammar.language);
+        let (mut regions, unread) = regions_of(&tree, source, &kinds.regions);
         if let Some(lexis) = grammar.lexis {
             regions =
                 super::lexis::agree(source, regions, &super::lexis::spans(source, lexis), lexis);
         }
         let lexed = Lexed {
             regions,
-            indent: indent_of(grammar.language),
+            indent: kinds.indent,
             spacing: grammar.spacing,
             grammar,
         };
@@ -85,20 +88,46 @@ pub(super) fn lex(
         .ok_or(WhitespaceOnly::SyntaxErrors)
 }
 
-/// A grammar whose scanner emits indent tokens has significant layout.
-fn indent_of(language: &Language) -> Indent {
+/// What compaction reads of a grammar's node kinds, built once per grammar:
+/// each kind id's region kind, and whether its layout is syntax. A node's
+/// kind name is read through `strlen` and a UTF-8 check on every call, so the
+/// walk reads this table by kind id, and the grammar's kinds are scanned for
+/// indent tokens once instead of for every source.
+struct GrammarKinds {
+    regions: Box<[Option<RegionKind>]>,
+    indent: Indent,
+}
+
+static GRAMMAR_KINDS: Mutex<Vec<(Language, Arc<GrammarKinds>)>> = Mutex::new(Vec::new());
+
+fn grammar_kinds(language: &Language) -> Arc<GrammarKinds> {
+    let mut known = GRAMMAR_KINDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, kinds)) = known.iter().find(|(held, _)| held == language) {
+        return Arc::clone(kinds);
+    }
     // Node kind ids are `u16`: a count past it has no further ids to ask.
-    let kinds = u16::try_from(language.node_kind_count()).unwrap_or(u16::MAX);
-    let scans_indents = (0..kinds).any(|id| {
-        language
-            .node_kind_for_id(id)
-            .is_some_and(|kind| kind == "_indent")
-    });
-    if scans_indents {
+    let count = u16::try_from(language.node_kind_count()).unwrap_or(u16::MAX);
+    let names = || (0..count).map(|id| language.node_kind_for_id(id));
+    // A grammar whose scanner emits indent tokens has significant layout.
+    let indent = if names().any(|name| name == Some("_indent")) {
         Indent::Keep
     } else {
         Indent::Strip
-    }
+    };
+    let kinds = Arc::new(GrammarKinds {
+        regions: names().map(|name| name.and_then(kind_of)).collect(),
+        indent,
+    });
+    known.push((language.clone(), Arc::clone(&kinds)));
+    kinds
+}
+
+/// [`kind_of`] the kind of `node`, read from its grammar's table by kind id.
+fn region_kind(regions: &[Option<RegionKind>], node: Node<'_>) -> Option<RegionKind> {
+    regions
+        .get(usize::from(node.kind_id()))
+        .copied()
+        .unwrap_or_else(|| kind_of(node.kind()))
 }
 
 fn kind_of(name: &str) -> Option<RegionKind> {
@@ -115,7 +144,7 @@ fn kind_of(name: &str) -> Option<RegionKind> {
 /// inside one is its text, whatever nodes a grammar gives it, and what the
 /// grammar could not read is kept as it is. Also returns the bytes it could
 /// not read. `TreeCursor` is iterative, so a deep tree costs no call stack.
-fn regions_of(tree: &Tree, source: &str) -> (Vec<Region>, usize) {
+fn regions_of(tree: &Tree, source: &str, kinds: &[Option<RegionKind>]) -> (Vec<Region>, usize) {
     let mut regions = Vec::new();
     let mut unread = 0;
     let mut cursor = tree.walk();
@@ -125,7 +154,7 @@ fn regions_of(tree: &Tree, source: &str) -> (Vec<Region>, usize) {
         let found = if node.is_error() {
             unread += end - start;
             Some(RegionKind::Literal)
-        } else if let Some(kind) = node.is_named().then(|| kind_of(node.kind())).flatten() {
+        } else if let Some(kind) = node.is_named().then(|| region_kind(kinds, node)).flatten() {
             Some(kind)
         } else {
             // A token with whitespace inside (C's `#  define`, a shebang line

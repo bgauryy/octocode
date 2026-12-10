@@ -98,10 +98,19 @@ pub(super) struct Registry {
     evidence: Store<evidence::Sealed, CompressedCodec>,
     /// The saved answers' directory, whose body files evidence links.
     answers: Option<Disk>,
+    /// The saved answers themselves: their writes run off the request path,
+    /// so evidence waits for them ([`KeptAnswers::settle`]) before linking a
+    /// body file that may not be written yet.
+    ///
+    /// [`KeptAnswers::settle`]: octocode_providers::saved_answers::KeptAnswers::settle
+    settled_by: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     /// What they own that may not be stored
     /// ([`octocode_providers::saved_answers::gate_keeps`]): this process's
     /// memory only ([`evidence`]).
     held_evidence: Store<octocode_github::ProviderEvidence>,
+    /// Retained evidence this process opened whole, its linked bodies read
+    /// back and checked once ([`evidence::open`]).
+    opened_evidence: Store<octocode_github::ProviderEvidence>,
     policy: ReplayScope,
     disk: Option<PathBuf>,
     /// Taken before the sidecar file lock, so that lock is contended across
@@ -147,7 +156,9 @@ impl Registry {
             store: Store::new(config.clone(), disk.clone()),
             evidence: Store::new(config.clone(), disk.clone()),
             answers: None,
-            held_evidence: Store::new(config, None),
+            settled_by: None,
+            held_evidence: Store::new(config.clone(), None),
+            opened_evidence: Store::new(config, None),
             policy,
             disk,
             mutation: octocode_io::lock::Turnstile::new(),
@@ -171,6 +182,15 @@ impl Registry {
         self
     }
 
+    /// Evidence links bodies only after `answers` wrote what it holds.
+    pub(super) fn settling(
+        mut self,
+        answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+    ) -> Self {
+        self.settled_by = answers;
+        self
+    }
+
     /// Where a handle is kept: under the scope of the tool it was issued to.
     fn key(scope: &str, token: &str) -> CacheKey {
         CacheKey {
@@ -184,12 +204,13 @@ impl Registry {
         self.store.clear_memory();
         self.evidence.clear_memory();
         self.held_evidence.clear_memory();
+        self.opened_evidence.clear_memory();
     }
 
     /// Every handle in one output becomes reachable atomically, before
     /// publication. A handle names its content ([`handle`]), so one an
     /// earlier output issued is the same continuation: retaining it again
-    /// refreshes its retention.
+    /// refreshes its retention and writes nothing.
     pub(super) fn retain(
         &self,
         pending: Pending,
@@ -207,6 +228,13 @@ impl Registry {
                 .values()
                 .any(|member| member.evidence.as_ref() == Some(&owned.digest))
         {
+            // A body saved during this call may still wait for its write;
+            // linking needs its file.
+            if self.answers.is_some()
+                && let Some(answers) = &self.settled_by
+            {
+                answers.settle();
+            }
             let key = evidence::key(
                 pending.policy.of(owner),
                 pending.github_identity.as_deref(),
@@ -227,12 +255,21 @@ impl Registry {
                 })
                 .to_owned();
             let key = Self::key(&scope, &token);
-            if self
-                .store
-                .get(&key)
-                .is_some_and(|current| current.value.access != pending.access)
-            {
-                return Err(ExecutionError::WorkerFailed);
+            if let Some(current) = self.store.get(&key) {
+                if current.value.access != pending.access {
+                    return Err(ExecutionError::WorkerFailed);
+                }
+                // The handle names the tool, input and work ([`handle`]); the
+                // GitHub identity and the evidence it owns are the rest of what
+                // it retains. The same continuation is already kept: the read
+                // restarted its lifetime, as a rewrite would, without encoding
+                // and writing it again.
+                if current.value.github_identity == pending.github_identity
+                    && current.value.member.evidence == member.evidence
+                    && current.value.member.tool == member.tool
+                {
+                    continue;
+                }
             }
             // A clasify cursor names a plan kept that long: it must not die first.
             let retention = super::page_replay::retention_of(&member.tool);
@@ -350,6 +387,7 @@ impl Registry {
         let evidence = evidence::open(
             &self.evidence,
             &self.held_evidence,
+            &self.opened_evidence,
             &evidence::key(&opened.issued.scope, opened.github_identity(), digest),
         )?;
         Some((digest.to_owned(), evidence))

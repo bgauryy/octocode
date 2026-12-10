@@ -24,6 +24,17 @@ pub(in crate::source_capture) struct Store<'a> {
     paths: &'a PathPolicy,
     /// The captures' byte budget, held at each write ([`Self::save_bytes`]).
     budget: u64,
+    /// The captures' bytes as this store last counted them, plus what it
+    /// wrote since: a row that saves several captures walks the directory
+    /// once, and again only when its count passes the budget. Another
+    /// process's writes meanwhile are its own walk's to count.
+    held: std::cell::Cell<Option<u64>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks of the captures' directory on this thread ([`Store::save_bytes`]).
+    pub(super) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl<'a> Store<'a> {
@@ -89,6 +100,7 @@ impl<'a> Store<'a> {
             ttl,
             paths,
             budget,
+            held: std::cell::Cell::new(None),
         })
     }
 
@@ -165,11 +177,26 @@ impl<'a> Store<'a> {
                 "Check that the Octocode home is writable.",
             )
         };
+        // The same bytes saved again add none: the address is their digest.
+        let added = match std::fs::symlink_metadata(&file) {
+            Ok(meta) if meta.len() == saturating_u64(bytes.len()) => 0,
+            _ => saturating_u64(bytes.len()),
+        };
         octocode_io::atomic::create_private_dir_all(&directory).map_err(unsaved)?;
         octocode_io::atomic::write_atomic(&file, bytes, false).map_err(unsaved)?;
         // The captures' byte budget holds at each write, not only at the
-        // daily sweep: the oldest captures go first, never this one.
-        octocode_runtime_base::cache::cap_entries(&self.root, self.budget, Some(&directory));
+        // daily sweep: the oldest captures go first, never this one. The
+        // directory is walked when this store has not counted it yet or its
+        // count passes the budget ([`Self::held`]).
+        let held = match self.held.get() {
+            Some(held) if held.saturating_add(added) <= self.budget => held.saturating_add(added),
+            _ => {
+                #[cfg(test)]
+                WALKS.with(|walks| walks.set(walks.get() + 1));
+                octocode_runtime_base::cache::cap_entries(&self.root, self.budget, Some(&directory))
+            }
+        };
+        self.held.set(Some(held));
         let readable = self.paths.validate_read(&file).map_err(|_| {
             ClassificationError::new(
                 ErrorCode::ClassificationContextUnavailable,

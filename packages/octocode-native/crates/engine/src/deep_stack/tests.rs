@@ -246,3 +246,44 @@ fn run_parallel_on_deep_stack_propagates_notices_and_inline_job_cancellation() {
         "inline run_on_deep_stack must inherit while_stoppable flag into job_cancelled()"
     );
 }
+
+/// Work is on a deep stack only on a pool worker; there a job may run in
+/// place, borrowing its input, and off the pool it is not run at all.
+#[test]
+fn a_job_runs_in_place_only_on_a_deep_stack_worker() {
+    assert!(!on_deep_stack(), "a test thread is no deep-stack worker");
+    let mut ran = false;
+    assert_eq!(run_here_on_deep_stack(|| ran = true), None);
+    assert!(!ran, "off the pool the job is left to the caller");
+
+    let on_pool = run_on_deep_stack(|| {
+        let text = String::from("borrowed");
+        let borrowed = text.as_str();
+        on_deep_stack()
+            && run_here_on_deep_stack(|| borrowed.as_ptr().addr()) == Some(text.as_ptr().addr())
+    });
+    assert!(
+        on_pool,
+        "a pool job is on a deep stack and runs nested work in place"
+    );
+}
+
+/// Nested work run in place keeps what a nested job has: a panic is
+/// contained and the outer job's cancel stops it before it starts.
+#[test]
+fn work_run_in_place_is_contained_and_honors_the_outer_cancel() {
+    let contained =
+        run_on_deep_stack(|| run_here_on_deep_stack(|| -> u8 { panic!("nested") }) == Some(0));
+    assert!(contained, "a nested panic answers the default");
+    let skipped = run_on_deep_stack(|| {
+        run_as_cancelled_job(|| {
+            let mut ran = false;
+            let answer = run_here_on_deep_stack(|| {
+                ran = true;
+                1_u8
+            });
+            answer == Some(0) && !ran
+        })
+    });
+    assert!(skipped, "a cancelled job starts no nested work");
+}

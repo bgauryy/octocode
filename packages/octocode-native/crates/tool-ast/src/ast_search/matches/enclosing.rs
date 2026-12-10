@@ -44,7 +44,11 @@ impl Outline {
     /// extension; `None`: the path's own); `None` when no extractor reads
     /// it.
     pub(super) fn of(text: &str, path: &str, parser: Option<&str>) -> Option<Self> {
-        let document = octocode_tools_shared::declarations::document(text, path, parser)?;
+        let document = octocode_tools_shared::declarations::document(
+            &octocode_engine::text::analysis::AdmittedSource::from_text(text),
+            path,
+            parser,
+        )?;
         let declarations = document
             .declarations
             .iter()

@@ -86,6 +86,24 @@ impl GitHubTransport {
             .await
     }
 
+    /// [`Self::execute_graphql`] for a read that is part of a search's answer
+    /// (repositories counted by a query, facts of the pull requests a search
+    /// page lists): its answer is kept and answers the same read again,
+    /// unasked, for the search window ([`super::SEARCH_REUSE_WINDOW`]),
+    /// disclosed by when it was observed, as a REST search's answer does.
+    pub async fn execute_search_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        self.graphql(
+            self.graphql_spec(query, variables)?.reading_search(),
+            context,
+        )
+        .await
+    }
+
     /// [`Self::execute_graphql`] for a read of one pull request: a kept answer
     /// stands for as long as GitHub says that pull request's REST read stands,
     /// disclosed by when it was observed.
@@ -202,7 +220,7 @@ impl GitHubTransport {
             // it is never evidence a continuation replays, or kept.
             if !parsed.errors.is_empty() {
                 context.journal.forget(&spec);
-            } else if from_origin && spec.reads_pull_request {
+            } else if from_origin && (spec.reads_pull_request || spec.reads_search) {
                 self.keep(&spec, &page, context);
             }
             // Before the primary check: a secondary limit's `type` can say

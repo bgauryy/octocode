@@ -68,10 +68,22 @@ impl FileScan<'_> {
         // The walk's verdict is older than this read: the entry may have been
         // swapped for a link since, so it is judged again by what it is now.
         let metadata = std::fs::symlink_metadata(file_path).ok();
-        let stamp = metadata
-            .as_ref()
-            .and_then(octocode_engine::stamp::SourceStamp::of);
-        let kind = metadata.map(|metadata| metadata.file_type());
+        self.file_as(file_path, metadata.as_ref())
+    }
+
+    /// [`Self::file`] of a candidate whose `metadata` (an `lstat`, `None` when
+    /// it failed) was read after the walk and before anything of the file:
+    /// what the candidate is judged as and stamped by.
+    pub(super) fn file_as(
+        &self,
+        file_path: &Path,
+        metadata: Option<&std::fs::Metadata>,
+    ) -> Result<(Option<octocode_engine::stamp::SourceStamp>, FileOutcome)> {
+        if (self.stop)() {
+            return Err(Error::cancelled());
+        }
+        let stamp = metadata.and_then(octocode_engine::stamp::SourceStamp::of);
+        let kind = metadata.map(std::fs::Metadata::file_type);
         Ok((stamp, self.judged(file_path, (kind, stamp))?))
     }
 

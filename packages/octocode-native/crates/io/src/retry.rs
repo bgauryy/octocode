@@ -124,13 +124,15 @@ fn body_failure(error: &reqwest::Error) -> BodyError {
 
 /// A response body read within `budget` and at most `limit` bytes. A body
 /// that stalls after its headers is bounded by the request deadline too.
+/// A declared length is read into one buffer of that size, and a declared
+/// length over `limit` is refused before the body is read.
 #[cfg(feature = "http")]
 pub async fn read_bounded(
     response: reqwest::Response,
     budget: &RequestBudget,
     limit: usize,
 ) -> Result<Bytes, BodyError> {
-    let mut body = BytesMut::new();
+    let mut body = BytesMut::with_capacity(declared_capacity(response.content_length(), limit)?);
     let mut stream = response.bytes_stream();
     while let Some(chunk) = budget
         .wait_stalled(stream.next())
@@ -144,6 +146,20 @@ pub async fn read_bounded(
         body.extend_from_slice(&chunk);
     }
     Ok(body.freeze())
+}
+
+/// The buffer a body of `declared` bytes needs, `0` when its length is not
+/// declared (a chunked or decompressed body grows as it arrives); a declared
+/// length over `limit` is [`BodyError::TooLarge`] at once, as reading it
+/// would end. The transport holds a body to its declared length, so a
+/// buffer of that size is never outgrown.
+#[cfg(feature = "http")]
+fn declared_capacity(declared: Option<u64>, limit: usize) -> Result<usize, BodyError> {
+    match declared.map(usize::try_from) {
+        None => Ok(0),
+        Some(Ok(length)) if length <= limit => Ok(length),
+        Some(_) => Err(BodyError::TooLarge),
+    }
 }
 
 /// A header's non-negative integer value, surrounding whitespace ignored.

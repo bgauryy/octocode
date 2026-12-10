@@ -4,6 +4,7 @@
 use crate::types::{LspCodeSnippet, LspExactPosition, LspRange};
 use crate::uri::uri_to_path;
 use octocode_engine::error::{Error, Result};
+use octocode_engine::stamp::SourceStamp;
 use octocode_engine::text::LineIndex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -69,6 +70,43 @@ impl SnippetReadPolicy {
         }
     }
 
+    /// The text this policy's shared reads hold for `path` (read under its
+    /// authorizer), for another reader of the same request: `None` when no
+    /// response read it, or its read was refused or failed.
+    #[must_use]
+    pub fn shared_text(&self, path: &str) -> Option<SharedText> {
+        match self.shared_read(path)? {
+            CachedRead::Source(source) => Some(SharedText {
+                content: source.content.clone(),
+                warning: source.warning,
+                stamp: source.stamp,
+            }),
+            CachedRead::Withheld | CachedRead::Failed(_) => None,
+        }
+    }
+
+    /// Offer `text`, which another reader of the same request read from
+    /// `path` under the same read policy, to this policy's shared reads: a
+    /// response naming `path` cuts its snippets from it instead of reading
+    /// the file again. A path already read is kept as it was read.
+    pub fn share_text(&self, path: &str, text: SharedText) {
+        let Some(shared) = self.shared.as_ref() else {
+            return;
+        };
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                CachedRead::Source(Arc::new(CachedSource {
+                    lines: LineIndex::new(&text.content),
+                    content: text.content,
+                    warning: text.warning,
+                    stamp: text.stamp,
+                }))
+            });
+    }
+
     fn authorize(&self, path: &Path) -> Option<PathBuf> {
         match &self.authorizer {
             Some(authorizer) => authorizer(path),
@@ -103,10 +141,23 @@ pub(super) async fn snippets_from_locations(
     }
 }
 
-/// One file's snippet source, split into lines once.
+/// One file's snippet source, split into lines once, with how it was
+/// decoded and the settled stamp the file had before the read.
 pub(super) struct CachedSource {
     pub(super) content: String,
     pub(super) lines: LineIndex,
+    pub(super) warning: Option<&'static str>,
+    pub(super) stamp: Option<SourceStamp>,
+}
+
+/// A file's text one reader of a request read, for another
+/// ([`SnippetReadPolicy::shared_text`]): the decoded text, the warning that
+/// states how a non-UTF-8 file was decoded, and the settled stamp the file
+/// had before the read.
+pub struct SharedText {
+    pub content: String,
+    pub warning: Option<&'static str>,
+    pub stamp: Option<SourceStamp>,
 }
 
 #[derive(Clone)]
@@ -160,9 +211,11 @@ impl SnippetContentCache {
                     let entry = match self.policy.authorize(Path::new(file_path)) {
                         None => CachedRead::Withheld,
                         Some(authorized) => match read_snippet_source(authorized).await {
-                            Ok(content) => CachedRead::Source(Arc::new(CachedSource {
-                                lines: LineIndex::new(&content),
-                                content,
+                            Ok(text) => CachedRead::Source(Arc::new(CachedSource {
+                                lines: LineIndex::new(&text.content),
+                                content: text.content,
+                                warning: text.warning,
+                                stamp: text.stamp,
                             })),
                             Err(error) => CachedRead::Failed(error),
                         },
@@ -182,9 +235,21 @@ impl SnippetContentCache {
     }
 }
 
-async fn read_snippet_source(path: PathBuf) -> Result<String> {
+/// The snippet source at `path`, with the settled stamp the file had before
+/// the read (a write racing the read leaves a stamp a later check sees
+/// changed) and the warning of a non-UTF-8 decode.
+async fn read_snippet_source(path: PathBuf) -> Result<SharedText> {
     tokio::task::spawn_blocking(move || {
-        read_bounded_regular_file(&path, crate::MAX_LSP_SOURCE_BYTES)
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .and_then(|meta| SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock()));
+        read_admitted_file(&path, crate::MAX_LSP_SOURCE_BYTES).map(|(content, warning)| {
+            SharedText {
+                content,
+                warning,
+                stamp,
+            }
+        })
     })
     .await
     .map_err(|err| Error::new(format!("snippet read task failed: {err}")))?
@@ -194,6 +259,13 @@ async fn read_snippet_source(path: PathBuf) -> Result<String> {
 /// [`octocode_engine::text::read_source`], then admitted as text by the one rule
 /// ([`octocode_engine::text::admit`]: UTF-8, BOM-marked UTF-16, else Latin-1 or lossy UTF-8).
 pub(super) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String> {
+    read_admitted_file(path, max_bytes).map(|(content, _)| content)
+}
+
+/// [`read_bounded_regular_file`] with the warning that states how a file
+/// that is not UTF-8 was decoded (Latin-1 or lossy UTF-8), as every reader
+/// of source text states it.
+fn read_admitted_file(path: &Path, max_bytes: u64) -> Result<(String, Option<&'static str>)> {
     use octocode_engine::text::ReadError;
     let source =
         octocode_engine::text::read_source(path, max_bytes).map_err(|error| match error {
@@ -207,7 +279,15 @@ pub(super) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<S
         })?;
     source
         .admit(octocode_engine::text::Decoding::Lenient)
-        .map(|admitted| admitted.text.into_owned())
+        .map(|admitted| {
+            let warning = admitted.warning.filter(|_| {
+                matches!(
+                    admitted.charset,
+                    octocode_engine::text::Charset::Latin1 | octocode_engine::text::Charset::Lossy
+                )
+            });
+            (admitted.text.into_owned(), warning)
+        })
         .map_err(|refusal| Error::new(format!("file is not admitted as text: {refusal}")))
 }
 

@@ -137,7 +137,7 @@ fn shared_cases_hold_for_the_ring_and_pagerank() {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            let rank = crate::ast_graph::algorithms::page_rank(ids.len(), &ids, &flow);
+            let rank = crate::ast_graph::algorithms::page_rank(ids.len(), &ids, &flow, &|| false);
             for (name, value) in expected["pagerank"].as_object().expect("ranks") {
                 let got = rank[id(name) as usize];
                 let wanted = value.as_f64().expect("a rank");

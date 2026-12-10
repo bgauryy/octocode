@@ -124,6 +124,14 @@ pub(super) fn root_tag(root: &Path) -> String {
         .collect()
 }
 
+/// The id `home`'s `latest` names, read as every reader reads it.
+pub(super) fn latest(home: &Path) -> Option<String> {
+    octocode_io::read::read_string_limited(home.join(LATEST_FILE), 1024)
+        .ok()
+        .flatten()
+        .map(|id| id.trim().to_owned())
+}
+
 /// Records that a reader is using the snapshot in `dir`, renewing its lease.
 pub(super) fn renew_lease(dir: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
@@ -202,10 +210,59 @@ pub(super) fn utc_now() -> (String, String) {
     (iso.replace(['-', ':'], ""), iso)
 }
 
+/// One read of the whole manifest, then one parse of the slice: serde's
+/// slice parser skips unread values without the per-byte reader calls of
+/// `from_reader`.
 fn read_snapshot<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<T> {
-    std::fs::File::open(dir.join(MANIFEST_FILE))
+    let bytes = octocode_io::read::read_file_limited(dir.join(MANIFEST_FILE), MANIFEST_BYTES)
         .ok()
-        .and_then(|file| serde_json::from_reader(std::io::BufReader::new(file)).ok())
+        .flatten()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The memo key of `path`: its digest.
+fn memo_key(path: &Path) -> String {
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The most manifest bytes a query parses.
+const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The evidence manifest of the snapshot in `dir` ([`evidence_manifest`]):
+/// parsed once while its stamp holds, then shared by every reader (queries,
+/// and builds judging reuse) without a copy.
+pub(super) fn shared_manifest(dir: &Path) -> Option<std::sync::Arc<Value>> {
+    static MANIFESTS: octocode_tools_shared::page_memo::PageMemo<
+        octocode_tools_shared::page_memo::Proven<Value>,
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let key = memo_key(&manifest_path);
+    if let Some(cached) = MANIFESTS.current(&key, "") {
+        return Some(cached);
+    }
+    let proof = octocode_engine::stamp::Proof::capture(
+        [manifest_path.clone()],
+        octocode_engine::stamp::Link::Follow,
+        Some(octocode_engine::stamp::settle_clock()),
+    );
+    let bytes = octocode_io::read::read_file_limited(manifest_path, MANIFEST_BYTES)
+        .ok()
+        .flatten()?;
+    let raw_len = bytes.len();
+    let manifest = std::sync::Arc::new(evidence_manifest(serde_json::from_slice(&bytes).ok()?)?);
+    if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+        let weight = raw_len.saturating_mul(2).saturating_add(proof.weight());
+        MANIFESTS.put_proven(
+            key,
+            String::new(),
+            weight,
+            proof,
+            std::sync::Arc::clone(&manifest),
+        );
+    }
+    Some(manifest)
 }
 
 /// The complete manifest, for reuse and freshness consumers that need its
@@ -237,6 +294,19 @@ pub(super) struct SnapshotMetadata {
     file_scope: Option<String>,
     pub(super) scope: Option<String>,
     pub(super) format_version: Option<u64>,
+}
+
+impl SnapshotMetadata {
+    fn weight(&self) -> usize {
+        [&self.root, &self.file_scope, &self.scope]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .fold(
+                std::mem::size_of::<Self>() + self.kind.capacity(),
+                usize::saturating_add,
+            )
+    }
 }
 
 /// When the newest snapshot of each root in `home` was published, from one
@@ -314,16 +384,73 @@ fn snapshot_order(id: &str) -> (&str, u64) {
 
 /// Published snapshot ids, oldest first, with numeric same-second sequences.
 pub(crate) fn list_snapshots(home: &Path) -> Vec<String> {
-    let mut ids = std::fs::read_dir(home)
+    snapshot_index(home)
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Every published snapshot of `home` with its metadata, in
+/// [`list_snapshots`] order. Each manifest is read once, and the index is
+/// kept while the home and every manifest keep their stamps: a snapshot
+/// renamed in or out restamps the home.
+pub(super) fn snapshot_index(home: &Path) -> std::sync::Arc<Vec<(String, SnapshotMetadata)>> {
+    static INDEX: octocode_tools_shared::page_memo::PageMemo<
+        octocode_tools_shared::page_memo::Proven<Vec<(String, SnapshotMetadata)>>,
+    > = octocode_tools_shared::page_memo::PageMemo::reusable();
+    let key = memo_key(home);
+    if let Some(index) = INDEX.current(&key, "") {
+        return index;
+    }
+    let names = std::fs::read_dir(home)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with('.') && is_snapshot(&home.join(name)))
+        .filter(|name| !name.starts_with('.'))
         .collect::<Vec<_>>();
-    ids.sort_by(|left, right| snapshot_order(left).cmp(&snapshot_order(right)));
-    ids
+    // Stamped before the manifests are read, and only once settled: an
+    // entry or manifest written meanwhile leaves no index behind.
+    let proof = octocode_engine::stamp::Proof::capture(
+        std::iter::once(home.to_path_buf())
+            .chain(names.iter().map(|name| home.join(name).join(MANIFEST_FILE))),
+        octocode_engine::stamp::Link::Follow,
+        Some(octocode_engine::stamp::settle_clock()),
+    );
+    let mut index = names
+        .into_iter()
+        .filter_map(|name| {
+            let metadata = read_snapshot_metadata(&home.join(&name))?;
+            Some((name, metadata))
+        })
+        .collect::<Vec<_>>();
+    index.sort_by(|(left, _), (right, _)| snapshot_order(left).cmp(&snapshot_order(right)));
+    let index = std::sync::Arc::new(index);
+    if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+        let weight = index
+            .iter()
+            .map(|(id, metadata)| id.capacity().saturating_add(metadata.weight()))
+            .fold(proof.weight(), usize::saturating_add);
+        INDEX.put_proven(
+            key,
+            String::new(),
+            weight,
+            proof,
+            std::sync::Arc::clone(&index),
+        );
+    }
+    index
+}
+
+/// Whether [`list_snapshots`] of `home` lists `id`, without listing the
+/// home: `id` is one visible directory entry holding a snapshot.
+pub(super) fn is_published(home: &Path, id: &str) -> bool {
+    let dir = home.join(id);
+    !id.starts_with('.')
+        && Path::new(id).file_name() == Some(id.as_ref())
+        && std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir())
+        && is_snapshot(&dir)
 }
 
 /// Whether the directory a snapshot scanned is gone (not merely unreadable

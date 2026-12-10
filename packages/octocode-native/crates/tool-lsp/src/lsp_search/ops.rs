@@ -21,7 +21,7 @@ use super::recovery::{
 use super::render::uri_to_path;
 use super::render::{into_items, items};
 use super::scope::Scope;
-use super::source::{SourceCache, filter_authorized_items};
+use super::source::{PathGate, SourceCache};
 use super::walk::{HierarchyRequest, ImporterRecovery, hierarchy};
 use super::{LspSearchQuery, Op};
 use super::{Readiness, cancellable};
@@ -390,7 +390,7 @@ impl Operation<'_, '_> {
                         .get_document_symbols_settled(self.path.to_owned(), content),
                 )
                 .await??;
-                super::symbol_cache::received(&symbols, None);
+                super::symbol_cache::received(std::sync::Arc::clone(&symbols), None);
                 Ok(outline_row(
                     query,
                     std::sync::Arc::unwrap_or_clone(symbols),

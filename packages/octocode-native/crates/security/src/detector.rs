@@ -5,13 +5,17 @@
 //! text that holds none of their literals runs no regex. Each candidate then
 //! runs over the whole text once, in linear time, however long the text is:
 //! no window edge can cut a value. It runs in the cheapest compiled form that
-//! answers exactly for the text, through the searching thread's own handle
+//! answers exactly for the text, with search caches kept between scans
 //! ([`regex_forms`]). The matched secrets of every pattern are
 //! joined into one ordered set of byte ranges ([`secret_spans`]), and each
 //! range becomes its pattern's placeholder; the text around it stays byte for
 //! byte.
 
 use super::patterns::PATTERNS;
+use regex_automata::meta::Regex;
+use regex_automata::util::captures::Captures;
+use regex_automata::util::iter::Searcher;
+use regex_automata::{Input, PatternID, Span};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -32,7 +36,8 @@ pub use long_line::{LONG_LINE_BYTES, LongLine};
 pub(crate) use request::{holds_credential_as_request, literal_form};
 
 use prescan::prescan_candidates;
-use regex_forms::{Classes, with_handles};
+use regex_forms::{CACHES, Classes, Search};
+pub use regex_forms::{KeptBytes, on_kept_caches};
 
 /// The largest source a read holds whole.
 pub const MAX_CONTENT_SIZE: usize = 10 * 1024 * 1024;
@@ -71,11 +76,16 @@ pub enum ValueForm {
     Config,
 }
 
+/// The names of `regex`'s capture groups, by group index (none for an
+/// unnamed group).
+fn group_names(regex: &Regex) -> impl Iterator<Item = Option<&str>> {
+    regex.group_info().pattern_names(PatternID::ZERO)
+}
+
 /// The capture groups of `regex` that name a match's secret: one per branch
 /// of an alternation (`secret`, `secret_…`).
-fn secret_groups(regex: &regex::Regex) -> Vec<usize> {
-    regex
-        .capture_names()
+fn secret_groups(regex: &Regex) -> Vec<usize> {
+    group_names(regex)
         .enumerate()
         .filter(|(_, name)| name.is_some_and(|name| name.starts_with(SECRET_GROUP)))
         .map(|(index, _)| index)
@@ -83,9 +93,8 @@ fn secret_groups(regex: &regex::Regex) -> Vec<usize> {
 }
 
 /// The capture groups of `regex` that take a label's bare value.
-fn bare_groups(regex: &regex::Regex) -> Vec<usize> {
-    regex
-        .capture_names()
+fn bare_groups(regex: &Regex) -> Vec<usize> {
+    group_names(regex)
         .enumerate()
         .filter(|(_, name)| *name == Some(BARE_GROUP))
         .map(|(index, _)| index)
@@ -98,9 +107,8 @@ fn bare_groups(regex: &regex::Regex) -> Vec<usize> {
 const TEMPLATE_GROUP: &str = "template";
 
 /// The capture groups of `regex` that mark a template branch.
-fn template_groups(regex: &regex::Regex) -> Vec<usize> {
-    regex
-        .capture_names()
+fn template_groups(regex: &Regex) -> Vec<usize> {
+    group_names(regex)
         .enumerate()
         .filter(|(_, name)| name.is_some_and(|name| name.starts_with(TEMPLATE_GROUP)))
         .map(|(index, _)| index)
@@ -126,7 +134,7 @@ static GROUPS: LazyLock<Vec<std::sync::OnceLock<Groups>>> = LazyLock::new(|| {
 });
 
 /// The [`Groups`] of pattern `idx`, compiled as `regex`.
-fn groups_of(idx: usize, regex: &regex::Regex) -> &'static Groups {
+fn groups_of(idx: usize, regex: &Regex) -> &'static Groups {
     GROUPS[idx].get_or_init(|| Groups {
         secret: secret_groups(regex),
         bare: bare_groups(regex),
@@ -137,18 +145,17 @@ fn groups_of(idx: usize, regex: &regex::Regex) -> &'static Groups {
 /// The secret of one match of a pattern whose secret groups are `groups`:
 /// the first of them that took part, else the whole match; none when the
 /// match went through its `template` branch.
-fn secret_of<'h>(
-    captures: &regex::Captures<'h>,
-    groups: &[usize],
-    templates: &[usize],
-) -> Option<regex::Match<'h>> {
-    if templates.iter().any(|&group| captures.get(group).is_some()) {
+fn secret_of(captures: &Captures, groups: &[usize], templates: &[usize]) -> Option<Span> {
+    if templates
+        .iter()
+        .any(|&group| captures.get_group(group).is_some())
+    {
         return None;
     }
     groups
         .iter()
-        .find_map(|&group| captures.get(group))
-        .or_else(|| captures.get(0))
+        .find_map(|&group| captures.get_group(group))
+        .or_else(|| captures.get_group(0))
 }
 
 /// One secret a pattern found: its bytes in the text, and the pattern.
@@ -189,45 +196,58 @@ pub fn secret_spans(text: &str) -> Vec<SecretSpan> {
 /// [`secret_spans`] of a source whose values are written as `form` says.
 #[must_use]
 pub fn secret_spans_in(text: &str, form: ValueForm) -> Vec<SecretSpan> {
-    with_handles(|handles| spans_by(text, form, handles))
+    spans_by(text, form, &mut CACHES.hold())
 }
 
-/// [`secret_spans_in`] searched through `handles`.
-fn spans_by(text: &str, form: ValueForm, handles: &mut regex_forms::Handles) -> Vec<SecretSpan> {
+/// [`secret_spans_in`] searched through `search`.
+fn spans_by(text: &str, form: ValueForm, search: &mut impl Search) -> Vec<SecretSpan> {
     let mut found: Vec<SecretSpan> = Vec::new();
     let mut candidates = prescan_candidates(text).iter().peekable();
     if candidates.peek().is_none() {
         return found;
     }
     let classes = Classes::of(text);
-    {
-        for idx in candidates {
-            let regex = handles.regex(classes, idx);
-            let Groups {
-                secret: groups,
-                bare,
-                template: templates,
-            } = groups_of(idx, regex);
-            let mut keep = |secret: regex::Match<'_>| {
-                if !secret.is_empty() && !is_hidden(secret.as_str()) {
-                    found.push(SecretSpan {
-                        range: secret.range(),
-                        pattern: idx,
-                    });
+    for idx in candidates {
+        let (regex, cache) = search.search(classes, idx);
+        let Groups {
+            secret: groups,
+            bare,
+            template: templates,
+        } = groups_of(idx, regex);
+        let mut keep = |secret: Span| {
+            if !secret.is_empty() && !is_hidden(text.get(secret.range()).unwrap_or_default()) {
+                found.push(SecretSpan {
+                    range: secret.range(),
+                    pattern: idx,
+                });
+            }
+        };
+        // Each match in turn, as the `regex` crate's iterators step: an empty
+        // match never repeats where the last one ended.
+        let mut matches = Searcher::new(Input::new(text));
+        if groups.is_empty() {
+            while let Some(hit) = matches.advance(|input| Ok(regex.search_with(cache, input))) {
+                keep(hit.span());
+            }
+        } else {
+            // A bare value is a value only in a config file.
+            let bare: &[usize] = if form == ValueForm::Code { bare } else { &[] };
+            let mut captures = regex.create_captures();
+            while matches
+                .advance(|input| {
+                    regex.search_captures_with(cache, input, &mut captures);
+                    Ok(captures.get_match())
+                })
+                .is_some()
+            {
+                if bare
+                    .iter()
+                    .any(|&group| captures.get_group(group).is_some())
+                {
+                    continue;
                 }
-            };
-            if groups.is_empty() {
-                regex.find_iter(text).for_each(&mut keep);
-            } else {
-                // A bare value is a value only in a config file.
-                let bare: &[usize] = if form == ValueForm::Code { bare } else { &[] };
-                for captures in regex.captures_iter(text) {
-                    if bare.iter().any(|&group| captures.get(group).is_some()) {
-                        continue;
-                    }
-                    if let Some(secret) = secret_of(&captures, groups, templates) {
-                        keep(secret);
-                    }
+                if let Some(secret) = secret_of(&captures, groups, templates) {
+                    keep(secret);
                 }
             }
         }

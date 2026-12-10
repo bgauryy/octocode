@@ -423,7 +423,7 @@ impl DomainDispatcher {
         // structureSearch listing's `Cargo.toml`), and the file of the
         // lspSearch call the settled response serves
         // ([`Self::warm_served_leads`]). The prewarm gate decides
-        // (`prewarm::open`, `ToolRuntime::for_one_call`).
+        // (`prewarm::open`, `HostLifetime::OneCall`).
         let prewarm = self.config.resolved.lsp.prewarm;
         let prewarm_query = warms_named_file(prewarm, tool).then_some(query);
         // The row already runs on a blocking or scoped worker thread inside

@@ -431,6 +431,42 @@ fn server_controlled_item_uris_are_authorized_before_emission() {
     );
 }
 
+/// A server answer names the same files many times: the read policy is
+/// asked once per URI for all the items of one answer. Here the file turns
+/// into a link out of the workspace after its first check: the policy now
+/// refuses it, but the answer's other item naming it is judged by the first
+/// check, as every item of one answer is.
+#[cfg(unix)]
+#[test]
+fn one_answer_asks_the_read_policy_once_per_uri() {
+    use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("root");
+    let file = root.join("a.ts");
+    std::fs::write(&file, "export const a = 1;\n").expect("write");
+    let outside = tempfile::tempdir().expect("outside");
+    let secret = outside.path().join("secret.ts");
+    std::fs::write(&secret, "secret\n").expect("write");
+    let paths = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(root.clone()),
+        ..PathPolicyConfig::default()
+    })
+    .expect("path policy");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let mut gate = PathGate::new(&paths);
+    assert!(gate.item(&serde_json::json!({ "uri": uri })));
+    std::fs::remove_file(&file).expect("remove");
+    std::os::unix::fs::symlink(&secret, &file).expect("link");
+    assert!(
+        paths.validate_read(&file).is_err(),
+        "the policy now refuses the path"
+    );
+    assert!(
+        gate.item(&serde_json::json!({ "location": { "uri": uri } })),
+        "the answer's first check stands"
+    );
+}
+
 #[test]
 fn long_declaration_content_is_cut_to_the_page_and_the_rest_is_one_read() {
     let body = (0..200)

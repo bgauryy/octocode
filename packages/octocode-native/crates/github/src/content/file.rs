@@ -84,7 +84,7 @@ impl GitHubProvider {
         let resolved_ref = self.resolve_commit(request, context).await?;
         // A batch reading its rows' files ahead keeps what this read finds.
         if let Some(memo) = context.ref_memo() {
-            memo.files_warmed().await;
+            memo.files_warmed().await?;
         }
         let (at, target, unlisted) = match self
             .resolve_links(request, &resolved_ref, context, links)

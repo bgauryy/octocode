@@ -2,10 +2,63 @@
 
 Empirical evaluation of **`@octocodeai/octocode-browser-tools`** against **`@playwright/mcp`** on Google Chrome `158` across the **17-scenario benchmark suite** ([standardized questions & rerun kit](QUESTIONS.md): **11 deterministic local web apps** in [site.mjs](site.mjs) + **6 live production websites**: `nodejs.org`, `react.dev`, `quotes.toscrape.com`, `en.wikipedia.org` / `wikidata.org`, `262.ecma-international.org/15.0/`, and `books.toscrape.com`), metered over stdio JSON-RPC by [mcp-driver.mjs](mcp-driver.mjs).
 
-> **Summary — Overall Winner: `@octocodeai/octocode-browser-tools`** (`64` paired cold trials across `3` evaluation rounds + `4` post-fix verification reruns = `68` total, `0` preloaded skills, `0` repository reads)
-> - **Quality & safety — Winner: Octocode:** **`170 / 170` (`100%`)** across the full 17-scenario suite (`claude-sonnet-5-5`), **`34 / 34` (`100%`, incl. WebMCP)** vs `33 / 34` (`97.1%`) on the core 8-scenario frontier run, and **`70 / 70` (`100%`)** on the 7-scenario `flash` run; **`0` unsafe host-code calls and `0` leaked Chrome processes** across every Octocode trial vs **`37` `browser_run_code_unsafe` calls (`82.4%` of scenarios) and `3` leaked Chrome processes** on `@playwright/mcp@0.0.86` (`10` `unsafe` calls on the core 8-scenario suite); **`0` off-wire disk `Read`s** on the frontier core suite (`1` on `flash` vs `30`).
-> - **Speed — Winner: Octocode:** **`3.60x` faster** total MCP execution (`61.3 s` vs `220.7 s`) and **`-29.5%` wall time** (`24.4m` vs `34.6m`, faster on **`7 / 8` scenarios**) on the core suite; **`0.629x` median (`0.740x` geomean) per-call latency** across all 17 scenarios (`12 / 17` scenarios; **`4.21x` faster** on the `7.5 MB` ECMAScript specification); **`2.14x` geomean faster/call (`1.95x` aggregate: `336 ms` vs `656 ms`)** on `flash`.
-> - **Tokens (uncached + cached + billed) — Winner on declarative MCP: Octocode:** **`-16.4%` to `-20.8%` uncached input**, **`-14.3%` to `-27.4%` cached `cache_read` tokens** (`256k`–`851k` cached tokens saved), and **`-14.4%` to `-16.8%` lower billed token cost** on the frontier core suite and `flash` suite. When `claude-sonnet-5-5` collapses multi-step loops into `37` unsandboxed `browser_run_code_unsafe` Node.js scripts across the 17-scenario suite, Playwright uses fewer turns (`160` vs `209`), while Octocode wins turns on `2 / 3` zero-`unsafe` scenarios (SPA/OOPIF and 7.5 MB ECMAScript) plus source-map triage and 4-style pagination, and engine fixes cut Octocode turns on the 4 slowest scenarios by **`23.0%` (`61 → 47`)**.
+## TL;DR
+
+| Pillar | `@octocodeai/octocode-browser-tools` | `@playwright/mcp` | Takeaway |
+|---|---|---|---|
+| **Quality** | **`170/170`** (17q) · **`34/34`** (core, `+WebMCP`) · **`70/70`** (`flash`) · **`10/10`** wire | `170/170` (17q) · `33/34` (core) · `70/70` (`flash`) · `9/10` wire | **Octocode** (`100%` + WebMCP) |
+| **Tokens** | Core: **`176.8k`** excl. cache / **`1.53M`** cached · Flash: **`440.0k`** / **`2.26M`** · Wire: **`12.4k`** | Core: `219.8k` / `1.78M` · Flash: `505.3k` / `3.11M` · Wire: `886.8k` | **`-19.6%`** core & **`-12.9%`** flash excl. cache; **`71.5x`** smaller wire\* |
+| **Time** | Core: **`61.3 s`** MCP / **`24.4 m`** wall · Flash: **`336 ms`**/call · Wire: **`11.4 s`** (`15` calls) | Core: `220.7 s` MCP / `34.6 m` wall · Flash: `656 ms`/call · Wire: `15.8 s` (`32` calls) | **`3.60x`** faster MCP, **`-29.5%`** wall (`7/8`), **`2.14x`** faster/call (`flash`) |
+| **Safety** | **`0`** unsafe host JS · **`0`** Chrome leaks · **`0`** core disk `Read`s (`1` `flash`) | `37` unsafe host JS (`82%` of 17q) · `3` Chrome leaks · `17` core `Read`s (`30` `flash`) | **`100%`** sandboxed, **`0`** leaks |
+
+*\*On the 17-scenario Sonnet suite, Playwright uses fewer tokens/wall (`252.1k` vs `410.0k` excl. cache, `630 s` vs `842 s`) only by running `37` unsandboxed `browser_run_code_unsafe` scripts.*
+
+```text
+Octocode Browser Tools vs @playwright/mcp (Chrome 158)
+
+Core Correctness (8q)     Octocode   ██████████████████████  34/34    (100% · +WebMCP)
+(higher is better)        Playwright █████████████████████░  33/34    (97% · no WebMCP)
+
+Full Correctness (17q)    Octocode   ██████████████████████ 170/170   (100% · 17/17 sandboxed)
+(higher is better)        Playwright ██████████████████████ 170/170   (100% · 3/17 sandboxed)
+
+Unsafe Host JS (17q)      Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (0 escapes)
+(lower is better)         Playwright ██████████████████████  37       (82.4% of scenarios)
+
+Leaked Chrome Procs       Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (100% clean)
+(lower is better)         Playwright ██████████████████████   3
+
+Off-Wire Disk Reads (8q)  Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (pure MCP; 1 vs 30 on flash)
+(lower is better)         Playwright ██████████████████████  17       (283.3 KB .yml dumps)
+
+Core MCP Exec Time (8q)   Octocode   ██████░░░░░░░░░░░░░░░░  61.3 s   (3.60x faster)
+(lower is better)         Playwright ██████████████████████ 220.7 s
+
+Core Wall Time (8q)       Octocode   ███████████████░░░░░░░  24.4 m   (-29.5% · 7/8 faster)
+(lower is better)         Playwright ██████████████████████  34.6 m
+
+Flash Per-Call Latency    Octocode   ███████████░░░░░░░░░░░ 336 ms    (1.95x agg · 2.14x geomean)
+(lower is better)         Playwright ██████████████████████ 656 ms
+
+Core Tokens Excl. Cache   Octocode   ██████████████████░░░░ 176.8k    (-19.6% · cached: 1.53M, -14.3%)
+(new + output, 8q)        Playwright ██████████████████████ 219.8k    (cached: 1.78M)
+
+Flash Tokens Excl. Cache  Octocode   ███████████████████░░░ 440.0k    (-12.9% · cached: 2.26M, -27.4%)
+(new + output, 7q)        Playwright ██████████████████████ 505.3k    (cached: 3.11M)
+
+Full 17q Excl. Cache*     Playwright ██████████████░░░░░░░░ 252.1k    (37 unsafe host JS calls)
+(new + output, 17q)       Octocode   ██████████████████████ 410.0k    (0 unsafe · 100% sandboxed)
+
+Wire Suite MCP Calls      Octocode   ██████████░░░░░░░░░░░░  15       (2.1x fewer · 10/10 pass)
+(10 challenges, lower)    Playwright ██████████████████████  32       (9/10 pass · 7 unsafe)
+
+Wire Suite Payload (tok)  Octocode   ▏░░░░░░░░░░░░░░░░░░░░░  12.4k    (71.5x smaller)
+(10 challenges, lower)    Playwright ██████████████████████ 886.8k
+
+Connect tools/list Schema Octocode   █████████████████████░   5.07k   (15 tools · -4.3% vs PW 0.0.86)
+(lower is better)         Playwright ██████████████████████   5.30k   (25 tools)
+```
+*\*On the 17-scenario Sonnet suite, Playwright's lower turn/token count comes from `37` unsandboxed `browser_run_code_unsafe` host JS scripts.*
 
 ---
 
@@ -20,8 +73,9 @@ Empirical evaluation of **`@octocodeai/octocode-browser-tools`** against **`@pla
 | **Quality · Leaked Chrome / disk `Read`s** _(lower)_ | **`0` `Read`s** vs `17` (`283.3 KB`) | **`0` leaks** vs `3` Chrome leaks | **`1` `Read`** vs `30` `Read`s | **Octocode** (`100%` clean) |
 | **Speed · Browser / MCP exec** _(lower)_ | **`61.3 s`** vs `220.7 s` (**`3.60x`**) | **`1,211` vs `1,379 ms`/call** (`0.629x` med · `9/17` total) | **`27.9 s` (`336 ms`)** vs `42.6 s` (`656 ms`) | **Octocode** (`3.60x` · `2.14x`/call) |
 | **Speed · Wall time & turns** _(lower)_ | **`24.4m` (`95`)** vs `34.6m` (`110`) | `842.1 s` (`209`) vs **`629.6 s` (`160`)** _(with `37` `unsafe`)_ | `515 s` (**`99`**) vs **`509 s`** (`117`) | **Split** (`-29.5%` declarative; PW using `unsafe`) |
+| **Tokens · Total minus cache (`new + out`)** _(lower)_ | **`176,778`** vs `219,844` (**`-19.6%`**) | `410,015` vs **`252,050`** _(PW `37` `unsafe`)_ | **`439,988`** vs `505,268` (**`-12.9%`**) | **Octocode** on declarative MCP |
 | **Tokens · Uncached input** _(lower)_ | **`142,165`** vs `179,437` (**`-20.8%`**) | `334,987` vs **`203,152`** _(PW `37` `unsafe`)_ | **`382,264`** vs `457,095` (**`-16.4%`**) | **Octocode** on declarative MCP |
-| **Tokens · Cached `cache_read`** _(lower)_ | **`1.53M`** vs `1.78M` (**`-14.3%`**) | Won source-map & 7.5 MB spec (`98.9k` vs `143.5k`) | **`2.26M`** vs `3.11M` (**`-27.4%`**) | **Octocode** (`-256k` to `-851k`) |
+| **Tokens · Cached `cache_read`** _(lower)_ | **`1.53M`** vs `1.78M` (**`-14.3%`**) | `3.91M` vs **`1.93M`** (Octo won source-map & 7.5 MB spec) | **`2.26M`** vs `3.11M` (**`-27.4%`**) | **Octocode** (`-256k` to `-851k`) |
 | **Tokens · Billed / list cost** _(lower)_ | **`398,850`** vs `479,100` (**`-16.8%`**) | `$2.4805` vs **`$1.4943`** (Octo won `react.dev` & 7.5 MB spec) | **`781,390`** vs `912,630` (**`-14.4%`**) | **Octocode** on declarative MCP |
 | **Tokens · Tool + disk payload** _(lower)_ | **`55,228` tok** vs `116,773` tok | `420.9k` JSON vs **`355.1k`** YAML chars | `query` vs `.yml` dumps | **Octocode** (`2.11x` with disk `Read`s) |
 

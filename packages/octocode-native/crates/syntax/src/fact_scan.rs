@@ -143,11 +143,16 @@ pub enum FactsSource<'a> {
     Declarations(&'a DeclarationsExtraction),
 }
 
-/// A caller's declarations extraction: `(content, absolute path, parser
-/// override)` to the file's declarations facts (`None`: no extractor, a
-/// timeout).
-pub type DeclarationsExtraction =
-    dyn Fn(&str, &Path, Option<&str>) -> Option<Arc<GraphFactsDocument>> + Sync;
+/// A caller's declarations extraction: `(admitted source, absolute path,
+/// parser override)` to the file's declarations facts (`None`: no extractor,
+/// a timeout). The source carries the digest its admission took, so the
+/// extraction names the file without hashing it again.
+pub type DeclarationsExtraction = dyn Fn(
+        &octocode_engine::text::analysis::AdmittedSource<'_>,
+        &Path,
+        Option<&str>,
+    ) -> Option<Arc<GraphFactsDocument>>
+    + Sync;
 
 /// The source identity a caller's persisted facts must satisfy.
 pub struct GraphFactsReuseContext<'a> {

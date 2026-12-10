@@ -538,3 +538,131 @@ fn cache_bypass_skips_facts_checkpoint_and_snapshot_reuse_while_publishing() {
     );
     assert_eq!(fresh.value["extraction"]["reusedFiles"], 0);
 }
+
+/// Snapshots and checkpoints are rebuilt when lost, so a build syncs each
+/// commit point once ([`crate::ast_graph::durable`]): no file or directory is
+/// synced twice in a row, and a build that reuses its unchanged snapshot
+/// writes nothing it must sync.
+#[test]
+fn a_build_syncs_each_commit_point_once_and_a_reused_one_syncs_nothing() {
+    let dir = workspace();
+    let root = dir.0.to_path_buf();
+    let (first, fresh) = crate::ast_graph::durable::syncs_during(|| run(&root, "a", &NeverCancel));
+    assert_eq!(first.class, ExitClass::Success, "{}", first.value);
+    assert!(!fresh.is_empty(), "a published snapshot is committed");
+    let repeated = fresh
+        .windows(2)
+        .filter(|pair| pair[0] == pair[1])
+        .map(|pair| pair[0].display().to_string())
+        .collect::<Vec<_>>();
+    assert!(repeated.is_empty(), "synced twice in a row: {repeated:?}");
+    // The extraction job is a cache: only its settled record is a commit
+    // point, synced with its directory; no stage record before it is.
+    let facts = root.join(".octocode/graph/.facts");
+    let job = fresh
+        .iter()
+        .filter(|path| path.starts_with(&facts))
+        .collect::<Vec<_>>();
+    assert!(
+        job.iter()
+            .filter(|path| path.file_name() == Some("job.json".as_ref()))
+            .count()
+            <= 1,
+        "{job:?}"
+    );
+    assert!(
+        job.iter()
+            .all(|path| path.file_name() == Some("job.json".as_ref())
+                || job
+                    .iter()
+                    .any(|record| record.parent() == Some(path.as_path()))),
+        "{job:?}"
+    );
+    let (again, reused) = crate::ast_graph::durable::syncs_during(|| run(&root, "a", &NeverCancel));
+    assert_eq!(id(&again), id(&first), "{}", again.value);
+    assert_eq!(again.value["reused"], true, "{}", again.value);
+    assert_eq!(
+        reused,
+        Vec::<PathBuf>::new(),
+        "the reused snapshot was synced"
+    );
+}
+
+/// A warm reuse check decodes its snapshot's topology once: a later check of
+/// the unchanged snapshot decodes none.
+/// In a runtime, a reuse check and its queries read one retained topology:
+/// after a query, a warm reuse decodes nothing and keeps no copy of its
+/// own; after a reuse check, a query decodes nothing.
+#[test]
+fn a_reuse_check_shares_the_topology_queries_retain() {
+    let dir = workspace();
+    let root = dir.0.to_path_buf();
+    let first = run(&root, "a", &NeverCancel);
+    assert_eq!(first.class, ExitClass::Success, "{}", first.value);
+    octocode_engine::stamp::settle_written_so_far();
+    let snapshot = PathBuf::from(first.value["dir"].as_str().unwrap());
+    let manifest = super::super::snapshots::shared_manifest(&snapshot).unwrap();
+    let sha256 = manifest["graph"]["sha256"].as_str().unwrap();
+    let paths = workspace_policy(&root);
+    let stats = |reads: &Arc<SnapshotReads>| {
+        let options = QueryOptions {
+            op: "stats".into(),
+            workspace: Some(root.clone()),
+            snapshots: Some(Arc::clone(reads)),
+            ..Default::default()
+        };
+        format::topology_decodes_during(|| super::super::query(&options, &paths))
+    };
+    let reuse = |reads: &Arc<SnapshotReads>| {
+        let options = IngestOptions {
+            path: root.join("a"),
+            workspace: Some(root.clone()),
+            snapshots: Some(Arc::clone(reads)),
+            ..IngestOptions::default()
+        };
+        format::topology_decodes_during(|| {
+            ingest(
+                &options,
+                &paths,
+                &ContentSecurity::new(),
+                &NeverCancel,
+                None,
+            )
+        })
+    };
+
+    let reads = Arc::new(SnapshotReads::new("reuse-after-query".into()));
+    let (asked, decoded) = stats(&reads);
+    assert_eq!(asked.class, ExitClass::Success, "{}", asked.value);
+    assert_eq!(decoded, 1, "the query decodes the topology");
+    let (again, decoded) = reuse(&reads);
+    assert_eq!(again.value["reused"], true, "{}", again.value);
+    assert_eq!(decoded, 0, "the reuse check reads the query's topology");
+    assert!(
+        !unchanged::keeps_own_topology(&snapshot.join(GRAPH_FILE), sha256),
+        "a runtime's reuse check keeps no second topology"
+    );
+
+    let reads = Arc::new(SnapshotReads::new("query-after-reuse".into()));
+    let (again, decoded) = reuse(&reads);
+    assert_eq!(again.value["reused"], true, "{}", again.value);
+    assert_eq!(decoded, 1, "the first reuse check of a runtime decodes");
+    let (asked, decoded) = stats(&reads);
+    assert_eq!(asked.class, ExitClass::Success, "{}", asked.value);
+    assert_eq!(decoded, 0, "the query reads the reuse check's topology");
+}
+
+#[test]
+fn a_warm_reuse_decodes_its_snapshot_once() {
+    let dir = workspace();
+    let root = dir.0.to_path_buf();
+    let first = run(&root, "a", &NeverCancel);
+    assert_eq!(first.class, ExitClass::Success, "{}", first.value);
+    octocode_engine::stamp::settle_written_so_far();
+    let (again, decoded) = format::topology_decodes_during(|| run(&root, "a", &NeverCancel));
+    assert_eq!(again.value["reused"], true, "{}", again.value);
+    assert!(decoded > 0, "the first reuse check decodes");
+    let (warm, decoded) = format::topology_decodes_during(|| run(&root, "a", &NeverCancel));
+    assert_eq!(warm.value["reused"], true, "{}", warm.value);
+    assert_eq!(decoded, 0, "a warm reuse check decodes nothing");
+}

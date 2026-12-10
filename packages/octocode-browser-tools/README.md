@@ -41,31 +41,34 @@ Measured head-to-head against **`@playwright/mcp`** on Chrome (`0` preloaded ski
 **Bottom line:** For sandboxed AI agents driving, auditing, or debugging live pages, **Octocode Browser Tools is faster, safer, and leaner** — `0` unsandboxed host JS escapes, `0` leaked Chrome processes, `3.6x` faster MCP execution, and `71.5x` smaller wire payloads on the 10-challenge wire suite. `@playwright/mcp` only uses fewer turns/tokens when the model collapses multi-step loops into unsandboxed `browser_run_code_unsafe` Node.js scripts (`37` calls across `14/17` tasks), or when you need headless Linux/Windows WebKit.
 
 ```text
-Octocode Browser Tools vs @playwright/mcp  (lower is better)
+Octocode Browser Tools vs @playwright/mcp (Chrome 158)
 
-MCP Execution Time    Octocode   ██████░░░░░░░░░░░░░░░░  61.3 s   (3.6x faster)
-                      Playwright ██████████████████████ 220.7 s
+Core Correctness (8q)     Octocode   ██████████████████████  34/34    (100% · +WebMCP)
+(higher is better)        Playwright █████████████████████░  33/34    (97% · no WebMCP)
 
-End-to-End Wall Time  Octocode   ███████████████░░░░░░░  24.4 min (-29.5%)
-                      Playwright ██████████████████████  34.6 min
+Unsafe Host JS (17q)      Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (0 escapes)
+(lower is better)         Playwright ██████████████████████  37       (82.4% of scenarios)
 
-Uncached Input Tok    Octocode   █████████████████░░░░░ 142.2k    (-20.8%)
-                      Playwright ██████████████████████ 179.4k
+Off-Wire Disk Reads (8q)  Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (pure MCP; 1 vs 30 on flash)
+(lower is better)         Playwright ██████████████████████  17       (283.3 KB .yml dumps)
 
-Billed-Equiv Tokens   Octocode   ██████████████████░░░░ 398.9k    (-16.8%)
-                      Playwright ██████████████████████ 479.1k
+Core MCP Exec Time (8q)   Octocode   ██████░░░░░░░░░░░░░░░░  61.3 s   (3.60x faster)
+(lower is better)         Playwright ██████████████████████ 220.7 s
 
-Unsafe Host JS        Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (0 escapes)
-                      Playwright ██████████████████████  37
+Core Wall Time (8q)       Octocode   ███████████████░░░░░░░  24.4 m   (-29.5% · 7/8 faster)
+(lower is better)         Playwright ██████████████████████  34.6 m
 
-Off-Wire Disk Reads   Octocode   ░░░░░░░░░░░░░░░░░░░░░░   0       (pure MCP)
-                      Playwright ██████████████████████  17
+Core Tokens Excl. Cache   Octocode   ██████████████████░░░░ 176.8k    (-19.6% · cached: 1.53M, -14.3%)
+(new + output, 8q)        Playwright ██████████████████████ 219.8k    (cached: 1.78M)
 
-Wire Suite MCP Calls  Octocode   ██████████░░░░░░░░░░░░  15       (2.1x fewer)
-                      Playwright ██████████████████████  32
+Flash Tokens Excl. Cache  Octocode   ███████████████████░░░ 440.0k    (-12.9% · cached: 2.26M, -27.4%)
+(new + output, 7q)        Playwright ██████████████████████ 505.3k    (cached: 3.11M)
 
-Wire Suite Payload    Octocode   ▏░░░░░░░░░░░░░░░░░░░░░  12.4k    (71.5x smaller)
-                      Playwright ██████████████████████ 886.8k
+Wire Suite MCP Calls      Octocode   ██████████░░░░░░░░░░░░  15       (2.1x fewer · 10/10 pass)
+(10 challenges, lower)    Playwright ██████████████████████  32       (9/10 pass · 7 unsafe)
+
+Wire Suite Payload (tok)  Octocode   ▏░░░░░░░░░░░░░░░░░░░░░  12.4k    (71.5x smaller)
+(10 challenges, lower)    Playwright ██████████████████████ 886.8k
 ```
 
 ### Agent benchmark (11 local apps + 6 live sites, `v0.1.0` vs `@playwright/mcp`)

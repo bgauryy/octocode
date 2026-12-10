@@ -100,6 +100,44 @@ fn embedded_contract_is_compact_json() {
     let text = contract_json();
     // Its size budget is core's (`enforcementSchemaReuse.test.ts`).
     assert!(!text.contains('\n'), "embedded contract is pretty-printed");
+    assert!(
+        !super::super::generated::CLI_PRESENTATION_JSON.contains('\n'),
+        "embedded CLI presentation is pretty-printed"
+    );
+}
+
+#[test]
+fn each_presentation_mcp_span_matches_full_presentation() {
+    let text = super::super::generated::CLI_PRESENTATION_JSON;
+    let full = super::super::cli_presentation().expect("embedded presentation");
+    let (inst_start, inst_end) = super::super::generated::CLI_PRESENTATION_INSTRUCTIONS_SPAN;
+    let parsed_inst: serde_json::Value =
+        serde_json::from_str(&text[inst_start..inst_end]).expect("instructions span JSON");
+    assert_eq!(&parsed_inst, &full["instructions"]);
+
+    let tools = full["tools"].as_array().expect("presentation tools");
+    assert_eq!(
+        super::super::generated::CLI_PRESENTATION_MCP_SPANS.len(),
+        tools.len()
+    );
+    for (&(name, start, end), tool) in super::super::generated::CLI_PRESENTATION_MCP_SPANS
+        .iter()
+        .zip(tools.iter())
+    {
+        assert_eq!(Some(name), tool["name"].as_str());
+        let parsed_mcp: serde_json::Value =
+            serde_json::from_str(&text[start..end]).expect("mcp span JSON");
+        assert_eq!(&parsed_mcp, &tool["mcp"], "{name}");
+        if let Some(id) = super::super::ToolId::from_name(name) {
+            assert_eq!(
+                super::super::published_input_schema(id),
+                Some(&tool["mcp"]["inputSchema"]),
+                "{name} inputSchema"
+            );
+        }
+    }
+    let mcp_doc = super::super::mcp_presentation().expect("mcp presentation");
+    assert_eq!(&mcp_doc["instructions"], &full["instructions"]);
 }
 
 #[test]

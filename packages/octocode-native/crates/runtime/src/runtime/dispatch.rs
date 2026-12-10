@@ -82,6 +82,7 @@ pub(super) fn execute_local(
                     memory_only,
                     home: graph_home,
                     lsp,
+                    snapshots: graph_snapshots,
                 },
             )
         }

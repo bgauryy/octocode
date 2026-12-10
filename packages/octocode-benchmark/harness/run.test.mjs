@@ -200,3 +200,49 @@ test('a pin names its build profile; a debug pin marks the round timing not comp
     cleanup();
   }
 });
+
+test('persistent sessionMode chains --resume across tasks and retryNoAnswer recovers a placeholder end_turn', async () => {
+  const { dir, cleanup } = scratch('persistent');
+  try {
+    const manifest = roundIn(dir, { extra: { sessionMode: 'persistent', retryNoAnswer: true } });
+    fs.mkdirSync(manifest.neutralCwd, { recursive: true });
+    const countFile = path.join(dir, 'calls.log');
+    const host = path.join(dir, 'fake-host.mjs');
+    fs.writeFileSync(host, `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const resumeIdx = args.indexOf('--resume');
+const resumed = resumeIdx !== -1 ? args[resumeIdx + 1] : null;
+const n = (fs.existsSync(${JSON.stringify(countFile)}) ? fs.readFileSync(${JSON.stringify(countFile)}, 'utf8').trim().split('\\n').filter(Boolean).length : 0) + 1;
+fs.appendFileSync(${JSON.stringify(countFile)}, JSON.stringify({ n, resumed, noPersist: args.includes('--no-session-persistence') }) + '\\n');
+const sid = resumed ?? 'sess-persistent-1';
+const isFirstAttempt = n === 1;
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, claude_code_version: '2.1.341' }));
+console.log(JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'u1', name: 'mcp__octocode__localSearch', input: {} }], usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 1000, output_tokens: 50 } } }));
+console.log(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'ok' }] } }));
+if (isFirstAttempt) {
+  console.log(JSON.stringify({ type: 'result', session_id: sid, num_turns: 2, stop_reason: 'end_turn', total_cost_usd: 0.01, result: 'Now I will write the answer.', usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 1000, output_tokens: 50 } }));
+} else {
+  console.log(JSON.stringify({ type: 'result', session_id: sid, num_turns: 2, stop_reason: 'end_turn', total_cost_usd: 0.02, result: 'Full verified answer: ' + 'x'.repeat(420), usage: { input_tokens: 120, cache_creation_input_tokens: 0, cache_read_input_tokens: 1500, output_tokens: 80 } }));
+}
+`, { mode: 0o755 });
+    const tasks = plan(manifest, { arms: new Set(['tool']) });
+    const lines = [];
+    const failed = await runAll(manifest, tasks, { host, token: 'tok', ghReal: '/usr/bin/true', jobs: 1, log: line => lines.push(line) });
+    assert.equal(failed, 0);
+    const log = fs.readFileSync(countFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    // Call 1 hit noAnswer -> retried as Call 2; Calls 3 and 4 resumed the persistent session for Q2 and Q3.
+    assert.equal(log.length, 4);
+    assert.equal(log[0].noPersist, false);
+    assert.equal(log[0].resumed, null);
+    assert.equal(log[2].resumed, 'sess-persistent-1');
+    assert.equal(log[3].resumed, 'sess-persistent-1');
+    const r1 = JSON.parse(fs.readFileSync(path.join(runPath(manifest, 1, 's', 'Q1', 'tool'), 'result.json'), 'utf8'));
+    const r2 = JSON.parse(fs.readFileSync(path.join(runPath(manifest, 1, 's', 'Q2', 'tool'), 'result.json'), 'utf8'));
+    assert.equal(r1.retriedNoAnswer, true);
+    assert.equal(r1.sessionMode, 'persistent');
+    assert.equal(r2.sessionId, 'sess-persistent-1');
+  } finally {
+    cleanup();
+  }
+});

@@ -5,7 +5,7 @@
 
 use super::super::proc_table::{
     ProcStat, parse_proc_stat, parse_proc_stat_cpu_ticks, parse_proc_status_memory,
-    read_proc_cpu_ticks, read_proc_memory,
+    read_proc_cpu_ticks, read_proc_memory, read_task_children, sampled_children,
 };
 use super::*;
 use std::path::PathBuf;
@@ -39,6 +39,24 @@ impl FakeProc {
         )
         .expect("status");
         self
+    }
+
+    /// Thread `tid` of `pid` lists `children` in its `children` file, as a
+    /// kernel with `CONFIG_PROC_CHILDREN` does.
+    fn children(&self, pid: u32, tid: u32, children: &[u32]) -> &Self {
+        let task = self.0.join(format!("{pid}/task/{tid}"));
+        std::fs::create_dir_all(&task).expect("task dir");
+        let list = children
+            .iter()
+            .map(|pid| format!("{pid} "))
+            .collect::<String>();
+        std::fs::write(task.join("children"), list).expect("children");
+        self
+    }
+
+    /// The descendants a sample walk finds, by pid.
+    fn sampled(&self, root: u32) -> Vec<u32> {
+        pids_sorted(walk_descendants(root, sampled_children(&self.0)))
     }
 
     fn descendants(&self, root: u32) -> Vec<u32> {
@@ -275,4 +293,39 @@ fn walk_handles_deep_trees_and_stops_at_the_process_bound() {
         .map(|process| process.pid)
         .collect();
     assert_eq!(&order[..2], &[2, 3]);
+}
+
+/// A sample walk reads the tree's `children` files (setsid-style children
+/// included: the files follow parent links) and trusts a listed pid only
+/// while its own `stat` names the parent; a parent the kernel lists nothing
+/// for falls back to the table, and a parent that is gone has no children.
+#[test]
+fn a_sample_walk_reads_the_children_files_and_falls_back_to_the_table() {
+    let proc = FakeProc::new("children");
+    proc.process(1, "init", 0, 10)
+        .process(100, "language server", 1, 10)
+        .process(101, "worker", 100, 10)
+        .process(102, "setsid helper", 100, 10)
+        .process(103, "grandchild", 101, 10)
+        .process(104, "recycled", 1, 10)
+        .process(200, "unrelated", 1, 10)
+        .children(100, 100, &[101])
+        .children(100, 105, &[102, 104])
+        .children(101, 101, &[103])
+        .children(102, 102, &[])
+        .children(103, 103, &[]);
+    assert_eq!(proc.sampled(100), vec![101, 102, 103]);
+    assert_eq!(proc.sampled(100), proc.descendants(100), "the table agrees");
+    let listed = read_task_children(&proc.0, 100).expect("listed");
+    assert!(
+        listed
+            .iter()
+            .all(|child| child.start == start_of(child.pid)),
+        "start read with the parent link"
+    );
+    // 1 has no `children` file: the table answers.
+    assert_eq!(read_task_children(&proc.0, 1), None);
+    assert_eq!(proc.sampled(1), proc.descendants(1));
+    // A parent that is gone has no children, and costs no table scan.
+    assert_eq!(read_task_children(&proc.0, 999), Some(Vec::new()));
 }

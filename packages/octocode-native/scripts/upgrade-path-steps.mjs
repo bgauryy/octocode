@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { binPath, compareText, excerpt, packageDir, reportsVersion } from './upgrade-path-lib.mjs';
+import { binPath, compareText, excerpt, launcherPackage, packageDir, reportsVersion } from './upgrade-path-lib.mjs';
 import { legacySettings, omitChecks, rollbackChecks, survives } from './upgrade-path-rollback.mjs';
 
 const require = createRequire(import.meta.url);
@@ -98,7 +98,7 @@ function writeConfig(ctx, bin) {
 async function oldCliPhase(ctx, run) {
   const { step, npm, exec } = ctx;
   const { from, cli } = run;
-  const installed = await step('cli.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: npm(['install', `octocode-mcp@${from}`], cli).status === 0 }));
+  const installed = await step('cli.old.install', `npm install ${launcherPackage(from)}@${from}`, () => ({ ok: npm(['install', `${launcherPackage(from)}@${from}`], cli).status === 0 }));
   if (installed.status !== 'PASS') throw new Error(`octocode-mcp@${from} did not install`);
   const native = ctx.nativeBinary(cli, 'project');
   run.oldCli = existsSync(native) ? native : null;
@@ -187,7 +187,7 @@ async function upgradeCliPhase(ctx, run) {
 
 /** Path 2 (before): the published MCP server, left running across its upgrade. */
 async function mcpOldPhase(ctx, { from, mcp }) {
-  await ctx.step('mcp.old.install', `npm install octocode-mcp@${from}`, () => ({ ok: ctx.npm(['install', `octocode-mcp@${from}`], mcp).status === 0 }));
+  await ctx.step('mcp.old.install', `npm install ${launcherPackage(from)}@${from}`, () => ({ ok: ctx.npm(['install', `${launcherPackage(from)}@${from}`], mcp).status === 0 }));
   const session = ctx.startMcp(mcp, 'project');
   await ctx.step('mcp.old.session', `octocode-mcp@${from}: initialize, tools/list, tools/call localSearch`, () => ctx.mcpCheck(session), { required: false });
   return session;
@@ -221,7 +221,7 @@ async function globalPhase(ctx, run) {
   const prefix = ctx.dirs.globalPrefix;
   const gbin = binPath(prefix, 'octocode-mcp', 'global');
   await step('global.old', `npm install -g --prefix <tmp> octocode-mcp@${from}`, () => {
-    const install = npm(['install', '-g', '--prefix', prefix, `octocode-mcp@${from}`], ctx.root);
+    const install = npm(['install', '-g', '--prefix', prefix, `${launcherPackage(from)}@${from}`], ctx.root);
     return { ok: install.status === 0 && existsSync(gbin), note: existsSync(gbin) ? gbin : `${gbin} missing` };
   });
   await step('global.upgrade', `npm install -g --prefix <tmp> <octocode-mcp, ${platformName} ${to} tarballs>`, async () => {
@@ -237,7 +237,7 @@ async function globalPhase(ctx, run) {
     };
   });
   await step('npx.old', `npx -y octocode-mcp@${from}, bare: initialize, tools/list, tools/call`, async () => {
-    const session = ctx.mcpCommand(NPX, ['-y', `octocode-mcp@${from}`]);
+    const session = ctx.mcpCommand(NPX, ['-y', `${launcherPackage(from)}@${from}`]);
     const result = await ctx.mcpCheck(session);
     await session.close();
     return result;

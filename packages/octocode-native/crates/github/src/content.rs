@@ -10,7 +10,7 @@ mod listing;
 mod payload;
 mod reference;
 
-pub use batch::{FILES_PER_REQUEST, FilesAtCommit};
+pub use batch::{FILES_PER_REQUEST, FilesAtCommit, FilesAtRef, ReadAhead};
 pub use payload::decode_content;
 
 #[derive(Clone, Debug)]

@@ -1,6 +1,6 @@
 //! npm: exact package versions (manifest, release facts, provenance or
 //! release-tag source ref) and keyword search, on the configured registry.
-use super::http::{DnsPin, JSON, NPM_INSTALL_JSON, RegistryClient};
+use super::http::{DnsPin, JSON, NPM_INSTALL_JSON, RegistryClient, View};
 use super::util::{commit_sha, encode_component, github_slug, object_for, required, string};
 use super::versions::{VersionSpec, npm_resolve, version_not_found};
 use super::{
@@ -27,7 +27,7 @@ pub(crate) async fn npm(
     client: &RegistryClient<'_>,
     allow_private_registry: bool,
 ) -> Result<ArtifactProviderPage, ArtifactError> {
-    let dns_pin = validate_registry(query, registry, allow_private_registry)?;
+    let dns_pin = validate_registry(query, registry, allow_private_registry).await?;
     if let Some(name) = artifact_search_query::package_name(query) {
         exact(
             name,
@@ -368,7 +368,7 @@ async fn packument(
             authorization,
             dns_pin,
             NPM_INSTALL_JSON,
-            version_view,
+            VERSIONS,
         )
         .await
 }
@@ -395,7 +395,7 @@ async fn packument_published_at(
             authorization,
             dns_pin,
             JSON,
-            time_view,
+            TIMES,
         )
         .await?;
     Ok(times
@@ -410,6 +410,18 @@ fn publish_date(times: &Value, version: &str) -> Option<String> {
     octocode_runtime_base::civil_date::parse_rfc3339(stamp)
         .map(|(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs))
 }
+
+/// [`time_view`], kept as such.
+const TIMES: View = View {
+    name: "npm publish times",
+    decode: time_view,
+};
+
+/// [`version_view`], kept as such.
+const VERSIONS: View = View {
+    name: "npm versions",
+    decode: version_view,
+};
 
 /// The `time` map of a full packument (version → publish instant); the
 /// version manifests are skipped, never built into values.

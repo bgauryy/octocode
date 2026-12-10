@@ -158,3 +158,29 @@ fn symlinks_and_hard_links_are_rejected_without_touching_target() {
         assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
     }
 }
+/// A settled store is read once: a repeat read of the same files decrypts
+/// nothing and waits on no writer's lock, and a login or logout (each
+/// replaces the files) is read by the next request.
+#[test]
+fn a_read_store_is_not_read_again_until_a_login_or_logout_changes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = HomeStore::new(dir.path());
+    store.save(&credential("example.test", "first")).unwrap();
+    octocode_engine::stamp::settle_written_so_far();
+    let token = |store: &HomeStore| {
+        store
+            .load("example.test")
+            .unwrap()
+            .map(|stored| stored.token.token)
+    };
+    assert_eq!(token(&store).as_deref(), Some("first"));
+    {
+        // Another writer holds the store: what was read stands.
+        let _writer = store.lock().unwrap();
+        assert_eq!(token(&store).as_deref(), Some("first"));
+    }
+    store.save(&credential("example.test", "second")).unwrap();
+    assert_eq!(token(&store).as_deref(), Some("second"));
+    store.delete("example.test").unwrap();
+    assert_eq!(token(&store), None);
+}

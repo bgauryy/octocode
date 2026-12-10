@@ -19,7 +19,7 @@ The default home is `~/.octocode` on macOS and Linux or `%USERPROFILE%\.octocode
 
 ## Git checkouts and history
 
-`ghCloneRepo` resolves the requested ref with your credential on every call. One bare Git store per host and repository (`clone-store/` in the home) holds the commit history. The first fetch imports branch heads and tags with `--filter=blob:none`. A checkout downloads the file content its scope needs. A pin missing from the store triggers a fetch that refreshes the remote refs. Each checkout stays detached at the commit in its receipt.
+`ghCloneRepo` resolves the requested ref with your credential on every call. One bare Git store per host and repository (`clone-store/` in the home) holds the commit history. The first fetch imports branch heads and tags with `--filter=blob:none`. A checkout downloads the file content its scope needs. A pin missing from the store triggers a fetch that refreshes the remote refs. Each checkout stays detached at the commit in its receipt. For a repository the GitHub API reported private, git 2.46 or newer sends your credential with its first request to GitHub instead of after GitHub refuses an anonymous one; a public repository is fetched anonymously first, as before.
 
 Use `git log HEAD` in the returned path to walk the pinned history. Branches from the last fetch are under `refs/remotes/origin/` and remote tags under `refs/octocode/tags/`. Local branches and tags remain user-owned. Every checkout holds the commit's full history from the shared store, so one commit and one `paths` scope share one checkout path. Checkout paths returned by earlier releases remain usable.
 

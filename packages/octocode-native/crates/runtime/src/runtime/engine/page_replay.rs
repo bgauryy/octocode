@@ -161,8 +161,15 @@ impl PageReplayMemo {
     /// response is under that tool's scope: the workspace's, or the shared
     /// one of a GitHub tool. A response another workspace saved is under
     /// neither.
-    pub(super) fn get(&self, cursor: &Cursor) -> Option<Arc<PageReplay>> {
-        [&self.policy, &self.shared].into_iter().find_map(|policy| {
+    pub(super) fn get(&self, tool: ToolId, cursor: &Cursor) -> Option<Arc<PageReplay>> {
+        // The tool's own scope first: a miss there costs a disk probe.
+        let own = self.scope_of(tool.as_str());
+        let other = if own == self.policy {
+            &self.shared
+        } else {
+            &self.policy
+        };
+        [own, other].into_iter().find_map(|policy| {
             let key = Self::key(cursor, policy);
             self.held
                 .get(&key)
@@ -188,22 +195,32 @@ impl PageReplayMemo {
                 Ok::<_, std::convert::Infallible>(security.sanitize_leaf(text))
             },
         );
-        // The page memo a first read builds holds about one more copy of
-        // the envelope (its row plan, bytes or text).
-        let weight = octocode_engine::json_size::bytes(&replay)
-            .map_or(usize::MAX, |bytes| bytes.saturating_mul(2));
         let store = if replay.structured.held() {
             &self.held
         } else {
             &self.store
         };
-        let (value, stored) = store.put_checked(
-            deadline,
-            Self::key(cursor, self.scope_of(tool)),
-            replay,
-            weight,
-            retention_of(tool),
-        );
+        let key = Self::key(cursor, self.scope_of(tool));
+        // The key names the request, the content the pages cut and the page
+        // length; the per-call facts beside the content (`rateLimit`,
+        // `observedAt`) and who it answers are compared. The same response
+        // already saved answers: the read restarted its lifetime, and its
+        // page memo stays built.
+        if let Some(current) = store.get(&key)
+            && current.value.access == replay.access
+            && current.value.github_identity == replay.github_identity
+            && current.value.failure == replay.failure
+            && current.value.response_query == replay.response_query
+            && current.value.structured.held() == replay.structured.held()
+            && *current.value.structured == *replay.structured
+        {
+            return Ok((current.value, true));
+        }
+        // The page memo a first read builds holds about one more copy of
+        // the envelope (its row plan, bytes or text).
+        let weight = octocode_engine::json_size::bytes(&replay)
+            .map_or(usize::MAX, |bytes| bytes.saturating_mul(2));
+        let (value, stored) = store.put_checked(deadline, key, replay, weight, retention_of(tool));
         match stored {
             Ok(()) => Ok((value, true)),
             Err(NotStored::Cancelled) => Err(ExecutionError::Cancelled),

@@ -16,6 +16,7 @@
 //! declaration it lists the first time a row needs them.
 use super::*;
 use crate::lsp_search::roles::SELF_ROLE;
+use futures_util::StreamExt;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::collections::BTreeMap;
 
@@ -114,6 +115,43 @@ async fn outline_of(
     }
 }
 
+/// The source and declarations of each file `entries` name, by URI: each
+/// source read once through the request's cache, then the files parsed side
+/// by side on blocking workers (the call's share of the cores at a time).
+/// A file without a parse or a readable source has none.
+async fn outlines_of(
+    entries: &[Value],
+    sources: &mut SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) -> BTreeMap<String, Outlined> {
+    let mut seen = std::collections::HashSet::new();
+    let files = entries
+        .iter()
+        .filter_map(|entry| entry.get("uri").and_then(Value::as_str))
+        .filter(|uri| seen.insert(*uri))
+        .map(|uri| (uri, uri_to_path(uri)))
+        .collect::<Vec<_>>();
+    sources
+        .read_all(files.iter().map(|(_, path)| path.as_str()))
+        .await;
+    let mut read = Vec::with_capacity(files.len());
+    for (uri, path) in files {
+        let source = sources.get(&path).await;
+        read.push((uri.to_owned(), path, source));
+    }
+    let width = octocode_engine::cpu::host().share();
+    futures_util::stream::iter(read.into_iter().map(|(uri, path, source)| async move {
+        let declared = match &source {
+            Some(source) => declarations_of(&path, std::sync::Arc::clone(source), cancel).await,
+            None => Vec::new(),
+        };
+        (uri, Outlined { source, declared })
+    }))
+    .buffered(width)
+    .collect()
+    .await
+}
+
 /// The declarations of `source` (of `path`) as its parse outlines them; the
 /// parse stops with the call (`cancel`).
 async fn declarations_of(
@@ -179,7 +217,7 @@ pub(super) async fn annotate(
     sources: &mut SourceCache<'_>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Vec<Value> {
-    let mut by_file: BTreeMap<String, Outlined> = BTreeMap::new();
+    let by_file = outlines_of(&entries, sources, cancel).await;
     let mut out: Vec<Value> = Vec::with_capacity(entries.len());
     // The block the last folded row stands for: its file and name line.
     let mut folding: Option<(String, u64)> = None;
@@ -189,11 +227,11 @@ pub(super) async fn annotate(
             out.push(entry);
             continue;
         };
-        if !by_file.contains_key(&uri) {
-            let outlined = outline_of(&uri_to_path(&uri), sources, cancel).await;
-            by_file.insert(uri.clone(), outlined);
-        }
-        let outlined = &by_file[&uri];
+        let Some(outlined) = by_file.get(&uri) else {
+            folding = None;
+            out.push(entry);
+            continue;
+        };
         let declared = &outlined.declared;
         let (zero_line, character) = start_of(&entry);
         let line = zero_line + 1;

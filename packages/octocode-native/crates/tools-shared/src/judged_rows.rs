@@ -88,7 +88,7 @@ pub(crate) fn scanned_whole_stamped<'a>(
     settled: Option<octocode_engine::stamp::SourceStamp>,
     security: &ContentSecurity,
 ) -> std::borrow::Cow<'a, str> {
-    match stamped_pass(raw, path, settled, security) {
+    match stamped_pass(raw, path, settled, security, None) {
         None => raw.into(),
         Some(kept) if kept.scanned => kept.clean.to_string().into(),
         Some(_) => security.sanitize_text(raw, Some(path)).content,
@@ -194,7 +194,7 @@ pub fn judged_text_stamped(
     settled: Option<octocode_engine::stamp::SourceStamp>,
     security: &ContentSecurity,
 ) -> JudgedText {
-    let found = stamped_pass(raw, path, settled, security);
+    let found = stamped_pass(raw, path, settled, security, None);
     JudgedText::judged_as(
         raw,
         path,
@@ -236,14 +236,27 @@ fn inodeless_digest(stamp: octocode_engine::stamp::SourceStamp, raw: &[u8]) -> O
     (stamp.inode == 0).then(|| octocode_engine::digest::sha256_digest(raw))
 }
 
+/// The digest of `raw`: the one `read` holds when `raw` is decoded in place
+/// from it, else hashed now.
+fn digest_of(raw: &[u8], read: Option<&octocode_engine::digest::LazyDigest<'_>>) -> [u8; 32] {
+    read.and_then(|read| read.of(raw))
+        .unwrap_or_else(|| octocode_engine::digest::sha256_digest(raw))
+}
+
+/// The pass of `raw` at `path`, kept by its settled stamp. `read`, when
+/// given, is the read `raw` was decoded from: a text decoded in place shares
+/// the read's digest, so the bytes are hashed once.
 fn stamped_pass(
     raw: &str,
     path: &Path,
     settled: Option<octocode_engine::stamp::SourceStamp>,
     security: &ContentSecurity,
+    read: Option<&octocode_engine::digest::LazyDigest<'_>>,
 ) -> Pass {
     let limits = security.limits();
-    let required_digest = settled.and_then(|stamp| inodeless_digest(stamp, raw.as_bytes()));
+    let required_digest = settled
+        .filter(|stamp| stamp.inode == 0)
+        .map(|_| digest_of(raw.as_bytes(), read));
     if let Some(stamp) = settled
         && let Some(key) = path.to_str()
         && let Some(Some(pass_hit)) = STAMPED_PASSES.get(key, "", |entry| {
@@ -256,8 +269,7 @@ fn stamped_pass(
     {
         return pass_hit;
     }
-    let digest =
-        required_digest.unwrap_or_else(|| octocode_engine::digest::sha256_digest(raw.as_bytes()));
+    let digest = required_digest.unwrap_or_else(|| digest_of(raw.as_bytes(), read));
     let found = pass(raw, &digest, path, security);
     if let Some(stamp) = settled {
         let key = path.to_string_lossy().into_owned();
@@ -331,18 +343,20 @@ pub fn judged_text_cached_at(
 /// replaced nothing, so no judgment (which owns a copy of `raw`) is made
 /// for a caller that serves such a text as it is.
 pub fn redacted_text(raw: &str, path: &Path, security: &ContentSecurity) -> Option<JudgedText> {
-    redacted_text_stamped(raw, path, None, security)
+    redacted_text_stamped(raw, path, None, security, None)
 }
 
 /// [`redacted_text`] with an optional settled [`octocode_engine::stamp::SourceStamp`]
-/// so unchanged files skip re-hashing `raw` across repeated searches.
+/// so unchanged files skip re-hashing `raw` across repeated searches, and the
+/// `read` `raw` was decoded from, whose digest a text decoded in place shares.
 pub fn redacted_text_stamped(
     raw: &str,
     path: &Path,
     settled: Option<octocode_engine::stamp::SourceStamp>,
     security: &ContentSecurity,
+    read: Option<&octocode_engine::digest::LazyDigest<'_>>,
 ) -> Option<JudgedText> {
-    let kept = stamped_pass(raw, path, settled, security)?;
+    let kept = stamped_pass(raw, path, settled, security, read)?;
     Some(JudgedText::judged_as(
         raw,
         path,

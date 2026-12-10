@@ -6,8 +6,8 @@ mod prefix;
 mod read_digest;
 #[cfg(any(test, feature = "test-hooks"))]
 mod read_race;
-use prefix::is_leading_binary;
 pub(super) use prefix::read_prefix;
+use prefix::{is_leading_binary, peek_prefix};
 pub(super) use read_digest::ReadDigest;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use read_race::{DURING_SEARCH_READ, ReadRace};
@@ -425,7 +425,8 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     }
                     let utf16 = crate::text::has_utf16_bom(raw_bytes);
                     let raw_utf8_bom = !utf16 && crate::text::bom_len(raw_bytes) > 0;
-                    if let Some(served) = stamped(path, settled, raw_bytes) {
+                    let read = crate::digest::LazyDigest::new(raw_bytes);
+                    if let Some(served) = stamped(path, settled, &read) {
                         let raw_lines = if !crate::text::has_utf16_bom(raw_bytes)
                             && memchr::memchr(0, raw_bytes).is_none()
                             && crate::text::sniff(raw_bytes) == crate::text::BinaryVerdict::Text
@@ -461,7 +462,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                         crate::search::trigram_index::record_clean_judged_with(
                             path,
                             settled_stamp,
-                            raw_bytes,
+                            &read,
                             self.opts.index_store.as_deref(),
                         );
                     }
@@ -513,17 +514,20 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 }
             }
         }
-        self.search(file, path)
+        self.search(file, meta, path)
     }
 
+    /// The search of `file`, opened as `meta` (its open's own `fstat`) states.
     pub(super) fn search(
         &mut self,
         file: &std::fs::File,
+        meta: &std::fs::Metadata,
         path: &Path,
     ) -> std::io::Result<FileOutcome> {
         self.read.clear();
+        let len = meta.len();
         let own = if self.opts.judge.is_some() && self.gate.gates() {
-            let own = self.search_read(file, path)?;
+            let own = self.search_read(file, len, path)?;
             if self
                 .gate
                 .proves_unmatched(file, own.matched_lines, own.binary)?
@@ -534,7 +538,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         } else {
             None
         };
-        let mut outcome = match self.judged(file, path)? {
+        let mut outcome = match self.judged(file, len, path)? {
             Some(served) => {
                 drop(own);
                 let work = self.work_for(file)?;
@@ -545,12 +549,12 @@ impl<M: Matcher> FileSearcher<'_, M> {
             }
             None => match own {
                 Some(own) => own,
-                None => self.search_read(file, path)?,
+                None => self.search_read(file, len, path)?,
             },
         };
         // Only a matched file's values and positions are shown.
         if outcome.matched_lines > 0 {
-            let prefix = read_prefix(file, 3)?;
+            let prefix = peek_prefix(file, 3)?;
             outcome.utf8_bom =
                 !crate::text::has_utf16_bom(&prefix) && crate::text::bom_len(&prefix) > 0;
         }
@@ -659,6 +663,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
     pub(super) fn judged(
         &self,
         file: &std::fs::File,
+        len: u64,
         path: &Path,
     ) -> std::io::Result<Option<JudgedText>> {
         if self.opts.judge.is_none() {
@@ -666,7 +671,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         }
         // The judge holds the file's raw line, its decoded copy and the text
         // it serves at once (measured at about 2.4 times the file).
-        let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
         let mut ticket = self.admit(len.saturating_mul(3))?;
         let judged = self.serve_judged(file, path)?;
         Ok(judged.map(|served| {
@@ -694,21 +699,27 @@ impl<M: Matcher> FileSearcher<'_, M> {
     fn work_for(&self, file: &std::fs::File) -> std::io::Result<MatchWork> {
         let mut work = self.work;
         if work.deferred_line {
-            let prefix = read_prefix(file, 3)?;
+            // The cursor stays at the start the read below begins from.
+            let prefix = peek_prefix(file, 3)?;
             if crate::text::has_utf16_bom(&prefix) {
                 work.deferred_line = false;
             }
-            std::io::Seek::seek(&mut &*file, std::io::SeekFrom::Start(0))?;
         }
         Ok(work)
     }
 
     /// [`Self::search`]'s read of the file.
-    fn search_read(&mut self, file: &std::fs::File, path: &Path) -> std::io::Result<FileOutcome> {
+    fn search_read(
+        &mut self,
+        file: &std::fs::File,
+        len: u64,
+        path: &Path,
+    ) -> std::io::Result<FileOutcome> {
         // A file past one unit may grow the line buffer to its bound, so its
         // bytes are admitted until the read ends (a longer line then holds
         // the file whole, admitted separately once this one is released).
-        let len = file.metadata()?.len();
+        // `len` is the open's own `fstat`: a file grown since is still held
+        // to the heap limit the line buffer enforces.
         let mut buffered = if len > LINE_BUFFER_UNIT_BYTES {
             let bound = len.min(SEARCH_HEAP_LIMIT_BYTES as u64);
             Some(self.admit(usize::try_from(bound).unwrap_or(usize::MAX))?)

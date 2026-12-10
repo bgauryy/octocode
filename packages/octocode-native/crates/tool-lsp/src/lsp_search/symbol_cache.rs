@@ -38,6 +38,11 @@
 //!
 //! Persistent storage only: memory storage supplies no directory, so nothing
 //! is read or written.
+//!
+//! A host that serves later calls (the MCP server, the warm server) writes a
+//! new answer after its reply ([`SavedSymbols::writing_after_reply`]); a
+//! one-shot run writes it before, since its process ends with the call. A
+//! write a closing process abandons is a later miss, never a torn entry.
 use super::*;
 use octocode_engine::search::walk::GlobalIgnore;
 use octocode_lsp::types::LspLanguageServerConfig;
@@ -69,12 +74,26 @@ pub(super) const DEFINITION_SAVED: &str = "Answered from the definition saved fo
 pub struct SavedSymbols {
     store: Option<Arc<Store<Saved, CompressedCodec>>>,
     dir: Option<PathBuf>,
+    /// A new answer is written after the reply instead of before it.
+    after_reply: bool,
+    /// Tests: a write waits until this opens ([`Self::gated`]).
+    #[cfg(test)]
+    gate: Option<Arc<WriteGate>>,
+}
+
+/// Tests: what a write waits for before it starts.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct WriteGate {
+    opened: Mutex<std::sync::mpsc::Receiver<()>>,
+    within: std::time::Duration,
 }
 
 impl std::fmt::Debug for SavedSymbols {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SavedSymbols")
             .field("dir", &self.dir)
+            .field("after_reply", &self.after_reply)
             .finish_non_exhaustive()
     }
 }
@@ -89,6 +108,20 @@ impl SavedSymbols {
                 .clone()
                 .map(|dir| Arc::new(Store::new(budget, Some(dir)))),
             dir,
+            after_reply: false,
+            #[cfg(test)]
+            gate: None,
+        }
+    }
+
+    /// This store, writing a new answer after the reply that carries it when
+    /// `after_reply`: for a host that serves later calls, whose process
+    /// outlives the reply.
+    #[must_use]
+    pub fn writing_after_reply(self, after_reply: bool) -> Self {
+        Self {
+            after_reply,
+            ..self
         }
     }
 
@@ -104,12 +137,48 @@ impl SavedSymbols {
     }
 
     /// Keep `saved` under `key`; false when nothing was kept. The answer
-    /// passes the redaction gate first ([`redacted`]).
+    /// passes the redaction gate first ([`redacted`]). A key already stored
+    /// is only counted as used: it names all the answer depends on (the
+    /// server build and options, the text or the workspace fingerprint), so
+    /// the stored entry is this answer and is not encoded or written again.
+    #[cfg(test)]
     pub(super) fn save(&self, key: &Key, saved: Saved) -> bool {
+        self.save_with(key, || saved)
+    }
+
+    /// This store, each write waiting until the returned sender sends, or
+    /// `within` passes: a test sees a reply return before its write.
+    #[cfg(test)]
+    pub(super) fn gated(self, within: std::time::Duration) -> (std::sync::mpsc::Sender<()>, Self) {
+        let (open, opened) = std::sync::mpsc::channel();
+        let gate = WriteGate {
+            opened: Mutex::new(opened),
+            within,
+        };
+        (
+            open,
+            Self {
+                gate: Some(Arc::new(gate)),
+                ..self
+            },
+        )
+    }
+
+    /// Saves the answer `saved` builds, built only when the key is not
+    /// already stored.
+    fn save_with(&self, key: &Key, saved: impl FnOnce() -> Saved) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.gate {
+            let opened = gate.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = opened.recv_timeout(gate.within);
+        }
         let Some(store) = &self.store else {
             return false;
         };
-        let saved = redacted(saved);
+        if store.refresh(&key.0) {
+            return true;
+        }
+        let saved = redacted(saved());
         let bytes = octocode_engine::json_size::bytes(&saved).unwrap_or(usize::MAX);
         store
             .put_confirmed(key.0.clone(), saved, bytes, UNUSED_RETENTION)
@@ -155,14 +224,31 @@ fn complete(row: &Value) -> bool {
         && row.get("errorCode").is_none()
 }
 
+/// The raw answer a live operation received, shared with the operation (no
+/// copy is taken unless the store writes it), and the server's cap it
+/// reached.
+struct Noted {
+    answer: Arc<Value>,
+    capped_at: Option<(usize, String)>,
+}
+
+impl Noted {
+    fn saved(&self) -> Saved {
+        Saved {
+            answer: Value::clone(&self.answer),
+            capped_at: self.capped_at.clone(),
+        }
+    }
+}
+
 tokio::task_local! {
     /// Where a live operation leaves the raw answer it received.
-    static RECEIVED: Arc<Mutex<Option<Saved>>>;
+    static RECEIVED: Arc<Mutex<Option<Noted>>>;
 }
 
 /// The raw answer the live operation of one request received, for the store.
 #[derive(Clone, Default)]
-pub(super) struct Received(Arc<Mutex<Option<Saved>>>);
+pub(super) struct Received(Arc<Mutex<Option<Noted>>>);
 
 impl Received {
     /// Run `work`, keeping the answer it receives ([`received`]).
@@ -170,17 +256,18 @@ impl Received {
         RECEIVED.scope(Arc::clone(&self.0), work).await
     }
 
-    fn take(&self) -> Option<Saved> {
+    fn take(&self) -> Option<Noted> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
 /// Note the raw `answer` (with the server's cap it reached) a live operation
-/// received, inside [`Received::scope`]; the last one noted stands.
-pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
+/// received, inside [`Received::scope`]; the last one noted stands. The
+/// answer is shared, not copied: only a write to the store copies it.
+pub(super) fn received(answer: Arc<Value>, capped_at: Option<(usize, &str)>) {
     let _ = RECEIVED.try_with(|slot| {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Saved {
-            answer: answer.clone(),
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Noted {
+            answer,
             capped_at: capped_at.map(|(limit, advice)| (limit, advice.to_owned())),
         });
     });
@@ -296,7 +383,11 @@ impl Lookup {
             _ => return None,
         };
         Some(Self {
-            pending: Some(tokio::task::spawn_blocking(work)),
+            // The key's walk reads through the request's observation: a path
+            // it stats is one stat for the whole request.
+            pending: Some(tokio::task::spawn_blocking(super::observation::carried(
+                work,
+            ))),
             keyed: None,
             stop,
         })
@@ -334,7 +425,9 @@ impl Lookup {
     /// Keep the answer `received` holds when `row`, its live row, is
     /// complete, `client` had no work open when it answered (a server still
     /// loading may answer with part of the project), and every file it names
-    /// is one the key covers.
+    /// is one the key covers. The write still running when this returns, if
+    /// the store writes after the reply ([`SavedSymbols::writing_after_reply`]);
+    /// dropping it leaves it running.
     pub(super) async fn keep(
         mut self,
         store: &SavedSymbols,
@@ -342,31 +435,35 @@ impl Lookup {
         client: &octocode_lsp::client::NativeLspClient,
         received: &Received,
         cancel: &dyn CancellationCheck,
-    ) -> Result<(), LspFailure> {
+    ) -> Result<Option<tokio::task::JoinHandle<bool>>, LspFailure> {
         if !complete(row) || client.answer_state().is_none() {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(saved) = received.take() else {
-            return Ok(());
+        let Some(noted) = received.take() else {
+            return Ok(None);
         };
         let Some(keyed) = self.keyed(cancel).await? else {
-            return Ok(());
+            return Ok(None);
         };
         // An empty workspace answer may be one from a project not yet
         // loaded: a later request would be answered with it as an absence.
-        if keyed.covered.is_some() && no_symbols(&saved.answer) {
-            return Ok(());
+        if keyed.covered.is_some() && no_symbols(&noted.answer) {
+            return Ok(None);
         }
         if keyed
             .covered
             .as_ref()
-            .is_some_and(|covered| !names_only(&saved.answer, covered))
+            .is_some_and(|covered| !names_only(&noted.answer, covered))
         {
-            return Ok(());
+            return Ok(None);
         }
-        let (store, key) = (store.clone(), keyed.key.clone());
-        let _ = tokio::task::spawn_blocking(move || store.save(&key, saved)).await;
-        Ok(())
+        let (saving, key) = (store.clone(), keyed.key.clone());
+        let write = tokio::task::spawn_blocking(move || saving.save_with(&key, || noted.saved()));
+        if store.after_reply {
+            return Ok(Some(write));
+        }
+        let _ = write.await;
+        Ok(None)
     }
 }
 
@@ -449,7 +546,7 @@ impl Hit<'_, '_> {
                 cancel,
             }
             .render(
-                saved.answer,
+                &saved.answer,
                 name,
                 saved
                     .capped_at

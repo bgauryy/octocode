@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use validate::validate_query;
 
-use crate::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, control};
+use crate::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, PROACTIVE_AUTH_FLOOR, control};
 
 /// Clone storage is an execution prerequisite, before provider or Git work.
 pub fn require_persistent_storage(enabled: bool) -> Result<(), GitError> {
@@ -201,7 +201,12 @@ pub async fn run(
     )
     .await;
     let pin = pin?;
-    prepared.map_err(CloneFailure::from)?;
+    let version = prepared.map_err(CloneFailure::from)?;
+    // A private repository answers git's anonymous first request 401: a git
+    // that can sends the credential with it instead, sparing that round trip
+    // on each network step. A public one is fetched anonymously first, as
+    // GitHub serves it.
+    let proactive_auth = pin.private && version >= PROACTIVE_AUTH_FLOOR;
     let decode = |error: octocode_contract_types::error::ConversionError| {
         CloneFailure::Clone(GitError::new(ErrorCode::InvalidInput, error.to_string()))
     };
@@ -219,7 +224,14 @@ pub async fn run(
     // The clone itself (lock, fetch, checkout, verification) blocks for as
     // long as git runs: off the runtime thread, so other requests go on.
     let mut result = setup
-        .off_runtime(move |context| execute_prepared(&pinned, context))
+        .off_runtime(move |context| {
+            let context = GitContext {
+                proactive_auth,
+                git_limiter: context.git_limiter.clone(),
+                ..*context
+            };
+            execute_prepared(&pinned, &context)
+        })
         .await
         .map_err(CloneFailure::from)?;
     result.location.ref_ = query.ref_.is_none().then_some(pin.label);

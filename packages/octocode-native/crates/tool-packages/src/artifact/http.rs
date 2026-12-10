@@ -12,8 +12,8 @@ use url::Url;
 mod client;
 mod system;
 
-pub(crate) use client::RegistryClient;
 pub use client::rejection_detail;
+pub(crate) use client::{RegistryClient, RegistryLifetime, Reread, View};
 pub use system::SystemArtifactHttp;
 
 pub const JSON: &str = "application/json";

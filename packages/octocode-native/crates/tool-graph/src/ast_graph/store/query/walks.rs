@@ -489,7 +489,7 @@ pub(super) fn hubs(
             hubs.sort_by(|a, b| {
                 counted(b)
                     .cmp(&counted(a))
-                    .then_with(|| g.key(a.id).cmp(g.key(b.id)))
+                    .then_with(|| g.key_order(a.id, b.id))
             });
         }
         RankBy::PageRank => {
@@ -497,7 +497,10 @@ pub(super) fn hubs(
                 g.t.node_ids()
                     .filter(|id| member[*id as usize])
                     .collect::<Vec<_>>();
-            let rank = crate::ast_graph::algorithms::page_rank(n, &members, &flow);
+            let rank = crate::ast_graph::algorithms::page_rank(n, &members, &flow, &|| {
+                cancel.check().is_err()
+            });
+            check(cancel)?;
             for hub in &mut hubs {
                 hub.rank = Some(rank[hub.id as usize]);
             }
@@ -509,7 +512,7 @@ pub(super) fn hubs(
             hubs.sort_by(|a, b| {
                 class(b)
                     .cmp(&class(a))
-                    .then_with(|| g.key(a.id).cmp(g.key(b.id)))
+                    .then_with(|| g.key_order(a.id, b.id))
             });
         }
     }

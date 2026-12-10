@@ -135,11 +135,11 @@ pub fn scip_server(
     octocode_clippy_ratchet,
     expect(
         clippy::disallowed_methods,
-        reason = "no shared constructor for a routed server's one-shot command; its environment is cleared and set to the routed one here, and its bound is the caller's stop in probe_command"
+        reason = "a routed server's one-shot command: its environment is cleared and set to the routed one here, and its bound is the caller's stop in probe_command"
     )
 )]
 fn server_command(server: &LspLanguageServerConfig) -> Command {
-    let mut command = Command::new(&server.command);
+    let mut command = octocode_engine::process::command(&server.command);
     command.env_clear();
     if let Some(env) = &server.env {
         command.envs(env);

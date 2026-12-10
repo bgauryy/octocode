@@ -193,6 +193,9 @@ pub(crate) struct KeyState {
     pub(super) git: Arc<Semaphore>,
     pub(super) facts: Mutex<KeyFacts>,
     pub(super) persist: Mutex<Option<persist::Persist>>,
+    /// The calls that used this state: where a notice about its file goes
+    /// when raised outside every call.
+    pub(super) audience: octocode_io::notice::Audience,
 }
 
 impl KeyState {
@@ -217,6 +220,7 @@ impl KeyState {
             git: Arc::new(Semaphore::new(config.git_concurrency.max(1))),
             facts: Mutex::new(KeyFacts::default()),
             persist: Mutex::new(None),
+            audience: octocode_io::notice::Audience::default(),
         }
     }
 

@@ -638,7 +638,7 @@ fn scan_chunk_lpt(scan: &FileScan<'_>, chunk: &[PathBuf]) -> Result<Vec<ScannedE
         return super::octo::on_deep_stack(run).unwrap_or_else(run);
     }
 
-    let order = lpt_chunk_order(chunk);
+    let (order, metadata) = lpt_chunk_order(chunk);
     let slots: Vec<OnceLock<Result<ScannedEntry>>> =
         (0..chunk.len()).map(|_| OnceLock::new()).collect();
     let first_err = AtomicUsize::new(usize::MAX);
@@ -646,7 +646,7 @@ fn scan_chunk_lpt(scan: &FileScan<'_>, chunk: &[PathBuf]) -> Result<Vec<ScannedE
         if walk_idx > first_err.load(Ordering::Relaxed) {
             return;
         }
-        let outcome = scan.file(&chunk[walk_idx]);
+        let outcome = scan.file_as(&chunk[walk_idx], metadata[walk_idx].as_ref());
         if outcome.is_err() {
             first_err.fetch_min(walk_idx, Ordering::Relaxed);
         }
@@ -707,17 +707,19 @@ fn claim_in_order(workers: usize, order: &[usize], each: impl Fn(usize, usize) +
     });
 }
 
-fn lpt_chunk_order(chunk: &[PathBuf]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..chunk.len()).collect();
-    if chunk.len() <= 1 {
-        return order;
-    }
-    let sizes: Vec<u64> = chunk
-        .iter()
-        .map(|path| std::fs::symlink_metadata(path).map_or(0, |meta| meta.len()))
+/// The claim order of `chunk`, largest file first, and each candidate's
+/// metadata read for it: the one read each candidate's evaluation judges and
+/// stamps it by ([`FileScan::file_as`]), taken in parallel before any worker
+/// starts and before anything is read.
+fn lpt_chunk_order(chunk: &[PathBuf]) -> (Vec<usize>, Vec<Option<std::fs::Metadata>>) {
+    let metadata: Vec<Option<std::fs::Metadata>> = chunk
+        .par_iter()
+        .map(|path| std::fs::symlink_metadata(path).ok())
         .collect();
-    order.sort_unstable_by(|&a, &b| sizes[b].cmp(&sizes[a]).then_with(|| a.cmp(&b)));
-    order
+    let size = |at: usize| metadata[at].as_ref().map_or(0, std::fs::Metadata::len);
+    let mut order: Vec<usize> = (0..chunk.len()).collect();
+    order.sort_unstable_by(|&a, &b| size(b).cmp(&size(a)).then_with(|| a.cmp(&b)));
+    (order, metadata)
 }
 
 #[cfg(test)]

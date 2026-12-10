@@ -105,7 +105,8 @@ impl Network<'_> {
                         "its body does not decode as its Content-Encoding says",
                     ),
                 })?
-                .to_vec()
+                // The body read is unshared: its buffer moves, uncopied.
+                .into()
         } else {
             Vec::new()
         };

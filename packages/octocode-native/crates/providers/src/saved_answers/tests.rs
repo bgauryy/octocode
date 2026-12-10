@@ -75,7 +75,7 @@ fn a_memoized_verdict_equals_a_fresh_gate() {
 fn a_repeat_is_answered_from_the_memo_by_exactly_its_request_and_body() {
     let security = ContentSecurity::new();
     let answer = exposing("GET /memo-served", "plain", None, "a repeat body\n");
-    let key = verdict_key(&answer);
+    let key = verdict_key(&answer, &body_digest(&answer.body));
     // A verdict the gate would never give shows who answered.
     VERDICTS.put_confirmed(key.clone(), false, 1, UNUSED_RETENTION);
     let repeated = gate_keeps(&security, &answer);
@@ -88,7 +88,11 @@ fn a_repeat_is_answered_from_the_memo_by_exactly_its_request_and_body() {
         // A byte moved across the request's end is another answer.
         exposing("GET /memo-serve", "plain", None, "da repeat body\n"),
     ] {
-        assert_ne!(verdict_key(&other), key, "{other:?}");
+        assert_ne!(
+            verdict_key(&other, &body_digest(&other.body)),
+            key,
+            "{other:?}"
+        );
     }
 }
 
@@ -111,7 +115,7 @@ fn a_refetched_body_is_judged_from_the_memo_whatever_its_headers() {
         Some("https://x/memo-refetched?page=2"),
         "a refetched body\n",
     );
-    let key = verdict_key(&first);
+    let key = verdict_key(&first, &body_digest(&first.body));
     // A verdict the gate would never give shows who answered.
     VERDICTS.put_confirmed(key.clone(), false, 1, UNUSED_RETENTION);
     let refetched = gate_keeps(&security, &again);
@@ -310,6 +314,35 @@ fn only_an_answer_the_gate_leaves_unchanged_reaches_the_disk() {
     );
 }
 
+/// An answer is kept with one capacity reservation of its store, however
+/// many of its entries it writes: a new body, the list naming it and the
+/// sealed record are staged first, then admitted together under one hold of
+/// the store's lock. A second answer naming that body writes its name and its
+/// record the same way. Both are read back by another process.
+#[test]
+fn an_answer_is_kept_with_one_capacity_reservation() {
+    use octocode_runtime_base::cache::RESERVATIONS;
+    let reservations = || RESERVATIONS.with(std::cell::Cell::get);
+    let dir = tempfile::tempdir().expect("dir");
+    let store = KeptAnswers::new(Some(dir.path().to_owned()));
+    let before = reservations();
+    store.save("scope", "GET /one", saved("fn shared() {}\n"));
+    assert_eq!(
+        reservations() - before,
+        1,
+        "a new body, its list, its record"
+    );
+    store.save("scope", "GET /two", saved("fn shared() {}\n"));
+    assert_eq!(reservations() - before, 2, "a new name and record");
+    let reopened = KeptAnswers::new(Some(dir.path().to_owned()));
+    for request in ["GET /one", "GET /two"] {
+        assert_eq!(
+            reopened.load("scope", request).expect("kept").answer.body,
+            "fn shared() {}\n"
+        );
+    }
+}
+
 #[test]
 fn scopes_separate_answers_and_forget_reaches_both_stores() {
     let dir = tempfile::tempdir().expect("dir");
@@ -415,7 +448,7 @@ fn a_sensitive_replacement_keeps_other_answers_with_the_previous_body() {
     let store = KeptAnswers::new(Some(dir.path().to_owned()));
     let previous = saved("fn shared_clean() {}\n");
     let sensitive = saved(&format!("GITHUB_TOKEN=ghp_{}\n", "a".repeat(36)));
-    assert!(!gate_keeps(&store.security, &sensitive.answer));
+    assert!(!gate_keeps(&store.kept.security, &sensitive.answer));
     store.save("one", "first", previous.clone());
     store.save("two", "second", previous.clone());
 
@@ -436,7 +469,7 @@ fn budgeted_disk_store(
     sealed: CacheConfig,
 ) -> KeptAnswers {
     let retention_floor = UNUSED_RETENTION.ttl();
-    KeptAnswers {
+    let kept = Kept {
         references: Store::new_with_tier(
             bodies.clone(),
             Some(root.join("bodies")),
@@ -455,7 +488,10 @@ fn budgeted_disk_store(
             TierPolicy::StampValidated,
         )
         .with_min_ttl(retention_floor),
-        ..KeptAnswers::new(None)
+        ..Kept::new(None)
+    };
+    KeptAnswers {
+        kept: Arc::new(kept),
     }
 }
 
@@ -472,7 +508,7 @@ fn a_refused_replacement_body_retires_only_its_previous_answer() {
 
     let replacement = saved(&"new evidence\n".repeat(body_budget.disk_bytes as usize));
     assert!(replacement.answer.body.len() as u64 > body_budget.disk_bytes);
-    assert!(gate_keeps(&store.security, &replacement.answer));
+    assert!(gate_keeps(&store.kept.security, &replacement.answer));
     store.save("one", "first", replacement);
 
     assert!(store.load("one", "first").is_none());
@@ -498,7 +534,7 @@ fn a_refused_replacement_metadata_retires_only_its_previous_answer() {
         "x-note".into(),
         "updated metadata ".repeat(metadata_budget.disk_bytes as usize),
     ));
-    assert!(gate_keeps(&store.security, &replacement.answer));
+    assert!(gate_keeps(&store.kept.security, &replacement.answer));
     store.save("one", "first", replacement);
 
     assert!(store.load("one", "first").is_none());
@@ -698,6 +734,7 @@ fn a_changed_stored_body_is_refused_when_its_answer_would_serve() {
         let changed = AnswerBody::from("fn other() {}\n");
         let length = changed.len();
         store
+            .kept
             .bodies
             .put_confirmed(body_key(&digest), changed, length, UNUSED_RETENTION);
         assert!(
@@ -726,16 +763,16 @@ fn a_memory_body_is_hashed_once_and_a_disk_body_on_every_cold_load() {
             assert!(store.load("scope", "read").is_some());
         }
         assert_eq!(
-            store.verified.lock().expect("verified").hashed,
+            store.kept.verified.lock().expect("verified").hashed,
             1,
             "warm L1 hits do not re-hash verified bodies: persistent {persistent}"
         );
         if persistent {
             for expected in [2, 3] {
-                store.clear_disk_l1();
+                store.kept.clear_disk_l1();
                 assert!(store.load("scope", "read").is_some());
                 assert_eq!(
-                    store.verified.lock().expect("verified").hashed,
+                    store.kept.verified.lock().expect("verified").hashed,
                     expected,
                     "cold disk decode re-verifies SHA-256"
                 );
@@ -758,7 +795,7 @@ fn warm_kept_answers_serve_from_l1_with_zero_disk_reads_and_invalidate_on_clear(
     );
 
     let before_reads = octocode_runtime_base::cache::ENTRY_READS.with(std::cell::Cell::get);
-    let before_hashes = store.verified.lock().expect("verified").hashed;
+    let before_hashes = store.kept.verified.lock().expect("verified").hashed;
     for _ in 0..20 {
         assert_eq!(
             store.load("scope", "req").expect("warm hit").answer.body,
@@ -766,7 +803,7 @@ fn warm_kept_answers_serve_from_l1_with_zero_disk_reads_and_invalidate_on_clear(
         );
     }
     let after_reads = octocode_runtime_base::cache::ENTRY_READS.with(std::cell::Cell::get);
-    let after_hashes = store.verified.lock().expect("verified").hashed;
+    let after_hashes = store.kept.verified.lock().expect("verified").hashed;
     assert_eq!(
         after_reads - before_reads,
         0,
@@ -796,7 +833,7 @@ fn a_probe_states_what_a_load_would_reuse_without_reading_a_disk_body() {
         let body = "fn kept() {}\n";
         store.save("scope", "read", saved(body));
         let (probed, length) = store.probe("scope", "read").expect("probed");
-        assert_eq!(store.verified.lock().expect("verified").hashed, 0);
+        assert_eq!(store.kept.verified.lock().expect("verified").hashed, 0);
         let loaded = store.load("scope", "read").expect("loaded");
         assert_eq!(probed.answer.headers, loaded.answer.headers);
         assert_eq!(probed.observed_ms, loaded.observed_ms);
@@ -833,4 +870,56 @@ fn a_revocation_inside_a_cache_bypass_scope_still_revokes() {
         octocode_io::memo::with_cache_bypass(true, || store.revoked("revoked"));
         assert!(store.load("revoked", "r1").is_none(), "disk {disk}");
     }
+}
+
+/// On disk, a save is applied off the request path: until the writer runs,
+/// nothing is on disk, yet this process reads the answer, probes it and
+/// sees a later forget; the flush a process runs before it ends puts the
+/// last change on disk for the next process.
+#[tokio::test]
+async fn a_pending_save_is_read_here_and_flushed_before_exit() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = KeptAnswers::new(Some(dir.path().to_owned()));
+    let body = "fn pending() {}\n";
+    {
+        let _held = store.kept.writes_held.lock().expect("hold the writer");
+        store.save("scope", "read", saved(body));
+        store.save("scope", "gone", saved("fn gone() {}\n"));
+        store.forget("scope", "gone");
+        assert!(
+            walkdir_files(dir.path()).is_empty(),
+            "written on the request path"
+        );
+        assert_eq!(store.load("scope", "read"), Some(saved(body)));
+        assert_eq!(
+            store.probe("scope", "read").map(|(_, length)| length),
+            Some(Some(body.len()))
+        );
+        assert!(store.load("scope", "gone").is_none());
+    }
+    octocode_github::GitHubBudget::flush_detached_writes().await;
+    let next = KeptAnswers::new(Some(dir.path().to_owned()));
+    assert_eq!(next.load("scope", "read"), Some(saved(body)));
+    assert!(next.load("scope", "gone").is_none());
+}
+
+/// Changes to one answer reach the disk in the order they were made: the
+/// last one stands, whichever the writer saw first.
+#[tokio::test]
+async fn the_last_change_to_an_answer_is_the_one_kept() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = KeptAnswers::new(Some(dir.path().to_owned()));
+    for round in 0..8 {
+        store.save(
+            "scope",
+            "read",
+            saved(&format!("fn round_{round}() {{}}\n")),
+        );
+        if round % 3 == 0 {
+            store.forget("scope", "read");
+        }
+    }
+    store.settle();
+    let next = KeptAnswers::new(Some(dir.path().to_owned()));
+    assert_eq!(next.load("scope", "read"), Some(saved("fn round_7() {}\n")));
 }

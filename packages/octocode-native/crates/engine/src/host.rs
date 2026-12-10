@@ -1,4 +1,26 @@
-//! Facts about the machine Octocode runs on, read once per process.
+//! Facts about the machine Octocode runs on, read once per process, and
+//! where a process keeps the facts that cost it work to learn for the
+//! processes after it ([`keep_facts_under`]).
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The Octocode home this process keeps learned facts under.
+static FACTS_HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep facts about the machine that cost a process to learn (which
+/// toolchain binary a rustup proxy runs) under the Octocode `home`, for the
+/// processes after this one; each fact is served only while what it was
+/// learned from is unchanged. Set once, by the binary, when its settings save
+/// local results for reuse; unset, facts stay in this process's memory.
+pub fn keep_facts_under(home: PathBuf) {
+    let _ = FACTS_HOME.set(home);
+}
+
+/// The home [`keep_facts_under`] named; `None` keeps facts in memory only.
+pub fn facts_home() -> Option<&'static Path> {
+    FACTS_HOME.get().map(PathBuf::as_path)
+}
 
 /// Memory available to this process in MiB (the host's physical memory, or the
 /// smaller limit of a cgroup it belongs to, ancestors included), `None` where

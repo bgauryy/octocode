@@ -26,6 +26,11 @@ pub(super) const MAX_OUTPUT_BYTES: usize = 5 * 1024 * 1024;
 /// own.
 const GIT_FLOOR: (u64, u64) = (2, 36);
 
+/// The oldest git that sends a credential with its first request when told
+/// to (`http.proactiveAuth=basic`, 2.46): an older one always asks
+/// anonymously first and sends it after the server's 401.
+pub const PROACTIVE_AUTH_FLOOR: (u64, u64) = (2, 46);
+
 /// `(major, minor)` of a `git --version` line (`git version 2.43.0.windows.1`,
 /// `git version 2.39.3 (Apple Git-146)`); `None` when it has no such version.
 fn git_version(banner: &str) -> Option<(u64, u64)> {
@@ -120,7 +125,8 @@ pub trait GitRunner: Send + Sync {
         sink: &mut (dyn FnMut(&[u8]) -> Result<(), GitError> + Send),
     ) -> Result<GitOutput, GitError>;
 
-    fn assert_available(&self, control: &GitRunControl<'_>) -> Result<(), GitError> {
+    /// Git runs and is at least [`GIT_FLOOR`]: its `(major, minor)` version.
+    fn assert_available(&self, control: &GitRunControl<'_>) -> Result<(u64, u64), GitError> {
         match self.run(
             &GitRunRequest {
                 args: vec![OsString::from("--version")],
@@ -133,7 +139,7 @@ pub trait GitRunner: Send + Sync {
             control,
         ) {
             Ok(output) => match git_version(&output.stdout) {
-                Some(version) if version >= GIT_FLOOR => Ok(()),
+                Some(version) if version >= GIT_FLOOR => Ok(version),
                 _ => Err(GitError::new(
                     ErrorCode::GitUnavailable,
                     format!(
@@ -296,7 +302,7 @@ impl SystemGit {
                 reason = "canonical git runner: clears env, disables hooks/system config, and executes via run_bounded_*"
             )
         )]
-        let mut command = Command::new(&self.executable);
+        let mut command = octocode_engine::process::command(&self.executable);
         command
             .env_clear()
             .env("HOME", git_home)

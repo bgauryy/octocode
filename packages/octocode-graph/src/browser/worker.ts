@@ -2,6 +2,7 @@ import { runQuery } from '../runtime/query-api.ts';
 import { mapDelivery } from '../runtime/query-delivery.ts';
 import {
   attachSearchIndex,
+  searchIndexOf,
   type SearchSidecar,
 } from '../runtime/search-index.ts';
 
@@ -44,6 +45,13 @@ scope.addEventListener('message', async ({ data }) => {
             'The saved event log and graph describe different project roots.'
           );
         attachSearchIndex(snapshot, await search);
+        queueMicrotask(() => {
+          try {
+            searchIndexOf(snapshot);
+          } catch {
+            // Leave malformed sidecars/graphs to report on query if needed.
+          }
+        });
         return snapshot;
       }
     );

@@ -2,6 +2,12 @@ use super::*;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
+thread_local! {
+    /// Requests measured on this thread ([`super::request_sizes`]): each
+    /// screens the whole request.
+    pub(crate) static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn jev() -> &'static ClassificationProvider {
     octocode_providers::classification::provider()
 }

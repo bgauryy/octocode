@@ -85,7 +85,10 @@ export function toolHelpSection(definition: Definition): string {
       `Required: ${only.requires.join(', ') || 'none; every field is optional.'}`
     );
   } else if (variants.length > 1) {
-    lines.push('', 'Required fields, by operation:');
+    // A tool whose forms are views and field sets (localFetch) takes no
+    // operation: its rows are named by form, as `--view variants` names them.
+    const byOperation = variants.every(variant => variant.operations.length > 0);
+    lines.push('', `Required fields, by ${byOperation ? 'operation' : 'form'}:`);
     // Each row names every operation it takes, so none is left unlisted.
     // Variants that differ only in their example (one per ecosystem) share
     // one row: the examples above show them. A form whose operations another

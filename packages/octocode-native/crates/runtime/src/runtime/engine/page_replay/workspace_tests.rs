@@ -161,9 +161,9 @@ fn only_a_github_saved_page_is_found_from_another_directory() {
             .expect("insert");
         assert!(retained, "{tool}");
         first.page_replays.store.clear_memory();
-        assert!(first.page_replays.get(&cursor).is_some(), "{tool}");
+        assert!(first.page_replays.get(tool, &cursor).is_some(), "{tool}");
         assert_eq!(
-            elsewhere.page_replays.get(&cursor).is_some(),
+            elsewhere.page_replays.get(tool, &cursor).is_some(),
             found,
             "{tool}"
         );

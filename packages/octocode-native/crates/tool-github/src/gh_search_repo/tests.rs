@@ -515,3 +515,23 @@ fn a_qualifier_keyword_is_refused_naming_its_filter() {
     );
     super::leads::reject_qualifier_keywords(&["parser", "std::fs"]).expect("plain keywords run");
 }
+
+/// A split counts up to the end of the search window a call falls in: never
+/// before the call, at most one window after it, and the same moment for
+/// every call in that window, so their counts are the same searches.
+#[test]
+fn a_split_counts_up_to_the_end_of_its_search_window() {
+    let window = i64::try_from(octocode_github::SEARCH_REUSE_WINDOW.as_secs()).expect("secs");
+    let start = 1_767_225_600 - 1_767_225_600 % window;
+    for now in [start, start + 1, start + window - 1, start + window] {
+        let moment = super::leads::split_moment(now);
+        assert!(moment >= now, "{now} -> {moment}");
+        assert!(moment - now < window, "{now} -> {moment}");
+        assert_eq!(moment.rem_euclid(window), 0, "{now} -> {moment}");
+    }
+    assert_eq!(
+        super::leads::split_moment(start + 1),
+        super::leads::split_moment(start + window - 1),
+        "one moment for one window"
+    );
+}

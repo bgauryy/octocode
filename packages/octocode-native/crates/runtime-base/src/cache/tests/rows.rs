@@ -50,6 +50,49 @@ fn a_small_page_decodes_only_the_intersecting_chunks() {
     assert!((work.bytes as u64) < whole / 4, "{work:?} of {whole}");
 }
 
+/// A page read keeps the whole set alive, but restarts a chunk it does not
+/// decode only as often as an idle entry's read would: a chunk used within
+/// `ttl / TOUCH_FRACTION` is left as it is, an older one is used again.
+#[test]
+fn a_page_restarts_the_chunks_it_skips_only_when_their_use_is_due() {
+    let (dir, store) = stores(10);
+    assert!(store.put(&key("set", "a"), &rows(), idle()));
+    let set_used = |age: Duration| {
+        let used = std::time::SystemTime::now() - age;
+        for file in entry_files(dir.path()) {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(used)
+                .unwrap();
+        }
+        used
+    };
+    let used = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
+    let ttl = idle().idle().unwrap();
+    let recent = set_used(ttl / crate::cache::disk::TOUCH_FRACTION / 4);
+    store.clear_memory();
+    assert!(store.window(&key("set", "a"), 0, 1).is_some());
+    let untouched = entry_files(dir.path())
+        .iter()
+        .filter(|file| used(file) == recent)
+        .count();
+    // The manifest and the one chunk read are fresh too; the rest stay put.
+    assert!(
+        untouched >= entry_files(dir.path()).len() - 2,
+        "{untouched} of {} left as used",
+        entry_files(dir.path()).len()
+    );
+    let due = set_used(ttl / 2);
+    store.clear_memory();
+    assert!(store.window(&key("set", "a"), 0, 1).is_some());
+    assert!(
+        entry_files(dir.path()).iter().all(|file| used(file) > due),
+        "a use that is due restarts every part of the set"
+    );
+}
+
 #[test]
 fn walking_every_page_rebuilds_each_row_once() {
     for per_chunk in [5, 7, 10, 1000] {

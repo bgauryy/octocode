@@ -6,10 +6,7 @@
 #[cfg(test)]
 use super::format::GraphTables;
 use super::format::{Confidence, EdgeKind, EdgeRec, FLAG_EXPORTED, NONE, NodeKind, ProvenanceRec};
-use super::{
-    Channel, GRAPH_FILE, GraphOutput, LATEST_FILE, MANIFEST_FILE, Resume, graph_home,
-    list_snapshots,
-};
+use super::{Channel, GRAPH_FILE, GraphOutput, MANIFEST_FILE, Resume, graph_home, list_snapshots};
 use crate::ast_graph::types::DiagnosticCode;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -56,6 +53,7 @@ use paging::*;
 pub(crate) use paging::{query_row, typed_row};
 pub use saved::SavedRows;
 pub use snapshots::SnapshotReads;
+pub(in crate::ast_graph::store) use snapshots::Tables;
 use walks::*;
 use window::*;
 
@@ -139,7 +137,7 @@ struct Graph {
     page_budget: Option<usize>,
     explicit_path: Option<PathBuf>,
     id: String,
-    manifest: Value,
+    manifest: std::sync::Arc<Value>,
     t: snapshots::Tables,
     selective: Option<std::cell::RefCell<super::format::SnapshotReader>>,
     /// The reads and integrity checks behind a query: test evidence of how
@@ -149,7 +147,7 @@ struct Graph {
     source_budget:
         std::cell::RefCell<octocode_runtime_base::response::source_evidence::ProjectionBudget>,
     /// Each edge's source occurrences, counted on first use ([`Graph::sites`]).
-    sites: std::cell::OnceCell<sites::Sites>,
+    sites: std::cell::OnceCell<std::sync::Arc<sites::Sites>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

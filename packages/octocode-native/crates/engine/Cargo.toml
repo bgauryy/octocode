@@ -76,5 +76,6 @@ harness = false
 # crates above, on in their dev-dependencies and `dev-unify`, never in a release
 # build: the walk clock (`scan_budget::freeze_walk_clock`, `advance_walk_clock`),
 # the settle clock (`stamp::settle_written_so_far`, `settled_through`), the stat
-# count (`stamp::stamp_stats`) and `deep_stack::run_as_cancelled_job`.
+# count (`stamp::stamp_stats`), the hashed-byte count (`digest::hashed_bytes`)
+# and `deep_stack::run_as_cancelled_job`.
 test-hooks = []

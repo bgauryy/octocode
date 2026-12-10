@@ -239,7 +239,7 @@ impl ToolRuntime {
         // rows, pinned to the page: it answers only when its sources
         // reproduce that response. A judgment is not reproducible, so
         // clasify pages are never re-executed.
-        let retained = page.map(|cursor| self.page_replays.get(cursor));
+        let retained = page.map(|cursor| self.page_replays.get(id, cursor));
         let pinned = match (page, &retained) {
             (Some(cursor), Some(None)) if !clasify => Some(cursor.clone()),
             _ => None,

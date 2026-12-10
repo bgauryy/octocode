@@ -45,7 +45,8 @@ test('the local e2e tier runs alone and last, on the host build of the first sta
   assert.deepEqual(STAGES.at(-1), [e2e]);
   assert.ok(stageOf(e2e.name) > stageOf('build:dev'));
   // Its summary fact counts the failed and unverified checks of a finished run.
-  const log = 'FAIL localSearch · a · b\n     x\nUNVERIFIED clasify · c · d: no key\n\nledger: /x/ledger.json\n';
+  const log =
+    'FAIL localSearch · a · b\n     x\nUNVERIFIED clasify · c · d: no key\n\nledger: /x/ledger.json\n';
   assert.equal(e2e.fact(log), '1 failed, 1 unverified checks');
   assert.equal(e2e.fact('e2e: did not start'), undefined);
 });
@@ -68,6 +69,11 @@ test('every dev task a gate runs is a task the runner lists', () => {
     if (command === 'node' && args[0] === DEV)
       assert.ok(tasks.has(args[1]), `${name}: ${args[1]}`);
   }
+});
+
+test('heavy target/-locking Cargo writers run in disjoint stages instead of contending on .cargo-lock', () => {
+  const stages = ['build:dev', 'docs:rust', 'check', 'test:rust'].map(stageOf);
+  assert.equal(new Set(stages).size, stages.length);
 });
 
 test('mcp tests run in stage 2 right after config tests', () => {

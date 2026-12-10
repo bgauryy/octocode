@@ -103,6 +103,23 @@ pub enum Proxy {
 )]
 pub const READ_STALL: Duration = Duration::from_secs(300);
 
+/// How long a client keeps a connection nobody uses, for the next call to
+/// reuse instead of a new TCP and TLS handshake: as long as a warm server
+/// stays without a call (the daemon's idle exit) and its in-memory answers
+/// stay (`octocode_engine::memory::IDLE`). The registries keep an idle
+/// connection past reqwest's 90 s default (checked 2026-12-10: npm, PyPI and
+/// crates.io at 95 s); a host that closes one sooner (api.github.com, under
+/// 45 s) is noticed by the pool and not reused. TCP keepalive stays at
+/// reqwest's 15 s.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Idle lifetime of a pooled connection, as long as the warm server's idle exit: not a request or work limit"
+    )
+)]
+pub const POOL_IDLE: Duration = Duration::from_secs(600);
+
 /// What differs between Octocode's clients. Redirects are never followed and
 /// automatic retries are off in every client: callers that retry do it
 /// explicitly, with their own budget.
@@ -198,9 +215,15 @@ pub fn client(policy: &ClientPolicy) -> Result<reqwest::Client, ClientError> {
             reason = "octocode_io::http::client is the single canonical reqwest::Client constructor enforcing redirect/retry/TLS policy"
         )
     )]
+    // An HTTP/2 connection carries every concurrent request to its host, so
+    // its flow-control windows (hyper's 2 MB a stream, 5 MB a connection)
+    // would cap a fan-out of large bodies at one window per round trip: the
+    // adaptive window grows them to the measured bandwidth-delay product.
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never());
+        .retry(reqwest::retry::never())
+        .http2_adaptive_window(true)
+        .pool_idle_timeout(POOL_IDLE);
     if let Some(timeout) = policy.timeout {
         builder = builder.timeout(timeout);
     }

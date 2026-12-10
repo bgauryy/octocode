@@ -1,5 +1,5 @@
 use super::page_replay::PageReplayMemo;
-use super::{HostOptions, RuntimeError, ToolRuntime, runtime_execution_error};
+use super::{HostLifetime, HostOptions, RuntimeError, ToolRuntime, runtime_execution_error};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::config::{self, ConfigInput, ConfigOutput};
 use octocode_runtime_base::execution::{RequestLimits, RequestRuntime, RuntimeLimits};
@@ -86,7 +86,7 @@ impl ToolRuntime {
             },
             None => config::acquire_config_input(env, cwd, home, options.surface),
         };
-        let runtime = Self::build(input, RuntimeLimits::DEFAULT, lsp_pool)?;
+        let runtime = Self::build(input, RuntimeLimits::DEFAULT, lsp_pool, options.lifetime)?;
         // Misconfiguration never fails startup; say what was ignored and
         // where.
         Self::print_startup_diagnostics(&runtime.config);
@@ -125,15 +125,17 @@ impl ToolRuntime {
     /// limits are `limits` instead of the code constants. Not configuration:
     /// nothing reads them from the environment or a file.
     pub fn with_limits(input: ConfigInput, limits: RuntimeLimits) -> Result<Self, RuntimeError> {
-        Self::build(input, limits, None)
+        Self::build(input, limits, None, HostLifetime::Serving)
     }
 
     /// A runtime for `input` whose language servers come from `lsp_pool`
-    /// when given, else from a pool of its own.
-    fn build(
+    /// when given, else from a pool of its own, for a host that lives
+    /// `lifetime`.
+    pub(crate) fn build(
         input: ConfigInput,
         limits: RuntimeLimits,
         lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
+        lifetime: HostLifetime,
     ) -> Result<Self, RuntimeError> {
         let analysis_capabilities = serde_json::to_value(
             octocode_syntax::signatures::languages::analysis_capabilities(),
@@ -228,10 +230,13 @@ impl ToolRuntime {
         let saves_cached_local = config::saves_cached_local_results(&config.resolved);
         // Outlines and workspace symbols are local results: on disk only
         // where those are saved for reuse.
+        // A host that serves later calls writes a new answer after the reply.
+        let serving = lifetime == HostLifetime::Serving;
         let saved_symbols = octocode_tool_lsp::lsp_search::SavedSymbols::new(
             saves_cached_local
                 .then(|| octocode_runtime_base::cache::Directory::LspSymbols.path(&config.home)),
-        );
+        )
+        .writing_after_reply(serving);
         let lsp_execution_config = Arc::new(octocode_tool_lsp::lsp_search::LspExecutionConfig {
             trust_project_config: config.resolved.lsp.trust_project_config,
             env: credential_env
@@ -261,14 +266,15 @@ impl ToolRuntime {
                 .collect(),
             security: security.clone(),
             // `all` is the eager opt-in; `targeted` waits for the runtime's
-            // first lspSearch call (`prewarm::open`).
-            prewarm_state: std::sync::Arc::new(std::sync::Mutex::new(
-                if config.resolved.lsp.prewarm == config::LspPrewarm::All {
-                    octocode_tool_lsp::lsp_search::prewarm::WarmState::eager()
-                } else {
-                    octocode_tool_lsp::lsp_search::prewarm::WarmState::default()
-                },
-            )),
+            // first lspSearch call (`prewarm::open`); a host that ends with
+            // its call starts nothing.
+            prewarm_state: std::sync::Arc::new(std::sync::Mutex::new(if !serving {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::ending_with_call()
+            } else if config.resolved.lsp.prewarm == config::LspPrewarm::All {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::eager()
+            } else {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::default()
+            })),
             saved_symbols,
         });
         let classification = octocode_providers::classification::provider();
@@ -281,6 +287,15 @@ impl ToolRuntime {
         );
         let clasify_available = clasify_available(&config, &availability);
         let page_replays = Arc::new(PageReplayMemo::new(&config, &input.cwd));
+        // Provider answers are reused results: none is kept or read with
+        // caching off.
+        let provider_answers = cache_enabled.then(|| {
+            Arc::new(octocode_providers::saved_answers::KeptAnswers::new(
+                persistent.then(|| {
+                    octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home)
+                }),
+            ))
+        });
         let cursors = Arc::new(
             super::cursors::Registry::scoped(
                 octocode_runtime_base::cache::Directory::Continuations.budget(),
@@ -291,7 +306,8 @@ impl ToolRuntime {
             )
             .linking_answers(reuses_on_disk.then(|| {
                 octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home)
-            })),
+            }))
+            .settling(provider_answers.clone()),
         );
         let section_sessions = Arc::new(octocode_tool_clasify::clasify::sections::Sessions::new(
             octocode_runtime_base::cache::Directory::SectionAssessments.budget(),
@@ -315,15 +331,6 @@ impl ToolRuntime {
                 .then(|| octocode_runtime_base::cache::Directory::GraphRows.path(&config.home)),
             page_replays.policy.clone(),
         ));
-        // Provider answers are reused results: none is kept or read with
-        // caching off.
-        let provider_answers = cache_enabled.then(|| {
-            Arc::new(octocode_providers::saved_answers::KeptAnswers::new(
-                persistent.then(|| {
-                    octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home)
-                }),
-            ))
-        });
         let local_index = saves_cached_local.then(|| {
             Arc::new(octocode_runtime_base::cache::LocalIndexStore::new(
                 octocode_runtime_base::cache::Directory::LocalIndex.path(&config.home),

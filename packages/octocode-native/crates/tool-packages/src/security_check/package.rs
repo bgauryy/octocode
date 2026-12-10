@@ -122,6 +122,35 @@ async fn target_of(
     }
 }
 
+/// GitHub's database read beside OSV for the version first confirmed: what
+/// [`global::read`] depends on, to tell whether that read still answers.
+struct EarlyGlobal {
+    name: String,
+    version: Option<String>,
+    release: Option<String>,
+}
+
+impl EarlyGlobal {
+    /// Asked on a first page whose version is confirmed and that names no
+    /// distribution release ([`global::read`] answers nothing otherwise).
+    fn asked(confirmed: &Confirmed, resumed: bool) -> Option<Self> {
+        (!resumed && confirmed.version.is_some() && confirmed.release.is_none()).then(|| Self {
+            name: confirmed.name.clone(),
+            version: confirmed.version.clone(),
+            release: confirmed.release.clone(),
+        })
+    }
+
+    /// Whether the early read answers for the row's target: still the one
+    /// it asked about. An unlisted version resolved to another moved it, so
+    /// the read is made again for the target the row states.
+    fn answers(&self, confirmed: &Confirmed) -> bool {
+        self.name == confirmed.name
+            && self.version == confirmed.version
+            && self.release == confirmed.release
+    }
+}
+
 pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, ArtifactError> {
     ecosystem::check_release(package.ecosystem, package.release)?;
     let (confirmed, mut notes) = target_of(package, net).await?;
@@ -146,14 +175,33 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         .as_ref()
         .and_then(|_| ecosystem::registry(package.ecosystem).ok().flatten())
         .or(notes.unregistered_name);
-    let (results, trust, latest, near) = tokio::join!(
-        ask_all(&target, net),
+    // GitHub's database at the confirmed version is read beside OSV, on a
+    // first page that names no distribution release: it needs only the
+    // version, and stands when OSV's walk turns out whole and the version
+    // stays the one confirmed ([`EarlyGlobal::answers`]).
+    let early_global = EarlyGlobal::asked(&confirmed, resumed);
+    let ((results, early_read), (trust, early_card), latest, near) = tokio::join!(
+        async {
+            tokio::join!(ask_all(&target, net), async {
+                match &early_global {
+                    Some(_) => global::read(&confirmed, net).await,
+                    None => None,
+                }
+            })
+        },
         async {
             match registered {
                 Some(registered) if placeholder.is_none() => {
-                    Some(trust::read(registered, &confirmed, net).await)
+                    let trust = trust::read(registered, &confirmed, net).await;
+                    // A repository GitHub has is not followed elsewhere
+                    // ([`Trust::follow`]): its Scorecard is read now, beside OSV.
+                    let card = match (trust.repository_missing(), trust.scorecard_of()) {
+                        (false, Some(facts)) => Some(super::scorecard::read(&facts, net).await),
+                        _ => None,
+                    };
+                    (Some(trust), card)
                 }
-                _ => None,
+                _ => (None, None),
             }
         },
         async {
@@ -224,7 +272,14 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
     let finished = results.iter().all(|result| result.resume.is_none());
     // The source repository's Scorecard, once the repository the row states
     // is known: a fact of the first page, as the repository's other facts.
-    let scored = notes.trust.as_ref().and_then(Trust::scorecard_of);
+    // Read beside OSV already unless the repository was followed.
+    let scored = match early_card {
+        Some(_) => None,
+        None => notes.trust.as_ref().and_then(Trust::scorecard_of),
+    };
+    let early_stands = early_global
+        .as_ref()
+        .is_some_and(|asked| asked.answers(&confirmed));
     // Each of these reads OSV's answer and none reads another's: the upgrade
     // probes, the aliases set against the list, GitHub's database (compared
     // with OSV's whole list only) and, on the last page of a resumed walk, the
@@ -241,9 +296,10 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         },
         disputes(package.view, &confirmed, &results, net),
         async {
-            match finished {
-                true => global::read(&confirmed, net).await,
-                false => None,
+            match (finished, early_stands) {
+                (true, true) => early_read,
+                (true, false) => global::read(&confirmed, net).await,
+                (false, _) => None,
             }
         },
         async {
@@ -252,9 +308,10 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
             }
         },
         async {
-            match &scored {
-                Some(facts) => Some(super::scorecard::read(facts, net).await),
-                None => None,
+            match (&scored, early_card) {
+                (_, Some(card)) => Some(card),
+                (Some(facts), None) => Some(super::scorecard::read(facts, net).await),
+                (None, None) => None,
             }
         },
     );

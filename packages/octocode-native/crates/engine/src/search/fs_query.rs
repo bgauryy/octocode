@@ -58,8 +58,22 @@ pub fn query_file_system(
     admit: &EntryFilter<'_>,
     stop: &Stop<'_>,
 ) -> Result<FileSystemQueryResult, Error> {
+    query_file_system_under(options, None, admit, stop)
+}
+
+/// [`query_file_system`] deciding ignored entries by `rules`, the ignore
+/// rules of a walk of a directory at or above `options.path` under the same
+/// global rules ([`crate::search::walk::IgnoreRules::covers`]): walks of
+/// several folders under one root then read the rule files above them once.
+/// Rules that do not cover the walk are not used; it builds its own.
+pub fn query_file_system_under(
+    options: FileSystemQueryOptions,
+    rules: Option<&std::sync::Arc<crate::search::walk::IgnoreRules>>,
+    admit: &EntryFilter<'_>,
+    stop: &Stop<'_>,
+) -> Result<FileSystemQueryResult, Error> {
     let resume = options.resume.clone();
-    let query = CompiledQuery::new(options)?;
+    let query = CompiledQuery::new(options, rules)?;
     let mut state = QueryState::default();
     // A resumed walk's root was listed (and counted) by the walk it resumes.
     let root_visit = if query.skip_entries == 0 {
@@ -159,7 +173,7 @@ pub fn query_file_system_from_snapshot(
     if options.resume.is_some() {
         return Ok(None);
     }
-    let query = CompiledQuery::new(options)?;
+    let query = CompiledQuery::new(options, None)?;
     if query.stats_entries
         || query.empty.is_some()
         || query.skip_entries > 0

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder, Glob};
+use ignore::gitignore::{Gitignore, Glob};
+
+use super::rule_files::{RuleFile, rule_file};
 
 pub use crate::process_env::GlobalIgnore;
 
@@ -72,11 +74,10 @@ impl PerRepository {
         }
         let is_root = known_root.unwrap_or_else(|| crate::search::repository::is_root(dir));
         let rules = if is_root {
-            let mut builder = GitignoreBuilder::new(dir);
-            let _ = builder.add(file);
-            Some(Arc::new(
-                builder.build().unwrap_or_else(|_| Gitignore::empty()),
-            ))
+            Some(match rule_file(dir, file) {
+                RuleFile::Read(rules) | RuleFile::Unreadable(rules, _) => rules,
+                RuleFile::Absent => super::rule_files::empty(),
+            })
         } else {
             dir.parent().and_then(|parent| self.for_entries_of(parent))
         };
@@ -91,14 +92,12 @@ impl PerRepository {
 /// Whether the ignore file `file` exists and holds a rule: a file of blank
 /// lines and comments decides nothing, so no entry needs to ask it.
 fn holds_rules(file: &Path) -> bool {
-    if !file.is_file() {
-        return false;
+    match rule_file(file.parent().unwrap_or(file), file) {
+        RuleFile::Read(rules) | RuleFile::Unreadable(rules, _) => {
+            rules.num_ignores() + rules.num_whitelists() > 0
+        }
+        RuleFile::Absent => false,
     }
-    let mut builder = GitignoreBuilder::new(file.parent().unwrap_or(file));
-    let _ = builder.add(file);
-    builder
-        .build()
-        .is_ok_and(|rules| rules.num_ignores() + rules.num_whitelists() > 0)
 }
 
 #[cfg(test)]

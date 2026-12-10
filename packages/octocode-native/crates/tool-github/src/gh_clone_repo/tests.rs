@@ -367,6 +367,7 @@ fn setup<'a>(
         deadline: Instant::now() + Duration::from_secs(30),
         path_policy: policy,
         git: runner,
+        proactive_auth: false,
     }
 }
 

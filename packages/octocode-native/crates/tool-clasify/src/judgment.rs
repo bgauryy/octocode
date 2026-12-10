@@ -294,10 +294,16 @@ impl Evaluator {
 
     /// Whether the provider is known to refuse `input` as too large in every
     /// window it would be sent to ([`windows`]); nothing is sent to ask.
-    pub fn known_refused(&self, input: EvaluationInput<'_>, model: Option<&str>) -> bool {
+    pub fn known_refused(
+        &self,
+        input: EvaluationInput<'_>,
+        model: Option<&str>,
+        (all, _): (usize, usize),
+    ) -> bool {
         batch::known_refused(
             input,
             model.unwrap_or(&self.model),
+            all,
             &self.base_url,
             self.provider,
             self.windows_store.as_deref(),
@@ -507,6 +513,23 @@ impl Evaluator {
     /// is sent.
     pub fn sends(&self, input: EvaluationInput<'_>, model: Option<&str>) -> Sends {
         batch::sends(input, model.unwrap_or(&self.model), self.provider)
+    }
+
+    /// [`Self::sends`] of a request measured `sizes` ([`Self::request_sizes`]).
+    pub fn sends_at(&self, input: EvaluationInput<'_>, sizes: (usize, usize)) -> Sends {
+        batch::sends_at(input, self.provider, sizes)
+    }
+
+    /// The bytes of `input`'s request, and of it asked only its largest
+    /// question, as sent: measured by screening the whole request, so a row
+    /// measures once for its plan and its checks.
+    pub fn request_sizes(&self, input: EvaluationInput<'_>, model: Option<&str>) -> (usize, usize) {
+        batch::request_sizes(
+            input.state,
+            input.questions,
+            model.unwrap_or(&self.model),
+            self.provider,
+        )
     }
 
     /// The model catalog (clasify `models` output shape), read through the

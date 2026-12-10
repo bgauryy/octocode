@@ -216,9 +216,9 @@ pub(super) fn execute_clone(
 }
 
 /// What a clone needs whatever commit it checks out: the clones root
-/// passes the path policy and exists, and git runs. None of it reads the
-/// pin, so `run` does it while the API still answers the pin.
-pub(super) fn prepare_clone(context: &GitContext<'_>) -> Result<(), GitError> {
+/// passes the path policy and exists, and git runs (its version). None of
+/// it reads the pin, so `run` does it while the API still answers the pin.
+pub(super) fn prepare_clone(context: &GitContext<'_>) -> Result<(u64, u64), GitError> {
     check_control(context)?;
     super::require_persistent_storage(context.config.persistent)?;
     authorize_home(context)?;

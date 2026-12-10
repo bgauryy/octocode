@@ -137,7 +137,34 @@ impl PathPolicy {
         self.validate_impl(input.as_ref(), Access::Read)
     }
 
+    /// [`Self::validate`] with the metadata of the validated path, which the
+    /// check read: the canonical path's own entry (`lstat`), so a caller that
+    /// needs its kind or stamp stats nothing again. A read still opens the
+    /// path itself, refusing a link or special file put there since.
+    pub fn validate_with_metadata(
+        &self,
+        input: impl AsRef<Path>,
+    ) -> Result<(ValidatedPath, std::fs::Metadata), PolicyError> {
+        let input = input.as_ref();
+        let (validated, meta) = self.validated(input, Access::Read)?;
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(error) => return Err(self.io_error(error, &validated.canonical)),
+        };
+        Ok((validated, meta))
+    }
+
     fn validate_impl(&self, input: &Path, access: Access) -> Result<ValidatedPath, PolicyError> {
+        self.validated(input, access)
+            .map(|(validated, _)| validated)
+    }
+
+    /// The validated path and what one stat of its canonical path read.
+    fn validated(
+        &self,
+        input: &Path,
+        access: Access,
+    ) -> Result<(ValidatedPath, std::io::Result<std::fs::Metadata>), PolicyError> {
         if input.as_os_str().is_empty() || input.to_string_lossy().trim().is_empty() {
             return Err(PolicyError::new(
                 PolicyErrorCode::EmptyPath,
@@ -208,7 +235,7 @@ impl PathPolicy {
         lexical: &Path,
         real: PathBuf,
         access: Access,
-    ) -> Result<ValidatedPath, PolicyError> {
+    ) -> Result<(ValidatedPath, std::io::Result<std::fs::Metadata>), PolicyError> {
         if !self.admits(access, &real) {
             let lexical_allowed = self.admits(access, lexical);
             let (code, message) = if lexical_allowed {
@@ -232,14 +259,23 @@ impl PathPolicy {
             );
         }
         // Read time re-checks with the kind on disk (fail-closed when unknown).
-        if self.withholds(lexical, EntryKind::stat(lexical)) {
+        // `real` holds no link, so its own entry is the one both names lead
+        // to: one `lstat` reads it. A link put there since canonicalization
+        // is followed, as a stat of either name would.
+        let entry = std::fs::symlink_metadata(&real);
+        let followed = match &entry {
+            Ok(meta) if meta.file_type().is_symlink() => Some(std::fs::metadata(&real)),
+            _ => None,
+        };
+        let kind = EntryKind::of(followed.as_ref().unwrap_or(&entry));
+        if self.withholds(lexical, kind) {
             return Err(PolicyError::new(
                 PolicyErrorCode::IgnoredPath,
                 withheld_message(&self.redact(lexical), lexical),
             )
             .with_path(self.redact(lexical)));
         }
-        if self.withholds(&real, EntryKind::stat(&real)) {
+        if self.withholds(&real, kind) {
             // Named by the link the caller asked for, never by the target.
             return Err(PolicyError::new(
                 PolicyErrorCode::IgnoredPath,
@@ -247,21 +283,28 @@ impl PathPolicy {
             )
             .with_path(self.redact(lexical)));
         }
-        if access == Access::RegularFile
-            && !std::fs::metadata(&real)
-                .map_err(|error| self.io_error(error, &real))?
-                .is_file()
-        {
-            return Err(PolicyError::new(
-                PolicyErrorCode::NotRegular,
-                format!("Path is not a regular file: {}", self.redact(&real)),
-            )
-            .with_path(self.redact(&real)));
-        }
-        Ok(ValidatedPath {
-            canonical: real.clone(),
-            display: self.redact(&real),
-        })
+        let meta = if access == Access::RegularFile {
+            let meta = followed
+                .unwrap_or(entry)
+                .map_err(|error| self.io_error(error, &real))?;
+            if !meta.is_file() {
+                return Err(PolicyError::new(
+                    PolicyErrorCode::NotRegular,
+                    format!("Path is not a regular file: {}", self.redact(&real)),
+                )
+                .with_path(self.redact(&real)));
+            }
+            Ok(meta)
+        } else {
+            entry
+        };
+        Ok((
+            ValidatedPath {
+                canonical: real.clone(),
+                display: self.redact(&real),
+            },
+            meta,
+        ))
     }
 
     pub(super) fn is_closed(&self, path: &Path) -> bool {

@@ -37,6 +37,14 @@ async fn typed_date_filters_reach_the_search_query() {
     )
     .await;
     assert_eq!(listed(&out.data)[0]["repo"], "r", "{}", out.data);
+    // The page states the creation window it read: what tells the parts of
+    // a split (`next.split`) apart, each run from a cursor.
+    assert_eq!(
+        out.data["createdAt"],
+        json!({"from": "2020-01-01T00:00:00Z", "to": "2021-01-01T00:00:00Z"}),
+        "{}",
+        out.data
+    );
 }
 
 /// The default search excludes archived repositories (`archived:false`) and,

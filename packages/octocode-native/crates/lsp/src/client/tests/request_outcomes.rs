@@ -83,7 +83,7 @@ fn a_cancelled_request_does_not_block_or_poison_a_concurrent_request() {
             json!({"jsonrpc":"2.0","id":fast_request["id"],"result":["fast"]}),
         )
         .await;
-        assert_eq!(fast.await.unwrap().unwrap(), json!(["fast"]));
+        assert_eq!(*fast.await.unwrap().unwrap(), json!(["fast"]));
         assert!(
             !slow.is_finished(),
             "fast answer did not wait for slow request"
@@ -128,7 +128,7 @@ fn cancelling_readiness_preserves_the_live_client_for_a_later_request() {
             (reader, writer)
         });
         assert_eq!(
-            client.workspace_symbol("after".into()).await.unwrap(),
+            *client.workspace_symbol("after".into()).await.unwrap(),
             json!([])
         );
         let _server = server.await.unwrap();

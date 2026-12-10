@@ -190,6 +190,7 @@ fn a_row_with_its_own_commit_takes_no_branch_or_remote_of_another() {
             repo_path: Some("src/lib.rs".to_owned()),
             worktree: Some(Worktree::Modified),
         }),
+        files: Vec::new(),
     };
     let mut other = json!({"commitSha": OTHER});
     found.clone().state(other.as_object_mut().expect("row"));
@@ -490,4 +491,54 @@ fn a_branch_ahead_of_its_remote_tracking_ref_says_where_that_ref_is() {
     assert_eq!(upstream(), Some(format!("origin/main at {OTHER}")));
     fs::write(&tracking, format!("{SHA}\n")).expect("ref");
     assert_eq!(upstream(), None);
+}
+
+/// A row of several files states, on each file entry beside the lines read
+/// from it, how that file differs from the row's commit, as a read of one
+/// file states it on the row: a hit's citation at the commit is never
+/// silently wrong. An entry with no lines read states nothing.
+#[test]
+fn a_row_of_several_files_states_each_files_worktree_on_its_entry() {
+    let (_dir, root) = workspace();
+    let repo = root.join("repo");
+    fs::create_dir_all(repo.join("src")).expect("repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for name in ["clean.txt", "edited.txt", "src/deep.txt"] {
+        fs::write(repo.join(name), "needle\n").expect("file");
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    fs::write(repo.join("edited.txt"), "needle edited\n").expect("edit");
+    fs::write(repo.join("new.txt"), "needle\n").expect("new");
+    fs::write(repo.join("listed.txt"), "needle\n").expect("listed");
+    let paths = crate::test_support::workspace_policy(&root);
+    let hit = |name: &str| json!({"path": repo.join(name), "matches": ["1:needle"]});
+    let mut row = json!({"files": [
+        hit("clean.txt"),
+        hit("edited.txt"),
+        hit("src/deep.txt"),
+        hit("new.txt"),
+        {"path": repo.join("listed.txt")}
+    ]});
+    let scope = json!({"path": repo.to_string_lossy()});
+    let checkout = file_checkout(&row, &paths, &scope).expect("checkout");
+    assert_eq!(checkout.file, None);
+    let fields = row.as_object_mut().expect("row");
+    checkout.state(fields);
+    let states: Vec<Option<&str>> = fields["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|entry| entry.get("worktree").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            None,
+            Some(Worktree::Modified.as_str()),
+            None,
+            Some(Worktree::Untracked.as_str()),
+            None
+        ]
+    );
 }

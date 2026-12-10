@@ -150,17 +150,23 @@ impl WarmState {
         }
     }
 
+    /// The state of a runtime that ends with its call (a one-shot CLI run):
+    /// nothing ever starts in the background, since the process stops every
+    /// server when it exits.
+    #[must_use]
+    pub fn ending_with_call() -> Self {
+        Self {
+            gate: Gate::Closed,
+            ..Self::default()
+        }
+    }
+
     /// The runtime served an `lspSearch` call: leads may start servers,
     /// unless the runtime ends with its call.
     pub(crate) fn open(&mut self) {
         if self.gate == Gate::Waiting {
             self.gate = Gate::Open;
         }
-    }
-
-    /// The runtime ends with its call: nothing starts from now on.
-    pub(crate) fn close(&mut self) {
-        self.gate = Gate::Closed;
     }
 
     /// Starts admitted in this runtime.
@@ -219,12 +225,6 @@ fn state(execution: &LspExecutionConfig) -> std::sync::MutexGuard<'_, WarmState>
 /// starts its server (see [`Gate`]).
 pub fn open(execution: &LspExecutionConfig) {
     state(execution).open();
-}
-
-/// The runtime of `execution` ends with its call: no server starts in the
-/// background from now on.
-pub fn close(execution: &LspExecutionConfig) {
-    state(execution).close();
 }
 
 /// The starts the runtime of `execution` admitted.

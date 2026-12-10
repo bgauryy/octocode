@@ -60,16 +60,13 @@ fn an_lsp_search_start_opens_prewarm() {
 /// opens prewarm from the start.
 #[test]
 fn a_one_call_runtime_starts_nothing_and_all_starts_open() {
-    let mut state = WarmState::default();
-    state.close();
+    let mut state = WarmState::ending_with_call();
     state.open();
     assert!(!state.begin("ts", Cause::Lead));
     assert!(!state.begin("ts", Cause::Asked));
     assert_eq!(state.admitted(), 0);
     let mut eager = WarmState::eager();
     assert!(eager.begin("ts", Cause::Lead));
-    eager.close();
-    assert!(!eager.begin("py", Cause::Lead));
     assert_eq!(eager.admitted(), 1);
 }
 

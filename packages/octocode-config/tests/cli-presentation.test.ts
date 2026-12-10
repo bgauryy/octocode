@@ -148,7 +148,7 @@ describe('canonical CLI and MCP discovery', () => {
   it('labels a sub-form by the optional field that selects it, keeping every form\'s required line', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const help = toolHelpSection(definition);
-      const block = help.split('\n\n').find(text => text.startsWith('Required fields, by operation:'));
+      const block = help.split('\n\n').find(text => text.startsWith('Required fields, by '));
       const variants = toolVariants(definition);
       for (const variant of variants) {
         const listed = variant.requires.join(', ');
@@ -181,6 +181,22 @@ describe('canonical CLI and MCP discovery', () => {
     }
   });
 
+  // localFetch, localSearch and ghGetFileContent take no operation: their
+  // forms are views and field sets, so a heading "by operation" named a
+  // field the tool does not have.
+  it('heads the required fields by operation only when every form is one', () => {
+    for (const definition of DIRECT_TOOL_DEFINITIONS) {
+      const variants = toolVariants(definition);
+      const block = toolHelpSection(definition)
+        .split('\n\n')
+        .find(text => text.startsWith('Required fields, by '));
+      if (!block) continue;
+      expect(block.startsWith('Required fields, by operation:'), definition.name).toBe(
+        variants.every(variant => variant.operations.length > 0)
+      );
+    }
+  });
+
   it('states how many queries one call takes, as the published envelope bounds it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const queries = at(publishedInputSchema(definition), 'properties', 'queries');
@@ -206,7 +222,7 @@ describe('canonical CLI and MCP discovery', () => {
   it('lists each required-fields form of a tool once, however many examples share it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const blocks = toolHelpSection(definition).split('\n\n');
-      const block = blocks.find(text => text.startsWith('Required fields, by operation:'));
+      const block = blocks.find(text => text.startsWith('Required fields, by '));
       if (!block) continue;
       const rows = block.split('\n').slice(1);
       expect(new Set(rows).size, `${definition.name}: ${rows.join(' | ')}`).toBe(rows.length);

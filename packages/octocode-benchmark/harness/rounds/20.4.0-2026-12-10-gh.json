@@ -1,10 +1,10 @@
 {
-  "round": "20.3.2-2026-12-08-gh",
+  "round": "20.4.0-2026-12-10-gh",
   "passes": 1,
   "jobs": 1,
-  "campaign": "~/octocode-bench-20261208/campaign-gh",
-  "scratch": "~/octocode-bench-20261208/scratch-gh",
-  "neutralCwd": "~/octocode-bench-20261208/neutral-gh",
+  "campaign": "~/octocode-bench-20261210/campaign-gh",
+  "scratch": "~/octocode-bench-20261210/scratch-gh",
+  "neutralCwd": "~/octocode-bench-20261210/neutral-gh",
   "clones": "~/octocode-bench-20261208/clones",
   "models": {
     "runner": "claude-sonnet-5-5",
@@ -16,8 +16,8 @@
   },
   "pins": {
     "v20": {
-      "path": "~/octocode-bench-20261208/v20/node_modules/@octocodeai/octocode-native-darwin-arm64/octocode-mcp",
-      "sha256": "21da1898a94feefb492fab86dfa8599133f161a0b73377fca06faea4e7b049a6"
+      "path": "~/octocode-bench-20261210/v20/node_modules/@octocodeai/octocode-native-darwin-arm64/octocode-mcp",
+      "sha256": "e88722bbbc7e70fafd0348b2eac9b665473a9b8ce15d1e66b16a19c57d9b203a"
     }
   },
   "arms": {
@@ -26,7 +26,7 @@
       "pin": "v20",
       "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim. Your last message is the graded answer: write it out in full. A line saying you are about to write it counts as no answer.",
       "server": {
-        "command": "/Users/bgaryy/octocode-bench-20261208/v20/node_modules/.bin/octocode-mcp",
+        "command": "/Users/bgaryy/octocode-bench-20261210/v20/node_modules/.bin/octocode-mcp",
         "args": [
           "mcp"
         ],

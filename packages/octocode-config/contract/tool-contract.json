@@ -159,10 +159,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "percentage": {
-                    "$ref": "#/$defs/_h228"
+                    "$ref": "#/$defs/_h229"
                   },
                   "percentile": {
-                    "$ref": "#/$defs/_h228"
+                    "$ref": "#/$defs/_h229"
                   }
                 },
                 "required": [
@@ -288,7 +288,7 @@
               "$ref": "#/$defs/_h18"
             },
             "model": {
-              "$ref": "#/$defs/_h223"
+              "$ref": "#/$defs/_h224"
             },
             "operation": {
               "const": "evaluate"
@@ -346,7 +346,7 @@
               "$ref": "#/$defs/_h18"
             },
             "model": {
-              "$ref": "#/$defs/_h223"
+              "$ref": "#/$defs/_h224"
             },
             "operation": {
               "const": "evaluate"
@@ -379,7 +379,7 @@
               "$ref": "#/$defs/ClasifyView"
             },
             "walkRequests": {
-              "$ref": "#/$defs/_h239"
+              "$ref": "#/$defs/_h240"
             }
           },
           "required": [
@@ -410,7 +410,7 @@
               "$ref": "#/$defs/_h18"
             },
             "model": {
-              "$ref": "#/$defs/_h223"
+              "$ref": "#/$defs/_h224"
             },
             "operation": {
               "const": "evaluate"
@@ -425,7 +425,7 @@
               "$ref": "#/$defs/ClasifyQuestions"
             },
             "resources": {
-              "$ref": "#/$defs/_h247"
+              "$ref": "#/$defs/_h248"
             },
             "source": {
               "not": {}
@@ -465,7 +465,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h248"
+            "$ref": "#/$defs/_h249"
           },
           {
             "additionalProperties": false,
@@ -508,7 +508,7 @@
           "$ref": "#/$defs/_h0"
         },
         {
-          "$ref": "#/$defs/_h237"
+          "$ref": "#/$defs/_h238"
         }
       ]
     },
@@ -627,7 +627,7 @@
           "$ref": "#/$defs/_h286"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "pullRequest"
@@ -639,7 +639,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine",
@@ -649,7 +649,7 @@
           "$ref": "#/$defs/_h6"
         },
         "sections": {
-          "$ref": "#/$defs/_h210"
+          "$ref": "#/$defs/_h211"
         }
       },
       "required": [
@@ -729,7 +729,7 @@
         }
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h201"
+        "$ref": "#/$defs/_h202"
       },
       "type": "object"
     },
@@ -739,7 +739,7 @@
         "$ref": "#/$defs/astSearchContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h328"
+        "$ref": "#/$defs/_h329"
       },
       "type": "object"
     },
@@ -793,7 +793,7 @@
           "$ref": "#/$defs/_h83"
         },
         "minScore": {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         },
         "minTier": {
           "anyOf": [
@@ -845,7 +845,7 @@
             "items": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/_h248"
+                  "$ref": "#/$defs/_h249"
                 },
                 {
                   "additionalProperties": false,
@@ -883,7 +883,7 @@
             "const": 0
           },
           "matchedLines": {
-            "$ref": "#/$defs/_h237"
+            "$ref": "#/$defs/_h238"
           },
           "matches": {
             "items": {
@@ -999,7 +999,7 @@
       "additionalProperties": false,
       "properties": {
         "ecosystem": {
-          "$ref": "#/$defs/_h204"
+          "$ref": "#/$defs/_h205"
         },
         "operation": {
           "const": "package"
@@ -1086,55 +1086,116 @@
       "type": "object"
     },
     "_h12": {
-      "additionalProperties": {},
-      "properties": {
-        "diagnostics": {
-          "additionalProperties": {},
-          "properties": {
-            "codes": {
-              "$ref": "#/$defs/_h30"
-            },
-            "hints": {
-              "$ref": "#/$defs/_h30"
-            },
-            "partial": {
-              "type": "boolean"
-            }
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
           },
-          "type": "object"
-        },
-        "evidence": {
-          "additionalProperties": {},
-          "properties": {
-            "confidence": {
-              "enum": [
-                "low",
-                "medium",
-                "high"
-              ]
+          {
+            "additionalProperties": {},
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "declarations": {
+                "$ref": "#/$defs/_h358"
+              },
+              "matchCount": {
+                "$ref": "#/$defs/_h0"
+              },
+              "matchedLineCount": {
+                "$ref": "#/$defs/_h0"
+              },
+              "matches": {
+                "$ref": "#/$defs/_h344"
+              },
+              "matchKeys": {
+                "$ref": "#/$defs/_h151"
+              },
+              "pagination": {
+                "$ref": "#/$defs/OutputPagination"
+              },
+              "path": {
+                "type": "string"
+              },
+              "symbols": {
+                "$ref": "#/$defs/_h68"
+              },
+              "termCounts": {
+                "$ref": "#/$defs/_h238"
+              },
+              "worktree": {
+                "$ref": "#/$defs/_h132"
+              }
             },
-            "kind": {
-              "enum": [
-                "exact",
-                "lexical",
-                "structural",
-                "syntactic",
-                "semantic",
-                "provider"
-              ]
-            }
+            "title": "SearchFile",
+            "type": "object"
           },
-          "required": [
-            "kind",
-            "confidence"
-          ],
-          "type": "object"
-        }
+          {
+            "additionalProperties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": {},
+                    "properties": {
+                      "content": {
+                        "type": "string"
+                      },
+                      "declarations": {
+                        "$ref": "#/$defs/_h358"
+                      },
+                      "matchCount": {
+                        "$ref": "#/$defs/_h0"
+                      },
+                      "matchedLineCount": {
+                        "$ref": "#/$defs/_h0"
+                      },
+                      "matches": {
+                        "$ref": "#/$defs/_h344"
+                      },
+                      "matchKeys": {
+                        "$ref": "#/$defs/_h151"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "pagination": {
+                        "$ref": "#/$defs/OutputPagination"
+                      },
+                      "path": {
+                        "not": {}
+                      },
+                      "symbols": {
+                        "$ref": "#/$defs/_h68"
+                      },
+                      "termCounts": {
+                        "$ref": "#/$defs/_h238"
+                      },
+                      "worktree": {
+                        "$ref": "#/$defs/_h132"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/_h394"
+            },
+            "title": "SearchFileGroup",
+            "type": "object"
+          }
+        ]
       },
-      "required": [
-        "evidence"
-      ],
-      "type": "object"
+      "type": "array"
     },
     "_h120": {
       "additionalProperties": false,
@@ -1162,7 +1223,7 @@
           "$ref": "#/$defs/TextMatchTerms"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "compare"
@@ -1174,7 +1235,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine",
@@ -1386,7 +1447,7 @@
           "type": "object"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "workflowRun"
@@ -1433,7 +1494,7 @@
           "$ref": "#/$defs/TextMatchTerms"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "commit"
@@ -1445,7 +1506,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -1572,7 +1633,7 @@
           "$ref": "#/$defs/_h286"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "pullRequest"
@@ -1584,13 +1645,13 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
         },
         "sections": {
-          "$ref": "#/$defs/_h210"
+          "$ref": "#/$defs/_h211"
         }
       },
       "required": [
@@ -1646,110 +1707,55 @@
       "type": "object"
     },
     "_h13": {
-      "items": {
-        "anyOf": [
-          {
-            "type": "string"
+      "additionalProperties": {},
+      "properties": {
+        "diagnostics": {
+          "additionalProperties": {},
+          "properties": {
+            "codes": {
+              "$ref": "#/$defs/_h30"
+            },
+            "hints": {
+              "$ref": "#/$defs/_h30"
+            },
+            "partial": {
+              "type": "boolean"
+            }
           },
-          {
-            "additionalProperties": {},
-            "properties": {
-              "content": {
-                "type": "string"
-              },
-              "declarations": {
-                "$ref": "#/$defs/_h358"
-              },
-              "matchCount": {
-                "$ref": "#/$defs/_h0"
-              },
-              "matchedLineCount": {
-                "$ref": "#/$defs/_h0"
-              },
-              "matches": {
-                "$ref": "#/$defs/_h344"
-              },
-              "matchKeys": {
-                "$ref": "#/$defs/_h150"
-              },
-              "pagination": {
-                "$ref": "#/$defs/OutputPagination"
-              },
-              "path": {
-                "type": "string"
-              },
-              "symbols": {
-                "$ref": "#/$defs/_h68"
-              },
-              "termCounts": {
-                "$ref": "#/$defs/_h237"
-              }
+          "type": "object"
+        },
+        "evidence": {
+          "additionalProperties": {},
+          "properties": {
+            "confidence": {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
             },
-            "title": "SearchFile",
-            "type": "object"
+            "kind": {
+              "enum": [
+                "exact",
+                "lexical",
+                "structural",
+                "syntactic",
+                "semantic",
+                "provider"
+              ]
+            }
           },
-          {
-            "additionalProperties": {
-              "items": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "additionalProperties": {},
-                    "properties": {
-                      "content": {
-                        "type": "string"
-                      },
-                      "declarations": {
-                        "$ref": "#/$defs/_h358"
-                      },
-                      "matchCount": {
-                        "$ref": "#/$defs/_h0"
-                      },
-                      "matchedLineCount": {
-                        "$ref": "#/$defs/_h0"
-                      },
-                      "matches": {
-                        "$ref": "#/$defs/_h344"
-                      },
-                      "matchKeys": {
-                        "$ref": "#/$defs/_h150"
-                      },
-                      "name": {
-                        "type": "string"
-                      },
-                      "pagination": {
-                        "$ref": "#/$defs/OutputPagination"
-                      },
-                      "path": {
-                        "not": {}
-                      },
-                      "symbols": {
-                        "$ref": "#/$defs/_h68"
-                      },
-                      "termCounts": {
-                        "$ref": "#/$defs/_h237"
-                      }
-                    },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              "type": "array"
-            },
-            "propertyNames": {
-              "$ref": "#/$defs/_h394"
-            },
-            "title": "SearchFileGroup",
-            "type": "object"
-          }
-        ]
+          "required": [
+            "kind",
+            "confidence"
+          ],
+          "type": "object"
+        }
       },
-      "type": "array"
+      "required": [
+        "evidence"
+      ],
+      "type": "object"
     },
     "_h130": {
       "additionalProperties": false,
@@ -1828,7 +1834,7 @@
           "$ref": "#/$defs/_h286"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "issue"
@@ -1840,7 +1846,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine",
@@ -1863,6 +1869,14 @@
       "type": "object"
     },
     "_h132": {
+      "enum": [
+        "modified",
+        "untracked",
+        "ignored",
+        "unverified"
+      ]
+    },
+    "_h133": {
       "additionalProperties": {},
       "properties": {
         "column": {
@@ -1908,7 +1922,7 @@
           "$ref": "#/$defs/_h259"
         },
         "source": {
-          "$ref": "#/$defs/_h225"
+          "$ref": "#/$defs/_h226"
         },
         "symbolName": {
           "type": "string"
@@ -1919,7 +1933,7 @@
       },
       "type": "object"
     },
-    "_h133": {
+    "_h134": {
       "items": {
         "$ref": "#/$defs/SourceLineRangeContinuationInput"
       },
@@ -1927,7 +1941,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h134": {
+    "_h135": {
       "additionalProperties": false,
       "properties": {
         "ecosystem": {
@@ -1960,7 +1974,7 @@
       "title": "resolve npm",
       "type": "object"
     },
-    "_h135": {
+    "_h136": {
       "$ref": "#/$defs/ghSearchHistoryNext",
       "additionalProperties": {
         "$ref": "#/$defs/ghSearchHistoryContinueCall"
@@ -1970,7 +1984,7 @@
       },
       "type": "object"
     },
-    "_h136": {
+    "_h137": {
       "items": {
         "anyOf": [
           {
@@ -2045,7 +2059,7 @@
       },
       "type": "array"
     },
-    "_h137": {
+    "_h138": {
       "additionalProperties": {
         "$ref": "#/$defs/OutputPagination"
       },
@@ -2054,17 +2068,17 @@
       },
       "type": "object"
     },
-    "_h138": {
+    "_h139": {
       "additionalProperties": false,
       "properties": {
         "fields": {
-          "$ref": "#/$defs/_h213"
+          "$ref": "#/$defs/_h214"
         },
         "filters": {
           "$ref": "#/$defs/_h305"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "commit"
@@ -2089,22 +2103,6 @@
         "operation",
         "owner",
         "repo"
-      ],
-      "type": "object"
-    },
-    "_h139": {
-      "additionalProperties": false,
-      "properties": {
-        "character": {
-          "$ref": "#/$defs/_h0"
-        },
-        "line": {
-          "$ref": "#/$defs/_h0"
-        }
-      },
-      "required": [
-        "line",
-        "character"
       ],
       "type": "object"
     },
@@ -2140,7 +2138,7 @@
                 "$ref": "#/$defs/_h191"
               },
               "matchKeys": {
-                "$ref": "#/$defs/_h150"
+                "$ref": "#/$defs/_h151"
               },
               "modifiedAt": {
                 "type": "string"
@@ -2156,10 +2154,13 @@
                 "type": "number"
               },
               "termCounts": {
-                "$ref": "#/$defs/_h237"
+                "$ref": "#/$defs/_h238"
               },
               "terms": {
                 "$ref": "#/$defs/_h346"
+              },
+              "worktree": {
+                "$ref": "#/$defs/_h132"
               }
             },
             "required": [
@@ -2200,7 +2201,7 @@
                         "$ref": "#/$defs/_h191"
                       },
                       "matchKeys": {
-                        "$ref": "#/$defs/_h150"
+                        "$ref": "#/$defs/_h151"
                       },
                       "modifiedAt": {
                         "type": "string"
@@ -2219,10 +2220,13 @@
                         "type": "number"
                       },
                       "termCounts": {
-                        "$ref": "#/$defs/_h237"
+                        "$ref": "#/$defs/_h238"
                       },
                       "terms": {
                         "$ref": "#/$defs/_h346"
+                      },
+                      "worktree": {
+                        "$ref": "#/$defs/_h132"
                       }
                     },
                     "required": [
@@ -2245,6 +2249,22 @@
       "type": "array"
     },
     "_h140": {
+      "additionalProperties": false,
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/_h0"
+        },
+        "line": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "required": [
+        "line",
+        "character"
+      ],
+      "type": "object"
+    },
+    "_h141": {
       "additionalProperties": {
         "$ref": "#/$defs/_h18"
       },
@@ -2253,11 +2273,11 @@
       },
       "type": "object"
     },
-    "_h141": {
+    "_h142": {
       "additionalProperties": false,
       "properties": {
         "fields": {
-          "$ref": "#/$defs/_h213"
+          "$ref": "#/$defs/_h214"
         },
         "filters": {
           "$ref": "#/$defs/_h305"
@@ -2266,7 +2286,7 @@
           "$ref": "#/$defs/_h73"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "commit"
@@ -2289,7 +2309,7 @@
       ],
       "type": "object"
     },
-    "_h142": {
+    "_h143": {
       "additionalProperties": false,
       "properties": {
         "advisories": {
@@ -2305,7 +2325,7 @@
       ],
       "type": "object"
     },
-    "_h143": {
+    "_h144": {
       "additionalProperties": false,
       "properties": {
         "confidence": {
@@ -2359,7 +2379,7 @@
       "title": "GraphQueryHubs",
       "type": "object"
     },
-    "_h144": {
+    "_h145": {
       "additionalProperties": false,
       "properties": {
         "ecosystem": {
@@ -2372,7 +2392,7 @@
           "const": "resolve"
         },
         "packageName": {
-          "$ref": "#/$defs/_h236"
+          "$ref": "#/$defs/_h237"
         },
         "preview": {
           "type": "boolean"
@@ -2392,7 +2412,7 @@
       "title": "resolve pypi or crates",
       "type": "object"
     },
-    "_h145": {
+    "_h146": {
       "additionalProperties": false,
       "properties": {
         "confidence": {
@@ -2438,28 +2458,28 @@
       "title": "GraphQueryWitnesses",
       "type": "object"
     },
-    "_h146": {
+    "_h147": {
       "maxLength": 500,
       "type": "string"
     },
-    "_h147": {
+    "_h148": {
       "$ref": "#/$defs/ReadProgress",
       "x-cursor": true
     },
-    "_h148": {
+    "_h149": {
       "additionalProperties": false,
       "properties": {
         "bottom": {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         },
         "left": {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         },
         "right": {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         },
         "top": {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         }
       },
       "required": [
@@ -2471,15 +2491,6 @@
       "title": "ClasifyBoxCoordinates",
       "type": "object"
     },
-    "_h149": {
-      "additionalProperties": false,
-      "properties": {
-        "files": {
-          "$ref": "#/$defs/_h0"
-        }
-      },
-      "type": "object"
-    },
     "_h15": {
       "maxLength": 200,
       "minLength": 1,
@@ -2488,6 +2499,15 @@
       "x-patternMessage": "Set one provider value without whitespace, quotes or parentheses."
     },
     "_h150": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "type": "object"
+    },
+    "_h151": {
       "additionalProperties": {
         "type": "string"
       },
@@ -2496,7 +2516,7 @@
       },
       "type": "object"
     },
-    "_h151": {
+    "_h152": {
       "additionalProperties": false,
       "properties": {
         "importerPage": {
@@ -2549,7 +2569,7 @@
       "title": "anchored:references:files",
       "type": "object"
     },
-    "_h152": {
+    "_h153": {
       "items": {
         "allOf": [
           {
@@ -2567,7 +2587,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h153": {
+    "_h154": {
       "additionalProperties": false,
       "properties": {
         "baseRef": {
@@ -2583,7 +2603,7 @@
           "$ref": "#/$defs/_h50"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "compare"
@@ -2595,7 +2615,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -2613,11 +2633,11 @@
       ],
       "type": "object"
     },
-    "_h154": {
+    "_h155": {
       "additionalProperties": false,
       "properties": {
         "mainGoal": {
-          "$ref": "#/$defs/_h146"
+          "$ref": "#/$defs/_h147"
         },
         "queries": {
           "items": {
@@ -2647,7 +2667,7 @@
           "type": "array"
         },
         "reasoning": {
-          "$ref": "#/$defs/_h146"
+          "$ref": "#/$defs/_h147"
         },
         "responseChars": {
           "$ref": "#/$defs/_h99"
@@ -2658,7 +2678,7 @@
       ],
       "type": "object"
     },
-    "_h155": {
+    "_h156": {
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
@@ -2708,7 +2728,7 @@
       },
       "type": "object"
     },
-    "_h156": {
+    "_h157": {
       "additionalProperties": false,
       "properties": {
         "fields": {
@@ -2757,7 +2777,7 @@
       ],
       "type": "object"
     },
-    "_h157": {
+    "_h158": {
       "pattern": "^\\p{White_Space}*(?:[oO]\\p{White_Space}*[dD]\\p{White_Space}*[dD]\\p{White_Space}*|[eE]\\p{White_Space}*[vV]\\p{White_Space}*[eE]\\p{White_Space}*[nN]\\p{White_Space}*|[+-]?\\p{White_Space}*(?:[0-9]\\p{White_Space}*)+|[+-]?\\p{White_Space}*(?:(?:[0-9]\\p{White_Space}*)+)?[nN]\\p{White_Space}*(?:[+-]\\p{White_Space}*(?:[0-9]\\p{White_Space}*)+)?)$",
       "type": "string",
       "x-numericTokens": {
@@ -2769,7 +2789,7 @@
         "pattern": "[+-]?[0-9]+"
       }
     },
-    "_h158": {
+    "_h159": {
       "additionalProperties": false,
       "properties": {
         "depth": {
@@ -2817,14 +2837,6 @@
       "title": "anchored:callers",
       "type": "object"
     },
-    "_h159": {
-      "enum": [
-        "empty",
-        "error",
-        "outOfRange"
-      ],
-      "title": "RowStatus"
-    },
     "_h16": {
       "additionalProperties": {},
       "properties": {
@@ -2843,6 +2855,14 @@
       "type": "object"
     },
     "_h160": {
+      "enum": [
+        "empty",
+        "error",
+        "outOfRange"
+      ],
+      "title": "RowStatus"
+    },
+    "_h161": {
       "additionalProperties": false,
       "properties": {
         "confidence": {
@@ -2885,7 +2905,7 @@
       "title": "GraphQueryCycles",
       "type": "object"
     },
-    "_h161": {
+    "_h162": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -2911,7 +2931,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -2936,7 +2956,7 @@
       ],
       "type": "object"
     },
-    "_h162": {
+    "_h163": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -2962,7 +2982,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine",
@@ -2981,14 +3001,6 @@
         "matchString"
       ],
       "type": "object"
-    },
-    "_h163": {
-      "enum": [
-        "modified",
-        "untracked",
-        "ignored",
-        "unverified"
-      ]
     },
     "_h164": {
       "additionalProperties": false,
@@ -3016,7 +3028,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -3066,7 +3078,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine",
@@ -3145,7 +3157,7 @@
           "$ref": "#/$defs/_h50"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "commit"
@@ -3157,7 +3169,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -3325,7 +3337,7 @@
                 "type": "string"
               },
               "sectionPagination": {
-                "$ref": "#/$defs/_h137"
+                "$ref": "#/$defs/_h138"
               }
             },
             "required": [
@@ -3410,7 +3422,7 @@
           "$ref": "#/$defs/_h286"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "issue"
@@ -3422,7 +3434,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -3725,7 +3737,7 @@
           "const": "resolve"
         },
         "packageName": {
-          "$ref": "#/$defs/_h236"
+          "$ref": "#/$defs/_h237"
         },
         "preview": {
           "type": "boolean"
@@ -3749,13 +3761,13 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "matchString": {
           "$ref": "#/$defs/TextMatchTerms"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "diff"
@@ -3863,7 +3875,7 @@
         "$ref": "#/$defs/graphBuildContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h331"
+        "$ref": "#/$defs/_h332"
       },
       "type": "object"
     },
@@ -3876,10 +3888,10 @@
           "type": "string"
         },
         "mainGoal": {
-          "$ref": "#/$defs/_h146"
+          "$ref": "#/$defs/_h147"
         },
         "reasoning": {
-          "$ref": "#/$defs/_h146"
+          "$ref": "#/$defs/_h147"
         }
       },
       "required": [
@@ -3897,7 +3909,7 @@
           "$ref": "#/$defs/_h302"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "dependabotAlert"
@@ -3946,7 +3958,7 @@
                 "$ref": "#/$defs/_h0"
               },
               "matchedLines": {
-                "$ref": "#/$defs/_h237"
+                "$ref": "#/$defs/_h238"
               },
               "value": {
                 "type": "string"
@@ -4010,7 +4022,7 @@
           "$ref": "#/$defs/_h306"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "codeScanningAlert"
@@ -4389,10 +4401,22 @@
       "type": "array"
     },
     "_h201": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "_h202": {
       "pattern": "^(?:nextPage|body|reviewBody|commentBody|patches|files|comments|reviewComments|reviews|commits|log|continueCommitFiles(?:[2-9]|[1-9][0-9]+)?|readCommitFiles(?:[2-9]|[1-9][0-9]+)?|listCommits(?:[2-9]|[1-9][0-9]+)?|readAtCommit(?:[2-9]|[1-9][0-9]+)?|readParent(?:[2-9]|[1-9][0-9]+)?|searchUnpatchedFile(?:[2-9]|[1-9][0-9]+)?|expandContext(?:[2-9]|[1-9][0-9]+)?|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h202": {
+    "_h203": {
       "anyOf": [
         {
           "type": "string"
@@ -4408,7 +4432,7 @@
         }
       ]
     },
-    "_h203": {
+    "_h204": {
       "additionalProperties": false,
       "properties": {
         "assessment": {
@@ -4429,7 +4453,7 @@
       ],
       "type": "object"
     },
-    "_h204": {
+    "_h205": {
       "enum": [
         "npm",
         "pypi",
@@ -4470,14 +4494,14 @@
         "RubyGems": "rubygems"
       }
     },
-    "_h205": {
+    "_h206": {
       "additionalProperties": false,
       "properties": {
         "jobId": {
           "$ref": "#/$defs/_h99"
         },
         "offset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "operation": {
           "const": "workflowRun"
@@ -4489,7 +4513,7 @@
           "$ref": "#/$defs/_h70"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -4506,7 +4530,7 @@
       ],
       "type": "object"
     },
-    "_h206": {
+    "_h207": {
       "items": {
         "anyOf": [
           {
@@ -4520,7 +4544,7 @@
       },
       "type": "array"
     },
-    "_h207": {
+    "_h208": {
       "allOf": [
         {
           "pattern": "\\S"
@@ -4533,7 +4557,7 @@
       "minLength": 1,
       "type": "string"
     },
-    "_h208": {
+    "_h209": {
       "additionalProperties": false,
       "properties": {
         "content": {
@@ -4566,29 +4590,6 @@
         "operation",
         "content",
         "parser"
-      ],
-      "type": "object"
-    },
-    "_h209": {
-      "additionalProperties": false,
-      "properties": {
-        "fields": {
-          "$ref": "#/$defs/_h76"
-        },
-        "operation": {
-          "const": "get"
-        },
-        "owner": {
-          "$ref": "#/$defs/_h5"
-        },
-        "repo": {
-          "$ref": "#/$defs/_h6"
-        }
-      },
-      "required": [
-        "operation",
-        "owner",
-        "repo"
       ],
       "type": "object"
     },
@@ -4629,6 +4630,29 @@
       "type": "object"
     },
     "_h210": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "$ref": "#/$defs/_h76"
+        },
+        "operation": {
+          "const": "get"
+        },
+        "owner": {
+          "$ref": "#/$defs/_h5"
+        },
+        "repo": {
+          "$ref": "#/$defs/_h6"
+        }
+      },
+      "required": [
+        "operation",
+        "owner",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "_h211": {
       "items": {
         "enum": [
           "body",
@@ -4646,7 +4670,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h211": {
+    "_h212": {
       "additionalProperties": false,
       "properties": {
         "graph": {
@@ -4677,7 +4701,7 @@
       "title": "GraphQueryStale",
       "type": "object"
     },
-    "_h212": {
+    "_h213": {
       "additionalProperties": false,
       "properties": {
         "limit": {
@@ -4715,7 +4739,7 @@
       "title": "lsp:document",
       "type": "object"
     },
-    "_h213": {
+    "_h214": {
       "items": {
         "enum": [
           "commitSha",
@@ -4732,7 +4756,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h214": {
+    "_h215": {
       "additionalProperties": false,
       "properties": {
         "bytes": {
@@ -4752,7 +4776,7 @@
       "title": "TreeSummary",
       "type": "object"
     },
-    "_h215": {
+    "_h216": {
       "items": {
         "$ref": "#/$defs/_h390"
       },
@@ -4760,7 +4784,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h216": {
+    "_h217": {
       "additionalProperties": false,
       "properties": {
         "graph": {
@@ -4789,13 +4813,13 @@
       "title": "GraphQueryNode",
       "type": "object"
     },
-    "_h217": {
+    "_h218": {
       "items": {
         "$ref": "#/$defs/OutputSourceLineRange"
       },
       "type": "array"
     },
-    "_h218": {
+    "_h219": {
       "additionalProperties": false,
       "properties": {
         "operation": {
@@ -4808,26 +4832,6 @@
       "required": [
         "operation"
       ],
-      "type": "object"
-    },
-    "_h219": {
-      "additionalProperties": false,
-      "properties": {
-        "chars": {
-          "$ref": "#/$defs/_h0"
-        },
-        "count": {
-          "$ref": "#/$defs/_h18"
-        },
-        "counted": {
-          "$ref": "#/$defs/_h0"
-        }
-      },
-      "required": [
-        "count",
-        "chars"
-      ],
-      "title": "BotEntries",
       "type": "object"
     },
     "_h22": {
@@ -4859,6 +4863,26 @@
       "type": "object"
     },
     "_h220": {
+      "additionalProperties": false,
+      "properties": {
+        "chars": {
+          "$ref": "#/$defs/_h0"
+        },
+        "count": {
+          "$ref": "#/$defs/_h18"
+        },
+        "counted": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "required": [
+        "count",
+        "chars"
+      ],
+      "title": "BotEntries",
+      "type": "object"
+    },
+    "_h221": {
       "items": {
         "anyOf": [
           {
@@ -4871,7 +4895,7 @@
       },
       "type": "array"
     },
-    "_h221": {
+    "_h222": {
       "additionalProperties": false,
       "properties": {
         "query": {
@@ -4910,7 +4934,7 @@
       ],
       "type": "object"
     },
-    "_h222": {
+    "_h223": {
       "additionalProperties": false,
       "properties": {
         "includeProvenance": {
@@ -4945,12 +4969,12 @@
       ],
       "type": "object"
     },
-    "_h223": {
+    "_h224": {
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
       "type": "string"
     },
-    "_h224": {
+    "_h225": {
       "additionalProperties": false,
       "properties": {
         "limit": {
@@ -4982,7 +5006,7 @@
       ],
       "type": "object"
     },
-    "_h225": {
+    "_h226": {
       "enum": [
         "recoveredAlias",
         "recoveredImporter",
@@ -4990,7 +5014,7 @@
         "native-graph-facts"
       ]
     },
-    "_h226": {
+    "_h227": {
       "additionalProperties": false,
       "properties": {
         "limit": {
@@ -5022,7 +5046,7 @@
       "title": "lsp:workspace",
       "type": "object"
     },
-    "_h227": {
+    "_h228": {
       "additionalProperties": false,
       "properties": {
         "operation": {
@@ -5042,41 +5066,10 @@
       ],
       "type": "object"
     },
-    "_h228": {
+    "_h229": {
       "maximum": 1,
       "minimum": 0,
       "type": "number"
-    },
-    "_h229": {
-      "additionalProperties": false,
-      "properties": {
-        "operation": {
-          "const": "commit"
-        },
-        "owner": {
-          "$ref": "#/$defs/_h5"
-        },
-        "preview": {
-          "type": "boolean"
-        },
-        "ref": {
-          "$ref": "#/$defs/_h389"
-        },
-        "repo": {
-          "$ref": "#/$defs/_h6"
-        },
-        "resume": {
-          "$ref": "#/$defs/_h83"
-        },
-        "view": {
-          "$ref": "#/$defs/SecurityCheckView"
-        }
-      },
-      "required": [
-        "operation",
-        "ref"
-      ],
-      "type": "object"
     },
     "_h23": {
       "additionalProperties": {},
@@ -5182,6 +5175,37 @@
       "type": "object"
     },
     "_h230": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "commit"
+        },
+        "owner": {
+          "$ref": "#/$defs/_h5"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "ref": {
+          "$ref": "#/$defs/_h389"
+        },
+        "repo": {
+          "$ref": "#/$defs/_h6"
+        },
+        "resume": {
+          "$ref": "#/$defs/_h83"
+        },
+        "view": {
+          "$ref": "#/$defs/SecurityCheckView"
+        }
+      },
+      "required": [
+        "operation",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "_h231": {
       "anyOf": [
         {
           "additionalProperties": false,
@@ -5217,7 +5241,7 @@
         }
       ]
     },
-    "_h231": {
+    "_h232": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -5233,7 +5257,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -5254,7 +5278,7 @@
       ],
       "type": "object"
     },
-    "_h232": {
+    "_h233": {
       "items": {
         "additionalProperties": {},
         "properties": {
@@ -5290,7 +5314,7 @@
       },
       "type": "array"
     },
-    "_h233": {
+    "_h234": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -5306,7 +5330,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -5326,7 +5350,7 @@
       ],
       "type": "object"
     },
-    "_h234": {
+    "_h235": {
       "additionalProperties": false,
       "properties": {
         "query": {
@@ -5347,7 +5371,7 @@
         "tool": "tool"
       }
     },
-    "_h235": {
+    "_h236": {
       "additionalProperties": false,
       "properties": {
         "committedFiles": {
@@ -5363,19 +5387,19 @@
       ],
       "type": "object"
     },
-    "_h236": {
+    "_h237": {
       "minLength": 1,
       "pattern": "^[^@=:\\s]+$",
       "type": "string",
       "x-patternMessage": "Use a bare packageName and put the version in version."
     },
-    "_h237": {
+    "_h238": {
       "items": {
         "$ref": "#/$defs/_h0"
       },
       "type": "array"
     },
-    "_h238": {
+    "_h239": {
       "additionalProperties": false,
       "properties": {
         "graph": {
@@ -5399,11 +5423,6 @@
       ],
       "title": "GraphQueryStats",
       "type": "object"
-    },
-    "_h239": {
-      "minimum": 0,
-      "type": "integer",
-      "x-cursor": true
     },
     "_h24": {
       "items": {
@@ -5458,7 +5477,7 @@
             "$ref": "#/$defs/_h259"
           },
           "source": {
-            "$ref": "#/$defs/_h225"
+            "$ref": "#/$defs/_h226"
           },
           "symbolName": {
             "type": "string"
@@ -5472,6 +5491,11 @@
       "type": "array"
     },
     "_h240": {
+      "minimum": 0,
+      "type": "integer",
+      "x-cursor": true
+    },
+    "_h241": {
       "additionalProperties": {
         "anyOf": [
           {
@@ -5488,7 +5512,7 @@
       },
       "type": "object"
     },
-    "_h241": {
+    "_h242": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -5504,7 +5528,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "snapshot": {
           "$ref": "#/$defs/_h188"
@@ -5520,7 +5544,7 @@
       ],
       "type": "object"
     },
-    "_h242": {
+    "_h243": {
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -5548,7 +5572,7 @@
       ],
       "type": "object"
     },
-    "_h243": {
+    "_h244": {
       "enum": [
         "external-package",
         "not-declared-in-repo",
@@ -5560,19 +5584,19 @@
         "recovered-declaration"
       ]
     },
-    "_h244": {
+    "_h245": {
       "default": 50,
       "maximum": 100,
       "minimum": 1,
       "type": "integer"
     },
-    "_h245": {
+    "_h246": {
       "maximum": 1000,
       "minimum": 1,
       "type": "integer",
       "x-cursor": true
     },
-    "_h246": {
+    "_h247": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -5588,7 +5612,7 @@
           "$ref": "#/$defs/_h84"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "snapshot": {
           "$ref": "#/$defs/_h188"
@@ -5603,7 +5627,7 @@
       ],
       "type": "object"
     },
-    "_h247": {
+    "_h248": {
       "additionalProperties": {
         "$ref": "#/$defs/_h3"
       },
@@ -5613,20 +5637,10 @@
       },
       "type": "object"
     },
-    "_h248": {
+    "_h249": {
       "pattern": "^[1-9][0-9]*(?:-[1-9][0-9]*)?:",
       "title": "OutlineLine",
       "type": "string"
-    },
-    "_h249": {
-      "$ref": "#/$defs/ghGetFileContentNext",
-      "additionalProperties": {
-        "$ref": "#/$defs/ghGetFileContentContinueCall"
-      },
-      "propertyNames": {
-        "$ref": "#/$defs/_h78"
-      },
-      "type": "object"
     },
     "_h25": {
       "additionalProperties": false,
@@ -5664,14 +5678,12 @@
       "type": "object"
     },
     "_h250": {
-      "additionalProperties": false,
-      "properties": {
-        "accessedAt": {
-          "$ref": "#/$defs/_h341"
-        },
-        "modifiedAt": {
-          "$ref": "#/$defs/_h341"
-        }
+      "$ref": "#/$defs/ghGetFileContentNext",
+      "additionalProperties": {
+        "$ref": "#/$defs/ghGetFileContentContinueCall"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_h78"
       },
       "type": "object"
     },
@@ -5750,7 +5762,7 @@
           "$ref": "#/$defs/_h39"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -5780,7 +5792,7 @@
           "$ref": "#/$defs/_h39"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -5886,7 +5898,7 @@
           "$ref": "#/$defs/_h39"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "ref": {
           "$ref": "#/$defs/_h17"
@@ -5908,7 +5920,7 @@
     "_h262": {
       "anyOf": [
         {
-          "$ref": "#/$defs/_h334"
+          "$ref": "#/$defs/_h335"
         },
         {
           "additionalProperties": false,
@@ -6040,7 +6052,7 @@
           "$ref": "#/$defs/_h54"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "snapshot": {
           "$ref": "#/$defs/_h188"
@@ -6065,7 +6077,7 @@
           "$ref": "#/$defs/_h54"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "snapshot": {
           "$ref": "#/$defs/_h188"
@@ -6197,7 +6209,7 @@
     },
     "_h271": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h228"
+        "$ref": "#/$defs/_h229"
       },
       "propertyNames": {
         "type": "string"
@@ -6214,7 +6226,7 @@
           "$ref": "#/$defs/_h54"
         },
         "readProgress": {
-          "$ref": "#/$defs/_h147"
+          "$ref": "#/$defs/_h148"
         },
         "snapshot": {
           "$ref": "#/$defs/_h188"
@@ -6526,7 +6538,7 @@
           "$ref": "#/$defs/_h73"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "pullRequest"
@@ -6741,10 +6753,10 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         },
         "before": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         }
       },
       "type": "object"
@@ -6808,7 +6820,7 @@
     },
     "_h299": {
       "items": {
-        "$ref": "#/$defs/_h207"
+        "$ref": "#/$defs/_h208"
       },
       "maxItems": 100,
       "minItems": 1,
@@ -6820,7 +6832,7 @@
           "$ref": "#/$defs/_h264"
         },
         {
-          "$ref": "#/$defs/_h221"
+          "$ref": "#/$defs/_h222"
         },
         {
           "$ref": "#/$defs/_h177"
@@ -7070,10 +7082,10 @@
       "additionalProperties": false,
       "properties": {
         "end": {
-          "$ref": "#/$defs/_h139"
+          "$ref": "#/$defs/_h140"
         },
         "start": {
-          "$ref": "#/$defs/_h139"
+          "$ref": "#/$defs/_h140"
         }
       },
       "required": [
@@ -7113,13 +7125,13 @@
           "$ref": "#/$defs/_h10"
         },
         {
-          "$ref": "#/$defs/_h218"
+          "$ref": "#/$defs/_h219"
         },
         {
           "$ref": "#/$defs/_h98"
         },
         {
-          "$ref": "#/$defs/_h203"
+          "$ref": "#/$defs/_h204"
         }
       ],
       "x-checks": [
@@ -7412,17 +7424,35 @@
       ]
     },
     "_h327": {
+      "additionalProperties": false,
+      "properties": {
+        "accessedAt": {
+          "$ref": "#/$defs/_h201"
+        },
+        "modifiedAt": {
+          "$ref": "#/$defs/_h201"
+        }
+      },
+      "type": "object"
+    },
+    "_h328": {
       "enum": [
         "high",
         "medium",
         "low"
       ]
     },
-    "_h328": {
+    "_h329": {
       "pattern": "^(?:nextPage|expandScan(?:[2-9]|[1-9][0-9]+)?|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h329": {
+    "_h33": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "SourceLine",
+      "type": "integer"
+    },
+    "_h330": {
       "enum": [
         "external-package",
         "not-declared-in-repo",
@@ -7432,21 +7462,15 @@
         "other"
       ]
     },
-    "_h33": {
-      "maximum": 9007199254740991,
-      "minimum": 1,
-      "title": "SourceLine",
-      "type": "integer"
-    },
-    "_h330": {
+    "_h331": {
       "pattern": "^(?:nextPage|readHits(?:[2-9]|[1-9][0-9]+)?|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h331": {
+    "_h332": {
       "pattern": "^(?:expandScan(?:[2-9]|[1-9][0-9]+)?|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h332": {
+    "_h333": {
       "anyOf": [
         {
           "$ref": "#/$defs/_h192"
@@ -7459,7 +7483,7 @@
         }
       ]
     },
-    "_h333": {
+    "_h334": {
       "enum": [
         "patch",
         "minor",
@@ -7467,7 +7491,7 @@
         "unknown"
       ]
     },
-    "_h334": {
+    "_h335": {
       "additionalProperties": false,
       "properties": {
         "by": {
@@ -7481,13 +7505,13 @@
       },
       "type": "object"
     },
-    "_h335": {
+    "_h336": {
       "default": 0,
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
     },
-    "_h336": {
+    "_h337": {
       "enum": [
         "occurrence",
         "declaration",
@@ -7495,7 +7519,7 @@
         "document"
       ]
     },
-    "_h337": {
+    "_h338": {
       "items": {
         "enum": [
           "contains",
@@ -7510,7 +7534,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h338": {
+    "_h339": {
       "additionalProperties": false,
       "properties": {
         "source": {
@@ -7522,24 +7546,13 @@
       ],
       "type": "object"
     },
-    "_h339": {
-      "enum": [
-        "modifiedAt",
-        "bytes",
-        "totalLines"
-      ],
-      "x-replacedValues": {
-        "lineCount": "totalLines",
-        "sizeBytes": "bytes"
-      }
-    },
     "_h34": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
             "noul": {
-              "$ref": "#/$defs/_h228"
+              "$ref": "#/$defs/_h229"
             }
           },
           "required": [
@@ -7554,7 +7567,7 @@
               "type": "string"
             },
             "confidence": {
-              "$ref": "#/$defs/_h228"
+              "$ref": "#/$defs/_h229"
             },
             "probabilities": {
               "$ref": "#/$defs/_h271"
@@ -7569,7 +7582,7 @@
           "additionalProperties": false,
           "properties": {
             "confidence": {
-              "$ref": "#/$defs/_h228"
+              "$ref": "#/$defs/_h229"
             },
             "probabilities": {
               "$ref": "#/$defs/_h271"
@@ -7588,7 +7601,7 @@
           "additionalProperties": false,
           "properties": {
             "box": {
-              "$ref": "#/$defs/_h148"
+              "$ref": "#/$defs/_h149"
             },
             "confidence": {
               "$ref": "#/$defs/_h372"
@@ -7602,23 +7615,22 @@
       ]
     },
     "_h340": {
+      "enum": [
+        "modifiedAt",
+        "bytes",
+        "totalLines"
+      ],
+      "x-replacedValues": {
+        "lineCount": "totalLines",
+        "sizeBytes": "bytes"
+      }
+    },
+    "_h341": {
       "additionalProperties": {
         "$ref": "#/$defs/_h51"
       },
       "propertyNames": {
         "$ref": "#/$defs/AstParser"
-      },
-      "type": "object"
-    },
-    "_h341": {
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "type": "string"
-        },
-        "to": {
-          "type": "string"
-        }
       },
       "type": "object"
     },
@@ -7747,7 +7759,7 @@
     },
     "_h354": {
       "items": {
-        "$ref": "#/$defs/_h202"
+        "$ref": "#/$defs/_h203"
       },
       "type": "array"
     },
@@ -7777,7 +7789,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h248"
+            "$ref": "#/$defs/_h249"
           },
           {
             "$ref": "#/$defs/OutputEnclosing"
@@ -8178,7 +8190,7 @@
     "_h372": {
       "anyOf": [
         {
-          "$ref": "#/$defs/_h228"
+          "$ref": "#/$defs/_h229"
         },
         {
           "type": "null"
@@ -8805,7 +8817,7 @@
               "const": true
             },
             "language": {
-              "$ref": "#/$defs/_h207"
+              "$ref": "#/$defs/_h208"
             },
             "license": {
               "$ref": "#/$defs/_h15"
@@ -8980,7 +8992,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h202"
+            "$ref": "#/$defs/_h203"
           },
           {
             "additionalProperties": {},
@@ -9151,7 +9163,7 @@
               "additionalProperties": false,
               "properties": {
                 "by": {
-                  "$ref": "#/$defs/_h339"
+                  "$ref": "#/$defs/_h340"
                 },
                 "order": {
                   "$ref": "#/$defs/SortOrder",
@@ -9339,7 +9351,7 @@
     "_h53": {
       "anyOf": [
         {
-          "$ref": "#/$defs/_h214"
+          "$ref": "#/$defs/_h215"
         },
         {
           "additionalProperties": false,
@@ -9709,10 +9721,10 @@
       },
       "properties": {
         "after": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         },
         "before": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         }
       },
       "type": "object"
@@ -9727,7 +9739,7 @@
                 "$ref": "#/$defs/SourceLineRange"
               },
               "noul": {
-                "$ref": "#/$defs/_h228"
+                "$ref": "#/$defs/_h229"
               }
             },
             "required": [
@@ -9742,7 +9754,7 @@
                 "type": "string"
               },
               "confidence": {
-                "$ref": "#/$defs/_h228"
+                "$ref": "#/$defs/_h229"
               },
               "lines": {
                 "$ref": "#/$defs/SourceLineRange"
@@ -9760,7 +9772,7 @@
             "additionalProperties": false,
             "properties": {
               "confidence": {
-                "$ref": "#/$defs/_h228"
+                "$ref": "#/$defs/_h229"
               },
               "legend": {
                 "$ref": "#/$defs/_h61"
@@ -9785,13 +9797,13 @@
             "additionalProperties": false,
             "properties": {
               "box": {
-                "$ref": "#/$defs/_h148"
+                "$ref": "#/$defs/_h149"
               },
               "confidence": {
                 "$ref": "#/$defs/_h372"
               },
               "sourceBox": {
-                "$ref": "#/$defs/_h148"
+                "$ref": "#/$defs/_h149"
               }
             },
             "required": [
@@ -9845,7 +9857,7 @@
               "$ref": "#/$defs/_h51"
             },
             "confidence": {
-              "$ref": "#/$defs/_h327"
+              "$ref": "#/$defs/_h328"
             },
             "depth": {
               "$ref": "#/$defs/_h359"
@@ -9898,7 +9910,7 @@
               "$ref": "#/$defs/_h51"
             },
             "confidence": {
-              "$ref": "#/$defs/_h327"
+              "$ref": "#/$defs/_h328"
             },
             "depth": {
               "$ref": "#/$defs/_h359"
@@ -9951,7 +9963,7 @@
               "not": {}
             },
             "confidence": {
-              "$ref": "#/$defs/_h327"
+              "$ref": "#/$defs/_h328"
             },
             "depth": {
               "$ref": "#/$defs/_h359"
@@ -10081,7 +10093,7 @@
           "$ref": "#/$defs/_h73"
         },
         "limit": {
-          "$ref": "#/$defs/_h244"
+          "$ref": "#/$defs/_h245"
         },
         "operation": {
           "const": "issue"
@@ -10110,7 +10122,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h248"
+            "$ref": "#/$defs/_h249"
           },
           {
             "$ref": "#/$defs/OutputDeclaration"
@@ -10137,55 +10149,68 @@
       "type": "array"
     },
     "_h7": {
-      "additionalProperties": false,
-      "properties": {
-        "data": {
-          "additionalProperties": false,
-          "properties": {
-            "commitSha": {
-              "$ref": "#/$defs/_h35"
-            },
-            "coverage": {
-              "$ref": "#/$defs/_h403"
-            },
-            "lsp": {
-              "$ref": "#/$defs/_h403"
-            },
-            "owner": {
-              "$ref": "#/$defs/_h35"
-            },
-            "partialReasons": {
-              "$ref": "#/$defs/_h60"
-            },
-            "ref": {
-              "$ref": "#/$defs/_h35"
-            },
-            "remote": {
-              "$ref": "#/$defs/_h35"
-            },
-            "repo": {
-              "$ref": "#/$defs/_h35"
-            },
-            "root": {
-              "$ref": "#/$defs/_h35"
-            },
-            "upstream": {
-              "$ref": "#/$defs/_h35"
-            },
-            "workspaceRoot": {
-              "$ref": "#/$defs/_h35"
-            },
-            "worktree": {
-              "$ref": "#/$defs/_h35"
-            }
+      "items": {
+        "anyOf": [
+          {
+            "title": "SummaryEntry",
+            "type": "string"
           },
-          "type": "object"
-        }
+          {
+            "$ref": "#/$defs/OutputLspFile"
+          },
+          {
+            "additionalProperties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": {},
+                    "properties": {
+                      "declarations": {
+                        "$ref": "#/$defs/_h101"
+                      },
+                      "matchCount": {
+                        "$ref": "#/$defs/_h0"
+                      },
+                      "matchedLines": {
+                        "$ref": "#/$defs/_h238"
+                      },
+                      "matches": {
+                        "$ref": "#/$defs/_h137"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "not": {}
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "worktree": {
+                        "$ref": "#/$defs/_h132"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/_h394"
+            },
+            "title": "LspFileGroup",
+            "type": "object"
+          }
+        ]
       },
-      "required": [
-        "data"
-      ],
-      "type": "object"
+      "type": "array"
     },
     "_h70": {
       "minimum": 1,
@@ -10261,10 +10286,10 @@
       "additionalProperties": false,
       "properties": {
         "exclude": {
-          "$ref": "#/$defs/_h152"
+          "$ref": "#/$defs/_h153"
         },
         "include": {
-          "$ref": "#/$defs/_h152"
+          "$ref": "#/$defs/_h153"
         },
         "limit": {
           "$ref": "#/$defs/_h99"
@@ -10273,7 +10298,7 @@
           "type": "boolean"
         },
         "materializeOffset": {
-          "$ref": "#/$defs/_h239"
+          "$ref": "#/$defs/_h240"
         },
         "maxDepth": {
           "$ref": "#/$defs/_h99"
@@ -10413,69 +10438,59 @@
       "type": "array"
     },
     "_h8": {
-      "items": {
-        "anyOf": [
-          {
-            "title": "SummaryEntry",
-            "type": "string"
-          },
-          {
-            "$ref": "#/$defs/OutputLspFile"
-          },
-          {
-            "additionalProperties": {
-              "items": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "additionalProperties": {},
-                    "properties": {
-                      "declarations": {
-                        "$ref": "#/$defs/_h101"
-                      },
-                      "matchCount": {
-                        "$ref": "#/$defs/_h0"
-                      },
-                      "matchedLines": {
-                        "$ref": "#/$defs/_h237"
-                      },
-                      "matches": {
-                        "$ref": "#/$defs/_h136"
-                      },
-                      "name": {
-                        "type": "string"
-                      },
-                      "path": {
-                        "not": {}
-                      },
-                      "source": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              "type": "array"
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "commitSha": {
+              "$ref": "#/$defs/_h35"
             },
-            "propertyNames": {
-              "$ref": "#/$defs/_h394"
+            "coverage": {
+              "$ref": "#/$defs/_h403"
             },
-            "title": "LspFileGroup",
-            "type": "object"
-          }
-        ]
+            "lsp": {
+              "$ref": "#/$defs/_h403"
+            },
+            "owner": {
+              "$ref": "#/$defs/_h35"
+            },
+            "partialReasons": {
+              "$ref": "#/$defs/_h60"
+            },
+            "ref": {
+              "$ref": "#/$defs/_h35"
+            },
+            "remote": {
+              "$ref": "#/$defs/_h35"
+            },
+            "repo": {
+              "$ref": "#/$defs/_h35"
+            },
+            "root": {
+              "$ref": "#/$defs/_h35"
+            },
+            "upstream": {
+              "$ref": "#/$defs/_h35"
+            },
+            "workspaceRoot": {
+              "$ref": "#/$defs/_h35"
+            },
+            "worktree": {
+              "$ref": "#/$defs/_h35"
+            }
+          },
+          "type": "object"
+        }
       },
-      "type": "array"
+      "required": [
+        "data"
+      ],
+      "type": "object"
     },
     "_h80": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h338"
+        "$ref": "#/$defs/_h339"
       },
       "minProperties": 1,
       "propertyNames": {
@@ -10648,7 +10663,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h248"
+            "$ref": "#/$defs/_h249"
           },
           {
             "additionalProperties": false,
@@ -10793,7 +10808,7 @@
         }
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h330"
+        "$ref": "#/$defs/_h331"
       },
       "type": "object"
     },
@@ -11085,13 +11100,13 @@
           "$ref": "#/$defs/_h264"
         },
         {
-          "$ref": "#/$defs/_h221"
+          "$ref": "#/$defs/_h222"
         },
         {
           "$ref": "#/$defs/_h177"
         },
         {
-          "$ref": "#/$defs/_h234"
+          "$ref": "#/$defs/_h235"
         }
       ]
     },
@@ -11175,7 +11190,7 @@
           "$ref": "#/$defs/_h18"
         },
         "model": {
-          "$ref": "#/$defs/_h223"
+          "$ref": "#/$defs/_h224"
         },
         "operation": {
           "const": "sections"
@@ -11187,7 +11202,7 @@
           "$ref": "#/$defs/ClasifyQuestions"
         },
         "resources": {
-          "$ref": "#/$defs/_h247"
+          "$ref": "#/$defs/_h248"
         },
         "view": {
           "$ref": "#/$defs/ClasifyView"
@@ -11555,7 +11570,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -11637,7 +11652,7 @@
                             "const": "resolve"
                           },
                           "packageName": {
-                            "$ref": "#/$defs/_h236"
+                            "$ref": "#/$defs/_h237"
                           },
                           "preview": {
                             "type": "boolean"
@@ -11700,7 +11715,7 @@
                             "const": "resolve"
                           },
                           "packageName": {
-                            "$ref": "#/$defs/_h236"
+                            "$ref": "#/$defs/_h237"
                           },
                           "preview": {
                             "type": "boolean"
@@ -11755,7 +11770,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -11867,10 +11882,10 @@
       "title": "AstParser"
     },
     "AstParserGlobs": {
-      "$ref": "#/$defs/_h340"
+      "$ref": "#/$defs/_h341"
     },
     "AstParserGlobsContinuationInput": {
-      "$ref": "#/$defs/_h340"
+      "$ref": "#/$defs/_h341"
     },
     "AstScopePoint": {
       "$ref": "#/$defs/_h266"
@@ -11929,7 +11944,7 @@
               "$ref": "#/$defs/_h111"
             },
             "files": {
-              "$ref": "#/$defs/_h13"
+              "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
               "$ref": "#/$defs/_h0"
@@ -11962,7 +11977,7 @@
               "$ref": "#/$defs/_h110"
             },
             "nodes": {
-              "$ref": "#/$defs/_h220"
+              "$ref": "#/$defs/_h221"
             },
             "observedAt": {
               "type": "string"
@@ -12004,10 +12019,10 @@
               "type": "string"
             },
             "skippedFormats": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedGrammars": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedPaths": {
               "$ref": "#/$defs/_h20"
@@ -12034,7 +12049,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -12072,7 +12087,7 @@
               "$ref": "#/$defs/_h111"
             },
             "files": {
-              "$ref": "#/$defs/_h13"
+              "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
               "$ref": "#/$defs/_h0"
@@ -12105,7 +12120,7 @@
               "$ref": "#/$defs/_h110"
             },
             "nodes": {
-              "$ref": "#/$defs/_h220"
+              "$ref": "#/$defs/_h221"
             },
             "observedAt": {
               "type": "string"
@@ -12147,10 +12162,10 @@
               "type": "string"
             },
             "skippedFormats": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedGrammars": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedPaths": {
               "$ref": "#/$defs/_h20"
@@ -12177,7 +12192,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -12215,7 +12230,7 @@
               "$ref": "#/$defs/_h111"
             },
             "files": {
-              "$ref": "#/$defs/_h13"
+              "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
               "$ref": "#/$defs/_h0"
@@ -12248,7 +12263,7 @@
               "$ref": "#/$defs/_h110"
             },
             "nodes": {
-              "$ref": "#/$defs/_h220"
+              "$ref": "#/$defs/_h221"
             },
             "observedAt": {
               "type": "string"
@@ -12290,10 +12305,10 @@
               "type": "string"
             },
             "skippedFormats": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedGrammars": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedPaths": {
               "$ref": "#/$defs/_h20"
@@ -12320,7 +12335,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -12358,7 +12373,7 @@
               "$ref": "#/$defs/_h111"
             },
             "files": {
-              "$ref": "#/$defs/_h13"
+              "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
               "$ref": "#/$defs/_h0"
@@ -12391,7 +12406,7 @@
               "$ref": "#/$defs/_h110"
             },
             "nodes": {
-              "$ref": "#/$defs/_h220"
+              "$ref": "#/$defs/_h221"
             },
             "observedAt": {
               "type": "string"
@@ -12433,10 +12448,10 @@
               "type": "string"
             },
             "skippedFormats": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedGrammars": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedPaths": {
               "$ref": "#/$defs/_h20"
@@ -12463,7 +12478,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -12501,7 +12516,7 @@
               "$ref": "#/$defs/_h111"
             },
             "files": {
-              "$ref": "#/$defs/_h13"
+              "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
               "$ref": "#/$defs/_h0"
@@ -12534,7 +12549,7 @@
               "$ref": "#/$defs/_h110"
             },
             "nodes": {
-              "$ref": "#/$defs/_h220"
+              "$ref": "#/$defs/_h221"
             },
             "observedAt": {
               "type": "string"
@@ -12576,10 +12591,10 @@
               "type": "string"
             },
             "skippedFormats": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedGrammars": {
-              "$ref": "#/$defs/_h140"
+              "$ref": "#/$defs/_h141"
             },
             "skippedPaths": {
               "$ref": "#/$defs/_h20"
@@ -12606,7 +12621,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -12621,7 +12636,7 @@
         "$ref": "#/$defs/astSearchContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h328"
+        "$ref": "#/$defs/_h329"
       },
       "type": "object"
     },
@@ -12634,7 +12649,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -12889,7 +12904,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -12948,7 +12963,7 @@
               "$ref": "#/$defs/_h375"
             },
             {
-              "$ref": "#/$defs/_h157"
+              "$ref": "#/$defs/_h158"
             },
             {
               "$ref": "#/$defs/StructuralOrdinal"
@@ -13332,7 +13347,7 @@
               "$ref": "#/$defs/_h63"
             },
             "assets": {
-              "$ref": "#/$defs/_h155"
+              "$ref": "#/$defs/_h156"
             },
             "coverage": {
               "$ref": "#/$defs/ClasifySectionCoverage"
@@ -13510,7 +13525,7 @@
                         "$ref": "#/$defs/_h63"
                       },
                       "assets": {
-                        "$ref": "#/$defs/_h155"
+                        "$ref": "#/$defs/_h156"
                       },
                       "coverage": {
                         "$ref": "#/$defs/ClasifySectionCoverage"
@@ -13694,7 +13709,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -13723,7 +13738,7 @@
                                 "$ref": "#/$defs/_h18"
                               },
                               "model": {
-                                "$ref": "#/$defs/_h223"
+                                "$ref": "#/$defs/_h224"
                               },
                               "operation": {
                                 "const": "evaluate"
@@ -13769,7 +13784,7 @@
                                 "$ref": "#/$defs/_h18"
                               },
                               "model": {
-                                "$ref": "#/$defs/_h223"
+                                "$ref": "#/$defs/_h224"
                               },
                               "operation": {
                                 "const": "evaluate"
@@ -13795,7 +13810,7 @@
                                             "$ref": "#/$defs/_h54"
                                           },
                                           "ranges": {
-                                            "$ref": "#/$defs/_h133"
+                                            "$ref": "#/$defs/_h134"
                                           }
                                         },
                                         "required": [
@@ -13826,7 +13841,7 @@
                                             "$ref": "#/$defs/_h39"
                                           },
                                           "ranges": {
-                                            "$ref": "#/$defs/_h133"
+                                            "$ref": "#/$defs/_h134"
                                           },
                                           "ref": {
                                             "$ref": "#/$defs/_h17"
@@ -13899,7 +13914,7 @@
                                 "$ref": "#/$defs/_h18"
                               },
                               "model": {
-                                "$ref": "#/$defs/_h223"
+                                "$ref": "#/$defs/_h224"
                               },
                               "operation": {
                                 "const": "evaluate"
@@ -13914,7 +13929,7 @@
                                 "$ref": "#/$defs/ClasifyQuestions"
                               },
                               "resources": {
-                                "$ref": "#/$defs/_h247"
+                                "$ref": "#/$defs/_h248"
                               },
                               "view": {
                                 "$ref": "#/$defs/ClasifyViewContinuationInput"
@@ -13929,7 +13944,7 @@
                         ]
                       },
                       {
-                        "$ref": "#/$defs/_h218"
+                        "$ref": "#/$defs/_h219"
                       },
                       {
                         "additionalProperties": false,
@@ -13944,7 +13959,7 @@
                             "$ref": "#/$defs/_h18"
                           },
                           "model": {
-                            "$ref": "#/$defs/_h223"
+                            "$ref": "#/$defs/_h224"
                           },
                           "operation": {
                             "const": "sections"
@@ -13956,7 +13971,7 @@
                             "$ref": "#/$defs/ClasifyQuestions"
                           },
                           "resources": {
-                            "$ref": "#/$defs/_h247"
+                            "$ref": "#/$defs/_h248"
                           },
                           "view": {
                             "$ref": "#/$defs/ClasifyViewContinuationInput"
@@ -13976,7 +13991,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -14006,7 +14021,7 @@
       "additionalProperties": false,
       "properties": {
         "answers": {
-          "$ref": "#/$defs/_h240"
+          "$ref": "#/$defs/_h241"
         },
         "context": {
           "items": {
@@ -14211,7 +14226,7 @@
               "$ref": "#/$defs/_h35"
             },
             "read": {
-              "$ref": "#/$defs/_h332"
+              "$ref": "#/$defs/_h333"
             },
             "sections": {
               "$ref": "#/$defs/_h385"
@@ -14246,7 +14261,7 @@
               "$ref": "#/$defs/_h35"
             },
             "read": {
-              "$ref": "#/$defs/_h332"
+              "$ref": "#/$defs/_h333"
             },
             "sections": {
               "$ref": "#/$defs/_h385"
@@ -14355,7 +14370,7 @@
         "files": {
           "additionalProperties": {
             "additionalProperties": {
-              "$ref": "#/$defs/_h240"
+              "$ref": "#/$defs/_h241"
             },
             "propertyNames": {
               "pattern": "^[0-9]+(#[0-9]+)?$",
@@ -14391,7 +14406,7 @@
         },
         "units": {
           "additionalProperties": {
-            "$ref": "#/$defs/_h240"
+            "$ref": "#/$defs/_h241"
           },
           "propertyNames": {
             "$ref": "#/$defs/_h35"
@@ -14771,7 +14786,7 @@
         "input": {
           "anyOf": [
             {
-              "$ref": "#/$defs/_h154"
+              "$ref": "#/$defs/_h155"
             }
           ]
         },
@@ -14854,22 +14869,22 @@
               "$ref": "#/$defs/_h18"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchKeys": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             },
             "matchNotFound": {
               "$ref": "#/$defs/_h370"
             },
             "matchRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "minified": {
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -14908,7 +14923,7 @@
               "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "ssoUrl": {
               "type": "string"
@@ -14985,22 +15000,22 @@
               "$ref": "#/$defs/_h18"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchKeys": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             },
             "matchNotFound": {
               "$ref": "#/$defs/_h370"
             },
             "matchRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "minified": {
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -15039,7 +15054,7 @@
               "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "ssoUrl": {
               "type": "string"
@@ -15116,22 +15131,22 @@
               "$ref": "#/$defs/_h18"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchKeys": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             },
             "matchNotFound": {
               "$ref": "#/$defs/_h370"
             },
             "matchRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "minified": {
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -15170,7 +15185,7 @@
               "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "ssoUrl": {
               "type": "string"
@@ -15222,7 +15237,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -15266,7 +15281,7 @@
                             "$ref": "#/$defs/_h39"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h17"
@@ -15308,7 +15323,7 @@
                             "$ref": "#/$defs/_h39"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h17"
@@ -15371,7 +15386,7 @@
                             "$ref": "#/$defs/_h39"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h17"
@@ -15414,7 +15429,7 @@
                             "$ref": "#/$defs/_h39"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h17"
@@ -15472,7 +15487,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -15604,13 +15619,13 @@
                         "additionalProperties": false,
                         "properties": {
                           "comments": {
-                            "$ref": "#/$defs/_h219"
+                            "$ref": "#/$defs/_h220"
                           },
                           "reviewComments": {
-                            "$ref": "#/$defs/_h219"
+                            "$ref": "#/$defs/_h220"
                           },
                           "reviews": {
-                            "$ref": "#/$defs/_h219"
+                            "$ref": "#/$defs/_h220"
                           }
                         },
                         "type": "object"
@@ -15697,13 +15712,13 @@
                         "$ref": "#/$defs/_h0"
                       },
                       "reviews": {
-                        "$ref": "#/$defs/_h232"
+                        "$ref": "#/$defs/_h233"
                       },
                       "reviewThreadsCount": {
                         "$ref": "#/$defs/_h0"
                       },
                       "sectionPagination": {
-                        "$ref": "#/$defs/_h137"
+                        "$ref": "#/$defs/_h138"
                       },
                       "state": {
                         "enum": [
@@ -15797,10 +15812,10 @@
                         "$ref": "#/$defs/_h0"
                       },
                       "reviews": {
-                        "$ref": "#/$defs/_h232"
+                        "$ref": "#/$defs/_h233"
                       },
                       "sectionPagination": {
-                        "$ref": "#/$defs/_h137"
+                        "$ref": "#/$defs/_h138"
                       },
                       "state": {
                         "enum": [
@@ -15974,7 +15989,7 @@
                     "type": "string"
                   },
                   "sectionPagination": {
-                    "$ref": "#/$defs/_h137"
+                    "$ref": "#/$defs/_h138"
                   },
                   "state": {
                     "type": "string"
@@ -16165,7 +16180,7 @@
               "type": "boolean"
             },
             "sectionPagination": {
-              "$ref": "#/$defs/_h137"
+              "$ref": "#/$defs/_h138"
             },
             "ssoUrl": {
               "type": "string"
@@ -16318,7 +16333,7 @@
               "type": "boolean"
             },
             "sectionPagination": {
-              "$ref": "#/$defs/_h137"
+              "$ref": "#/$defs/_h138"
             },
             "ssoUrl": {
               "type": "string"
@@ -16418,7 +16433,7 @@
                     "$ref": "#/$defs/ghGetHistoryItemNext"
                   },
                   "sectionPagination": {
-                    "$ref": "#/$defs/_h137"
+                    "$ref": "#/$defs/_h138"
                   },
                   "startedAt": {
                     "type": "string"
@@ -16487,7 +16502,7 @@
               "$ref": "#/$defs/_h28"
             },
             "sectionPagination": {
-              "$ref": "#/$defs/_h137"
+              "$ref": "#/$defs/_h138"
             },
             "ssoUrl": {
               "type": "string"
@@ -16654,7 +16669,7 @@
         }
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h201"
+        "$ref": "#/$defs/_h202"
       },
       "type": "object"
     },
@@ -16667,7 +16682,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -16697,7 +16712,7 @@
                             "$ref": "#/$defs/_h6"
                           },
                           "sections": {
-                            "$ref": "#/$defs/_h210"
+                            "$ref": "#/$defs/_h211"
                           }
                         },
                         "required": [
@@ -16745,7 +16760,7 @@
                             "$ref": "#/$defs/_h6"
                           },
                           "sections": {
-                            "$ref": "#/$defs/_h210"
+                            "$ref": "#/$defs/_h211"
                           }
                         },
                         "required": [
@@ -17030,7 +17045,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -17152,7 +17167,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -17238,7 +17253,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -17270,7 +17285,7 @@
         }
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h330"
+        "$ref": "#/$defs/_h331"
       },
       "type": "object"
     },
@@ -17283,7 +17298,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -17296,7 +17311,7 @@
                         "$ref": "#/$defs/_h79"
                       },
                       "extensions": {
-                        "$ref": "#/$defs/_h215"
+                        "$ref": "#/$defs/_h216"
                       },
                       "fields": {
                         "$ref": "#/$defs/_h313"
@@ -17353,7 +17368,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -17431,7 +17446,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h135"
+              "$ref": "#/$defs/_h136"
             },
             "observedAt": {
               "type": "string"
@@ -17635,7 +17650,7 @@
               "type": "array"
             },
             "next": {
-              "$ref": "#/$defs/_h135"
+              "$ref": "#/$defs/_h136"
             },
             "observedAt": {
               "type": "string"
@@ -17761,7 +17776,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h135"
+              "$ref": "#/$defs/_h136"
             },
             "observedAt": {
               "type": "string"
@@ -17854,7 +17869,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h135"
+              "$ref": "#/$defs/_h136"
             },
             "observedAt": {
               "type": "string"
@@ -17962,7 +17977,7 @@
               "type": "array"
             },
             "workflows": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             }
           },
           "required": [
@@ -18080,7 +18095,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h135"
+              "$ref": "#/$defs/_h136"
             },
             "observedAt": {
               "type": "string"
@@ -18157,7 +18172,7 @@
           "type": "boolean"
         },
         "next": {
-          "$ref": "#/$defs/_h135"
+          "$ref": "#/$defs/_h136"
         },
         "observedAt": {
           "type": "string"
@@ -18213,7 +18228,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -18303,7 +18318,7 @@
                             "$ref": "#/$defs/_h6"
                           },
                           "sort": {
-                            "$ref": "#/$defs/_h230"
+                            "$ref": "#/$defs/_h231"
                           }
                         },
                         "required": [
@@ -18381,7 +18396,7 @@
                             "$ref": "#/$defs/_h6"
                           },
                           "sort": {
-                            "$ref": "#/$defs/_h230"
+                            "$ref": "#/$defs/_h231"
                           }
                         },
                         "required": [
@@ -18395,7 +18410,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "fields": {
-                            "$ref": "#/$defs/_h213"
+                            "$ref": "#/$defs/_h214"
                           },
                           "filters": {
                             "$ref": "#/$defs/_h295"
@@ -18428,7 +18443,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "fields": {
-                            "$ref": "#/$defs/_h213"
+                            "$ref": "#/$defs/_h214"
                           },
                           "filters": {
                             "$ref": "#/$defs/_h295"
@@ -18604,7 +18619,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -18661,6 +18676,9 @@
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
+            },
+            "createdAt": {
+              "$ref": "#/$defs/_h201"
             },
             "defaultBranch": {
               "type": "string"
@@ -18750,6 +18768,9 @@
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
+            },
+            "createdAt": {
+              "$ref": "#/$defs/_h201"
             },
             "defaultBranch": {
               "type": "string"
@@ -18849,7 +18870,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -18882,7 +18903,7 @@
                                 "const": true
                               },
                               "language": {
-                                "$ref": "#/$defs/_h207"
+                                "$ref": "#/$defs/_h208"
                               },
                               "license": {
                                 "$ref": "#/$defs/_h15"
@@ -19004,7 +19025,7 @@
                         "type": "object"
                       },
                       {
-                        "$ref": "#/$defs/_h209"
+                        "$ref": "#/$defs/_h210"
                       }
                     ]
                   },
@@ -19013,7 +19034,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -19165,7 +19186,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19281,7 +19302,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19397,7 +19418,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19513,7 +19534,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19629,7 +19650,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19745,7 +19766,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19861,7 +19882,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -19977,7 +19998,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h149"
+              "$ref": "#/$defs/_h150"
             },
             "warnings": {
               "$ref": "#/$defs/_h30"
@@ -20008,7 +20029,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -20017,10 +20038,10 @@
                         "additionalProperties": false,
                         "properties": {
                           "exclude": {
-                            "$ref": "#/$defs/_h152"
+                            "$ref": "#/$defs/_h153"
                           },
                           "include": {
-                            "$ref": "#/$defs/_h152"
+                            "$ref": "#/$defs/_h153"
                           },
                           "limit": {
                             "$ref": "#/$defs/_h99"
@@ -20049,7 +20070,7 @@
                           "sort": {
                             "anyOf": [
                               {
-                                "$ref": "#/$defs/_h334"
+                                "$ref": "#/$defs/_h335"
                               },
                               {
                                 "additionalProperties": false,
@@ -20108,7 +20129,7 @@
                         "type": "object"
                       },
                       {
-                        "$ref": "#/$defs/_h227"
+                        "$ref": "#/$defs/_h228"
                       }
                     ]
                   },
@@ -20117,7 +20138,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -20392,7 +20413,7 @@
               "$ref": "#/$defs/_h60"
             },
             "progress": {
-              "$ref": "#/$defs/_h235"
+              "$ref": "#/$defs/_h236"
             },
             "pruned": {
               "$ref": "#/$defs/_h30"
@@ -20499,7 +20520,7 @@
               "$ref": "#/$defs/_h60"
             },
             "progress": {
-              "$ref": "#/$defs/_h235"
+              "$ref": "#/$defs/_h236"
             },
             "pruned": {
               "$ref": "#/$defs/_h30"
@@ -20606,7 +20627,7 @@
               "$ref": "#/$defs/_h60"
             },
             "progress": {
-              "$ref": "#/$defs/_h235"
+              "$ref": "#/$defs/_h236"
             },
             "pruned": {
               "$ref": "#/$defs/_h30"
@@ -20666,7 +20687,7 @@
         "$ref": "#/$defs/graphBuildContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h331"
+        "$ref": "#/$defs/_h332"
       },
       "type": "object"
     },
@@ -20679,7 +20700,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -20717,7 +20738,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -20752,13 +20773,13 @@
       ]
     },
     "GraphEdgeconfidenceContinuationInput": {
-      "$ref": "#/$defs/_h327"
+      "$ref": "#/$defs/_h328"
     },
     "GraphEdgeedges": {
-      "$ref": "#/$defs/_h337"
+      "$ref": "#/$defs/_h338"
     },
     "GraphEdgeedgesContinuationInput": {
-      "$ref": "#/$defs/_h337"
+      "$ref": "#/$defs/_h338"
     },
     "GraphPagelimit": {
       "default": 50,
@@ -20769,7 +20790,7 @@
       "$ref": "#/$defs/_h99"
     },
     "GraphPageoffset": {
-      "$ref": "#/$defs/_h239"
+      "$ref": "#/$defs/_h240"
     },
     "GraphPagepage": {
       "$ref": "#/$defs/_h70"
@@ -20924,7 +20945,7 @@
               ]
             },
             "callConfidence": {
-              "$ref": "#/$defs/_h327"
+              "$ref": "#/$defs/_h328"
             },
             "calls": {
               "$ref": "#/$defs/_h61"
@@ -20949,7 +20970,7 @@
               "type": "string"
             },
             "confidence": {
-              "$ref": "#/$defs/_h327"
+              "$ref": "#/$defs/_h328"
             },
             "counts": {
               "$ref": "#/$defs/_h61"
@@ -21414,7 +21435,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "derivation": {
                                 "$ref": "#/$defs/_h42"
@@ -21478,7 +21499,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "derivation": {
                                 "$ref": "#/$defs/_h42"
@@ -21545,7 +21566,7 @@
                                 "$ref": "#/$defs/_h18"
                               },
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "derivation": {
                                 "$ref": "#/$defs/_h42"
@@ -21614,7 +21635,7 @@
                             "$ref": "#/$defs/_h49"
                           },
                           "confidence": {
-                            "$ref": "#/$defs/_h327"
+                            "$ref": "#/$defs/_h328"
                           },
                           "derivation": {
                             "$ref": "#/$defs/_h42"
@@ -21699,7 +21720,7 @@
                             "$ref": "#/$defs/_h18"
                           },
                           "confidence": {
-                            "$ref": "#/$defs/_h327"
+                            "$ref": "#/$defs/_h328"
                           },
                           "derivation": {
                             "$ref": "#/$defs/_h42"
@@ -21807,7 +21828,7 @@
                                 "$ref": "#/$defs/_h35"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h243"
+                                "$ref": "#/$defs/_h244"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h35"
@@ -21864,7 +21885,7 @@
                                 "$ref": "#/$defs/_h35"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h243"
+                                "$ref": "#/$defs/_h244"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h35"
@@ -21933,7 +21954,7 @@
                                 "$ref": "#/$defs/_h35"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h243"
+                                "$ref": "#/$defs/_h244"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h35"
@@ -22149,7 +22170,7 @@
                             "$ref": "#/$defs/_h35"
                           },
                           "reason": {
-                            "$ref": "#/$defs/_h329"
+                            "$ref": "#/$defs/_h330"
                           },
                           "recipient": {
                             "$ref": "#/$defs/_h74"
@@ -22232,7 +22253,7 @@
                             "$ref": "#/$defs/_h35"
                           },
                           "reason": {
-                            "$ref": "#/$defs/_h329"
+                            "$ref": "#/$defs/_h330"
                           },
                           "sourceRange": {
                             "$ref": "#/$defs/OutputSourceByteRange"
@@ -22998,7 +23019,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -23574,7 +23595,7 @@
                             "$ref": "#/$defs/GraphPagelimitContinuationInput"
                           },
                           "minScore": {
-                            "$ref": "#/$defs/_h228"
+                            "$ref": "#/$defs/_h229"
                           },
                           "minTier": {
                             "anyOf": [
@@ -23610,7 +23631,7 @@
                                 "$ref": "#/$defs/_h51"
                               },
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "depth": {
                                 "$ref": "#/$defs/_h99"
@@ -23653,7 +23674,7 @@
                                 "$ref": "#/$defs/_h51"
                               },
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "depth": {
                                 "$ref": "#/$defs/_h99"
@@ -23690,7 +23711,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "confidence": {
-                                "$ref": "#/$defs/_h327"
+                                "$ref": "#/$defs/_h328"
                               },
                               "depth": {
                                 "$ref": "#/$defs/_h99"
@@ -23760,7 +23781,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -23885,13 +23906,13 @@
               "$ref": "#/$defs/_h18"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchKeys": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             },
             "matchRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "minified": {
               "const": true
@@ -23942,7 +23963,7 @@
               "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "ssoUrl": {
               "type": "string"
@@ -23972,7 +23993,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -24022,13 +24043,13 @@
               "$ref": "#/$defs/_h18"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchKeys": {
-              "$ref": "#/$defs/_h150"
+              "$ref": "#/$defs/_h151"
             },
             "matchRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "minified": {
               "const": true
@@ -24079,7 +24100,7 @@
               "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
-              "$ref": "#/$defs/_h217"
+              "$ref": "#/$defs/_h218"
             },
             "ssoUrl": {
               "type": "string"
@@ -24109,7 +24130,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -24137,7 +24158,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -24173,7 +24194,7 @@
                             "$ref": "#/$defs/_h54"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "view": {
                             "const": "content"
@@ -24207,7 +24228,7 @@
                             "$ref": "#/$defs/_h54"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "regexEngine": {
                             "$ref": "#/$defs/RegexEngine"
@@ -24254,7 +24275,7 @@
                             "$ref": "#/$defs/_h54"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "view": {
                             "const": "compact"
@@ -24289,7 +24310,7 @@
                             "$ref": "#/$defs/_h54"
                           },
                           "ranges": {
-                            "$ref": "#/$defs/_h133"
+                            "$ref": "#/$defs/_h134"
                           },
                           "regexEngine": {
                             "$ref": "#/$defs/RegexEngine"
@@ -24331,7 +24352,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -24480,7 +24501,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -24590,7 +24611,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -24700,7 +24721,7 @@
               "$ref": "#/$defs/_h30"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -24728,7 +24749,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -24980,7 +25001,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -25082,7 +25103,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25106,7 +25127,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25187,7 +25208,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25225,7 +25246,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25249,7 +25270,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25330,7 +25351,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25368,7 +25389,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25392,7 +25413,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25473,7 +25494,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25511,7 +25532,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25535,7 +25556,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25616,7 +25637,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25654,7 +25675,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25678,7 +25699,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25759,7 +25780,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25797,7 +25818,7 @@
               "$ref": "#/$defs/_h30"
             },
             "files": {
-              "$ref": "#/$defs/_h8"
+              "$ref": "#/$defs/_h7"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -25821,7 +25842,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matches": {
-              "$ref": "#/$defs/_h206"
+              "$ref": "#/$defs/_h207"
             },
             "next": {
               "$ref": "#/$defs/_h21"
@@ -25902,7 +25923,7 @@
               "type": "string"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -25956,7 +25977,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -26325,7 +26346,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -26546,7 +26567,7 @@
       "additionalProperties": false,
       "properties": {
         "confidence": {
-          "$ref": "#/$defs/_h327"
+          "$ref": "#/$defs/_h328"
         },
         "config": {
           "type": "string"
@@ -26981,16 +27002,19 @@
           "$ref": "#/$defs/_h0"
         },
         "matchedLines": {
-          "$ref": "#/$defs/_h237"
+          "$ref": "#/$defs/_h238"
         },
         "matches": {
-          "$ref": "#/$defs/_h136"
+          "$ref": "#/$defs/_h137"
         },
         "path": {
           "type": "string"
         },
         "source": {
           "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/$defs/_h132"
         }
       },
       "required": [
@@ -27055,7 +27079,7 @@
               "$ref": "#/$defs/_h18"
             },
             "via": {
-              "$ref": "#/$defs/_h132"
+              "$ref": "#/$defs/_h133"
             }
           },
           "required": [
@@ -27076,7 +27100,7 @@
               "$ref": "#/$defs/OutputLspLocation"
             },
             "via": {
-              "$ref": "#/$defs/_h132"
+              "$ref": "#/$defs/_h133"
             }
           },
           "required": [
@@ -27135,7 +27159,7 @@
               "$ref": "#/$defs/_h259"
             },
             "source": {
-              "$ref": "#/$defs/_h225"
+              "$ref": "#/$defs/_h226"
             },
             "symbolName": {
               "type": "string"
@@ -27198,7 +27222,7 @@
               "$ref": "#/$defs/_h259"
             },
             "source": {
-              "$ref": "#/$defs/_h225"
+              "$ref": "#/$defs/_h226"
             },
             "symbolName": {
               "type": "string"
@@ -27261,7 +27285,7 @@
               "$ref": "#/$defs/_h259"
             },
             "source": {
-              "$ref": "#/$defs/_h225"
+              "$ref": "#/$defs/_h226"
             },
             "symbolName": {
               "type": "string"
@@ -27324,7 +27348,7 @@
               "$ref": "#/$defs/_h259"
             },
             "source": {
-              "$ref": "#/$defs/_h225"
+              "$ref": "#/$defs/_h226"
             },
             "symbolName": {
               "type": "string"
@@ -27348,10 +27372,10 @@
       "additionalProperties": false,
       "properties": {
         "end": {
-          "$ref": "#/$defs/_h139"
+          "$ref": "#/$defs/_h140"
         },
         "start": {
-          "$ref": "#/$defs/_h139"
+          "$ref": "#/$defs/_h140"
         }
       },
       "required": [
@@ -27526,7 +27550,7 @@
               "$ref": "#/$defs/_h316"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "parsed"
@@ -27548,7 +27572,7 @@
               "const": "syntaxRecovery"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "recovered"
@@ -27568,7 +27592,7 @@
               "const": "assessmentUnavailable"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "notAssessed"
@@ -28112,7 +28136,7 @@
               "$ref": "#/$defs/_h0"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h237"
+              "$ref": "#/$defs/_h238"
             },
             "matchIndices": {
               "$ref": "#/$defs/_h367"
@@ -28258,7 +28282,7 @@
       "title": "PartialReason"
     },
     "QueryAsset": {
-      "$ref": "#/$defs/_h338"
+      "$ref": "#/$defs/_h339"
     },
     "QueryAssets": {
       "$ref": "#/$defs/_h80"
@@ -28297,16 +28321,16 @@
       "$ref": "#/$defs/_h84"
     },
     "QueryModels": {
-      "$ref": "#/$defs/_h218"
+      "$ref": "#/$defs/_h219"
     },
     "QuerySections": {
       "$ref": "#/$defs/_h98"
     },
     "QuerySectionsResume": {
-      "$ref": "#/$defs/_h203"
+      "$ref": "#/$defs/_h204"
     },
     "QueryToolRowsSource": {
-      "$ref": "#/$defs/_h234"
+      "$ref": "#/$defs/_h235"
     },
     "QueryUrlSource": {
       "$ref": "#/$defs/_h177"
@@ -28507,7 +28531,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -28567,7 +28591,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -28650,7 +28674,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -28710,7 +28734,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -28793,7 +28817,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -28853,7 +28877,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -28936,7 +28960,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -28996,7 +29020,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -29079,7 +29103,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -29139,7 +29163,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -29222,7 +29246,7 @@
               "type": "string"
             },
             "moduleOnly": {
-              "$ref": "#/$defs/_h142"
+              "$ref": "#/$defs/_h143"
             },
             "nearestVersions": {
               "$ref": "#/$defs/_h30"
@@ -29282,7 +29306,7 @@
               "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -29328,7 +29352,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -29337,7 +29361,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "ecosystem": {
-                            "$ref": "#/$defs/_h204"
+                            "$ref": "#/$defs/_h205"
                           },
                           "operation": {
                             "const": "package"
@@ -29476,7 +29500,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -29566,7 +29590,7 @@
               "$ref": "#/$defs/_h375"
             },
             {
-              "$ref": "#/$defs/_h157"
+              "$ref": "#/$defs/_h158"
             }
           ]
         },
@@ -29718,7 +29742,7 @@
               "type": "string"
             },
             "summary": {
-              "$ref": "#/$defs/_h214"
+              "$ref": "#/$defs/_h215"
             },
             "terminalLimit": {
               "type": "boolean"
@@ -29736,10 +29760,10 @@
               "$ref": "#/$defs/_h30"
             },
             "window": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h327"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -29834,7 +29858,7 @@
               "type": "string"
             },
             "summary": {
-              "$ref": "#/$defs/_h214"
+              "$ref": "#/$defs/_h215"
             },
             "terminalLimit": {
               "type": "boolean"
@@ -29852,10 +29876,10 @@
               "$ref": "#/$defs/_h30"
             },
             "window": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h327"
             },
             "worktree": {
-              "$ref": "#/$defs/_h163"
+              "$ref": "#/$defs/_h132"
             }
           },
           "required": [
@@ -29883,7 +29907,7 @@
               "additionalProperties": false,
               "properties": {
                 "mainGoal": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "queries": {
                   "items": {
@@ -29904,7 +29928,7 @@
                             "$ref": "#/$defs/_h79"
                           },
                           "extensions": {
-                            "$ref": "#/$defs/_h215"
+                            "$ref": "#/$defs/_h216"
                           },
                           "include": {
                             "$ref": "#/$defs/_h79"
@@ -29968,7 +29992,7 @@
                             "$ref": "#/$defs/_h79"
                           },
                           "extensions": {
-                            "$ref": "#/$defs/_h215"
+                            "$ref": "#/$defs/_h216"
                           },
                           "include": {
                             "$ref": "#/$defs/_h79"
@@ -30030,7 +30054,7 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "by": {
-                                    "$ref": "#/$defs/_h339"
+                                    "$ref": "#/$defs/_h340"
                                   },
                                   "order": {
                                     "$ref": "#/$defs/SortOrder"
@@ -30077,7 +30101,7 @@
                   "type": "array"
                 },
                 "reasoning": {
-                  "$ref": "#/$defs/_h146"
+                  "$ref": "#/$defs/_h147"
                 },
                 "responseChars": {
                   "$ref": "#/$defs/_h99"
@@ -30434,7 +30458,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "8cb373498353b6986c112984db8042e8f5a135f5ac630771023263794afda46a",
+  "fingerprint": "49f2e3c16f103f9c1f3e34d1d97b06389f695ec4c7f584b1912caf2cd3dd4253",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,
@@ -30738,7 +30762,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -30776,7 +30800,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -30845,13 +30869,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -30863,7 +30887,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -31049,13 +31073,13 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/_h238"
+                      "$ref": "#/$defs/_h239"
                     },
                     {
                       "$ref": "#/$defs/_h187"
@@ -31064,7 +31088,7 @@
                       "$ref": "#/$defs/_h178"
                     },
                     {
-                      "$ref": "#/$defs/_h216"
+                      "$ref": "#/$defs/_h217"
                     },
                     {
                       "$ref": "#/$defs/_h175"
@@ -31079,10 +31103,10 @@
                       "$ref": "#/$defs/_h166"
                     },
                     {
-                      "$ref": "#/$defs/_h160"
+                      "$ref": "#/$defs/_h161"
                     },
                     {
-                      "$ref": "#/$defs/_h143"
+                      "$ref": "#/$defs/_h144"
                     },
                     {
                       "$ref": "#/$defs/_h193"
@@ -31094,13 +31118,13 @@
                       "$ref": "#/$defs/_h197"
                     },
                     {
-                      "$ref": "#/$defs/_h145"
+                      "$ref": "#/$defs/_h146"
                     },
                     {
                       "$ref": "#/$defs/_h107"
                     },
                     {
-                      "$ref": "#/$defs/_h211"
+                      "$ref": "#/$defs/_h212"
                     },
                     {
                       "$ref": "#/$defs/_h113"
@@ -31118,7 +31142,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -31202,13 +31226,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -31220,7 +31244,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -31755,7 +31779,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "$ref": "#/$defs/_h238"
+            "$ref": "#/$defs/_h239"
           },
           {
             "$ref": "#/$defs/_h187"
@@ -31764,7 +31788,7 @@
             "$ref": "#/$defs/_h178"
           },
           {
-            "$ref": "#/$defs/_h216"
+            "$ref": "#/$defs/_h217"
           },
           {
             "$ref": "#/$defs/_h175"
@@ -31779,10 +31803,10 @@
             "$ref": "#/$defs/_h166"
           },
           {
-            "$ref": "#/$defs/_h160"
+            "$ref": "#/$defs/_h161"
           },
           {
-            "$ref": "#/$defs/_h143"
+            "$ref": "#/$defs/_h144"
           },
           {
             "$ref": "#/$defs/_h193"
@@ -31794,13 +31818,13 @@
             "$ref": "#/$defs/_h197"
           },
           {
-            "$ref": "#/$defs/_h145"
+            "$ref": "#/$defs/_h146"
           },
           {
             "$ref": "#/$defs/_h107"
           },
           {
-            "$ref": "#/$defs/_h211"
+            "$ref": "#/$defs/_h212"
           },
           {
             "$ref": "#/$defs/_h113"
@@ -32365,7 +32389,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -32376,7 +32400,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -32445,13 +32469,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -32463,7 +32487,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -32734,13 +32758,13 @@
             "$ref": "#/$defs/_h10"
           },
           {
-            "$ref": "#/$defs/_h218"
+            "$ref": "#/$defs/_h219"
           },
           {
             "$ref": "#/$defs/_h98"
           },
           {
-            "$ref": "#/$defs/_h203"
+            "$ref": "#/$defs/_h204"
           }
         ],
         "x-checks": [
@@ -33207,7 +33231,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -33216,10 +33240,10 @@
                       "$ref": "#/$defs/_h44"
                     },
                     {
-                      "$ref": "#/$defs/_h156"
+                      "$ref": "#/$defs/_h157"
                     },
                     {
-                      "$ref": "#/$defs/_h209"
+                      "$ref": "#/$defs/_h210"
                     }
                   ]
                 },
@@ -33228,7 +33252,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -33293,13 +33317,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -33311,7 +33335,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -33332,6 +33356,7 @@
         "optional": [
           "/data/coverage",
           "/data/coverage/reason",
+          "/data/createdAt",
           "/data/isPartial",
           "/data/next",
           "/data/owner",
@@ -33368,10 +33393,10 @@
             "$ref": "#/$defs/_h44"
           },
           {
-            "$ref": "#/$defs/_h156"
+            "$ref": "#/$defs/_h157"
           },
           {
-            "$ref": "#/$defs/_h209"
+            "$ref": "#/$defs/_h210"
           }
         ]
       },
@@ -33529,7 +33554,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -33542,7 +33567,7 @@
                       "$ref": "#/$defs/_h79"
                     },
                     "extensions": {
-                      "$ref": "#/$defs/_h215"
+                      "$ref": "#/$defs/_h216"
                     },
                     "fields": {
                       "$ref": "#/$defs/_h313"
@@ -33557,13 +33582,13 @@
                       "$ref": "#/$defs/_h73"
                     },
                     "limit": {
-                      "$ref": "#/$defs/_h244"
+                      "$ref": "#/$defs/_h245"
                     },
                     "listed": {
                       "$ref": "#/$defs/_h393"
                     },
                     "matched": {
-                      "$ref": "#/$defs/_h239"
+                      "$ref": "#/$defs/_h240"
                     },
                     "matchIn": {
                       "$ref": "#/$defs/_h353"
@@ -33696,7 +33721,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -33763,13 +33788,13 @@
                           "$ref": "#/$defs/_h0"
                         },
                         "meta": {
-                          "$ref": "#/$defs/_h12"
+                          "$ref": "#/$defs/_h13"
                         },
                         "rowPart": {
                           "$ref": "#/$defs/_h25"
                         },
                         "status": {
-                          "$ref": "#/$defs/_h159"
+                          "$ref": "#/$defs/_h160"
                         }
                       },
                       "required": [
@@ -33851,7 +33876,7 @@
                           "$ref": "#/$defs/_h0"
                         },
                         "meta": {
-                          "$ref": "#/$defs/_h12"
+                          "$ref": "#/$defs/_h13"
                         },
                         "rowPart": {
                           "$ref": "#/$defs/_h25"
@@ -33872,7 +33897,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -33977,7 +34002,7 @@
             "$ref": "#/$defs/_h79"
           },
           "extensions": {
-            "$ref": "#/$defs/_h215"
+            "$ref": "#/$defs/_h216"
           },
           "fields": {
             "$ref": "#/$defs/_h313"
@@ -33992,13 +34017,13 @@
             "$ref": "#/$defs/_h73"
           },
           "limit": {
-            "$ref": "#/$defs/_h244"
+            "$ref": "#/$defs/_h245"
           },
           "listed": {
             "$ref": "#/$defs/_h393"
           },
           "matched": {
-            "$ref": "#/$defs/_h239"
+            "$ref": "#/$defs/_h240"
           },
           "matchIn": {
             "$ref": "#/$defs/_h353"
@@ -34218,7 +34243,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -34227,10 +34252,10 @@
                       "$ref": "#/$defs/_h75"
                     },
                     {
-                      "$ref": "#/$defs/_h224"
+                      "$ref": "#/$defs/_h225"
                     },
                     {
-                      "$ref": "#/$defs/_h227"
+                      "$ref": "#/$defs/_h228"
                     }
                   ]
                 },
@@ -34239,7 +34264,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -34308,13 +34333,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -34326,7 +34351,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -34401,10 +34426,10 @@
             "$ref": "#/$defs/_h75"
           },
           {
-            "$ref": "#/$defs/_h224"
+            "$ref": "#/$defs/_h225"
           },
           {
-            "$ref": "#/$defs/_h227"
+            "$ref": "#/$defs/_h228"
           }
         ]
       },
@@ -34543,7 +34568,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -34552,7 +34577,7 @@
                       "$ref": "#/$defs/_h261"
                     },
                     {
-                      "$ref": "#/$defs/_h233"
+                      "$ref": "#/$defs/_h234"
                     },
                     {
                       "$ref": "#/$defs/_h164"
@@ -34561,10 +34586,10 @@
                       "$ref": "#/$defs/_h255"
                     },
                     {
-                      "$ref": "#/$defs/_h231"
+                      "$ref": "#/$defs/_h232"
                     },
                     {
-                      "$ref": "#/$defs/_h161"
+                      "$ref": "#/$defs/_h162"
                     },
                     {
                       "$ref": "#/$defs/_h256"
@@ -34576,7 +34601,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -34641,13 +34666,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -34659,7 +34684,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -34728,7 +34753,7 @@
             "$ref": "#/$defs/_h261"
           },
           {
-            "$ref": "#/$defs/_h233"
+            "$ref": "#/$defs/_h234"
           },
           {
             "$ref": "#/$defs/_h164"
@@ -34737,10 +34762,10 @@
             "$ref": "#/$defs/_h255"
           },
           {
-            "$ref": "#/$defs/_h231"
+            "$ref": "#/$defs/_h232"
           },
           {
-            "$ref": "#/$defs/_h161"
+            "$ref": "#/$defs/_h162"
           },
           {
             "$ref": "#/$defs/_h256"
@@ -35045,7 +35070,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -35057,10 +35082,10 @@
                       "$ref": "#/$defs/_h67"
                     },
                     {
-                      "$ref": "#/$defs/_h141"
+                      "$ref": "#/$defs/_h142"
                     },
                     {
-                      "$ref": "#/$defs/_h138"
+                      "$ref": "#/$defs/_h139"
                     },
                     {
                       "$ref": "#/$defs/_h124"
@@ -35081,7 +35106,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -35146,13 +35171,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -35164,7 +35189,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -35244,10 +35269,10 @@
             "$ref": "#/$defs/_h67"
           },
           {
-            "$ref": "#/$defs/_h141"
+            "$ref": "#/$defs/_h142"
           },
           {
-            "$ref": "#/$defs/_h138"
+            "$ref": "#/$defs/_h139"
           },
           {
             "$ref": "#/$defs/_h124"
@@ -35632,7 +35657,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -35656,13 +35681,13 @@
                       "$ref": "#/$defs/_h125"
                     },
                     {
-                      "$ref": "#/$defs/_h153"
+                      "$ref": "#/$defs/_h154"
                     },
                     {
                       "$ref": "#/$defs/_h120"
                     },
                     {
-                      "$ref": "#/$defs/_h205"
+                      "$ref": "#/$defs/_h206"
                     }
                   ],
                   "x-checks": [
@@ -35760,7 +35785,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -35832,13 +35857,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -35850,7 +35875,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -36048,13 +36073,13 @@
             "$ref": "#/$defs/_h125"
           },
           {
-            "$ref": "#/$defs/_h153"
+            "$ref": "#/$defs/_h154"
           },
           {
             "$ref": "#/$defs/_h120"
           },
           {
-            "$ref": "#/$defs/_h205"
+            "$ref": "#/$defs/_h206"
           }
         ],
         "x-checks": [
@@ -36498,19 +36523,19 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/_h134"
+                      "$ref": "#/$defs/_h135"
                     },
                     {
                       "$ref": "#/$defs/_h195"
                     },
                     {
-                      "$ref": "#/$defs/_h144"
+                      "$ref": "#/$defs/_h145"
                     },
                     {
                       "$ref": "#/$defs/_h186"
@@ -36528,7 +36553,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -36593,13 +36618,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -36611,7 +36636,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -36681,13 +36706,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "$ref": "#/$defs/_h134"
+            "$ref": "#/$defs/_h135"
           },
           {
             "$ref": "#/$defs/_h195"
           },
           {
-            "$ref": "#/$defs/_h144"
+            "$ref": "#/$defs/_h145"
           },
           {
             "$ref": "#/$defs/_h186"
@@ -36901,7 +36926,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "$ref": "#/$defs/_h154"
+            "$ref": "#/$defs/_h155"
           },
           {
             "$ref": "#/$defs/_h19"
@@ -36962,13 +36987,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -36980,7 +37005,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -37152,7 +37177,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -37173,7 +37198,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -37240,13 +37265,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -37258,7 +37283,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -37284,9 +37309,11 @@
           "/data/files/*/*~1/*/matches/*/line",
           "/data/files/*/*~1/*/pagination",
           "/data/files/*/*~1/*/pagination/oversized",
+          "/data/files/*/*~1/*/worktree",
           "/data/files/*/matches/*/line",
           "/data/files/*/pagination",
           "/data/files/*/pagination/oversized",
+          "/data/files/*/worktree",
           "/data/filesScanned",
           "/data/isPartial",
           "/data/next",
@@ -37530,7 +37557,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -37548,7 +37575,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -37615,13 +37642,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -37633,7 +37660,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -37941,7 +37968,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -37953,10 +37980,10 @@
                       "$ref": "#/$defs/_h88"
                     },
                     {
-                      "$ref": "#/$defs/_h222"
+                      "$ref": "#/$defs/_h223"
                     },
                     {
-                      "$ref": "#/$defs/_h208"
+                      "$ref": "#/$defs/_h209"
                     },
                     {
                       "$ref": "#/$defs/_h127"
@@ -38073,7 +38100,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -38141,13 +38168,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -38159,7 +38186,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -38201,6 +38228,7 @@
           "/data/files/*/*~1/*/symbols/*/sourceDigest",
           "/data/files/*/*~1/*/symbols/*/sourceOrigin",
           "/data/files/*/*~1/*/symbols/*/sourceRange",
+          "/data/files/*/*~1/*/worktree",
           "/data/files/*/declarations/*/sourceDigest",
           "/data/files/*/declarations/*/sourceOrigin",
           "/data/files/*/declarations/*/sourceRange",
@@ -38220,6 +38248,7 @@
           "/data/files/*/symbols/*/sourceDigest",
           "/data/files/*/symbols/*/sourceOrigin",
           "/data/files/*/symbols/*/sourceRange",
+          "/data/files/*/worktree",
           "/data/filesScanned",
           "/data/isPartial",
           "/data/next",
@@ -38742,10 +38771,10 @@
             "$ref": "#/$defs/_h88"
           },
           {
-            "$ref": "#/$defs/_h222"
+            "$ref": "#/$defs/_h223"
           },
           {
-            "$ref": "#/$defs/_h208"
+            "$ref": "#/$defs/_h209"
           },
           {
             "$ref": "#/$defs/_h127"
@@ -39074,7 +39103,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -39083,7 +39112,7 @@
                       "$ref": "#/$defs/_h272"
                     },
                     {
-                      "$ref": "#/$defs/_h246"
+                      "$ref": "#/$defs/_h247"
                     },
                     {
                       "$ref": "#/$defs/_h165"
@@ -39092,10 +39121,10 @@
                       "$ref": "#/$defs/_h268"
                     },
                     {
-                      "$ref": "#/$defs/_h241"
+                      "$ref": "#/$defs/_h242"
                     },
                     {
-                      "$ref": "#/$defs/_h162"
+                      "$ref": "#/$defs/_h163"
                     },
                     {
                       "$ref": "#/$defs/_h269"
@@ -39107,7 +39136,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -39172,13 +39201,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -39190,7 +39219,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -39262,7 +39291,7 @@
             "$ref": "#/$defs/_h272"
           },
           {
-            "$ref": "#/$defs/_h246"
+            "$ref": "#/$defs/_h247"
           },
           {
             "$ref": "#/$defs/_h165"
@@ -39271,10 +39300,10 @@
             "$ref": "#/$defs/_h268"
           },
           {
-            "$ref": "#/$defs/_h241"
+            "$ref": "#/$defs/_h242"
           },
           {
-            "$ref": "#/$defs/_h162"
+            "$ref": "#/$defs/_h163"
           },
           {
             "$ref": "#/$defs/_h269"
@@ -39570,7 +39599,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -39585,10 +39614,10 @@
                       "$ref": "#/$defs/_h119"
                     },
                     {
-                      "$ref": "#/$defs/_h151"
+                      "$ref": "#/$defs/_h152"
                     },
                     {
-                      "$ref": "#/$defs/_h158"
+                      "$ref": "#/$defs/_h159"
                     },
                     {
                       "$ref": "#/$defs/_h182"
@@ -39600,10 +39629,10 @@
                       "$ref": "#/$defs/_h199"
                     },
                     {
-                      "$ref": "#/$defs/_h212"
+                      "$ref": "#/$defs/_h213"
                     },
                     {
-                      "$ref": "#/$defs/_h226"
+                      "$ref": "#/$defs/_h227"
                     }
                   ]
                 },
@@ -39612,7 +39641,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -39681,13 +39710,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -39699,7 +39728,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -39739,6 +39768,7 @@
           "/data/files/*/*~1/*/matches/*/to/source",
           "/data/files/*/*~1/*/matches/*/via/source",
           "/data/files/*/*~1/*/source",
+          "/data/files/*/*~1/*/worktree",
           "/data/files/*/matches/*/from/source",
           "/data/files/*/matches/*/metavarRanges",
           "/data/files/*/matches/*/source",
@@ -39748,6 +39778,7 @@
           "/data/files/*/matches/*/to/source",
           "/data/files/*/matches/*/via/source",
           "/data/files/*/source",
+          "/data/files/*/worktree",
           "/data/hover/line",
           "/data/isPartial",
           "/data/matchCount",
@@ -40256,10 +40287,10 @@
             "$ref": "#/$defs/_h119"
           },
           {
-            "$ref": "#/$defs/_h151"
+            "$ref": "#/$defs/_h152"
           },
           {
-            "$ref": "#/$defs/_h158"
+            "$ref": "#/$defs/_h159"
           },
           {
             "$ref": "#/$defs/_h182"
@@ -40271,10 +40302,10 @@
             "$ref": "#/$defs/_h199"
           },
           {
-            "$ref": "#/$defs/_h212"
+            "$ref": "#/$defs/_h213"
           },
           {
-            "$ref": "#/$defs/_h226"
+            "$ref": "#/$defs/_h227"
           }
         ]
       },
@@ -40642,7 +40673,7 @@
             "additionalProperties": false,
             "properties": {
               "mainGoal": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "queries": {
                 "items": {
@@ -40654,10 +40685,10 @@
                       "$ref": "#/$defs/_h282"
                     },
                     {
-                      "$ref": "#/$defs/_h242"
+                      "$ref": "#/$defs/_h243"
                     },
                     {
-                      "$ref": "#/$defs/_h229"
+                      "$ref": "#/$defs/_h230"
                     },
                     {
                       "$ref": "#/$defs/_h251"
@@ -40729,7 +40760,7 @@
                 "type": "array"
               },
               "reasoning": {
-                "$ref": "#/$defs/_h146"
+                "$ref": "#/$defs/_h147"
               },
               "responseChars": {
                 "$ref": "#/$defs/_h99"
@@ -40798,13 +40829,13 @@
                       "$ref": "#/$defs/_h0"
                     },
                     "meta": {
-                      "$ref": "#/$defs/_h12"
+                      "$ref": "#/$defs/_h13"
                     },
                     "rowPart": {
                       "$ref": "#/$defs/_h25"
                     },
                     "status": {
-                      "$ref": "#/$defs/_h159"
+                      "$ref": "#/$defs/_h160"
                     }
                   },
                   "required": [
@@ -40816,7 +40847,7 @@
                 "type": "array"
               },
               "shared": {
-                "$ref": "#/$defs/_h7"
+                "$ref": "#/$defs/_h8"
               },
               "warnings": {
                 "$ref": "#/$defs/_h30"
@@ -40925,10 +40956,10 @@
             "$ref": "#/$defs/_h282"
           },
           {
-            "$ref": "#/$defs/_h242"
+            "$ref": "#/$defs/_h243"
           },
           {
-            "$ref": "#/$defs/_h229"
+            "$ref": "#/$defs/_h230"
           },
           {
             "$ref": "#/$defs/_h251"

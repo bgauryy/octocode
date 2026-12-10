@@ -269,7 +269,7 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
         return;
     }
 
-    let order = lpt_candidate_order(&candidates, workers);
+    let (order, known_stamps) = lpt_candidate_order_with_stamps(&candidates, workers);
     let slots: Vec<OnceLock<SlotOutcome>> =
         (0..candidates.len()).map(|_| OnceLock::new()).collect();
     let run_worker = || {
@@ -288,9 +288,11 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
             if scope.halted() {
                 break;
             }
-            scope.search_entry(
+            let known_stamp = known_stamps.get(walk_idx).copied().flatten();
+            let _ = scope.search_entry_stamped(
                 &worker_state,
                 &candidates[walk_idx],
+                known_stamp,
                 &mut files,
                 &mut worker_recs,
             );
@@ -325,10 +327,6 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
     assemble_walk_order_slots(state, slots);
 }
 
-/// Upper bound on candidate `symlink_metadata` probes for LPT scheduling so
-/// very large cold walks never pay an unbounded `lstat` pass up front.
-const MAX_LPT_STAT_CANDIDATES: usize = 16_384;
-
 struct SlotOutcome {
     rec: Option<Box<FileRec>>,
     first_error: Option<Box<str>>,
@@ -337,30 +335,50 @@ struct SlotOutcome {
 /// Longest-processing-time-first execution order over `candidates`: larger
 /// files run first so a late multi-megabyte file never becomes a single-worker
 /// tail straggler, while equal-sized files keep their ascending walk index.
+#[cfg(test)]
 fn lpt_candidate_order(candidates: &[PathBuf], workers: usize) -> Vec<usize> {
-    let len = candidates.len();
-    let mut order: Vec<usize> = (0..len).collect();
-    if len <= 1 || len > MAX_LPT_STAT_CANDIDATES {
-        return order;
-    }
-    let sizes = candidate_sizes(candidates, workers);
-    order.sort_unstable_by(|&a, &b| {
-        let size_a = sizes.get(a).copied().unwrap_or(0);
-        let size_b = sizes.get(b).copied().unwrap_or(0);
-        size_b.cmp(&size_a).then_with(|| a.cmp(&b))
-    });
-    order
+    lpt_candidate_order_with_stamps(candidates, workers).0
 }
 
-fn candidate_sizes(candidates: &[PathBuf], workers: usize) -> Vec<u64> {
-    let stat_len = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |meta| meta.len());
+fn lpt_candidate_order_with_stamps(
+    candidates: &[PathBuf],
+    workers: usize,
+) -> (Vec<usize>, Vec<Option<crate::stamp::SourceStamp>>) {
+    let len = candidates.len();
+    let mut order: Vec<usize> = (0..len).collect();
+    if len <= 1 {
+        return (order, Vec::new());
+    }
+    let stats = candidate_stats(candidates, workers);
+    order.sort_unstable_by(|&a, &b| {
+        let size_a = stats.get(a).map_or(0, |(sz, _)| *sz);
+        let size_b = stats.get(b).map_or(0, |(sz, _)| *sz);
+        size_b.cmp(&size_a).then_with(|| a.cmp(&b))
+    });
+    let stamps = stats.into_iter().map(|(_, stamp)| stamp).collect();
+    (order, stamps)
+}
+
+type CandidateStat = (u64, Option<crate::stamp::SourceStamp>);
+
+fn candidate_stats(candidates: &[PathBuf], workers: usize) -> Vec<CandidateStat> {
+    let stat_entry = |path: &Path| {
+        std::fs::symlink_metadata(path).map_or((0, None), |meta| {
+            let stamp = meta
+                .file_type()
+                .is_file()
+                .then(|| crate::stamp::SourceStamp::of(&meta))
+                .flatten();
+            (meta.len(), stamp)
+        })
+    };
     if candidates.len() < 256 || workers <= 1 {
-        return candidates.iter().map(|path| stat_len(path)).collect();
+        return candidates.iter().map(|path| stat_entry(path)).collect();
     }
     let chunk_len = candidates.len().div_ceil(workers).max(1);
     let chunks: Vec<&[PathBuf]> = candidates.chunks(chunk_len).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<std::sync::OnceLock<Vec<u64>>> = (0..chunks.len())
+    let results: Vec<std::sync::OnceLock<Vec<CandidateStat>>> = (0..chunks.len())
         .map(|_| std::sync::OnceLock::new())
         .collect();
     if let Err(panic) = crate::cpu::run_parallel(chunks.len().min(workers), |_| {
@@ -368,7 +386,7 @@ fn candidate_sizes(candidates: &[PathBuf], workers: usize) -> Vec<u64> {
             let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             chunks.get(idx).map(|chunk| (idx, *chunk))
         } {
-            let _ = results[idx].set(chunk.iter().map(|path| stat_len(path)).collect());
+            let _ = results[idx].set(chunk.iter().map(|path| stat_entry(path)).collect());
         }
     }) {
         panic.resume_unwind();

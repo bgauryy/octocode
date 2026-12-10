@@ -219,3 +219,107 @@ fn byte_admission_re_evaluates_dynamic_limit_for_queued_waiters() {
 
     assert!(admitted.expect("queued waiter stayed stuck on stale pre-loop limit"));
 }
+
+static HOOK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn count_hook_run() {
+    HOOK_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The binary's allocator gives back its free pages with every release.
+#[test]
+fn a_release_runs_the_allocator_hook() {
+    super::on_release(count_hook_run);
+    let before = HOOK_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    super::release_freed_memory();
+    assert!(HOOK_RUNS.load(std::sync::atomic::Ordering::Relaxed) > before);
+}
+
+const MB: u64 = 1024 * 1024;
+
+/// The footprint a test's calls read, one per test: tests share the process.
+macro_rules! footprint {
+    ($name:ident, $read:ident) => {
+        static $name: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100 * MB);
+        fn $read() -> Option<u64> {
+            Some($name.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    };
+}
+
+fn grow(footprint: &std::sync::atomic::AtomicU64, bytes: u64) {
+    footprint.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn threshold() -> u64 {
+    crate::num::saturating_u64(super::RELIEF_THRESHOLD_BYTES)
+}
+
+footprint!(SMALL, small_footprint);
+
+/// A call that grew the process by no more than the relief threshold
+/// releases nothing, even as the last one running.
+#[test]
+fn a_small_call_releases_nothing() {
+    let calls = super::Calls::new(small_footprint);
+    let call = calls.start();
+    grow(&SMALL, threshold());
+    assert!(!call.ended());
+}
+
+footprint!(HEAVY, heavy_footprint);
+
+/// Calls that grew the process past the threshold release when the last of
+/// them ends, never while another runs; the next calls grow from there.
+#[test]
+fn the_last_of_calls_that_grew_the_process_releases() {
+    let calls = super::Calls::new(heavy_footprint);
+    let (first, second) = (calls.start(), calls.start());
+    grow(&HEAVY, threshold() + 1);
+    assert!(!first.ended(), "another call is running");
+    assert!(second.ended());
+    let third = calls.start();
+    grow(&HEAVY, 1);
+    assert!(!third.ended(), "grown from the last release's footprint");
+}
+
+footprint!(DROPPED, dropped_footprint);
+
+/// A cancelled call (dropped, never ended) still ends: the call after it is
+/// the only one running.
+#[test]
+fn a_dropped_call_ends_without_a_release() {
+    let calls = super::Calls::new(dropped_footprint);
+    drop(calls.start());
+    let call = calls.start();
+    grow(&DROPPED, threshold() + 1);
+    assert!(call.ended());
+}
+
+/// A footprint that cannot be read releases nothing.
+#[test]
+fn an_unreadable_footprint_releases_nothing() {
+    let calls = super::Calls::new(|| None);
+    assert!(!calls.start().ended());
+}
+
+/// Kept bytes count against the budget as a reservation: memo entries give
+/// way, what cannot fit with every memo emptied is refused, and what is given
+/// back is free again.
+#[test]
+fn kept_bytes_count_against_the_budget() {
+    static BUDGET: octocode_io::memo::MemoryBudget =
+        octocode_io::memo::MemoryBudget::new(|| 10 * 1024 * 1024);
+    static KEPT: std::sync::Mutex<Option<octocode_io::memo::Reservation<'static>>> =
+        std::sync::Mutex::new(None);
+    assert!(super::keep_in(&BUDGET, &KEPT, 4 * 1024 * 1024));
+    assert!(super::keep_in(&BUDGET, &KEPT, 4 * 1024 * 1024));
+    assert_eq!(BUDGET.reserved(), 8 * 1024 * 1024);
+    assert!(
+        !super::keep_in(&BUDGET, &KEPT, 4 * 1024 * 1024),
+        "past the limit"
+    );
+    super::unkeep_in(&KEPT, 6 * 1024 * 1024);
+    assert_eq!(BUDGET.reserved(), 2 * 1024 * 1024);
+    assert!(super::keep_in(&BUDGET, &KEPT, 4 * 1024 * 1024));
+}

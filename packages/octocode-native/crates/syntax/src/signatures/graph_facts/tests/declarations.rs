@@ -436,9 +436,13 @@ fn enum_members_are_declarations_of_their_enum() {
     ]);
     // The tree-sitter lane TypeScript falls back to names them as oxc does.
     let source = "enum E { A, B = 2 }\n";
-    let facts = extract_graph_facts_with_metadata_with_extension(source, "en.ts", "ts")
-        .expect("tree-sitter graph facts")
-        .facts;
+    let facts = extract_graph_facts_with_metadata_with_extension(
+        &AdmittedSource::from_text(source),
+        "en.ts",
+        "ts",
+    )
+    .expect("tree-sitter graph facts")
+    .facts;
     assert_declares(
         "tree-sitter",
         "en.ts",
@@ -479,9 +483,13 @@ fn keyword_named_declarations_survive_outside_the_js_family() {
 #[test]
 fn tree_sitter_typescript_declarations_keep_their_kinds() {
     let source = "export type Id = string;\nexport abstract class Shape {}\nnamespace Geo { export const x = 1; }\n";
-    let facts = extract_graph_facts_with_metadata_with_extension(source, "a.ts", "ts")
-        .expect("tree-sitter graph facts")
-        .facts;
+    let facts = extract_graph_facts_with_metadata_with_extension(
+        &AdmittedSource::from_text(source),
+        "a.ts",
+        "ts",
+    )
+    .expect("tree-sitter graph facts")
+    .facts;
     let kind_of = |name: &str| {
         facts
             .declarations
@@ -797,4 +805,44 @@ fn callable_declarations_keep_their_written_signature() {
         signature("pub struct Row { id: u32 }\n", "lib.rs", "Row"),
         (Value::Null, Value::Null)
     );
+}
+
+#[test]
+fn a_rust_label_is_declared_where_it_is_defined_not_where_break_or_continue_names_it() {
+    let source = "fn walk(rows: &[u8]) -> u8 {\n\
+                  \x20   'rows: for row in rows {\n\
+                  \x20       if *row == 0 { continue 'rows; }\n\
+                  \x20       if *row == 9 { break 'rows; }\n\
+                  \x20   }\n\
+                  \x20   let found = 'scan: { if rows.is_empty() { break 'scan 0; } 1 };\n\
+                  \x20   'spin: loop { break 'spin; }\n\
+                  \x20   found\n\
+                  }\n";
+    // Line of each label definition: `'name:` opens it.
+    let defined: Vec<(String, u32)> = source
+        .lines()
+        .zip(1..)
+        .filter_map(|(line, number)| {
+            let at = line.find('\'')?;
+            let name = line.get(at + 1..)?.split(':').next()?;
+            line.get(at..)?
+                .starts_with(&format!("'{name}:"))
+                .then(|| (name.to_owned(), number))
+        })
+        .collect();
+    assert_eq!(defined.len(), 3);
+    for document in [
+        extract_graph_facts_with_metadata(source, "walk.rs")
+            .expect("graph facts")
+            .facts,
+        crate::signatures::extract_declarations_document(source, "walk.rs").expect("outline"),
+    ] {
+        let labels: Vec<(String, u32)> = document
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.kind == "label")
+            .map(|declaration| (declaration.name.clone(), declaration.line))
+            .collect();
+        assert_eq!(labels, defined);
+    }
 }

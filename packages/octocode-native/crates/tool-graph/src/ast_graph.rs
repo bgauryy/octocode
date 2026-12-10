@@ -5,6 +5,7 @@ mod algorithms;
 mod build_scope;
 mod cargo;
 mod classify;
+mod durable;
 mod edges;
 mod file_table;
 mod freshness;

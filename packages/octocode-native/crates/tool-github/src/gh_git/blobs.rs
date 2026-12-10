@@ -124,6 +124,10 @@ impl BlobStore {
                 "transfer.unpackLimit=1",
                 "-c",
                 "gc.auto=0",
+                // Git before 2.4x spawns `maintenance run --auto` after every
+                // fetch and waits for it, whatever `gc.auto` says.
+                "-c",
+                "maintenance.auto=false",
                 "fetch",
                 "--no-tags",
                 "--no-write-fetch-head",
@@ -165,7 +169,10 @@ impl BlobStore {
         let outcome = run_with(
             context,
             Step {
-                args: scoped(&self.dir, &["cat-file", "--batch"]),
+                // All ids are written at once and stdin then closes: nothing
+                // waits on one object's output before asking the next, so
+                // git flushes by buffer instead of per object.
+                args: scoped(&self.dir, &["cat-file", "--batch", "--buffer"]),
                 timeout: step_timeout(context),
                 label: "read fetched blobs",
                 authorization_url: None,

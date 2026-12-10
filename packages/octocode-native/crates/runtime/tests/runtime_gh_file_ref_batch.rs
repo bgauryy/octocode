@@ -336,3 +336,221 @@ async fn a_clone_suffix_repository_leads_to_the_bare_name_read() {
     assert_eq!(first["input"]["queries"][0]["repo"], "b", "{out}");
     assert_eq!(first["input"]["queries"][0]["path"], "README.md", "{out}");
 }
+
+/// GraphQL's answer for the one file `path` of `a/b` at [`SHA`]: `blob` for
+/// the file's object and, for its folder's, a tree listing it as a regular
+/// file whose object is that blob. Read at a ref (`c0`), the ref names
+/// commit `head`, whose tree holds the same file.
+struct OneFile {
+    path: &'static str,
+    blob: Value,
+    head: &'static str,
+}
+
+impl wiremock::Respond for OneFile {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+        let (dir, name) = self.path.rsplit_once('/').unwrap_or(("", self.path));
+        let entries =
+            json!([{"name": name, "mode": 0o100_644, "type": "blob", "oid": self.blob["oid"]}]);
+        let variables = body["variables"].as_object().cloned().unwrap_or_default();
+        if variables.contains_key("c0") {
+            let mut commit = serde_json::Map::new();
+            commit.insert("oid".into(), json!(self.head));
+            for (alias, at) in &variables {
+                let Some(at) = at.as_str() else { continue };
+                if alias.starts_with('f') && at == self.path {
+                    commit.insert(alias.clone(), json!({"object": self.blob}));
+                } else if alias.starts_with('d') && at == dir {
+                    commit.insert(alias.clone(), json!({"object": {"entries": entries}}));
+                }
+            }
+            return ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"r0": {"c0": commit}}}));
+        }
+        let mut objects = serde_json::Map::new();
+        for (alias, expression) in &variables {
+            let Some(expression) = expression.as_str() else {
+                continue;
+            };
+            if expression == format!("{SHA}:{}", self.path) {
+                objects.insert(alias.clone(), self.blob.clone());
+            } else if dir.is_empty() && expression == SHA {
+                objects.insert(alias.clone(), json!({"tree": {"entries": entries}}));
+            } else if expression == format!("{SHA}:{dir}") {
+                objects.insert(alias.clone(), json!({"entries": entries}));
+            }
+        }
+        ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": objects}}))
+    }
+}
+
+/// `a/b` resolving its refs to [`SHA`], whose file `path` holds `bytes`
+/// (REST raw and tree reads), with GraphQL answering `blob` for it.
+async fn one_file_server(path: &'static str, bytes: &[u8], blob: Value) -> MockServer {
+    one_file_server_at(path, bytes, blob, SHA).await
+}
+
+/// [`one_file_server`] whose GraphQL reads a ref at commit `head`.
+async fn one_file_server_at(
+    path: &'static str,
+    bytes: &[u8],
+    blob: Value,
+    head: &'static str,
+) -> MockServer {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/commits/[^/]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
+        .mount(&server)
+        .await;
+    // The server holds this one file: every contents read is of it.
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/contents/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(bytes.to_vec(), "application/vnd.github.raw; charset=utf-8"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::path("/api/graphql"))
+        .respond_with(OneFile { path, blob, head })
+        .mount(&server)
+        .await;
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", path).await;
+    server
+}
+
+/// The one read of `query` on `server`, its reply.
+async fn read_one(server: &MockServer, query: Value) -> Value {
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&github_api(server));
+    let outcome = call(&runtime, "ghGetFileContent", json!({"queries": [query]}))
+        .await
+        .expect("read");
+    runtime.close().await;
+    outcome.structured_content.into_value()
+}
+
+/// One text file of one ref is one GraphQL request beside the ref's
+/// resolution: its folder's tree (the symlink check) and its blob come back
+/// together, so no REST tree or contents read is sent. At a commit SHA,
+/// nothing is resolved and the GraphQL request is the only one.
+#[tokio::test]
+async fn one_text_file_is_one_graphql_read_and_no_rest_read_of_it() {
+    // `git hash-object` of "hello\n".
+    let blob = json!({"oid": "ce013625030ba8dba906f756967f9e9ca394464a", "byteSize": 6,
+        "isBinary": false, "isTruncated": false, "text": "hello\n"});
+    for (reference, resolutions) in [(None, 1), (Some(SHA), 0)] {
+        let server = one_file_server("src/a.txt", b"hello\n", blob.clone()).await;
+        let mut query = json!({"owner": "a", "repo": "b", "path": "src/a.txt"});
+        if let Some(reference) = reference {
+            query["ref"] = json!(reference);
+        }
+        let out = read_one(&server, query).await;
+        assert_eq!(
+            out["results"][0]["data"]["content"],
+            octocode_runtime_base::response::numbered::fixture_rows("1\thello\n"),
+            "{out}"
+        );
+        assert_eq!(sent(&server, "/api/graphql").await, 1, "{reference:?}");
+        assert_eq!(sent(&server, "/contents/").await, 0, "{reference:?}");
+        assert_eq!(sent(&server, "/git/trees/").await, 0, "{reference:?}");
+        assert_eq!(
+            sent(&server, "/commits/").await,
+            resolutions,
+            "{reference:?}"
+        );
+    }
+}
+
+/// A file GraphQL cannot vouch for (here a binary blob, which it answers
+/// without text) is read by REST: only its contents read, since the folder's
+/// tree in the same GraphQL answer already showed the path a regular file
+/// with no symlink on it.
+#[tokio::test]
+async fn one_binary_file_falls_back_to_its_rest_contents_read_alone() {
+    let bytes = b"\x00\x01bin\x00";
+    // `git hash-object` of `bytes`.
+    let blob = json!({"oid": "6d1658527afa9659dcc9de3aec9dcba7c0c693ee", "byteSize": bytes.len(),
+        "isBinary": true, "isTruncated": false, "text": null});
+    let server = one_file_server("img/a.bin", bytes, blob).await;
+    let out = read_one(
+        &server,
+        json!({"owner": "a", "repo": "b", "path": "img/a.bin", "ref": SHA}),
+    )
+    .await;
+    assert!(out["results"][0]["data"].is_object(), "{out}");
+    assert_eq!(sent(&server, "/api/graphql").await, 1, "{out}");
+    assert_eq!(sent(&server, "/contents/").await, 1, "{out}");
+    assert_eq!(sent(&server, "/git/trees/").await, 0, "{out}");
+}
+
+/// The GraphQL request bodies `server` received.
+async fn graphql_bodies(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| request.url.path() == "/api/graphql")
+        .map(|request| serde_json::from_slice(&request.body).unwrap_or_default())
+        .collect()
+}
+
+/// A file read at a ref (here the default branch) is read beside the ref's
+/// resolution, not after it: its one GraphQL request names the ref, never
+/// the commit the resolution answers, so it waits on nothing; the read then
+/// sends nothing else.
+#[tokio::test]
+async fn a_file_at_a_ref_is_read_beside_the_refs_resolution() {
+    // `git hash-object` of "hello\n".
+    let blob = json!({"oid": "ce013625030ba8dba906f756967f9e9ca394464a", "byteSize": 6,
+        "isBinary": false, "isTruncated": false, "text": "hello\n"});
+    let server = one_file_server("src/a.txt", b"hello\n", blob).await;
+    let out = read_one(
+        &server,
+        json!({"owner": "a", "repo": "b", "path": "src/a.txt"}),
+    )
+    .await;
+    assert_eq!(
+        out["results"][0]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\thello\n"),
+        "{out}"
+    );
+    let bodies = graphql_bodies(&server).await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["variables"]["c0"], "HEAD", "{}", bodies[0]);
+    assert!(!bodies[0].to_string().contains(SHA), "{}", bodies[0]);
+    assert_eq!(sent(&server, "/commits/").await, 1, "{out}");
+    assert_eq!(sent(&server, "/contents/").await, 0, "{out}");
+    assert_eq!(sent(&server, "/git/trees/").await, 0, "{out}");
+}
+
+/// A ref that moved between its resolution and the read beside it: what the
+/// read found belongs to the other commit, so the file is read at the
+/// commit the resolution answered, as before, and states its bytes there.
+#[tokio::test]
+async fn a_ref_that_moved_reads_the_file_at_the_resolved_commit() {
+    const MOVED: &str = "fedcba9876543210fedcba9876543210fedcba98";
+    let blob = json!({"oid": "ce013625030ba8dba906f756967f9e9ca394464a", "byteSize": 6,
+        "isBinary": false, "isTruncated": false, "text": "hello\n"});
+    let server = one_file_server_at("src/a.txt", b"hello\n", blob, MOVED).await;
+    let out = read_one(
+        &server,
+        json!({"owner": "a", "repo": "b", "path": "src/a.txt"}),
+    )
+    .await;
+    assert_eq!(
+        out["results"][0]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\thello\n"),
+        "{out}"
+    );
+    assert!(out.to_string().contains(SHA), "{out}");
+    assert!(!out.to_string().contains(MOVED), "{out}");
+    let bodies = graphql_bodies(&server).await;
+    assert_eq!(bodies.len(), 2, "the ref, then the commit: {bodies:?}");
+    assert!(bodies[1].to_string().contains(SHA), "{}", bodies[1]);
+    assert_eq!(sent(&server, "/contents/").await, 0, "{out}");
+}

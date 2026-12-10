@@ -177,6 +177,74 @@ pub(super) fn attach_span_declarations(
     (!remaining.is_empty()).then_some(Value::Array(remaining))
 }
 
+/// For rows that name their enclosing declarations by index: each hit row
+/// with no `declaration` of its own takes the non-section declarations that
+/// start on its line (`line == start`), as [`attach_span_declarations`]
+/// states them. `referenced` marks the declarations an index already named;
+/// any declaration neither claims is returned, so none is dropped.
+pub(super) fn attach_declared_lines(
+    matches: &mut [Value],
+    declarations: Option<&Value>,
+    file_matched: Option<&[u64]>,
+    mut referenced: Vec<bool>,
+) -> Option<Value> {
+    let Some(Value::Array(items)) = declarations else {
+        return None;
+    };
+    referenced.resize(items.len(), false);
+    let mut starts: Vec<(u64, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let (start, _, is_section) = declaration_span(item)?;
+            (!is_section).then_some((start, idx))
+        })
+        .collect();
+    starts.sort_unstable();
+    for row in matches.iter_mut() {
+        let Some(line) = row.get("line").and_then(Value::as_u64) else {
+            continue;
+        };
+        if row.get("declaration").is_some()
+            || file_matched.is_some_and(|matched| !matched.contains(&line))
+        {
+            continue;
+        }
+        let lo = starts.partition_point(|&(start, _)| start < line);
+        let hi = lo + starts[lo..].partition_point(|&(start, _)| start == line);
+        let declared: Vec<Value> = starts[lo..hi]
+            .iter()
+            .map(|&(_, idx)| {
+                referenced[idx] = true;
+                items[idx].clone()
+            })
+            .collect();
+        let Some(object) = row.as_object_mut() else {
+            continue;
+        };
+        let mut declared = declared.into_iter();
+        match (declared.next(), declared.len()) {
+            (None, _) => {}
+            (Some(only), 0) => {
+                object.insert("declaration".into(), only);
+            }
+            (Some(first), _) => {
+                object.insert(
+                    "declaration".into(),
+                    Value::Array(std::iter::once(first).chain(declared).collect()),
+                );
+            }
+        }
+    }
+    let remaining: Vec<Value> = items
+        .iter()
+        .zip(referenced)
+        .filter(|(_, claimed)| !claimed)
+        .map(|(item, _)| item.clone())
+        .collect();
+    (!remaining.is_empty()).then_some(Value::Array(remaining))
+}
+
 fn declaration_span(item: &Value) -> Option<(u64, u64, bool)> {
     match item {
         Value::String(text) => {

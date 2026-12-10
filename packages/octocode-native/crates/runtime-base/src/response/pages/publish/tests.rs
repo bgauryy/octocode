@@ -637,3 +637,97 @@ fn a_rows_echo_chars_are_what_its_published_row_loses() {
         0
     );
 }
+
+/// What [`echo_units`] measures is exactly what [`drop_echoes`] removes from
+/// the compact rendering: a fresh page is sized without copying it.
+#[test]
+fn echo_units_are_what_dropping_the_echoes_removes() {
+    use octocode_engine::json_size::utf16_units;
+    let sha = "8a6a9492d0bc897ebb455fc1ab6916fb34e7b55a";
+    let questions = json_fixture(r#"{"a": {"type": "noul"}}"#);
+    let cases = [
+        (
+            ToolId::GhGetFileContent,
+            vec![
+                json!({"owner": "o", "repo": "r", "path": "a.md", "ref": sha}),
+                json!({"owner": "o", "repo": "r", "path": "b.md", "ref": sha}),
+            ],
+            vec![0, 1],
+            json!({
+                "results": [
+                    {"index": 0, "data": {"path": "a.md", "content": "é\u{1F600}\"\n", "commitSha": sha}},
+                    {"index": 1, "data": {"path": "b.md"}},
+                ],
+                "shared": {"data": {"owner": "o", "repo": "r", "commitSha": sha}},
+                "next": {"x": 1},
+            }),
+        ),
+        (
+            ToolId::GhGetFileContent,
+            vec![
+                json!({"owner": "o", "repo": "r", "path": "a.md"}),
+                json!({"owner": "p", "repo": "r", "path": "b.md"}),
+            ],
+            vec![0, 1],
+            json!({
+                "shared": {"data": {"owner": "o", "repo": "r"}},
+                "results": [
+                    {"index": 0, "data": {"content": "1", "path": "a.md"}},
+                    {"index": 1, "data": {"content": "2"}},
+                ],
+            }),
+        ),
+        (
+            ToolId::GhGetFileContent,
+            vec![json!({"owner": "o", "repo": "r", "path": "a.md"})],
+            vec![0],
+            json!({"shared": {"data": {"owner": "o"}}, "results": [{"index": 0, "data": {}}]}),
+        ),
+        (
+            ToolId::LocalSearch,
+            vec![
+                json!({"path": "src", "operation": "files"}),
+                json!({"path": "/abs/src"}),
+            ],
+            vec![0, 2],
+            json!({"results": [
+                {"index": 1, "data": {"path": "src", "operation": "tree"}},
+                {"index": 0, "data": {"error": "bad input", "path": "src"}},
+                {"index": 2, "data": {"path": "/abs/src", "operation": "files", "files": []}},
+            ]}),
+        ),
+        (
+            ToolId::Clasify,
+            vec![json!({"questions": questions, "resources": {"r1": "src/a.rs", "r2": "b"}})],
+            vec![0],
+            json!({"results": [{"index": 0, "data": {
+                "questions": questions,
+                "resources": {
+                    "r1": {"source": "src/a.rs", "lines": 3},
+                    "r2": {"source": "b"},
+                    "r3": {"source": "c"},
+                },
+            }}]}),
+        ),
+        (
+            ToolId::LocalFetch,
+            vec![json!({"path": "src/lib.rs"})],
+            vec![0],
+            json!({"results": [{"index": 0, "data": {"path": "src/lib.rs"}}]}),
+        ),
+        (ToolId::LocalFetch, vec![], vec![], json!({"results": []})),
+    ];
+    let mut removed_any = false;
+    for (tool, queries, rows, structured) in cases {
+        let mut published = structured.clone();
+        drop_echoes(tool, &mut published, &queries, &rows);
+        let units = echo_units(tool, &structured, &queries, &rows);
+        removed_any |= units > 0;
+        assert_eq!(
+            utf16_units(&structured).unwrap() - units,
+            utf16_units(&published).unwrap(),
+            "{tool:?} {structured} -> {published}"
+        );
+    }
+    assert!(removed_any);
+}

@@ -215,7 +215,7 @@ fn graph_traversal_restores_declaration_context_after_nested_scopes() {
 fn a_parse_past_its_work_bound_names_the_bound() {
     let source = "a=/[ ".repeat(64 * 1024 / 5);
     let extraction = super::super::extract_facts_before(
-        &source,
+        &octocode_engine::text::analysis::AdmittedSource::from_text(&source),
         "pathological.js",
         "js",
         crate::signatures::extractor::whole_file_deadline(),

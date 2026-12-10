@@ -240,7 +240,7 @@ pub(crate) fn judge(
         stamped: Some(std::sync::Arc::new(
             move |path: &std::path::Path,
                   settled: Option<octocode_engine::stamp::SourceStamp>,
-                  bytes: &[u8]| {
+                  read: &octocode_engine::digest::LazyDigest<'_>| {
                 #[cfg(test)]
                 JUDGED_PATHS
                     .lock()
@@ -248,7 +248,7 @@ pub(crate) fn judge(
                     .push(path.to_path_buf());
                 let security =
                     octocode_runtime_base::security::ContentSecurity::with_limits(limits);
-                judged_whole_stamped(path, settled, bytes, &security)
+                judged_whole_stamped(path, settled, read, &security)
             },
         )),
         #[cfg(test)]
@@ -277,17 +277,28 @@ fn judged_whole(
     bytes: &[u8],
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<octocode_engine::types::ServedText> {
-    judged_whole_stamped(path, None, bytes, security)
+    judged_whole_stamped(
+        path,
+        None,
+        &octocode_engine::digest::LazyDigest::new(bytes),
+        security,
+    )
 }
 
 fn judged_whole_stamped(
     path: &std::path::Path,
     settled: Option<octocode_engine::stamp::SourceStamp>,
-    bytes: &[u8],
+    read: &octocode_engine::digest::LazyDigest<'_>,
     security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<octocode_engine::types::ServedText> {
-    octocode_runtime_base::security::searched_text(bytes, |text| {
-        octocode_tools_shared::judged_rows::redacted_text_stamped(text, path, settled, security)
+    octocode_runtime_base::security::searched_text(read.bytes(), |text| {
+        octocode_tools_shared::judged_rows::redacted_text_stamped(
+            text,
+            path,
+            settled,
+            security,
+            Some(read),
+        )
     })
 }
 

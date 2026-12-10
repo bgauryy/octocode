@@ -243,7 +243,7 @@ const TASKS = {
   ],
   // Every intra-doc link in the native crates resolves; [workspace.lints.rustdoc] in Cargo.toml owns the lint levels.
   'docs:rust': [
-    'Native rustdoc with broken intra-doc links denied (cargo doc --no-deps --document-private-items, in a build slot)',
+    'Native rustdoc with broken intra-doc links denied (cargo doc --no-deps --document-private-items --features octocode-native/dev-unify, reusing build:dev metadata in a build slot)',
     () => [
       slotted(
         [
@@ -254,6 +254,8 @@ const TASKS = {
             '--no-deps',
             '--document-private-items',
             '--workspace',
+            '--features',
+            'octocode-native/dev-unify',
           ],
         ],
         { cwd: NATIVE }

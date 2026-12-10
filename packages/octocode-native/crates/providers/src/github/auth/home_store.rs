@@ -5,6 +5,7 @@ use aes_gcm::{
     aead::{Aead, Generate, KeyInit, consts::U16},
     aes::Aes256,
 };
+use octocode_engine::stamp::SourceStamp;
 use octocode_github::{ProviderError, ProviderErrorKind};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,6 +32,59 @@ impl Default for Document {
         }
     }
 }
+/// The two files a read decrypts, as their settled stamps: a write
+/// replaces a file (a new inode), and a link or permission change moves its
+/// change time, so equal stamps are the files the read checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Files {
+    document: SourceStamp,
+    key: SourceStamp,
+}
+
+/// Each home's credential for each host as last read, beside the files it
+/// was read from: a request whose files are unchanged decrypts nothing and
+/// takes no lock. A login or logout replaces the files, so the next request
+/// reads them again. Weighed in [`octocode_engine::memory::MEMORY`].
+static LOADED: octocode_io::memo::Memo<(PathBuf, String), (Files, Option<StoredCredentials>)> =
+    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY).reusable();
+
+fn remember(asked: (PathBuf, String), files: Files, loaded: Option<&StoredCredentials>) {
+    let weight = asked.0.as_os_str().len()
+        + asked.1.len()
+        + loaded.map_or(0, |stored| {
+            let token = &stored.token;
+            [
+                &stored.hostname,
+                &stored.username,
+                &stored.git_protocol,
+                &stored.created_at,
+                &stored.updated_at,
+                &token.token,
+                &token.token_type,
+            ]
+            .iter()
+            .map(|text| text.len())
+            .chain(
+                [
+                    &token.refresh_token,
+                    &token.expires_at,
+                    &token.refresh_token_expires_at,
+                ]
+                .iter()
+                .map(|text| text.as_ref().map_or(0, String::len)),
+            )
+            .chain(token.scopes.iter().flatten().map(String::len))
+            .sum::<usize>()
+        })
+        + std::mem::size_of::<(Files, Option<StoredCredentials>)>();
+    LOADED.insert(
+        asked,
+        (files, loaded.cloned()),
+        weight,
+        Some(octocode_engine::memory::IDLE),
+    );
+}
+
 #[derive(Clone)]
 pub(super) struct HomeStore {
     home: PathBuf,
@@ -40,11 +94,38 @@ impl HomeStore {
         Self { home: home.into() }
     }
     pub(super) fn load(&self, host: &str) -> Result<Option<StoredCredentials>, ProviderError> {
+        let asked = (self.home.clone(), normalize_host(host));
+        if let Some(files) = self.files()
+            && let Some(hit) = LOADED.get(&asked).filter(|hit| hit.value.0 == files)
+        {
+            return Ok(hit.value.1.clone());
+        }
         if !exists(&self.home.join("credentials.json"))? {
             return Ok(None);
         }
         let _lock = self.lock()?;
-        Ok(self.read()?.credentials.remove(&normalize_host(host)))
+        // Stamped under the lock, before the read: writers replace the
+        // files only while holding it.
+        let files = self.files();
+        let loaded = self.read()?.credentials.remove(&asked.1);
+        if let Some(files) = files {
+            remember(asked, files, loaded.as_ref());
+        }
+        Ok(loaded)
+    }
+    /// The settled stamps of the document and its key, `None` when either
+    /// is missing or written within its settle window.
+    fn files(&self) -> Option<Files> {
+        let now = octocode_engine::stamp::settle_clock();
+        let stamp = |name: &str| {
+            fs::symlink_metadata(self.home.join(name))
+                .ok()
+                .and_then(|meta| SourceStamp::settled(&meta, now))
+        };
+        Some(Files {
+            document: stamp("credentials.json")?,
+            key: stamp(".key")?,
+        })
     }
     pub(super) fn save(&self, credentials: &StoredCredentials) -> Result<(), ProviderError> {
         self.save_checked(credentials, None)

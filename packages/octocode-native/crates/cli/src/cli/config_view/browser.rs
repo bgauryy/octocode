@@ -202,7 +202,7 @@ impl IsolatedWindow {
                     reason = "isolated kiosk browser: env_clear with KEPT_ENV allowlist, kill_on_drop, and loopback-only host resolver"
                 )
             )]
-            let mut command = Command::new(&browser);
+            let mut command = Command::from(octocode_engine::process::command(&browser));
             command
                 .args(arguments(&page, profile.path()))
                 .env_clear()

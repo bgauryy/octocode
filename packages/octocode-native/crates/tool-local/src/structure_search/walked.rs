@@ -163,12 +163,7 @@ impl Walked {
     /// string in it, and what it keeps beside the rows.
     pub(super) fn weight(&self) -> usize {
         let row = |row: &Row| {
-            row.dir.capacity()
-                + row.entry.capacity()
-                + row.display_name.capacity()
-                + row.path.capacity()
-                + row.name.capacity()
-                + row.source.capacity()
+            row.dir.capacity() + row.path.capacity() + row.name.capacity() + row.source.capacity()
         };
         size_of::<Self>()
             + self.rows.capacity() * size_of::<Row>()

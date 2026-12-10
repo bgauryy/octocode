@@ -14,9 +14,9 @@ use crate::lsp_search::importers::{
     Anchor, CONCURRENT_FILE_VERIFICATIONS, ImporterSearch, Importers, SiteProof, WindowRequest,
     ordered_concurrently, verified_anchors,
 };
-use crate::lsp_search::render::into_items;
+use crate::lsp_search::render::items;
 use crate::lsp_search::scope::Scope;
-use crate::lsp_search::source::{SourceCache, item_uri_is_authorized};
+use crate::lsp_search::source::{PathGate, SourceCache};
 use octocode_lsp::client::{NativeLspClient, SnippetReadPolicy};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -54,13 +54,10 @@ async fn importer_roots(
         answers
     };
     let mut roots = Vec::new();
+    let mut gate = PathGate::new(paths);
     for answer in answers {
         match answer {
-            Ok(more) => roots.extend(
-                into_items(more)
-                    .into_iter()
-                    .filter(|root| item_uri_is_authorized(root, paths)),
-            ),
+            Ok(more) => roots.extend(items(&more).iter().filter(|root| gate.item(root)).cloned()),
             Err(error) => failures.record_engine(&error)?,
         }
     }
@@ -147,6 +144,7 @@ impl IncomingRecovery<'_, '_> {
             // Asked of the server again, not read from this response's
             // recorded answers, and prepared again: an item prepared before
             // the opens can stand for the projects the server held then.
+            let mut gate = PathGate::new(paths);
             octocode_lsp::client::asked_again(async {
                 let prepared = cancellable(
                     cancel,
@@ -157,11 +155,14 @@ impl IncomingRecovery<'_, '_> {
                     ),
                 )
                 .await?
-                .map(into_items)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|root| item_uri_is_authorized(root, paths))
-                .collect::<Vec<_>>();
+                .map(|prepared| {
+                    items(&prepared)
+                        .iter()
+                        .filter(|root| gate.item(root))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
                 let roots = if prepared.is_empty() {
                     self.roots
                 } else {

@@ -76,3 +76,32 @@ fn plurals_fold_to_their_word() {
     assert_eq!(spelled("key"), "key");
     assert_eq!(spelled("cach"), "cach");
 }
+
+#[test]
+fn words_lower_alike_on_the_ascii_and_the_unicode_path() {
+    // Each word as the general path folds it: every char lowered.
+    let general = |text: &str| -> Vec<String> {
+        spans(text)
+            .into_iter()
+            .filter_map(|span| text.get(span))
+            .map(|word| {
+                fold(
+                    &word
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .collect::<String>(),
+                )
+                .into_owned()
+            })
+            .collect()
+    };
+    for text in [
+        "Parse HTTPRequest_Body and IDs",
+        "fn ÉCOLE_Größe(x: Ὀδυσσεύς) -> Ok",
+        "mixed ÀB ascii CDs İstanbul",
+    ] {
+        let mut seen = Vec::new();
+        super::super::for_each_word(text, &[], |_, word| seen.push(word.to_owned()));
+        assert_eq!(seen, general(text), "{text}");
+    }
+}

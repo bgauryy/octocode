@@ -9,7 +9,7 @@ use super::*;
 /// Lines no form hides and no request refuses: Rust paths, minified
 /// JavaScript, regex sources that hold armor lines, placeholder keys, SQL
 /// binds, YAML anchors and typed fields.
-const VERBATIM: &[&str] = &[
+pub(super) const VERBATIM: &[&str] = &[
     // Rust paths and type names after a label word.
     "self.token == token::OpenParen {",
     "use syn::token::Paren;",
@@ -80,7 +80,7 @@ const VERBATIM: &[&str] = &[
 /// Lines whose bare value after a label is an identifier or a type in code,
 /// and a value in a config file: the code form and the request gate leave
 /// them as written.
-const VERBATIM_IN_CODE: &[&str] = &[
+pub(super) const VERBATIM_IN_CODE: &[&str] = &[
     "password = userPass1",
     "token = req.headers.authorization",
     "const secret = generateSecret",

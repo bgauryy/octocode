@@ -7,6 +7,7 @@
 //! the scope's mean. Same files, same order: the ranking keeps no index,
 //! only each text's word counts ([`WordCounts`]), and sorts ties by path.
 
+mod signals;
 mod words;
 
 use super::super::cursor::{SNAPSHOT_SCHEME, build_next, malformed_snapshot, stale_snapshot};
@@ -47,6 +48,9 @@ struct Counted {
     /// Each line holding a question word (1-based), with the words it holds
     /// as bits in question order.
     lines: Vec<(u32, u128)>,
+    /// Per question word, in order: how often the file holds it on a line
+    /// that opens a declaration.
+    declared: Vec<u32>,
 }
 
 /// A ranked file: its score and each word's share of it.
@@ -156,6 +160,9 @@ pub(super) fn execute(
     };
     let ranked = rank(
         &question,
+        !signals::has_test_intent(&question)
+            && local_search_query::test_code(query)
+                != Some(octocode_contract_types::TestCode::Only),
         count_candidates(
             (&question, saved.as_ref()),
             &mut scan,
@@ -192,6 +199,10 @@ pub(crate) struct WordCounts {
     pub(crate) counts: Vec<u32>,
     /// Each line and its words' bits, low and high halves.
     pub(crate) lines: Vec<(u32, u64, u64)>,
+    /// Per word, sorted order: occurrences on declaration lines. Counts kept
+    /// without them read as absent and are counted again.
+    #[serde(default)]
+    pub(crate) declared: Vec<u32>,
 }
 
 impl WordCounts {
@@ -200,6 +211,7 @@ impl WordCounts {
         std::mem::size_of::<Self>()
             + self.counts.len() * std::mem::size_of::<u32>()
             + self.lines.len() * std::mem::size_of::<(u32, u64, u64)>()
+            + self.declared.len() * std::mem::size_of::<u32>()
     }
 }
 
@@ -207,6 +219,20 @@ impl WordCounts {
 /// (those are never saved): see [`WordCounts`]. A cache-bypass scope reads
 /// and keeps none.
 static COUNTS: octocode_tools_shared::page_memo::PageMemo<Arc<WordCounts>> =
+    octocode_tools_shared::page_memo::PageMemo::reusable();
+
+/// A file's counts as its settled [`octocode_engine::stamp::SourceStamp`]
+/// proves them: the digest and length of the bytes counted beside the counts.
+/// A candidate whose path, stamp and question are kept here is neither read,
+/// decoded, judged nor hashed.
+struct Stamped {
+    digest: [u8; 32],
+    length: u64,
+    kept: WordCounts,
+}
+
+/// [`Stamped`] counts, by path, stamp and the question's sorted words.
+static STAMPED: octocode_tools_shared::page_memo::PageMemo<Arc<Stamped>> =
     octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// A question's words as counts are kept: sorted, with where each question
@@ -249,11 +275,21 @@ impl<'a> Question<'a> {
         )
     }
 
-    /// `counts` and `lines` (question order) in sorted order.
-    fn keep(&self, counts: &[u32], lines: &[(u32, u128)]) -> WordCounts {
+    /// The key of the counts of the file at `source` while its settled
+    /// `stamp` holds.
+    fn stamped_key(&self, stamp: &octocode_engine::stamp::SourceStamp, source: &Path) -> String {
+        format!("{}\u{0}{stamp:?}\u{0}{}", source.display(), self.key)
+    }
+
+    /// `counts`, `lines` and `declared` (question order) in sorted order.
+    fn keep(&self, (counts, lines, declared): (&[u32], &[(u32, u128)], &[u32])) -> WordCounts {
         let mut sorted_counts = vec![0; counts.len()];
+        let mut sorted_declared = vec![0; declared.len()];
         for (at, count) in counts.iter().enumerate() {
             sorted_counts[self.sorted[at]] = *count;
+        }
+        for (at, count) in declared.iter().enumerate() {
+            sorted_declared[self.sorted[at]] = *count;
         }
         let lines = lines
             .iter()
@@ -268,18 +304,24 @@ impl<'a> Question<'a> {
         WordCounts {
             counts: sorted_counts,
             lines,
+            declared: sorted_declared,
         }
     }
 
     /// `kept` (sorted order) in question order.
     fn read(&self, kept: &WordCounts) -> Option<Tally> {
-        if kept.counts.len() != self.words.len() {
+        if kept.counts.len() != self.words.len() || kept.declared.len() != self.words.len() {
             return None;
         }
         let counts = self
             .sorted
             .iter()
             .map(|position| kept.counts[*position])
+            .collect();
+        let declared = self
+            .sorted
+            .iter()
+            .map(|position| kept.declared[*position])
             .collect();
         let back = |position: usize| self.sorted.iter().position(|at| *at == position);
         let lines = kept
@@ -294,7 +336,7 @@ impl<'a> Question<'a> {
                 Some((*line, held))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((counts, lines))
+        Some((counts, lines, declared))
     }
 
     /// `bits` with bit `at` moved to bit `to(at)`.
@@ -307,12 +349,12 @@ impl<'a> Question<'a> {
 
 /// One text's counts in question order: each word's count, and each line
 /// holding a word with its words as bits.
-type Tally = (Vec<u32>, Vec<(u32, u128)>);
+type Tally = (Vec<u32>, Vec<(u32, u128)>, Vec<u32>);
 
 /// What reading one candidate found.
 enum Read {
     /// It holds a question word; `fresh` when this call counted it.
-    Counted(Counted, bool),
+    Counted(Box<Counted>, bool),
     /// Only longer words spell the question's (`cached` for `cache`): none
     /// is one of its words.
     NoWord,
@@ -348,70 +390,112 @@ fn count_candidates(
     let saved = saved.map(Arc::as_ref);
     // Fresh counts the saved store keeps, written once the answer is made.
     let to_save = std::sync::Mutex::new(Vec::<(String, WordCounts)>::new());
+    // One reading of the clock for every candidate, taken on this thread:
+    // the workers below run outside its scope.
+    let now = octocode_engine::stamp::settle_clock();
     let read = |file: &octocode_engine::types::TextSearchFile| -> Result<Read, ToolError> {
         cancel.check().map_err(ToolError::cancelled)?;
         let source = output_root.join(&file.path);
         validate_matched(paths, &source)?;
-        let Some(bytes) =
-            super::super::sources::read_entry(&source, security.limits().whole_source)
-        else {
-            return Ok(Read::LeftOut(source));
-        };
-        let digest = octocode_engine::digest::sha256_digest(&bytes);
-        let key = asked.key(&digest, &source);
-        let kept = reuse
-            .then(|| {
-                COUNTS
-                    .get(&key, "", Arc::clone)
-                    .or_else(|| saved?.load_counts(&key))
-            })
+        // A settled stamp that this question's counts were kept under
+        // proves the bytes unchanged: nothing is read.
+        let stamp = reuse
+            .then(|| std::fs::metadata(&source).ok())
             .flatten()
-            .and_then(|kept| asked.read(&kept));
-        let fresh = kept.is_none();
-        let (counts, lines) = match kept {
-            Some(kept) => kept,
-            None => {
-                let judged = judged(&bytes, &source, security);
-                let mut counts = vec![0_u32; question.len()];
-                let mut lines = Vec::new();
-                each_served_line(&judged, |line, text, written| {
-                    let mut held = 0_u128;
-                    for_each_word(text, written, |_, word| {
-                        if let Some(&at) = index.get(word) {
-                            counts[at] = counts[at].saturating_add(1);
-                            held |= 1_u128 << at;
+            .and_then(|meta| octocode_engine::stamp::SourceStamp::settled(&meta, now));
+        let stamped_key = stamp.map(|stamp| asked.stamped_key(&stamp, &source));
+        let proven = stamped_key
+            .as_deref()
+            .and_then(|key| STAMPED.get(key, "", Arc::clone))
+            .and_then(|proven| {
+                asked
+                    .read(&proven.kept)
+                    .map(|tally| (proven.digest, proven.length, tally))
+            });
+        let (digest, length, fresh, (counts, lines, declared)) =
+            if let Some((digest, length, tally)) = proven {
+                (digest, length, false, tally)
+            } else {
+                let Some(bytes) =
+                    super::super::sources::read_entry(&source, security.limits().whole_source)
+                else {
+                    return Ok(Read::LeftOut(source));
+                };
+                let digest = octocode_engine::digest::sha256_digest(&bytes);
+                let length = octocode_engine::num::saturating_u64(bytes.len());
+                let key = asked.key(&digest, &source);
+                let kept = reuse
+                    .then(|| {
+                        COUNTS
+                            .get(&key, "", Arc::clone)
+                            .or_else(|| saved?.load_counts(&key))
+                    })
+                    .flatten()
+                    .and_then(|kept| asked.read(&kept));
+                let fresh = kept.is_none();
+                let tally = match kept {
+                    Some(kept) => kept,
+                    None => {
+                        let judged = judged(&bytes, &source, security);
+                        let mut counts = vec![0_u32; question.len()];
+                        let mut declared = vec![0_u32; question.len()];
+                        let mut lines = Vec::new();
+                        each_served_line(&judged, |line, text, written| {
+                            let mut held = 0_u128;
+                            let opens = signals::is_declaration(text);
+                            for_each_word(text, written, |_, word| {
+                                if let Some(&at) = index.get(word) {
+                                    counts[at] = counts[at].saturating_add(1);
+                                    declared[at] = declared[at].saturating_add(u32::from(opens));
+                                    held |= 1_u128 << at;
+                                }
+                            });
+                            if held != 0 {
+                                lines.push((line, held));
+                            }
+                        });
+                        if reuse {
+                            let kept = asked.keep((&counts, &lines, &declared));
+                            // A count of a text a read redacts stays in memory.
+                            if saved.is_some() && !judged.is_redacted() {
+                                to_save
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push((key.clone(), kept.clone()));
+                            }
+                            COUNTS.put(key, String::new(), kept.weight(), Arc::new(kept));
                         }
-                    });
-                    if held != 0 {
-                        lines.push((line, held));
+                        (counts, lines, declared)
                     }
-                });
-                if reuse {
-                    let kept = asked.keep(&counts, &lines);
-                    // A count of a text a read redacts stays in memory.
-                    if saved.is_some() && !judged.is_redacted() {
-                        to_save
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push((key.clone(), kept.clone()));
-                    }
-                    COUNTS.put(key, String::new(), kept.weight(), Arc::new(kept));
+                };
+                if let Some(key) = stamped_key {
+                    let kept = asked.keep((&tally.0, &tally.1, &tally.2));
+                    STAMPED.put(
+                        key,
+                        String::new(),
+                        kept.weight() + std::mem::size_of::<Stamped>(),
+                        Arc::new(Stamped {
+                            digest,
+                            length,
+                            kept,
+                        }),
+                    );
                 }
-                (counts, lines)
-            }
-        };
+                (digest, length, fresh, tally)
+            };
         Ok(if lines.is_empty() {
             Read::NoWord
         } else {
             Read::Counted(
-                Counted {
+                Box::new(Counted {
                     source,
                     shown: file.path.clone(),
                     digest,
-                    length: octocode_engine::num::saturating_u64(bytes.len()),
+                    length,
                     counts,
                     lines,
-                },
+                    declared,
+                }),
                 fresh,
             )
         })
@@ -456,7 +540,7 @@ fn count_candidates(
         match outcome? {
             Read::Counted(file, fresh) => {
                 recounted += usize::from(fresh);
-                counted.push(file);
+                counted.push(*file);
             }
             Read::NoWord => {}
             Read::LeftOut(source) => left_out.push(source),
@@ -535,7 +619,13 @@ fn for_each_word(
             continue;
         };
         lower.clear();
-        lower.extend(spelled.chars().flat_map(char::to_lowercase));
+        // An ASCII word lowers byte by byte, as `char::to_lowercase` would.
+        if spelled.is_ascii() {
+            lower.push_str(spelled);
+            lower.make_ascii_lowercase();
+        } else {
+            lower.extend(spelled.chars().flat_map(char::to_lowercase));
+        }
         visit(word, &words::fold(&lower));
     }
 }
@@ -545,6 +635,7 @@ fn for_each_word(
 /// length the bytes it searched over that count.
 fn rank(
     question: &[String],
+    demote_tests: bool,
     counted: Vec<Counted>,
     stats: &octocode_engine::types::TextSearchStats,
 ) -> Vec<Scored> {
@@ -568,17 +659,49 @@ fn rank(
             )
         })
         .collect::<Vec<_>>();
+    let index = question
+        .iter()
+        .enumerate()
+        .map(|(at, word)| (words::fold(word).into_owned(), at))
+        .collect::<rustc_hash::FxHashMap<_, _>>();
     let mut scored = counted
         .into_iter()
         .map(|counted| {
-            let shares = counted
+            let path = signals::PathWords::of(&counted.shown, &index);
+            // Each word's BM25F share: its body count, plus what its
+            // declarations and the file's path add as occurrences.
+            let mut shares = counted
                 .counts
                 .iter()
+                .zip(&counted.declared)
                 .zip(&held_by)
-                .map(|(count, held_by)| {
-                    words::contribution((*count, counted.length, mean_length), (*held_by, files))
+                .enumerate()
+                .map(|(at, ((count, declared), held_by))| {
+                    let effective = if *count == 0 {
+                        0
+                    } else {
+                        count
+                            .saturating_add(declared.saturating_mul(signals::DECLARATION_WEIGHT))
+                            .saturating_add(path.extra(at))
+                    };
+                    words::contribution((effective, counted.length, mean_length), (*held_by, files))
                 })
                 .collect::<Vec<_>>();
+            let held_together = counted.counts.iter().filter(|count| **count > 0).count();
+            // Path words the body does not hold lift the file as context.
+            let in_path = path.distinct();
+            let factor = signals::Document {
+                demoted: demote_tests
+                    && octocode_engine::text::test_paths::is_test_path(&counted.shown),
+                distinct: octocode_engine::num::saturating_u32(held_together),
+                window: signals::widest_window(&counted.lines),
+                in_path,
+            }
+            .factor(question.len());
+            // One factor on every share: the shares still sum to the score.
+            for share in &mut shares {
+                *share *= factor;
+            }
             Scored {
                 score: shares.iter().sum(),
                 shares,
@@ -796,18 +919,8 @@ fn row(
         .filter(|bytes| octocode_engine::digest::sha256_digest(bytes) == counted.digest)
         .ok_or_else(|| stale_snapshot(query))?;
     let judged = judged(&bytes, &counted.source, security);
-    let weight = |held: u128| {
-        weights
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| (held & (1_u128 << at)) != 0)
-            .map(|(_, weight)| weight)
-            .sum::<f64>()
-    };
-    let mut best = counted.lines.clone();
-    best.sort_by(|a, b| weight(b.1).total_cmp(&weight(a.1)).then(a.0.cmp(&b.0)));
     let mut matches = Vec::with_capacity(BEST_LINES);
-    for (line, held) in best.into_iter().take(BEST_LINES) {
+    for (line, held) in best_lines(&counted.lines, weights, &judged) {
         let at = octocode_engine::num::saturating_usize(line);
         let Some(text) = judged.lines(at, 1) else {
             continue;
@@ -845,6 +958,61 @@ fn row(
         next: None,
         lines: None,
     })
+}
+
+/// The file's best lines, as many as [`BEST_LINES`], picked one at a time:
+/// each is the line adding the most weight of question words the picks do
+/// not hold yet, a declaration counting half again; a line repeating what
+/// the picks hold ranks after lines adding a word, by its weight. Ties go
+/// to the earlier line. Returned in file order.
+fn best_lines(
+    lines: &[(u32, u128)],
+    weights: &[f64],
+    judged: &octocode_runtime_base::security::JudgedText,
+) -> Vec<(u32, u128)> {
+    let weight = |held: u128| {
+        weights
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| (held & (1_u128 << at)) != 0)
+            .map(|(_, weight)| weight)
+            .sum::<f64>()
+    };
+    let boost = |line: u32| {
+        let at = octocode_engine::num::saturating_usize(line);
+        if judged
+            .lines(at, 1)
+            .is_some_and(|text| signals::is_declaration(&text))
+        {
+            1.5
+        } else {
+            1.0
+        }
+    };
+    // A line's weight, declaration boost included, computed once.
+    let weighed = lines
+        .iter()
+        .map(|(line, held)| (*line, *held, weight(*held) * boost(*line)))
+        .collect::<Vec<_>>();
+    let mut covered = 0_u128;
+    let mut picked: Vec<(u32, u128)> = Vec::with_capacity(BEST_LINES);
+    while picked.len() < BEST_LINES {
+        let next = weighed
+            .iter()
+            .filter(|(line, ..)| !picked.iter().any(|(taken, _)| taken == line))
+            .map(|(line, held, whole)| {
+                let fresh =
+                    weight(*held & !covered) * (whole / weight(*held).max(f64::MIN_POSITIVE));
+                // New words first; the line's whole weight breaks ties.
+                (*line, *held, fresh * 1e6 + whole)
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2).then(b.0.cmp(&a.0)));
+        let Some((line, held, _)) = next else { break };
+        covered |= held;
+        picked.push((line, held));
+    }
+    picked.sort_by_key(|(line, _)| *line);
+    picked
 }
 
 /// One best line as a row: the line whole, or, past the length a row shows
@@ -967,6 +1135,11 @@ pub(crate) fn forget_counts_under(root: &Path) {
             .is_some_and(|(_, path)| path.starts_with(&root))
         {
             COUNTS.evict(&key);
+        }
+    }
+    for key in STAMPED.contents().0 {
+        if key.starts_with(&root) {
+            STAMPED.evict(&key);
         }
     }
 }

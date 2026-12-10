@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use octocode_io::memo::Memo;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
@@ -26,6 +26,7 @@ use crate::text::{BinaryVerdict, has_utf16_bom, sniff};
 use crate::types::{CaseRule, PatternSyntax, SearchOutput, TextSearchOptions};
 
 pub mod codec;
+mod dir_summary;
 pub use codec::{
     IndexPersistence, PACK_MAGIC, PackDirRecord, PackEntryRecord, PackHeader, PackView,
     PersistedFileIndex, PersistedFilter, SubtreeDirEntries, decode_directory_shard,
@@ -52,7 +53,10 @@ const MAX_CLAUSE_ALTERNATIVES: usize = 64;
 const MAX_TRIGRAMS_PER_ALT: usize = 8;
 
 static TRIGRAMS: Memo<String, StampedTrigrams> = Memo::new(&crate::memory::MEMORY).reusable();
+static DIR_SUMMARIES: Memo<String, dir_summary::DirSummary> =
+    Memo::new(&crate::memory::MEMORY).reusable();
 static HAS_ENTRIES: AtomicBool = AtomicBool::new(false);
+static NEXT_QUERY_ID: AtomicU64 = AtomicU64::new(1);
 
 const FOLD_LUT: [u8; 256] = {
     let mut table = [0xFFu8; 256];
@@ -133,6 +137,7 @@ struct Clause {
 /// Compiled trigram filter for one `localSearch` or `astSearch` query.
 #[derive(Clone, Debug)]
 pub struct TrigramQuery {
+    query_id: u64,
     fold_unicode: bool,
     requires_clean_judged: bool,
     clauses: Box<[Clause]>,
@@ -242,17 +247,33 @@ fn build_clause<'a>(
     })
 }
 
+/// A byte [`FOLD_LUT`] leaves out of every trigram has its high bit set; a
+/// byte it keeps (ASCII, folded) has it clear.
+const LEFT_OUT: u32 = 0x80;
+
+/// Calls `found` with each trigram of `bytes`, in order: every window of
+/// three bytes, folded, that holds no byte [`FOLD_LUT`] leaves out, packed
+/// first byte highest. The window rolls one byte at a time, so each byte is
+/// folded once.
+#[inline]
+fn each_trigram(bytes: &[u8], mut found: impl FnMut(u32)) {
+    const HELD: u32 = 0x00FF_FFFF;
+    const ANY_LEFT_OUT: u32 = LEFT_OUT << 16 | LEFT_OUT << 8 | LEFT_OUT;
+    // Seeded with three left-out bytes: no window ends before the third
+    // byte, and none holds a byte from before the first.
+    let mut window = ANY_LEFT_OUT;
+    for &byte in bytes {
+        window = ((window << 8) | u32::from(FOLD_LUT[usize::from(byte)])) & HELD;
+        if window & ANY_LEFT_OUT == 0 {
+            found(window);
+        }
+    }
+}
+
 fn build_filter(bytes: &[u8]) -> Filter {
     if bytes.len() <= 2048 {
         let mut exact = Vec::with_capacity(bytes.len());
-        for win in bytes.windows(3) {
-            let f0 = FOLD_LUT[win[0] as usize];
-            let f1 = FOLD_LUT[win[1] as usize];
-            let f2 = FOLD_LUT[win[2] as usize];
-            if (f0 | f1 | f2) != 0xFF {
-                exact.push((u32::from(f0) << 16) | (u32::from(f1) << 8) | u32::from(f2));
-            }
-        }
+        each_trigram(bytes, |tri| exact.push(tri));
         exact.sort_unstable();
         exact.dedup();
         if exact.len() <= EXACT_TRIGRAM_CAP {
@@ -267,42 +288,24 @@ fn build_filter(bytes: &[u8]) -> Filter {
     }
     if bytes.len() <= MEDIUM_FILE_BYTES {
         let mut words = Box::new([0u64; 128]);
-        for win in bytes.windows(3) {
-            let f0 = FOLD_LUT[win[0] as usize];
-            let f1 = FOLD_LUT[win[1] as usize];
-            let f2 = FOLD_LUT[win[2] as usize];
-            if (f0 | f1 | f2) != 0xFF {
-                let tri = (u32::from(f0) << 16) | (u32::from(f1) << 8) | u32::from(f2);
-                let (slot, mask) = bloom_probe::<128>(tri);
-                words[slot] |= mask;
-            }
-        }
+        each_trigram(bytes, |tri| {
+            let (slot, mask) = bloom_probe::<128>(tri);
+            words[slot] |= mask;
+        });
         Filter::Bloom1K(words)
     } else if bytes.len() <= LARGE_FILE_BYTES {
         let mut words = Box::new([0u64; 512]);
-        for win in bytes.windows(3) {
-            let f0 = FOLD_LUT[win[0] as usize];
-            let f1 = FOLD_LUT[win[1] as usize];
-            let f2 = FOLD_LUT[win[2] as usize];
-            if (f0 | f1 | f2) != 0xFF {
-                let tri = (u32::from(f0) << 16) | (u32::from(f1) << 8) | u32::from(f2);
-                let (slot, mask) = bloom_probe::<512>(tri);
-                words[slot] |= mask;
-            }
-        }
+        each_trigram(bytes, |tri| {
+            let (slot, mask) = bloom_probe::<512>(tri);
+            words[slot] |= mask;
+        });
         Filter::Bloom4K(words)
     } else {
         let mut words = Box::new([0u64; 2048]);
-        for win in bytes.windows(3) {
-            let f0 = FOLD_LUT[win[0] as usize];
-            let f1 = FOLD_LUT[win[1] as usize];
-            let f2 = FOLD_LUT[win[2] as usize];
-            if (f0 | f1 | f2) != 0xFF {
-                let tri = (u32::from(f0) << 16) | (u32::from(f1) << 8) | u32::from(f2);
-                let (slot, mask) = bloom_probe::<2048>(tri);
-                words[slot] |= mask;
-            }
-        }
+        each_trigram(bytes, |tri| {
+            let (slot, mask) = bloom_probe::<2048>(tri);
+            words[slot] |= mask;
+        });
         Filter::Bloom16K(words)
     }
 }
@@ -355,15 +358,21 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
         return true;
     }
     let mut inserted_any = false;
+    let mut dir_batch = dir_summary::DirBatchBuilder::default();
     for rec in view.entries() {
         let (Some(dir_str), Some(name_str)) =
             (view.dir_path(rec.dir_index.get()), view.entry_name(rec))
         else {
             return false;
         };
-        let full_path = Path::new(dir_str).join(name_str);
-        let key = full_path.to_string_lossy().into_owned();
+        let mut key = String::with_capacity(dir_str.len() + 1 + name_str.len());
+        key.push_str(dir_str);
+        if !dir_str.ends_with(std::path::MAIN_SEPARATOR) && !dir_str.ends_with('/') {
+            key.push(std::path::MAIN_SEPARATOR);
+        }
+        key.push_str(name_str);
         let stamp = codec::stamp_of_record(rec);
+        let ascii_only = codec::record_ascii_only(rec);
         let rec_masked = codec::record_judged_masked(rec);
         let rec_lines = codec::record_line_count(rec);
         let rec_sha = codec::record_sha256(rec);
@@ -372,6 +381,16 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
                 let complete = (rec_masked.is_none() || hit.value.judged_masked.is_some())
                     && (rec_lines.is_none() || hit.value.line_count.is_some())
                     && (rec_sha.is_none() || hit.value.sha256.is_some());
+                if complete {
+                    dir_batch.record(
+                        dir_str,
+                        name_str,
+                        stamp,
+                        hit.value.ascii_only,
+                        hit.value.judged_masked,
+                        &hit.value.filter,
+                    );
+                }
                 (
                     complete,
                     hit.value.judged_masked.or(rec_masked),
@@ -388,6 +407,7 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
         let Some(filter) = view.runtime_filter(rec) else {
             return false;
         };
+        dir_batch.record(dir_str, name_str, stamp, ascii_only, merged_masked, &filter);
         let weight = key
             .len()
             .saturating_add(size_of::<StampedTrigrams>())
@@ -396,7 +416,7 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
             key,
             StampedTrigrams {
                 stamp,
-                ascii_only: codec::record_ascii_only(rec),
+                ascii_only,
                 judged_masked: merged_masked,
                 line_count: merged_lines,
                 sha256: merged_sha,
@@ -407,6 +427,7 @@ pub fn hydrate_subtree_pack(bytes: &[u8]) -> bool {
         );
         inserted_any = true;
     }
+    dir_batch.finish();
     if inserted_any {
         HAS_ENTRIES.store(true, Ordering::Relaxed);
     }
@@ -418,16 +439,37 @@ pub fn hydrate_directory_entries(parent_dir: &Path, entries: Vec<PersistedFileIn
     if entries.is_empty() {
         return;
     }
+    let parent_str = parent_dir.to_str();
+    let mut dir_batch = dir_summary::DirBatchBuilder::default();
     for entry in entries {
         let full_path = parent_dir.join(&entry.file_name);
         let key = full_path.to_string_lossy().into_owned();
-        if TRIGRAMS
-            .get(&key)
-            .is_some_and(|hit| hit.value.stamp == entry.stamp)
+        if let Some(hit) = TRIGRAMS.get(&key)
+            && hit.value.stamp == entry.stamp
         {
+            if let Some(dir_s) = parent_str {
+                dir_batch.record(
+                    dir_s,
+                    &entry.file_name,
+                    entry.stamp,
+                    hit.value.ascii_only,
+                    hit.value.judged_masked,
+                    &hit.value.filter,
+                );
+            }
             continue;
         }
         let filter = Filter::from(entry.filter);
+        if let Some(dir_s) = parent_str {
+            dir_batch.record(
+                dir_s,
+                &entry.file_name,
+                entry.stamp,
+                entry.ascii_only,
+                entry.judged_masked,
+                &filter,
+            );
+        }
         let weight = key
             .len()
             .saturating_add(size_of::<StampedTrigrams>())
@@ -446,6 +488,7 @@ pub fn hydrate_directory_entries(parent_dir: &Path, entries: Vec<PersistedFileIn
             None,
         );
     }
+    dir_batch.finish();
     HAS_ENTRIES.store(true, Ordering::Relaxed);
 }
 
@@ -494,7 +537,7 @@ pub fn record_bytes_with(
         settled,
         bytes,
         sha256,
-        false,
+        None,
         None,
         Some(count_raw_lines(bytes)),
         store,
@@ -504,15 +547,18 @@ pub fn record_bytes_with(
 /// Record a settled, regular file proven clean by [`crate::types::SourceJudge`] (`masked == 0`).
 #[cfg(test)]
 pub(crate) fn record_clean_judged(path: &Path, settled: SourceStamp, bytes: &[u8]) {
-    record_clean_judged_with(path, settled, bytes, None);
+    record_clean_judged_with(path, settled, &crate::digest::LazyDigest::new(bytes), None);
 }
 
+/// Record the bytes of `read`, a settled, regular file proven clean, with
+/// their digest: the one the judge of the read took, else hashed now.
 pub(crate) fn record_clean_judged_with(
     path: &Path,
     settled: SourceStamp,
-    bytes: &[u8],
+    read: &crate::digest::LazyDigest<'_>,
     store: Option<&dyn IndexPersistence>,
 ) {
+    let bytes = read.bytes();
     if bytes.len() as u64 != settled.size {
         return;
     }
@@ -521,7 +567,7 @@ pub(crate) fn record_clean_judged_with(
         settled,
         bytes,
         None,
-        true,
+        Some(read),
         Some(0),
         Some(count_raw_lines(bytes)),
         store,
@@ -544,7 +590,7 @@ pub(crate) fn record_served_judged_with(
         settled,
         served_bytes,
         None,
-        false,
+        None,
         Some(masked_spans),
         raw_line_count,
         store,
@@ -560,7 +606,7 @@ fn record_bytes_inner(
     settled: SourceStamp,
     bytes: &[u8],
     sha256: Option<[u8; 32]>,
-    compute_sha_when_absent: bool,
+    hash_when_absent: Option<&crate::digest::LazyDigest<'_>>,
     judged_masked: Option<u32>,
     line_count: Option<u32>,
     store: Option<&dyn IndexPersistence>,
@@ -577,7 +623,7 @@ fn record_bytes_inner(
             if let Some(hit) = TRIGRAMS.get(key)
                 && hit.value.stamp == settled
             {
-                let need_sha = sha256.is_some() || compute_sha_when_absent;
+                let need_sha = sha256.is_some() || hash_when_absent.is_some();
                 let has_sha = !need_sha || hit.value.sha256.is_some();
                 let has_judged = judged_masked.is_none() || hit.value.judged_masked.is_some();
                 let has_lines = line_count.is_none() || hit.value.line_count.is_some();
@@ -610,8 +656,10 @@ fn record_bytes_inner(
             .map(|_| 0),
     };
     let merged_masked = judged_masked;
-    if merged_sha.is_none() && compute_sha_when_absent {
-        merged_sha = Some(crate::digest::sha256_digest(bytes));
+    if merged_sha.is_none()
+        && let Some(read) = hash_when_absent
+    {
+        merged_sha = Some(read.get());
     }
     let filter = build_filter(bytes);
     let ascii_only = bytes.is_ascii();
@@ -632,6 +680,7 @@ fn record_bytes_inner(
             },
         );
     }
+    dir_summary::evict_parent(path);
     let key = path.to_string_lossy().into_owned();
     let weight = key
         .len()
@@ -721,6 +770,7 @@ impl TrigramQuery {
         }
 
         (!clauses.is_empty()).then(|| Self {
+            query_id: NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed),
             fold_unicode,
             requires_clean_judged,
             clauses: clauses.into_boxed_slice(),
@@ -741,6 +791,7 @@ impl TrigramQuery {
             }
         }
         (!clauses.is_empty()).then(|| Self {
+            query_id: NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed),
             fold_unicode: false,
             requires_clean_judged: false,
             clauses: clauses.into_boxed_slice(),
@@ -779,19 +830,22 @@ impl TrigramQuery {
         if let Some(store) = store
             && let Some(parent) = path.parent()
         {
-            store.ensure_directory_loaded(parent);
+            dir_summary::ensure_dir_loaded_once(self.query_id, parent, store);
         }
         if !HAS_ENTRIES.load(Ordering::Relaxed) {
             return None;
         }
-        let (expected_stamp, masked) = with_path_key(path, |key| {
-            let hit = TRIGRAMS.get(key)?;
-            if self.requires_clean_judged && hit.value.judged_masked.is_none() {
-                return None;
-            }
-            (!hit.value.admits(self))
-                .then_some((hit.value.stamp, hit.value.judged_masked.unwrap_or(0)))
-        })??;
+        let (expected_stamp, masked) = match dir_summary::proven_absent_in_dir(self, path) {
+            Some(found) => found,
+            None => with_path_key(path, |key| {
+                let hit = TRIGRAMS.get(key)?;
+                if self.requires_clean_judged && hit.value.judged_masked.is_none() {
+                    return None;
+                }
+                (!hit.value.admits(self))
+                    .then_some((hit.value.stamp, hit.value.judged_masked.unwrap_or(0)))
+            })??,
+        };
         if let Some(current) = known_stamp {
             return (current == expected_stamp).then_some((current.size, current, masked));
         }
@@ -951,6 +1005,7 @@ fn strip_case_flags(ast: &mut regex_syntax::ast::Ast) -> bool {
 
 /// Remove any cached trigram entry for `path`.
 pub fn evict_path(path: &Path) {
+    dir_summary::evict_parent(path);
     let _ = with_path_key(path, |key| TRIGRAMS.remove(key));
 }
 

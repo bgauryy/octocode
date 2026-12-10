@@ -93,7 +93,7 @@ pub(super) fn resolve_link_target(link: &str, target: &str) -> Option<String> {
 /// A directory read, typed so ghGetFileContent's failure row keys its
 /// tree-listing recovery on the reason ([`crate::ProviderErrorReason::PathIsDirectory`])
 /// rather than the message.
-fn is_a_directory(path: &str) -> ProviderError {
+pub(super) fn is_a_directory(path: &str) -> ProviderError {
     not_a_file(format!("Path \"{path}\" is a directory, not a file"))
         .with_reason(crate::ProviderErrorReason::PathIsDirectory)
 }

@@ -37,7 +37,7 @@ export const SCHEMA_VERSION = 2;
 export const RESAMPLES = 10_000;
 /** The metrics a paired ratio is reported for: [key in a run's metrics, label]. */
 export const RATIO_METRICS = [
-  ['cost', 'cost'], ['new', 'new input'], ['cached', 'cached re-reads'], ['output', 'output'], ['modelCalls', 'model calls'],
+  ['cost', 'cost'], ['nonCached', 'non-cached tokens (new + output)'], ['new', 'new input'], ['cached', 'cached re-reads'], ['output', 'output'], ['modelCalls', 'model calls'],
   ['calls', 'tool calls'], ['chars', 'reply characters'],
 ];
 
@@ -390,6 +390,7 @@ export function runMetrics(dir, kind, armCommand = 'gh') {
     cached: usage.cache_read_input_tokens ?? 0,
     input: newInput + (usage.cache_read_input_tokens ?? 0),
     output: usage.output_tokens ?? 0,
+    nonCached: newInput + (usage.output_tokens ?? 0),
     cost: result.total_cost_usd ?? 0,
     firstCallCacheRead: first.cacheRead,
     firstCallCacheWrite: first.cacheWrite,
@@ -490,6 +491,7 @@ function summarize(arm, rows, others, prices) {
     new: median(runs.map(run => run.new)),
     cached: median(runs.map(run => run.cached)),
     output: median(runs.map(run => run.output)),
+    nonCached: median(runs.map(run => run.nonCached)),
     chars: median(runs.map(run => run.chars)),
     charsTotal: sum(runs.map(run => run.chars)),
     charsAllTotal: sum(runs.map(run => run.charsAll)),
@@ -497,6 +499,8 @@ function summarize(arm, rows, others, prices) {
     newTotal: sum(runs.map(run => run.new)),
     cachedTotal: sum(runs.map(run => run.cached)),
     outputTotal: sum(runs.map(run => run.output)),
+    nonCachedTotal: sum(runs.map(run => run.nonCached)),
+    totalInclCache: sum(runs.map(run => run.nonCached + run.cached)),
     coldPrompt: runs.filter(run => run.firstCallCacheRead === 0).length,
     firstCallCacheRead: median(runs.map(run => run.firstCallCacheRead)),
     firstCallCacheWrite: median(runs.map(run => run.firstCallCacheWrite)),
@@ -508,6 +512,16 @@ function summarize(arm, rows, others, prices) {
     noAnswer: runs.filter(run => run.noAnswer).length,
     waits: Math.round(sum(runs.map(run => run.waits))),
     resent: resentSummary(runs),
+  };
+  out.smartTokens = {
+    nonCached: out.nonCachedTotal,
+    newInput: out.newTotal,
+    output: out.outputTotal,
+    cachedReread: out.cachedTotal,
+    totalInclCache: out.totalInclCache,
+    perAnswer: out.n ? Math.round(out.nonCachedTotal / out.n) : 0,
+    perQualityPoint: out.quality && out.n ? Math.round(out.nonCachedTotal / (out.quality * out.n)) : null,
+    cacheReadShareOfInput: out.cacheShare,
   };
   if (prices) {
     const { perToken } = prices;
@@ -666,8 +680,8 @@ export function tables(numbers) {
   if (mixed) lines.push(mixed, '');
   if (numbers.prices) lines.push(`Prices fitted from ${numbers.prices.sessions} sessions (US$ per million tokens): ${Object.entries(numbers.prices.perMillion).map(([key, value]) => `${key} ${value}`).join(', ')}; worst session error ${(numbers.prices.worstRelativeError * 100).toFixed(2)}%.`, '');
   for (const [name, group] of Object.entries(numbers.groups)) {
-    lines.push(`## ${name}`, '', '| Arm | Answers | Quality | Tool calls (failed) | Model calls | Reply characters | New input | Cached re-reads | Output | Cost | Host | Rate-limited sessions | Timed out (rc 124) | No answer |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|');
-    for (const [arm, s] of Object.entries(group.arms)) lines.push(`| ${label(arm)} | ${s.n} | ${s.quality ?? '—'} | ${s.calls} (${s.failed}) | ${s.modelCalls} | ${s.charsTotal.toLocaleString('en-US')} | ${s.newTotal.toLocaleString('en-US')} | ${s.cachedTotal.toLocaleString('en-US')} | ${s.outputTotal.toLocaleString('en-US')} | $${s.cost.toFixed(2)} | ${hostText(s.hosts)} | ${s.rateLimited} | ${s.timedOut} | ${s.noAnswer} |`);
+    lines.push(`## ${name}`, '', '| Arm | Answers | Quality | Tool calls (failed) | Model calls | Reply characters | Non-cached (new + out) | New input | Cached re-reads | Output | Cost | Host | Rate-limited sessions | Timed out (rc 124) | No answer |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|');
+    for (const [arm, s] of Object.entries(group.arms)) lines.push(`| ${label(arm)} | ${s.n} | ${s.quality ?? '—'} | ${s.calls} (${s.failed}) | ${s.modelCalls} | ${s.charsTotal.toLocaleString('en-US')} | ${s.nonCachedTotal.toLocaleString('en-US')} | ${s.newTotal.toLocaleString('en-US')} | ${s.cachedTotal.toLocaleString('en-US')} | ${s.outputTotal.toLocaleString('en-US')} | $${s.cost.toFixed(2)} | ${hostText(s.hosts)} | ${s.rateLimited} | ${s.timedOut} | ${s.noAnswer} |`);
     lines.push('', "Resent source lines: reply characters of numbered source rows the session already received (characters, share of the arm's reply characters).", '', `| Arm | Reply characters | ${RESENT_CLASSES.map(([, text]) => text).join(' | ')} | Any |`, `|---|---:|${RESENT_CLASSES.map(() => '---:|').join('')}---:|`);
     for (const [arm, s] of Object.entries(group.arms)) {
       const resent = s.resent;
@@ -732,7 +746,7 @@ export function summary(numbers) {
       const ledger = s.ledger;
       const resent = s.resent?.measured ? `resent source lines ${RESENT_CLASSES.map(([key, text]) => `${text.toLowerCase()} ${percent(s.resent.share[key])}`).join(', ')}, any ${percent(s.resent.share.any)}` : 'resent source lines not measured';
       lines.push(`  ${arm}: ${resent}`);
-      lines.push(`  ${arm}: ${s.n} answers, quality ${s.quality ?? '—'}, ${s.calls} calls (${s.failed} failed: ${ledger.failures.refusals} refusals, ${ledger.failures.errors} errors), ${s.modelCalls} model calls, ${s.charsTotal.toLocaleString('en-US')} reply characters, new ${s.newTotal.toLocaleString('en-US')}, cached ${s.cachedTotal.toLocaleString('en-US')}, output ${s.outputTotal.toLocaleString('en-US')}, $${s.cost.toFixed(2)}; host ${hostText(s.hosts)}, ${s.rateLimited} rate-limited, ${s.timedOut} timed out, ${s.noAnswer} without an answer; first-call cached tokens ${ledger.firstCallCachedTokens.median}${s.extraModelCall ? `; one more model call $${s.extraModelCall.withoutNewInput.toFixed(4)}` : ''}`);
+      lines.push(`  ${arm}: ${s.n} answers, quality ${s.quality ?? '—'}, ${s.calls} calls (${s.failed} failed: ${ledger.failures.refusals} refusals, ${ledger.failures.errors} errors), ${s.modelCalls} model calls, ${s.charsTotal.toLocaleString('en-US')} reply characters, non-cached ${s.nonCachedTotal.toLocaleString('en-US')} (new ${s.newTotal.toLocaleString('en-US')} + out ${s.outputTotal.toLocaleString('en-US')}), cached ${s.cachedTotal.toLocaleString('en-US')}, $${s.cost.toFixed(2)}; host ${hostText(s.hosts)}, ${s.rateLimited} rate-limited, ${s.timedOut} timed out, ${s.noAnswer} without an answer; first-call cached tokens ${ledger.firstCallCachedTokens.median}${s.extraModelCall ? `; one more model call $${s.extraModelCall.withoutNewInput.toFixed(4)}` : ''}`);
     }
     for (const [pair, stats] of Object.entries(group.ratios)) {
       const [a, b] = pair.split('/');

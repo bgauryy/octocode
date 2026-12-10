@@ -3,6 +3,7 @@
 use super::warn_unshared;
 use crate::ProviderError;
 use octocode_io::cancellation::Cancellation;
+use octocode_io::notice::Audience;
 use octocode_io::{budget::pause, lock::TryLock};
 use std::{
     path::{Path, PathBuf},
@@ -10,14 +11,23 @@ use std::{
 };
 
 /// The `<state>.lock` sidecar, opened for locking; `None` when it cannot be.
-fn open_lock_file(path: &Path) -> Option<std::fs::File> {
+/// A state directory removed since it was attached (its home deleted under a
+/// live process) is created again first, owner-only as it was made.
+fn open_lock_file(audience: &Audience, path: &Path) -> Option<std::fs::File> {
     let mut name = path.as_os_str().to_os_string();
     name.push(".lock");
     let name = PathBuf::from(name);
-    match octocode_io::lock::open_lock_file(&name) {
+    let opened = match octocode_io::lock::open_lock_file(&name) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => name
+            .parent()
+            .map_or(Err(error), octocode_io::atomic::create_private_dir_all)
+            .and_then(|()| octocode_io::lock::open_lock_file(&name)),
+        opened => opened,
+    };
+    match opened {
         Ok(file) => Some(file),
         Err(error) => {
-            warn_unshared("open the lock file", &name, &error);
+            warn_unshared(audience, "open the lock file", &name, &error);
             None
         }
     }
@@ -42,12 +52,13 @@ pub(super) async fn off_worker<R: Send + 'static>(
 /// support locking. Each poll behind a peer's lock is recorded in `waits`
 /// as `spacing`: the request waits for its turn at the shared slots.
 pub(super) async fn lock_file(
+    audience: &Audience,
     path: &Path,
     deadline: Instant,
     cancellation: &Cancellation,
     waits: &crate::budget::ClientWaits,
 ) -> Result<Option<octocode_io::lock::LockedFile>, ProviderError> {
-    let Some(mut file) = open_lock_file(path) else {
+    let Some(mut file) = open_lock_file(audience, path) else {
         return Ok(None);
     };
     loop {
@@ -63,7 +74,7 @@ pub(super) async fn lock_file(
                     .await?;
             }
             Err(error) => {
-                warn_unshared("lock", path, &error);
+                warn_unshared(audience, "lock", path, &error);
                 return Ok(None);
             }
         }
@@ -83,8 +94,8 @@ pub(super) enum WriteLock {
 
 /// [`lock_file`] for synchronous writers, bounded by `deadline` so a stalled
 /// peer cannot hold the caller indefinitely.
-pub(super) fn lock_file_blocking(path: &Path, deadline: Instant) -> WriteLock {
-    let Some(file) = open_lock_file(path) else {
+pub(super) fn lock_file_blocking(audience: &Audience, path: &Path, deadline: Instant) -> WriteLock {
+    let Some(file) = open_lock_file(audience, path) else {
         return WriteLock::Unavailable;
     };
     match octocode_io::lock::lock_within(
@@ -95,7 +106,7 @@ pub(super) fn lock_file_blocking(path: &Path, deadline: Instant) -> WriteLock {
         Ok(lock) => WriteLock::Held(lock),
         Err(octocode_io::lock::LockError::Busy) => WriteLock::Unavailable,
         Err(octocode_io::lock::LockError::Io(error)) => {
-            warn_unshared("lock", path, &error);
+            warn_unshared(audience, "lock", path, &error);
             WriteLock::Unsupported
         }
     }

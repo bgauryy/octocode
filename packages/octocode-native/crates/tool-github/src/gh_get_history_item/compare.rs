@@ -25,7 +25,7 @@ mod tests;
 mod touching;
 mod trees;
 
-use identity::compare_identity;
+use identity::{compare_identity, ends_at};
 use leads::capped_file_leads;
 use pages::{CommitPage, attach_commit_page, attach_file_page};
 use trees::tree_changed_files;
@@ -279,44 +279,59 @@ async fn read_comparison(
         gh_get_history_item_query::base(query).ok_or_else(|| validation("base is required"))?;
     let head =
         gh_get_history_item_query::head(query).ok_or_else(|| validation("head is required"))?;
-    // The head commit is the last of the comparison, often past this commit
-    // page: resolve a movable head (branch, tag) to the commit read so the
-    // row and every continuation name one comparison; the resolution is the
-    // current resolution, carried by every continuation. A
-    // cross-repository `owner:ref` head is pinned below, from the
-    // comparison's own commits.
-    let head = if head.contains(':') || octocode_github::is_full_sha(head) {
-        head.to_owned()
-    } else {
-        provider
-            .resolve_reference(
-                gh_get_history_item_query::owner(query),
-                gh_get_history_item_query::repo(query),
-                Some(head),
-                context,
-            )
-            .await?
-    };
-    let refs = format!("{base}...{head}");
     // GitHub pages the commit list; the changed files come whole with any
     // page, so a files-only read asks for the first commit page.
     let (commit_page, commit_per) = if wants_commits { (page, per) } else { (1, per) };
-    let (raw, link_more) = fetch(
-        source,
-        &[
-            "repos",
-            gh_get_history_item_query::owner(query),
-            gh_get_history_item_query::repo(query),
-            "compare",
-            &refs,
-        ],
-        &[
-            ("page", commit_page.to_string()),
-            ("per_page", commit_per.to_string()),
-        ],
-        context,
-    )
-    .await?;
+    let owner = gh_get_history_item_query::owner(query);
+    let repo = gh_get_history_item_query::repo(query);
+    let read = |refs: String| async move {
+        let read = fetch(
+            source,
+            &["repos", owner, repo, "compare", &refs],
+            &[
+                ("page", commit_page.to_string()),
+                ("per_page", commit_per.to_string()),
+            ],
+            context,
+        )
+        .await;
+        (refs, read)
+    };
+    // The head commit is the last of the comparison, often past this commit
+    // page: a movable head (branch, tag) is pinned to the commit read so the
+    // row and every continuation name one comparison; the resolution is the
+    // current resolution, carried by every continuation. It resolves beside
+    // the comparison asked by name, which stands when it ended at that
+    // commit; else (the ref moved between the two reads, or the read by
+    // name failed) the comparison is asked at the commit. A
+    // cross-repository `owner:ref` head is pinned below, from the
+    // comparison's own commits.
+    let (refs, (raw, link_more), head) = if head.contains(':') || octocode_github::is_full_sha(head)
+    {
+        let (refs, read) = read(format!("{base}...{head}")).await;
+        (refs, read?, head.to_owned())
+    } else {
+        use futures_util::future::{Either, select};
+        let resolve = std::pin::pin!(provider.resolve_reference(owner, repo, Some(head), context));
+        let named = std::pin::pin!(read(format!("{base}...{head}")));
+        let (commit, (_, named)) = match select(resolve, named).await {
+            Either::Left((commit, named)) => {
+                let commit = commit?;
+                (commit, named.await)
+            }
+            Either::Right((named, resolve)) => (resolve.await?, named),
+        };
+        match named {
+            Ok((raw, more)) if ends_at(&raw, &commit) => {
+                (format!("{base}...{commit}"), (raw, more), commit)
+            }
+            Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+            _ => {
+                let (refs, read) = read(format!("{base}...{commit}")).await;
+                (refs, read?, commit)
+            }
+        }
+    };
     let total = usize_at(&raw, "/total_commits");
     let more = wants_commits && (link_more || page.saturating_mul(per) < total);
     let (base_sha, mut head_sha) = compare_identity(&raw, base, &head);

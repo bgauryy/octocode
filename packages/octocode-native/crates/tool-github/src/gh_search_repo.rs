@@ -118,8 +118,8 @@ pub(crate) async fn execute(
     crate::gh_shared::reject_boolean_keywords(&access::keywords(query))?;
     leads::reject_qualifier_keywords(&access::keywords(query))?;
     let offset = access::row_offset(query);
-    // `limit` sizes the first page; a later page fills the row's window.
-    let limit = access::limit(query).filter(|_| offset == 0);
+    // `limit` sizes every page, a cursor page as the first.
+    let limit = access::limit(query);
     let window = octocode_runtime_base::response::page_windows::row_window(window);
     let shape = Shape::of(query);
     let price = |item: &RepositorySearchItem| shape.price(item);
@@ -151,30 +151,36 @@ pub(crate) async fn execute(
         }
     }
     let walked = Walked::of(read?, offset, &shape)?;
-    let ignored_language = match walked.search {
-        Some(search) => {
-            ignored_language(provider, query, &walked.rows, search.matched, context).await
+    // Both follow-ups read only this page: they are asked side by side.
+    let language = async {
+        match walked.search {
+            Some(search) => {
+                ignored_language(provider, query, &walked.rows, search.matched, context).await
+            }
+            None => None,
         }
-        None => None,
     };
     // The rest past GitHub's window, split by count: the first page states
     // the cap and carries the way past it.
-    let split = match walked.search {
-        Some(search) if offset == 0 && search.matched > search.reachable => {
-            leads::split_by_count(
-                query,
-                search.matched,
-                octocode_runtime_base::civil_date::unix_secs(),
-                |terms| async move {
-                    counts::search_counts(provider, terms, context)
-                        .await
-                        .unwrap_or_default()
-                },
-            )
-            .await
+    let split = async {
+        match walked.search {
+            Some(search) if offset == 0 && search.matched > search.reachable => {
+                leads::split_by_count(
+                    query,
+                    search.matched,
+                    leads::split_moment(octocode_runtime_base::civil_date::unix_secs()),
+                    |terms| async move {
+                        counts::search_counts(provider, terms, context)
+                            .await
+                            .unwrap_or_default()
+                    },
+                )
+                .await
+            }
+            _ => None,
         }
-        _ => None,
     };
+    let (ignored_language, split) = futures_util::future::join(language, split).await;
     let page = Page {
         query,
         walked: &walked,
@@ -479,7 +485,7 @@ impl Page<'_> {
     /// How many rows the page shows: the most whose page, as the response
     /// publishes and serves it (`read_share::published_row_chars`, its walk's
     /// block as `pager::continuing_block_chars`), fits `window`; at
-    /// most a first page's `limit`; at least one, so a walk always moves (a
+    /// most the page's `limit`; at least one, so a walk always moves (a
     /// wider row is split by the response pager).
     fn fit(&self, window: usize, limit: Option<usize>) -> usize {
         let candidates = self.walked.rows.len().min(limit.unwrap_or(usize::MAX));
@@ -573,6 +579,15 @@ impl Page<'_> {
             value["calls"]["includeArchived"] = include_archived(query);
         }
         page.disclose(&mut value, query, self.ignored_language.clone());
+        // A search states the creation window it read: what tells the parts
+        // of a split (`next.split`), each run from a cursor, apart.
+        if let GhSearchRepoQuery::Search(_) = query
+            && let Some(created) =
+                access::filters(query).and_then(|filters| filters.created_at.as_ref())
+            && let Ok(window) = serde_json::to_value(created)
+        {
+            value["createdAt"] = window;
+        }
         self.shape.publish(&mut value);
         let empty = count == 0;
         let mut output = repository_output(

@@ -81,6 +81,10 @@ export function checkManifest(raw, source = '<manifest>') {
   need(Number.isSafeInteger(passes) && passes >= 1, '"passes" must be a positive integer');
   const jobs = raw.jobs ?? 1;
   need(raw.warmup === undefined || typeof raw.warmup === 'boolean', '"warmup" must be true or false');
+  const sessionMode = raw.sessionMode ?? 'isolated';
+  need(['isolated', 'persistent'].includes(sessionMode), '"sessionMode" must be "isolated" or "persistent"');
+  const retryNoAnswer = raw.retryNoAnswer ?? true;
+  need(typeof retryNoAnswer === 'boolean', '"retryNoAnswer" must be true or false');
   need(Number.isSafeInteger(jobs) && jobs >= 1, '"jobs" must be a positive integer');
   need(isRecord(raw.arms) && Object.keys(raw.arms).length, '"arms" must name at least one arm');
   need(isRecord(raw.sets) && Object.keys(raw.sets).length, '"sets" must name at least one question set');
@@ -138,6 +142,8 @@ export function checkManifest(raw, source = '<manifest>') {
     round: raw.round,
     host: raw.host ?? 'claude',
     warmup: raw.warmup ?? false,
+    sessionMode,
+    retryNoAnswer,
     passes,
     jobs,
     seed: raw.seed ?? raw.round,

@@ -28,6 +28,7 @@ pub(super) struct Span {
 pub(super) fn spans(source: &str, lexis: &Lexis) -> Vec<Span> {
     let bytes = source.as_bytes();
     let (open, close) = lexis.block_comment;
+    let starts = starts(lexis);
     let mut spans = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
@@ -56,7 +57,12 @@ pub(super) fn spans(source: &str, lexis: &Lexis) -> Vec<Span> {
             at = raw_end(bytes, argument, lexis.escape);
             continue;
         } else {
+            // Nothing starts here: on to the next byte where something can.
             at += 1;
+            at += bytes[at..]
+                .iter()
+                .position(|byte| starts[usize::from(*byte)])
+                .unwrap_or(bytes.len() - at);
             continue;
         };
         spans.push(Span {
@@ -135,9 +141,29 @@ pub(super) fn separates_tokens(source: &str, start: usize, end: usize, lexis: &L
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
+}
+
+/// The bytes at which a piece of `lexis` can start: an escape, a comment
+/// opener's first byte, a quote, a raw call's first letter in either case.
+/// [`spans`] passes over every other byte in one search. A token with no bytes
+/// starts anywhere, so then every byte is one.
+fn starts(lexis: &Lexis) -> [bool; 256] {
+    let mut table = [false; 256];
+    let tokens = std::iter::once(lexis.block_comment.0)
+        .chain(lexis.line_comment)
+        .chain(lexis.raw_calls.iter().copied());
+    for token in tokens {
+        let Some(&first) = token.as_bytes().first() else {
+            return [true; 256];
+        };
+        table[usize::from(first.to_ascii_lowercase())] = true;
+        table[usize::from(first.to_ascii_uppercase())] = true;
+    }
+    for &byte in lexis.quotes.iter().chain([&lexis.escape]) {
+        table[usize::from(byte)] = true;
+    }
+    table
 }
 
 fn string_end(bytes: &[u8], start: usize, escape: u8) -> usize {

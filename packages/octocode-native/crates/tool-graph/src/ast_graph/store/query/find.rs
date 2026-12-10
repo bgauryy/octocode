@@ -257,7 +257,7 @@ pub(super) fn ranked(
             .then(b.strength.cmp(&a.strength))
             .then(a.unmatched.cmp(&b.unmatched))
             .then(b.centrality.total_cmp(&a.centrality))
-            .then_with(|| g.key(a.id).cmp(g.key(b.id)))
+            .then_with(|| g.key_order(a.id, b.id))
     });
     Ok(hits)
 }

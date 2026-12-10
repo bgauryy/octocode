@@ -570,6 +570,7 @@ impl RuntimePool {
                 payload: None,
                 validation_issues: None,
             })??;
+            crate::cli::keep_facts_for(&built);
             let identity = built.config().identity_digest();
             let stamps = super::pool::ConfigStamps::capture(&built.config().home, key.as_deref());
             let managed = ManagedRuntime::with_identity(built, identity);

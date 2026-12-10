@@ -9,8 +9,8 @@ use methods::{Reuse, result_id, supports_partial_results};
 
 use super::snippets::snippets_from_locations;
 use super::{
-    CONTENT_MODIFIED_RETRIES, CONTENT_MODIFIED_RETRY_DELAY_MS, NativeLspClient, REQUEST_TIMEOUT_MS,
-    RESPONSE_SCOPE, SnippetReadPolicy,
+    CONTENT_MODIFIED_RETRIES, NativeLspClient, REQUEST_TIMEOUT_MS, RESPONSE_SCOPE,
+    SnippetReadPolicy,
 };
 use crate::transport::{JsonRpcConnection, Readiness, WaitBudget};
 use crate::types::LspCodeSnippet;
@@ -21,7 +21,12 @@ use std::sync::Arc;
 use tokio::time::Duration;
 
 impl NativeLspClient {
-    pub async fn get_hover(&self, file_path: String, line: u32, character: u32) -> Result<Value> {
+    pub async fn get_hover(
+        &self,
+        file_path: String,
+        line: u32,
+        character: u32,
+    ) -> Result<Arc<Value>> {
         let uri = path_to_uri(&file_path)?;
         self.request(
             "textDocument/hover",
@@ -68,7 +73,7 @@ impl NativeLspClient {
         file_path: String,
         line: u32,
         character: u32,
-    ) -> Result<Value> {
+    ) -> Result<Arc<Value>> {
         let uri = path_to_uri(&file_path)?;
         self.request(
             "textDocument/prepareCallHierarchy",
@@ -80,12 +85,12 @@ impl NativeLspClient {
         .await
     }
 
-    pub async fn incoming_calls(&self, item: Value) -> Result<Value> {
+    pub async fn incoming_calls(&self, item: Value) -> Result<Arc<Value>> {
         self.request("callHierarchy/incomingCalls", json!({ "item": item }))
             .await
     }
 
-    pub async fn outgoing_calls(&self, item: Value) -> Result<Value> {
+    pub async fn outgoing_calls(&self, item: Value) -> Result<Arc<Value>> {
         self.request("callHierarchy/outgoingCalls", json!({ "item": item }))
             .await
     }
@@ -93,7 +98,7 @@ impl NativeLspClient {
     /// Project-wide fuzzy symbol search — `workspace/symbol`.
     /// Returns `WorkspaceSymbol[] | SymbolInformation[]` (raw JSON).
     /// `query` is the fuzzy name string; empty string returns all symbols.
-    pub async fn workspace_symbol(&self, query: String) -> Result<Value> {
+    pub async fn workspace_symbol(&self, query: String) -> Result<Arc<Value>> {
         self.request("workspace/symbol", json!({ "query": query }))
             .await
     }
@@ -105,7 +110,7 @@ impl NativeLspClient {
         file_path: String,
         line: u32,
         character: u32,
-    ) -> Result<Value> {
+    ) -> Result<Arc<Value>> {
         let uri = path_to_uri(&file_path)?;
         self.request(
             "textDocument/prepareTypeHierarchy",
@@ -119,14 +124,14 @@ impl NativeLspClient {
 
     /// Retrieve supertypes (base classes / implemented interfaces) — `typeHierarchy/supertypes`.
     /// `item` is a `TypeHierarchyItem` previously returned by `prepareTypeHierarchy`.
-    pub async fn type_hierarchy_supertypes(&self, item: Value) -> Result<Value> {
+    pub async fn type_hierarchy_supertypes(&self, item: Value) -> Result<Arc<Value>> {
         self.request("typeHierarchy/supertypes", json!({ "item": item }))
             .await
     }
 
     /// Retrieve subtypes (subclasses / implementors) — `typeHierarchy/subtypes`.
     /// `item` is a `TypeHierarchyItem` previously returned by `prepareTypeHierarchy`.
-    pub async fn type_hierarchy_subtypes(&self, item: Value) -> Result<Value> {
+    pub async fn type_hierarchy_subtypes(&self, item: Value) -> Result<Arc<Value>> {
         self.request("typeHierarchy/subtypes", json!({ "item": item }))
             .await
     }
@@ -254,10 +259,11 @@ impl NativeLspClient {
         snippets_from_locations(&result, policy).await
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        self.provider_request(method, params, None)
-            .await
-            .map(Arc::unwrap_or_clone)
+    /// The server's answer to `method`, shared with the response's recorded
+    /// answers (a recorded answer is not copied): a caller copies only what
+    /// it keeps or changes.
+    async fn request(&self, method: &str, params: Value) -> Result<Arc<Value>> {
+        self.provider_request(method, params, None).await
     }
 
     /// The outline of a document [`Self::open_document`] synced, asked first
@@ -331,19 +337,7 @@ impl NativeLspClient {
             .unwrap_or_default();
         self.sync_open_documents_for(call).await?;
         let settle = settle.map(|settle| self.settle(settle));
-        // The digest identifies the request without retaining its server
-        // configuration (environment, initialization options) or parameters
-        // in the answers a continuation persists.
-        let key = octocode_engine::digest::sha256(
-            json!([
-                &self.inner.config,
-                method,
-                &params,
-                settle.map(|duration| duration.as_nanos())
-            ])
-            .to_string()
-            .as_bytes(),
-        );
+        let key = self.answer_key(method, &params, settle);
         let reuse = if super::ASKING_AGAIN.try_with(|()| ()).is_ok() {
             Reuse::Fresh
         } else {
@@ -373,6 +367,31 @@ impl NativeLspClient {
                 .insert(key, Arc::clone(&value));
         }
         Ok(value)
+    }
+
+    /// The key a recorded answer of `method` with `params` (after `settle`)
+    /// is kept under: the same for every client of one server configuration
+    /// (its digest is computed once, with maps in key order), so a later
+    /// client reads what an earlier one recorded. The digest identifies the
+    /// request without retaining its server configuration (environment,
+    /// initialization options) or parameters in the answers a continuation
+    /// persists.
+    pub(super) fn answer_key(
+        &self,
+        method: &str,
+        params: &Value,
+        settle: Option<Duration>,
+    ) -> String {
+        octocode_engine::digest::sha256(
+            json!([
+                self.inner.config_digest,
+                method,
+                params,
+                settle.map(|duration| duration.as_nanos())
+            ])
+            .to_string()
+            .as_bytes(),
+        )
     }
 
     async fn send_request(&self, method: &str, params: Value) -> Result<Value> {
@@ -410,10 +429,18 @@ impl NativeLspClient {
                         && !budget.is_spent(clock.now()) =>
                 {
                     attempts += 1;
-                    clock
-                        .sleep(std::time::Duration::from_millis(
-                            CONTENT_MODIFIED_RETRY_DELAY_MS,
-                        ))
+                    // The server withdrew an answer computed from a state
+                    // that changed: ask again once the work it reports is
+                    // done, at once when it reports none, never past the
+                    // request's ceiling (a caller with no deadline: one
+                    // attempt's base).
+                    let now = clock.now();
+                    let until = budget.ceiling().unwrap_or_else(|| {
+                        now + std::time::Duration::from_millis(u64::from(REQUEST_TIMEOUT_MS))
+                    });
+                    self.inner
+                        .progress
+                        .until_idle_within(until.saturating_duration_since(now))
                         .await;
                 }
                 Err(error) => return Err(error),

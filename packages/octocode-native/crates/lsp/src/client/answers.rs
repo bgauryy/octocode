@@ -29,6 +29,23 @@ impl<'de> Deserialize<'de> for ProviderAnswers {
     }
 }
 
+impl ProviderAnswers {
+    /// Whether `self` holds exactly the answers `other` holds, the same
+    /// shared values under the same keys: nothing was recorded, replaced or
+    /// dropped since `other` was copied from it.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((key, value), (other_key, other_value))| {
+                    key == other_key && Arc::ptr_eq(value, other_value)
+                })
+    }
+}
+
 impl super::NativeLspClient {
     /// Drop the answers this response recorded: documents opened since changed
     /// what an index-backed server answers, so a recorded answer no longer

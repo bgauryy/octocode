@@ -38,12 +38,14 @@ hex = "0.4"
 tokio = { version = "1" }
 libc = "0.2"
 windows-sys = { version = "0.61" }
-# http2 is intentionally omitted: it links the `h2` stack (HPACK tables, ~0.2 MB)
-# and no code path relies on HTTP/2 semantics — GitHub's REST/raw endpoints all
-# serve over HTTP/1.1. Re-add "http2" if a future endpoint requires h2.
-# No `query` either: no request calls `RequestBuilder::query`, so `serde_urlencoded`
+# http2: api.github.com, raw.githubusercontent.com and the registries negotiate h2
+# over ALPN (checked 2026-12-10), so a fan-out of concurrent requests to one host
+# shares one connection instead of a TCP and TLS handshake per request beyond the
+# idle pool. HTTP/1.1 stays the fallback ALPN, and plain-HTTP loopback peers
+# (tests, local providers) keep HTTP/1.1. Costs the `h2` stack (~0.2 MB).
+# No `query`: no request calls `RequestBuilder::query`, so `serde_urlencoded`
 # stays out of the graph.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "json", "stream", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "http2", "json", "stream", "system-proxy"] }
 tokio-util = { version = "0.7", default-features = false }
 futures-util = "0.3"
 bytes = "1"

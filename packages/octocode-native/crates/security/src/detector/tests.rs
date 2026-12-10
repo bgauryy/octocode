@@ -2,7 +2,9 @@
 //! finds a sample of its own syntax, hides only its secret part, and leaves
 //! every other byte as written.
 
+mod caches;
 mod corpus;
+mod equivalence;
 mod forms;
 mod key_armor;
 mod labelled;
@@ -89,9 +91,12 @@ fn every_pattern_redacts_only_its_sample() {
             );
             let regex = pattern_regex(idx);
             let groups = secret_groups(regex);
-            let own = regex
-                .captures(&text)
-                .and_then(|captures| secret_of(&captures, &groups, &template_groups(regex)));
+            let mut captures = regex.create_captures();
+            regex.captures(text.as_str(), &mut captures);
+            let own = captures
+                .is_match()
+                .then(|| secret_of(&captures, &groups, &template_groups(regex)))
+                .flatten();
             // A match whose secret group is empty (a key armor with no body)
             // or that went through its template branch hides nothing.
             let Some(own) = own.filter(|own| !own.is_empty()) else {
@@ -100,10 +105,10 @@ fn every_pattern_redacts_only_its_sample() {
             assert!(
                 spans
                     .iter()
-                    .any(|span| span.range.start <= own.start() && own.end() <= span.range.end),
+                    .any(|span| span.range.start <= own.start && own.end <= span.range.end),
                 "{}: its secret {:?} is left in {text:?}",
                 pattern.name,
-                own.as_str()
+                text.get(own.range())
             );
             let result = redact(&text, ValueForm::Config).expect("a secret");
             assert_eq!(
@@ -526,7 +531,7 @@ fn the_lazy_dfa_finds_exactly_the_spans_the_pikevm_finds() {
     for text in [corpus.clone(), format!("// café ünïcode Größe\n{corpus}")] {
         for form in [ValueForm::Code, ValueForm::Config] {
             let found = secret_spans_in(&text, form);
-            let oracle = spans_by(&text, form, &mut regex_forms::Handles::with_dfa_limit(1));
+            let oracle = spans_by(&text, form, &mut regex_forms::Compiled::with_dfa_limit(1));
             assert_eq!(found, oracle, "form {form:?}");
             compared += found.len();
         }

@@ -432,8 +432,11 @@ fn an_overridden_outline_uses_the_requested_parser() {
     for parser in ["typescript", "javascript"] {
         let extension =
             octocode_tools_shared::ast_rule::primary_extension(parser).expect("extension");
-        let actual =
-            octocode_tools_shared::declarations::document(SCRIPT, &canonical, Some(&extension));
+        let actual = octocode_tools_shared::declarations::document(
+            &octocode_engine::text::analysis::AdmittedSource::from_text(SCRIPT),
+            &canonical,
+            Some(&extension),
+        );
         let expected = octocode_syntax::signatures::extract_declarations_document_with_extension(
             SCRIPT, &canonical, &extension,
         );

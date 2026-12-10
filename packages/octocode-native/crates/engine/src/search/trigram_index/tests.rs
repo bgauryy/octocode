@@ -322,3 +322,253 @@ fn unjudged_bytes_persist_only_when_the_store_finds_them_shown_as_they_are() {
         );
     }
 }
+
+fn counting_query(pattern: &str) -> TrigramQuery {
+    let opts = TextSearchOptions {
+        pattern: pattern.to_owned(),
+        syntax: PatternSyntax::Literal,
+        case: CaseRule::Sensitive,
+        count_masked: true,
+        ..TextSearchOptions::default()
+    };
+    TrigramQuery::for_text_search(&opts, &opts.pattern, false, true).expect("trigram query")
+}
+
+/// A hydrated entry keeps its judged span count, so a cold process proves a
+/// miss and reports the exact masked count without reading the file; any
+/// edit of the file invalidates it at once, and an entry no judge has read
+/// never answers a count-masked query.
+#[test]
+fn hydrated_judged_entries_reuse_their_masked_count_until_the_file_changes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let judged = dir.path().join("judged.rs");
+    let unjudged = dir.path().join("unjudged.rs");
+    std::fs::write(&judged, "let a = 1;\n").expect("write");
+    std::fs::write(&unjudged, "let b = 2;\n").expect("write");
+    let stamp_of = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).expect("lstat");
+        SourceStamp::of(&meta).expect("stamp")
+    };
+    let entry = |name: &str, path: &Path, masked: Option<u32>| PersistedFileIndex {
+        file_name: name.to_owned(),
+        stamp: stamp_of(path),
+        ascii_only: true,
+        judged_masked: masked,
+        line_count: Some(1),
+        sha256: None,
+        filter: PersistedFilter::Sorted(Vec::new().into_boxed_slice()),
+    };
+    hydrate_directory_entries(
+        dir.path(),
+        vec![
+            entry("judged.rs", &judged, Some(3)),
+            entry("unjudged.rs", &unjudged, None),
+        ],
+    );
+    let query = counting_query("needle_token_zq");
+    let stamp = stamp_of(&judged);
+    assert_eq!(
+        query.proven_absent_stat_or_known(&judged, None, None),
+        Some((stamp.size, stamp, 3)),
+        "the hydrated count is served without a read"
+    );
+    assert_eq!(
+        query.proven_absent_stat_or_known(&unjudged, None, None),
+        None,
+        "an unjudged entry cannot report masked spans"
+    );
+    std::fs::write(&judged, "let a = 1; // needle_token_zq\n").expect("edit in place");
+    assert_eq!(
+        query.proven_absent_stat_or_known(&judged, None, None),
+        None,
+        "an edited file is never taken as absent"
+    );
+    evict_path(&judged);
+    evict_path(&unjudged);
+}
+
+/// Bytes recorded for a `(path, stamp)` the memo already holds are not
+/// indexed again: the entry's filter stays the first one.
+#[test]
+fn an_already_indexed_path_and_stamp_is_not_indexed_again() {
+    let first = b"aaaa needle_idx\n";
+    let second = b"bbbb zzzzzz_qqq\n";
+    assert_eq!(first.len(), second.len());
+    let path = std::path::PathBuf::from("/virtual/no_reindex.rs");
+    let stamp = dummy_stamp(first.len() as u64, 3_000_010);
+    record_bytes(&path, stamp, first, Some([1; 32]));
+    assert!(has_entry(&path, stamp, false));
+    record_bytes(&path, stamp, second, Some([1; 32]));
+    assert_eq!(
+        memo_entry(&path, stamp, "needle_idx").map(|(_, admits)| admits),
+        Some(true)
+    );
+    assert_eq!(
+        memo_entry(&path, stamp, "zzzzzz_qqq").map(|(_, admits)| admits),
+        Some(false)
+    );
+    evict_path(&path);
+}
+
+#[test]
+fn dir_summary_rejects_whole_directory_and_never_false_negatives_on_in_place_edit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file_a = dir.path().join("alpha.rs");
+    let file_b = dir.path().join("beta.rs");
+    let bytes_a = b"pub fn alpha_work() -> usize { 1 }\n";
+    let bytes_b = b"pub fn beta_work() -> usize { 2 }\n";
+    std::fs::write(&file_a, bytes_a).expect("write a");
+    std::fs::write(&file_b, bytes_b).expect("write b");
+
+    let stamp_a =
+        SourceStamp::of(&std::fs::symlink_metadata(&file_a).expect("meta a")).expect("stamp a");
+    let stamp_b =
+        SourceStamp::of(&std::fs::symlink_metadata(&file_b).expect("meta b")).expect("stamp b");
+    let store = RecordingStore::default();
+    record_clean_judged_with(
+        &file_a,
+        stamp_a,
+        &crate::digest::LazyDigest::new(bytes_a),
+        Some(&store),
+    );
+    record_clean_judged_with(
+        &file_b,
+        stamp_b,
+        &crate::digest::LazyDigest::new(bytes_b),
+        Some(&store),
+    );
+    evict_path(&file_a);
+    evict_path(&file_b);
+    hydrate_directory_entries(dir.path(), store.recorded());
+
+    let opts = TextSearchOptions {
+        pattern: "SnapshotReaderUniqueNeedle".to_owned(),
+        syntax: PatternSyntax::Literal,
+        count_masked: true,
+        ..TextSearchOptions::default()
+    };
+    let query =
+        TrigramQuery::for_text_search(&opts, &opts.pattern, true, true).expect("trigram query");
+
+    // Both files are rejected via the directory union Bloom + stamp check.
+    assert_eq!(
+        query.proven_absent_stat_or_known(&file_a, Some(stamp_a), None),
+        Some((bytes_a.len() as u64, stamp_a, 0))
+    );
+    assert_eq!(
+        query.proven_absent_stat_or_known(&file_b, Some(stamp_b), None),
+        Some((bytes_b.len() as u64, stamp_b, 0))
+    );
+
+    // Edit beta.rs in-place to introduce the needle (changing size/stamp):
+    // proven_absent_stat_or_known MUST return None (zero false negatives).
+    let edited_b = b"pub fn beta_work() { let _ = SnapshotReaderUniqueNeedle; }\n";
+    std::fs::write(&file_b, edited_b).expect("rewrite b");
+    let new_stamp_b =
+        SourceStamp::of(&std::fs::symlink_metadata(&file_b).expect("meta b2")).expect("stamp b2");
+    assert_ne!(stamp_b, new_stamp_b);
+    assert_eq!(query.proven_absent_stat_or_known(&file_b, None, None), None);
+
+    // Re-indexing beta.rs updates the directory union Bloom so alpha.rs still
+    // rejects cleanly via per-file fallback while beta.rs is never falsely rejected.
+    record_clean_judged(&file_b, new_stamp_b, edited_b);
+    let query2 =
+        TrigramQuery::for_text_search(&opts, &opts.pattern, true, true).expect("trigram query 2");
+    assert_eq!(
+        query2.proven_absent_stat_or_known(&file_b, Some(new_stamp_b), None),
+        None
+    );
+    assert_eq!(
+        query2.proven_absent_stat_or_known(&file_a, Some(stamp_a), None),
+        Some((bytes_a.len() as u64, stamp_a, 0))
+    );
+
+    evict_path(&file_a);
+    evict_path(&file_b);
+}
+
+/// What [`each_trigram`] rolls through: each byte the trigram fold keeps
+/// has its high bit clear, each it leaves out is [`LEFT_OUT`]'s marker.
+#[test]
+fn the_fold_marks_every_left_out_byte_by_its_high_bit() {
+    for (byte, folded) in FOLD_LUT.iter().enumerate() {
+        let kept = u32::from(*folded) & LEFT_OUT == 0;
+        assert!(
+            kept || *folded == 0xFF,
+            "{byte:#04x} folds to {folded:#04x}"
+        );
+        assert_eq!(
+            kept,
+            byte < 0x80 && byte != usize::from(b'\r') && byte != usize::from(b'\n'),
+            "{byte:#04x}"
+        );
+    }
+}
+
+/// [`each_trigram`] finds, in order, the trigram of every window of three
+/// bytes that holds no left-out byte, as each window folded on its own
+/// gives it: whatever bytes, line ends and lengths the text has.
+#[test]
+fn each_trigram_is_every_window_folded_on_its_own() {
+    let windowed = |bytes: &[u8]| {
+        bytes
+            .windows(3)
+            .filter_map(|window| {
+                let [first, second, third] =
+                    [window[0], window[1], window[2]].map(|byte| FOLD_LUT[usize::from(byte)]);
+                (first != 0xFF && second != 0xFF && third != 0xFF)
+                    .then(|| u32::from(first) << 16 | u32::from(second) << 8 | u32::from(third))
+            })
+            .collect::<Vec<_>>()
+    };
+    let every_byte = (0..=255u8).collect::<Vec<_>>();
+    let mut texts: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"a".to_vec(),
+        b"ab".to_vec(),
+        b"abc".to_vec(),
+        b"Fn Main\r\n{ x\n}\n".to_vec(),
+        "naïve café ünï".as_bytes().to_vec(),
+        every_byte.clone(),
+        every_byte.iter().rev().copied().collect(),
+    ];
+    // Every byte between kept ones, at each place a window holds it.
+    for byte in every_byte {
+        for at in 0..5 {
+            let mut text = b"aBcDe".to_vec();
+            text.insert(at, byte);
+            texts.push(text);
+        }
+    }
+    for text in texts {
+        let mut rolled = Vec::new();
+        each_trigram(&text, |trigram| rolled.push(trigram));
+        assert_eq!(rolled, windowed(&text), "{text:?}");
+    }
+}
+
+#[test]
+fn a_clean_record_takes_the_digest_its_judge_already_took() {
+    let content = "pub fn judged_once() -> u8 { 1 }\n";
+    let path = std::path::PathBuf::from("/virtual/trigram_judged_once.rs");
+    let stamp = dummy_stamp(content.len() as u64, 7_000_000);
+    let read = crate::digest::LazyDigest::new(content.as_bytes());
+    // The judge reads the text decoded in place, its final line break
+    // joined away, and takes its digest from the read.
+    let text = content.strip_suffix('\n').expect("final line break");
+    assert_eq!(
+        read.of(text.as_bytes()),
+        Some(crate::digest::sha256_digest(text.as_bytes()))
+    );
+    let before = crate::digest::hashed_bytes();
+    record_clean_judged_with(&path, stamp, &read, None);
+    assert_eq!(crate::digest::hashed_bytes() - before, 0);
+    let absent = TrigramQuery::for_anchor_groups(&[&["NOT_IN_THIS_FILE_QQQ".to_owned()]])
+        .expect("anchor query");
+    assert_eq!(
+        absent.proven_absent_digest(&path, stamp),
+        Some(hex::encode(crate::digest::sha256_digest(
+            content.as_bytes()
+        )))
+    );
+}

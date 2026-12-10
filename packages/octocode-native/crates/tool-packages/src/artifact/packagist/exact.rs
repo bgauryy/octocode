@@ -22,7 +22,15 @@ pub(super) async fn exact_release(
         coordinate_path(name)
     ))?;
     let dev = client
-        .json(ArtifactType::Packagist, dev_url, true, None, None, JSON)
+        .json_view(
+            ArtifactType::Packagist,
+            dev_url,
+            true,
+            None,
+            None,
+            JSON,
+            super::RELEASES_VIEW,
+        )
         .await?;
     if let Some(page) = release_in(dev.as_ref(), name, wanted)? {
         return Ok(page);

@@ -167,7 +167,39 @@ fn leaves_see_the_path_of_their_nearest_enclosing_object() {
     assert_eq!(path_of("c").as_deref(), Some("src/a.ts"));
     assert_eq!(path_of("m").as_deref(), Some("src/a.ts"));
     assert_eq!(path_of("e").as_deref(), Some("b.yaml"));
+    assert_eq!(
+        path_of("src/a.ts").as_deref(),
+        Some("src/a.ts"),
+        "a path is its own"
+    );
     assert_eq!(path_of("content"), None, "keys carry no path");
+    assert_eq!(value["files"][0]["path"], "src/a.ts");
+}
+
+/// An object's `path` is out of its slot while the leaves beside it are
+/// walked: a sibling that fails after it leaves it back in place, unchanged,
+/// with every key in its order.
+#[test]
+fn an_objects_path_is_back_in_place_when_a_sibling_fails() {
+    let mut value =
+        json_fixture(r#"{"rows": [{"line": "ok", "path": "src/a.rs", "after": "bad leaf"}]}"#);
+    let mut fail = |text: &str, _: Option<&str>| {
+        if text.contains("bad") {
+            Err(format!("refused {text}"))
+        } else {
+            Ok(text.to_owned())
+        }
+    };
+    assert_eq!(
+        sanitize_json(&mut value, &mut fail),
+        Err("refused bad leaf".to_owned())
+    );
+    let row = value["rows"][0].as_object().expect("row");
+    assert_eq!(row["path"], "src/a.rs");
+    assert_eq!(
+        row.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["line", "path", "after"]
+    );
 }
 
 /// A sanitizer's error stops the walk and reaches the caller unchanged,

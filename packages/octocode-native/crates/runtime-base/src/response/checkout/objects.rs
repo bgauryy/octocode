@@ -5,6 +5,7 @@
 //! reader cannot place (an alternate store, a SHA-256 repository, a corrupt
 //! object) answers `None`, which the caller states as unverified.
 use flate2::bufread::ZlibDecoder;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -50,10 +51,12 @@ impl Kind {
 }
 
 /// One repository's object directory (`<common git dir>/objects`), its
-/// pack indexes listed once.
+/// pack indexes listed once and each tree it reads kept, so the files of
+/// one row share the trees above them.
 pub(super) struct Store {
     objects: PathBuf,
     indexes: std::sync::OnceLock<Vec<PathBuf>>,
+    trees: HashMap<ObjectId, Vec<u8>>,
 }
 
 /// An entry of a tree: its mode and object.
@@ -68,35 +71,35 @@ impl Store {
         Self {
             objects: common.join("objects"),
             indexes: std::sync::OnceLock::new(),
+            trees: HashMap::new(),
         }
     }
 
-    /// The entry `path` (slash-separated, relative to the tree's top) names
-    /// in the tree of commit `commit`; `Ok(None)` when the commit has no
-    /// such entry, `Err` when the store cannot tell.
-    pub(super) fn entry(&self, commit: &ObjectId, path: &str) -> Result<Option<Entry>, ()> {
+    /// The root tree of commit `commit`; `Err` when the store cannot tell.
+    pub(super) fn root_tree(&self, commit: &ObjectId) -> Result<ObjectId, ()> {
         let (kind, body) = self.object(commit, TREE_LIMIT).ok_or(())?;
         if kind != Kind::Commit {
             return Err(());
         }
-        let tree = body
-            .strip_prefix(b"tree ")
+        body.strip_prefix(b"tree ")
             .and_then(|rest| rest.get(..40))
             .and_then(parse_hex)
-            .ok_or(())?;
+            .ok_or(())
+    }
+
+    /// The entry `path` (slash-separated, relative to the tree's top) names
+    /// in the tree `root`; `Ok(None)` when the tree has no such entry, `Err`
+    /// when the store cannot tell.
+    pub(super) fn entry(&mut self, root: &ObjectId, path: &str) -> Result<Option<Entry>, ()> {
         let mut current = Entry {
             mode: 0o040000,
-            id: tree,
+            id: *root,
         };
         for name in path.split('/').filter(|name| !name.is_empty()) {
             if current.mode != 0o040000 {
                 return Ok(None);
             }
-            let (kind, body) = self.object(&current.id, TREE_LIMIT).ok_or(())?;
-            if kind != Kind::Tree {
-                return Err(());
-            }
-            match tree_entry(&body, name.as_bytes())? {
+            match tree_entry(self.tree(current.id)?, name.as_bytes())? {
                 Some(entry) => current = entry,
                 None => return Ok(None),
             }
@@ -104,9 +107,21 @@ impl Store {
         Ok(Some(current))
     }
 
+    /// The body of tree `id`, read once.
+    fn tree(&mut self, id: ObjectId) -> Result<&[u8], ()> {
+        if !self.trees.contains_key(&id) {
+            let (kind, body) = self.object(&id, TREE_LIMIT).ok_or(())?;
+            if kind != Kind::Tree {
+                return Err(());
+            }
+            self.trees.insert(id, body);
+        }
+        self.trees.get(&id).map(Vec::as_slice).ok_or(())
+    }
+
     /// The object `id`, its body at most `limit` bytes; `None` when this
     /// store does not hold it, or it is larger.
-    pub(super) fn object(&self, id: &ObjectId, limit: usize) -> Option<(Kind, Vec<u8>)> {
+    fn object(&self, id: &ObjectId, limit: usize) -> Option<(Kind, Vec<u8>)> {
         self.loose(id, limit)
             .or_else(|| self.packed(id, limit, DELTA_DEPTH))
     }
@@ -362,6 +377,16 @@ fn read_byte(reader: &mut impl Read) -> Option<u8> {
 }
 
 /// A 40-digit lowercase hex object id.
+/// The object id of a blob holding `bytes`: git's SHA-1 of its header and
+/// content.
+pub(super) fn blob_id(bytes: &[u8]) -> ObjectId {
+    use sha1::{Digest, Sha1};
+    let mut digest = Sha1::new();
+    digest.update(format!("blob {}\0", bytes.len()).as_bytes());
+    digest.update(bytes);
+    digest.finalize().into()
+}
+
 pub(super) fn parse_hex(text: &[u8]) -> Option<ObjectId> {
     let mut id = [0u8; 20];
     hex::decode_to_slice(text, &mut id).ok()?;

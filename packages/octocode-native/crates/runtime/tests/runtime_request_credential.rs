@@ -197,7 +197,8 @@ async fn request_tokens_get_isolated_cache_and_rate_partitions() {
 async fn rejected_request_token_never_falls_back_or_echoes() {
     let server = MockServer::builder().start().await;
     let bad = format!("ghp_{}", "Z".repeat(36));
-    Mock::given(method("GET"))
+    // GitHub refuses the token on every endpoint, its GraphQL one included.
+    Mock::given(wiremock::matchers::any())
         .and(header("authorization", format!("Bearer {bad}").as_str()))
         .respond_with(
             ResponseTemplate::new(401)
@@ -244,10 +245,11 @@ async fn rejected_request_token_never_falls_back_or_echoes() {
         assert_eq!(data["errorCode"], "authentication", "{text}");
         assert!(text.contains("supplied with this request"), "{text}");
     }
-    // Each call sends the supplied token on its first request to the repo
-    // (the link check before a content read), the rejection ends the call,
-    // and nothing else carries it: a read at a full SHA resolves no ref and
-    // asks no last-change date.
+    // Each call sends the supplied token on its first request for the file
+    // (its GraphQL read with its folder's tree, else the REST link check
+    // before a content read), the rejection ends the call, and nothing else
+    // carries it: a read at a full SHA resolves no ref and asks no
+    // last-change date.
     let bearer = format!("Bearer {bad}");
     let requests = server.received_requests().await.unwrap();
     let by_bad = requests
@@ -264,7 +266,7 @@ async fn rejected_request_token_never_falls_back_or_echoes() {
     assert!(
         by_bad
             .iter()
-            .all(|path| path.starts_with("/api/v3/repos/a/b/")),
+            .all(|path| *path == "/api/graphql" || path.starts_with("/api/v3/repos/a/b/")),
         "{by_bad:?}"
     );
     assert_eq!(

@@ -23,8 +23,8 @@ pub mod sanitizer;
 pub mod types;
 
 pub use detector::{
-    LONG_LINE_BYTES, LONGEST_BOUNDED_MATCH, LongLine, MAX_CONTENT_SIZE, SecretSpan, ValueForm,
-    secret_spans, secret_spans_in,
+    KeptBytes, LONG_LINE_BYTES, LONGEST_BOUNDED_MATCH, LongLine, MAX_CONTENT_SIZE, SecretSpan,
+    ValueForm, on_kept_caches, secret_spans, secret_spans_in,
 };
 pub use edits::Edits;
 

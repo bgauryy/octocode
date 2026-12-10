@@ -322,15 +322,21 @@ async fn since_until_reach_the_request_of_every_operation() {
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/o/r/commits"))
-        .and(query_param("since", "2026-10-01T00:00:00Z"))
-        .and(query_param("until", "2026-10-03T23:59:59Z"))
-        .and(query_param("path", "src"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the size read of the same
+    // list (one row per page), which a page that is the whole list may drop
+    // unsent: both carry the window.
+    for (per_page, sent) in [("50", 1..=1), ("1", 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/o/r/commits"))
+            .and(query_param("since", "2026-10-01T00:00:00Z"))
+            .and(query_param("until", "2026-10-03T23:59:59Z"))
+            .and(query_param("path", "src"))
+            .and(query_param("per_page", per_page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let provider = one_shot_provider(&server);
     for row in [
         json_fixture(r#"{"operation": "pullRequest", "owner": "o", "repo": "r"}"#),

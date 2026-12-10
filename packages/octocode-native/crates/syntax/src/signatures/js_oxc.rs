@@ -139,32 +139,37 @@ pub(crate) fn reads(file_path: &str) -> bool {
 /// imports, exports, function/class containment, and direct call expressions.
 /// It deliberately avoids type inference and cross-file resolution; callers
 /// combine it with LSP proof when they need semantic identity.
+#[cfg(test)]
 pub(crate) fn extract_graph_facts_with_metadata(
     content: &str,
     file_path: &str,
 ) -> Option<super::GraphFactsExtraction> {
-    extract_graph_facts_as(content, file_path, None)
+    let digest = octocode_engine::digest::sha256(content.as_bytes());
+    extract_graph_facts_as(content, &digest, file_path, None)
 }
 
-/// [`extract_graph_facts_with_metadata`], read as `parser`'s dialect.
+/// The native JS/TS graph facts of `content` and its SHA-256 `digest`, read
+/// as `parser`'s dialect.
 pub(crate) fn extract_graph_facts_as(
     content: &str,
+    digest: &str,
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<super::GraphFactsExtraction> {
     let dialect = parser.map(str::to_owned);
+    let digest = digest.to_owned();
     on_oxc_worker(content, file_path, parser, move |content, file_path| {
-        extract_graph_facts_with_metadata_inner(content, file_path, dialect.as_deref())
+        extract_graph_facts_with_metadata_inner((content, &digest), file_path, dialect.as_deref())
     })
 }
 
 fn extract_graph_facts_with_metadata_inner(
-    content: &str,
+    (content, digest): (&str, &str),
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<super::GraphFactsExtraction> {
     with_js_program::<true, _>(content, file_path, parser, |ext, parser_ret| {
-        graph_facts_of(ext, parser_ret, content, file_path, true)
+        graph_facts_of(ext, parser_ret, (content, digest), file_path, true)
     })
 }
 
@@ -175,7 +180,7 @@ fn extract_graph_facts_with_metadata_inner(
 fn graph_facts_of(
     ext: String,
     parser_ret: oxc_parser::ParserReturn<'_>,
-    content: &str,
+    (content, digest): (&str, &str),
     file_path: &str,
     whole: bool,
 ) -> Option<super::GraphFactsExtraction> {
@@ -257,7 +262,12 @@ fn graph_facts_of(
         super::js_oxc_calls::mark_local_calls(&semantic, &declarations, &common_js, &mut calls);
         link_calls(file_path, &declarations, &mut calls, &mut edges);
         push_heritage_edges(&declarations, heritage, &mut edges);
-        let base = super::native_graph_facts(ext, file_path, content);
+        let base = super::native_graph_facts(
+            ext,
+            file_path,
+            (content, digest),
+            octocode_engine::text::analysis::AnalysisOperation::GraphFacts,
+        );
         let (declared_types, argument_sites) = if whole {
             (
                 declared_types_of(
@@ -363,30 +373,28 @@ fn link_calls(
 /// Declarations (with exports and containment) only: the calls, CommonJS
 /// loads, and value-reference counts a dependency graph needs are skipped. An
 /// outline of a large file otherwise pays for a full semantic pass and a
-/// multi-megabyte facts document it never reads.
-pub(crate) fn extract_declarations(content: &str, file_path: &str) -> Option<GraphFactsDocument> {
-    extract_declarations_as(content, file_path, None)
-}
-
-/// [`extract_declarations`], read as `parser`'s dialect.
+/// multi-megabyte facts document it never reads. Reads `content`, whose
+/// SHA-256 is `digest`, as `parser`'s dialect.
 pub(crate) fn extract_declarations_as(
     content: &str,
+    digest: &str,
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<GraphFactsDocument> {
     let dialect = parser.map(str::to_owned);
+    let digest = digest.to_owned();
     on_oxc_worker(content, file_path, parser, move |content, file_path| {
-        extract_declarations_inner(content, file_path, dialect.as_deref())
+        extract_declarations_inner((content, &digest), file_path, dialect.as_deref())
     })
 }
 
 fn extract_declarations_inner(
-    content: &str,
+    (content, digest): (&str, &str),
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<GraphFactsDocument> {
     with_js_program::<false, _>(content, file_path, parser, |ext, parser_ret| {
-        declarations_of(ext, parser_ret, content, file_path)
+        declarations_of(ext, parser_ret, (content, digest), file_path)
     })
 }
 
@@ -394,7 +402,7 @@ fn extract_declarations_inner(
 fn declarations_of(
     ext: String,
     parser_ret: oxc_parser::ParserReturn<'_>,
-    content: &str,
+    (content, digest): (&str, &str),
     file_path: &str,
 ) -> Option<GraphFactsDocument> {
     {
@@ -426,7 +434,12 @@ fn declarations_of(
                 .into_iter()
                 .map(|error| parse_error(error.message.to_string()))
                 .collect(),
-            ..super::native_graph_facts(ext, file_path, content)
+            ..super::native_graph_facts(
+                ext,
+                file_path,
+                (content, digest),
+                octocode_engine::text::analysis::AnalysisOperation::Declarations,
+            )
         })
     }
 }

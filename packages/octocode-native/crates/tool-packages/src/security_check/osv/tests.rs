@@ -1237,7 +1237,8 @@ mod batch_walk {
 
         // The same list observed before the window opened is asked again.
         let asked = first.post_bodies().remove(0);
-        let (scope, identity) = super::batch::list_key(&net, &asked).expect("key");
+        let (scope, identity) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&asked)).expect("key");
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, &identity).expect("kept list");
         saved.observed_ms = saved.observed_ms.saturating_sub(
@@ -1316,7 +1317,8 @@ mod batch_walk {
 
         // Advance only this cached list by its owning window, without sleeping.
         let asked = first.post_bodies().remove(0);
-        let (scope, identity) = super::batch::list_key(&net, &asked).expect("list key");
+        let (scope, identity) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&asked)).expect("list key");
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, &identity).expect("list");
         saved.observed_ms = saved.observed_ms.saturating_sub(
@@ -1593,7 +1595,8 @@ mod batch_walk {
         assert_eq!(gets(&http, "GHSA-1"), 1);
         assert!(repeat.get().is_some(), "the reuse is disclosed");
         // Past the window it is read again.
-        let (scope, _) = super::batch::list_key(&net, &json!({})).expect("scope");
+        let (scope, _) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&json!({}))).expect("scope");
         let identity = "OSV record GHSA-1";
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, identity).expect("kept");

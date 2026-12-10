@@ -65,12 +65,22 @@ fn issued_pages_keep_the_original_answer_when_a_fresh_provider_answer_changes() 
     );
     let mut first = row();
     store
-        .retain(&mut first, &selected("FIRST_PROVIDER_EVIDENCE"), soon())
+        .retain(
+            &mut first,
+            &selected("FIRST_PROVIDER_EVIDENCE"),
+            None,
+            soon(),
+        )
         .expect("retain");
     let first_query = next(&first);
     let mut fresh = row();
     store
-        .retain(&mut fresh, &selected("CHANGED_PROVIDER_EVIDENCE"), soon())
+        .retain(
+            &mut fresh,
+            &selected("CHANGED_PROVIDER_EVIDENCE"),
+            None,
+            soon(),
+        )
         .expect("retain changed answer");
     assert_ne!(
         lsp_search_query::snapshot(&first_query),
@@ -85,7 +95,7 @@ fn issued_pages_keep_the_original_answer_when_a_fresh_provider_answer_changes() 
         Some(dir.path().into()),
         "policy".into(),
     );
-    let (native, original) = restored
+    let (native, original, _) = restored
         .open(first_query.clone())
         .expect("original continuation");
     assert_eq!(lsp_search_query::snapshot(&native), Some("lsp-v1:selected"));
@@ -107,7 +117,7 @@ fn issued_pages_keep_the_original_answer_when_a_fresh_provider_answer_changes() 
     assert!(
         matches!(restored.open(serde_json::from_value(changed).expect("changed query")), Err(failure) if failure.code == ErrorCode::InvalidInput)
     );
-    let (_, fresh) = restored.open(query()).expect("fresh query");
+    let (_, fresh, _) = restored.open(query()).expect("fresh query");
     assert_eq!(
         raw(&fresh),
         json!({}),
@@ -124,20 +134,20 @@ fn retention_failure_refuses_progress_and_incidental_objects_are_not_continuatio
         "policy".into(),
     );
     assert!(
-        matches!(refused.retain(&mut row(), &selected("evidence"), soon()), Err(failure) if failure.code == ErrorCode::RequestFailed)
+        matches!(refused.retain(&mut row(), &selected("evidence"), None, soon()), Err(failure) if failure.code == ErrorCode::RequestFailed)
     );
     let mut incidental =
         json!({"status":"success","unrelatedProviderData":row()["next"]["nextPage"].clone()});
     let unchanged = incidental.clone();
     refused
-        .retain(&mut incidental, &selected("evidence"), soon())
+        .retain(&mut incidental, &selected("evidence"), None, soon())
         .expect("no declared continuation");
     assert_eq!(incidental, unchanged);
     let mut related = row();
     related["next"]["nextPage"]["kind"] = json!("related");
     let unchanged = related.clone();
     refused
-        .retain(&mut related, &selected("evidence"), soon())
+        .retain(&mut related, &selected("evidence"), None, soon())
         .expect("related calls do not own selected pages");
     assert_eq!(related, unchanged);
 }
@@ -189,7 +199,7 @@ fn retained_answers_hold_no_credential_and_replay_what_the_output_gate_shows() {
     let hover = json!({"contents":{"kind":"markdown","value":format!("const token = \"{TOKEN}\"")},"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":11}}});
     let mut first = row();
     store
-        .retain(&mut first, &answered(hover.clone()), soon())
+        .retain(&mut first, &answered(hover.clone()), None, soon())
         .expect("text evidence is retained sealed");
     assert!(
         !stored_bytes(dir.path()).contains(TOKEN),
@@ -245,7 +255,7 @@ fn protocol_data_the_gate_rewrites_is_held_in_process_and_never_stored() {
         );
         let mut first = row();
         store
-            .retain(&mut first, &answered(answer.clone()), soon())
+            .retain(&mut first, &answered(answer.clone()), None, soon())
             .unwrap_or_else(|error| panic!("{answer}: {error:?}"));
         if secret == TOKEN {
             assert!(
@@ -270,4 +280,71 @@ fn protocol_data_the_gate_rewrites_is_held_in_process_and_never_stored() {
             "{answer}: {expired:?}"
         );
     }
+}
+
+/// The `.entry` files under `dir`, at any depth.
+fn entries(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .expect("store directory")
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                entries(&path)
+            } else {
+                usize::from(path.extension().and_then(|e| e.to_str()) == Some("entry"))
+            }
+        })
+        .sum()
+}
+
+/// A page's answers are stored once however many continuations it issues,
+/// each continuation naming them by digest; a later page that recorded
+/// nothing new since its open stores only its own continuation.
+#[test]
+fn a_page_stores_its_answers_once_for_all_its_continuations() {
+    let dir = tempfile::tempdir().expect("directory");
+    let store = ContinuationAnswers::new(
+        CacheConfig::derived(),
+        Some(dir.path().into()),
+        "policy".into(),
+    );
+    let mut two = row();
+    let mut third = two["next"]["nextPage"].clone();
+    third["input"]["queries"][0]["page"] = json!(3);
+    two["next"]["thirdPage"] = third;
+    store
+        .retain(&mut two, &selected("ONCE_STORED_EVIDENCE"), None, soon())
+        .expect("retain");
+    assert_ne!(
+        two["next"]["nextPage"]["input"]["queries"][0]["snapshot"],
+        two["next"]["thirdPage"]["input"]["queries"][0]["snapshot"],
+        "each continuation is its own snapshot"
+    );
+    assert_eq!(
+        stored_bytes(dir.path())
+            .matches("ONCE_STORED_EVIDENCE")
+            .count(),
+        1,
+        "the answers are written once"
+    );
+    assert_eq!(
+        entries(dir.path()),
+        3,
+        "two continuations and one answers blob"
+    );
+
+    let (_, scope, opened) = store.open(next(&two)).expect("continuation");
+    let mut later = row();
+    later["next"]["nextPage"]["input"]["queries"][0]["page"] = json!(4);
+    store
+        .retain(&mut later, &scope, opened.as_ref(), soon())
+        .expect("retain unchanged");
+    assert_eq!(
+        entries(dir.path()),
+        4,
+        "only the new continuation is written"
+    );
+    let (_, replayed, _) = store.open(next(&later)).expect("later continuation");
+    assert_eq!(raw(&replayed), raw(&selected("ONCE_STORED_EVIDENCE")));
 }

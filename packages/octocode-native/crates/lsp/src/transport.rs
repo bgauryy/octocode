@@ -19,6 +19,8 @@ mod progress;
 mod push_diagnostics;
 mod server_requests;
 
+#[cfg(test)]
+pub(crate) use codec::OFF_REACTOR_FRAME_BYTES;
 pub(crate) use connection::JsonRpcConnection;
 pub(crate) use patience::{CpuClock, WaitBudget};
 pub use patience::{caller_wait_deadline, with_caller_deadline};

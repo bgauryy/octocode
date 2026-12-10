@@ -10,6 +10,7 @@
 //! kept.
 use crate::page_memo::{Computed, PageMemo};
 use octocode_engine::graph::{GraphFactCode, GraphFactsDocument};
+use octocode_engine::text::analysis::AdmittedSource;
 use std::sync::Arc;
 
 /// Where a declaration starts before its name line, 1-based: the one rule
@@ -52,15 +53,14 @@ enum Analysis<'a> {
 }
 
 impl Analysis<'_> {
-    fn extract(&self, source: &str, path: &str) -> Option<GraphFactsDocument> {
+    fn extract(&self, source: &AdmittedSource<'_>, path: &str) -> Option<GraphFactsDocument> {
         use octocode_syntax::signatures as engine;
         match self {
-            Self::Declarations(Some(extension)) => {
-                engine::extract_declarations_document_with_extension(source, path, extension)
+            Self::Declarations(extension) => {
+                engine::extract_declarations_of(source, path, *extension)
             }
-            Self::Declarations(None) => engine::extract_declarations_document(source, path),
-            Self::GraphFacts => engine::extract_graph_facts(source, path),
-            Self::NamedHeritage(name) => engine::extract_named_heritage(source, path, name),
+            Self::GraphFacts => engine::extract_graph_facts_of(source, path),
+            Self::NamedHeritage(name) => engine::extract_named_heritage(source.text(), path, name),
         }
     }
 
@@ -75,9 +75,9 @@ impl Analysis<'_> {
 
     /// The store key: the analysis, the text's digest and the path (each
     /// part's length first, so no two keys share a spelling).
-    fn key(&self, source: &str, path: &str) -> String {
+    fn key(&self, source: &AdmittedSource<'_>, path: &str) -> String {
         let (analysis, argument) = self.name();
-        let digest = octocode_engine::digest::sha256(source.as_bytes());
+        let digest = source.text_digest();
         format!(
             "{analysis}:{}:{argument}:{digest}:{}:{path}",
             argument.len(),
@@ -88,7 +88,7 @@ impl Analysis<'_> {
     /// The kept document of `source` read from `path`, extracted first when
     /// none is kept. Concurrent requests for one document (the rows of one
     /// batch) extract it once ([`PageMemo::get_or_compute`]).
-    fn of(&self, source: &str, path: &str) -> Option<Arc<GraphFactsDocument>> {
+    fn of(&self, source: &AdmittedSource<'_>, path: &str) -> Option<Arc<GraphFactsDocument>> {
         let stopped = || {
             octocode_engine::deep_stack::current_stop()
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
@@ -101,7 +101,7 @@ impl Analysis<'_> {
             // while it runs, so the rows of a batch that each parse a large
             // source queue for it instead of adding up. No caller holds a
             // ticket of that budget here (a second wait could wait on itself).
-            let cost = octocode_syntax::structural::parse_cost(source.as_bytes());
+            let cost = octocode_syntax::structural::parse_cost(source.text().as_bytes());
             let Some(_admitted) = octocode_engine::memory::WHOLE_FILES.acquire(cost, &stopped)
             else {
                 return Computed {
@@ -137,23 +137,30 @@ impl Analysis<'_> {
     }
 }
 
-pub fn document(source: &str, path: &str, parser: Option<&str>) -> Option<Arc<GraphFactsDocument>> {
+/// The declarations of an admitted source, read with `parser`'s grammar when
+/// one is given; its digest, which admission took, keys the kept document
+/// and names its source, so the text is not hashed again.
+pub fn document(
+    source: &AdmittedSource<'_>,
+    path: &str,
+    parser: Option<&str>,
+) -> Option<Arc<GraphFactsDocument>> {
     Analysis::Declarations(parser).of(source, path)
 }
 
 pub fn file_document(source: &str, path: &str) -> Option<Arc<GraphFactsDocument>> {
-    document(source, path, None)
+    document(&AdmittedSource::from_text(source), path, None)
 }
 
 pub fn graph_facts(source: &str, path: &str) -> Option<Arc<GraphFactsDocument>> {
-    Analysis::GraphFacts.of(source, path)
+    Analysis::GraphFacts.of(&AdmittedSource::from_text(source), path)
 }
 
 /// The declarations of `source` whose `extends` / `implements` clause names
 /// `name`, with those edges ([`octocode_syntax::signatures::extract_named_heritage`]);
 /// `None` when only the whole facts can tell.
 pub fn named_heritage(source: &str, path: &str, name: &str) -> Option<Arc<GraphFactsDocument>> {
-    Analysis::NamedHeritage(name).of(source, path)
+    Analysis::NamedHeritage(name).of(&AdmittedSource::from_text(source), path)
 }
 
 /// One declaration of the engine outline, 1-based lines.

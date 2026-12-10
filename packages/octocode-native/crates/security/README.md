@@ -5,7 +5,7 @@ tokens, private keys, connection strings, labelled values), a literal prescan bu
 detector, and byte-exact redaction edits. Octocode redacts every tool output with it.
 
 The crate depends on no other Octocode crate, so any Rust project can use it. Its only dependencies are
-`regex`, `regex-syntax`, `aho-corasick`, `memchr`, `serde`, `sha2` and `hex`.
+`regex`, `regex-automata`, `regex-syntax`, `aho-corasick`, `memchr`, `serde`, `sha2` and `hex`.
 
 ## Use it from another project
 
@@ -52,6 +52,7 @@ for span in secret_spans(text) {
 | `redaction_placeholder(name)`, `placeholder_regex()`, `pattern_placeholders()` | The placeholders, and a regex that matches them |
 | `patterns_identity()` | A digest of the pattern list. Two builds with the same digest redact the same spans, so you can use it as a cache key for results derived from redacted text |
 | `MAX_CONTENT_SIZE`, `LONGEST_BOUNDED_MATCH` | The largest input a scan reads, and the length of the longest match any bounded pattern can make |
+| `on_kept_caches(KeptBytes)` | Count the search caches kept between scans against your memory budget. A pattern keeps at most one cache per core; a cache the budget refuses is dropped |
 
 Each `sanitize_*` function returns `octocode_security::Result`, whose error type is `octocode_security::Error`.
 
@@ -61,7 +62,7 @@ Each `sanitize_*` function returns `octocode_security::Result`, whose error type
 |---|---|
 | `src/patterns.rs`, `src/patterns/` | The list of known formats, the only place a format is defined |
 | `build.rs` | Turns each pattern into prescan literals and writes `OUT_DIR/secret_gates.rs`, so no process parses the patterns at startup |
-| `src/detector.rs`, `src/detector/` | The prescan, regex matching, labelled values and long-line handling |
+| `src/detector.rs`, `src/detector/` | The prescan, regex matching (`regex_forms.rs`: each pattern's compiled forms and the search caches kept between scans), labelled values and long-line handling |
 | `src/sanitizer.rs`, `src/types.rs`, `src/edits.rs` | The redaction entry points and their result types |
 
 Octocode's file-aware policy sits in `octocode-runtime-base` (`src/security/`), not here: configuration value syntax,

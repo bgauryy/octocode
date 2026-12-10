@@ -249,7 +249,10 @@ fn outside_denial_names_the_allowed_roots_redacted_once_each() {
     assert_eq!(denied.code, PolicyErrorCode::OutsideAllowedRoots);
     assert_eq!(
         denied.message,
-        "Path '/nowhere/at/all.txt' is outside allowed directories. Use a path relative to the workspace root, or absolute inside it: structureSearch path \".\" lists the root. Also readable: ~/.octocode."
+        format!(
+            "Path '/nowhere/at/all.txt' is outside allowed directories: {}. A path meant inside the workspace is relative to its root, or absolute inside it: structureSearch path \".\" lists the root. Also readable: ~/.octocode.",
+            crate::policy::path::messages::OUTSIDE_REFUSED
+        )
     );
 }
 
@@ -288,5 +291,29 @@ fn names_many_sibling_roots_by_their_parent() {
     assert!(
         !message.contains(&policy.redact(skills.join("a"))),
         "{message}"
+    );
+}
+
+/// A denial outside every root is `refused`: policy, not a wrong request.
+/// Its text says so as its class does, and names a workspace path only as
+/// another request, for a caller who meant one.
+#[test]
+fn an_outside_denial_says_it_is_refused_as_its_class_does() {
+    use crate::id::error_codes::{ErrorClass, class};
+    let workspace = fixture();
+    let policy = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(workspace.clone()),
+        ..Default::default()
+    })
+    .expect("policy");
+    let denied = policy
+        .validate("/nowhere/at/all.txt")
+        .expect_err("outside path");
+    assert_eq!(class(denied.shared_code()), ErrorClass::Refused);
+    let (first, _) = denied.message.split_once(". ").expect("sentences");
+    assert!(
+        first.ends_with(crate::policy::path::messages::OUTSIDE_REFUSED),
+        "{}",
+        denied.message
     );
 }

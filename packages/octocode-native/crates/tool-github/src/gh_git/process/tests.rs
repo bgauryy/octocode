@@ -405,6 +405,73 @@ fn real_git_sends_the_token_after_a_challenge_from_the_authorized_origin() {
     );
 }
 
+/// With `http.proactiveAuth=basic` ([`super::PROACTIVE_AUTH_FLOOR`] and
+/// later), real git asks the helper before its first request, with the
+/// prompts it answers for this origin alone: that request already carries
+/// the token, and no anonymous one is sent. An older git has no such option
+/// and is not asked to use it.
+#[cfg(unix)]
+#[test]
+fn real_git_told_to_sends_the_token_with_its_first_request() {
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let control = GitRunControl {
+        cancellation: &octocode_runtime_base::execution::cancel::NeverCancel,
+        deadline: Instant::now() + Duration::from_secs(30),
+        home: &home.0,
+    };
+    let system = SystemGit::with_env(&BTreeMap::new());
+    let version = system.assert_available(&control).expect("git");
+    if version < super::PROACTIVE_AUTH_FLOOR {
+        eprintln!("git {version:?} predates http.proactiveAuth: nothing to check");
+        return;
+    }
+    let token = "ghp_fixtureToken123";
+    let timeouts = [20, 60].map(Duration::from_secs);
+    let (error, authorizations) =
+        octocode_runtime_base::process_fixture::until_set_up(&timeouts, |timeout| {
+            let server = ChallengeServer::start(timeout);
+            let url = format!("http://127.0.0.1:{}/o/r.git", server.port);
+            let ran = system.run(
+                &GitRunRequest {
+                    args: vec![
+                        "-c".into(),
+                        "http.proactiveAuth=basic".into(),
+                        "ls-remote".into(),
+                        url.clone().into(),
+                    ],
+                    timeout,
+                    label: "proactive fixture".into(),
+                    authorization: Some(token),
+                    authorization_url: Some(&url),
+                    stdin: None,
+                },
+                &GitRunControl {
+                    cancellation: &octocode_runtime_base::execution::cancel::NeverCancel,
+                    deadline: Instant::now() + timeout + Duration::from_secs(5),
+                    home: &home.0,
+                },
+            );
+            let authorizations = server.finish();
+            match ran {
+                Err(error) if error.code == ErrorCode::Timeout => None,
+                ran => Some((
+                    ran.expect_err("the fixture serves no repository"),
+                    authorizations,
+                )),
+            }
+        });
+    octocode_runtime_base::test_support::checks::assert_absent(
+        &serde_json::json!(error.message),
+        token,
+    );
+    assert_eq!(
+        authorizations,
+        [Some(format!("Basic {}", basic_credential(token)))],
+        "{}",
+        error.message
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn output_limit_reports_the_failed_stage_without_suggesting_different_repo_inputs() {

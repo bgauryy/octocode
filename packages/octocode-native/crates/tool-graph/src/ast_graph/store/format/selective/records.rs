@@ -65,28 +65,22 @@ impl SnapshotReader {
             .as_ref()
             .is_none_or(|(index, _)| *index != block_index)
         {
-            // Declarations are validated against the source origins they cite.
-            let bytes = self.record_block(*b"DECL", block_index, cancel)?;
-            let mut r = Reader::new(&bytes, "DECL block");
-            let declarations = evidence::read_declaration_records(&mut r, t, t.string_bound()?)?;
-            for decl in &declarations {
-                for origin in evidence::declaration_origins(decl) {
-                    if origin != NONE {
-                        self.load_origin(origin, cancel)?;
-                    }
+            let declarations = match self.shared.declarations(block_index) {
+                // Checked by the reader that kept it, against this snapshot.
+                Some(declarations) => declarations,
+                None => {
+                    let proof = self.shared.proof();
+                    let declarations = std::sync::Arc::new(self.read_declarations(
+                        block_index,
+                        (first, last, count),
+                        t,
+                        cancel,
+                    )?);
+                    self.shared
+                        .keep_declarations(proof, block_index, &declarations);
+                    declarations
                 }
-            }
-            let sources = self.sources(cancel)?;
-            for decl in &declarations {
-                evidence::check_declaration_sources(decl, t, sources)?;
-            }
-            if declarations.len() != count as usize
-                || declarations.first().map(|d| d.node) != Some(first)
-                || declarations.last().map(|d| d.node) != Some(last)
-                || r.at != bytes.len()
-            {
-                return Err("graph declaration block differs from its directory".into());
-            }
+            };
             self.declaration_cache = Some((block_index, declarations));
         }
         let declarations = &self
@@ -98,5 +92,39 @@ impl SnapshotReader {
             .binary_search_by_key(&id, |d| d.node)
             .ok()
             .map(|index| declarations[index]))
+    }
+
+    /// `DECL` block `block_index`, whose directory entry spans `first` to
+    /// `last` over `count` records, read, authenticated and checked:
+    /// declarations are validated against the source origins they cite.
+    fn read_declarations(
+        &mut self,
+        block_index: usize,
+        (first, last, count): (u32, u32, u32),
+        t: &GraphTables,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<Vec<DeclarationRec>, String> {
+        let bytes = self.record_block(*b"DECL", block_index, cancel)?;
+        let mut r = Reader::new(&bytes, "DECL block");
+        let declarations = evidence::read_declaration_records(&mut r, t, t.string_bound()?)?;
+        for decl in &declarations {
+            for origin in evidence::declaration_origins(decl) {
+                if origin != NONE {
+                    self.load_origin(origin, cancel)?;
+                }
+            }
+        }
+        let sources = self.sources(cancel)?;
+        for decl in &declarations {
+            evidence::check_declaration_sources(decl, t, sources)?;
+        }
+        if declarations.len() != count as usize
+            || declarations.first().map(|d| d.node) != Some(first)
+            || declarations.last().map(|d| d.node) != Some(last)
+            || r.at != bytes.len()
+        {
+            return Err("graph declaration block differs from its directory".into());
+        }
+        Ok(declarations)
     }
 }

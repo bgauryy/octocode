@@ -690,3 +690,37 @@ fn hit_strings_print_as_their_rows() {
         as_strings.out
     );
 }
+
+/// Hits that name their enclosing declaration by index (`(in N)`) still
+/// state the declaration a hit's own line declares, as a file with no index
+/// does, and a declaration no hit claims is still printed: the line text
+/// carries every declaration the structured reply carries.
+#[test]
+fn indexed_hits_still_state_the_declarations_their_lines_declare() {
+    let result = json!({"results":[{"index":0,"data":{"files":[{
+        "path":"a.rs",
+        "declarations":[
+            "1-4:function first",
+            "5-12:impl Parsers",
+            "6-8:method compile",
+            "20-22:function unclaimed"
+        ],
+        "matches":[
+            "1:fn first(",
+            "6:    fn compile( (in 1)"
+        ]
+    }]}}]});
+    let lines = render(ToolId::LocalSearch, &result, &json!({}), None).expect("lines");
+    for declaration in [
+        "1-4:function first",
+        "5-12:impl Parsers",
+        "6-8:method compile",
+        "20-22:function unclaimed",
+    ] {
+        assert!(
+            lines.out.contains(declaration),
+            "{declaration} is missing from:\n{}",
+            lines.out
+        );
+    }
+}

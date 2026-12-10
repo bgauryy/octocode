@@ -83,7 +83,8 @@ impl Pool {
 fn worker_width(dispatcher: &dyn SourceReader, items: usize) -> usize {
     let gate_cap =
         octocode_providers::classification::gate::call_cap(dispatcher.evaluator().max_concurrency);
-    let cpu = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    // The host's cores, read once per process ([`octocode_engine::cpu::host_cores`]).
+    let cpu = octocode_engine::cpu::host_cores();
     gate_cap.max(cpu.min(8)).min(items.max(1))
 }
 

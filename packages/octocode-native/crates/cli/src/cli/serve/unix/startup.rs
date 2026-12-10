@@ -213,7 +213,7 @@ pub(super) fn spawn_server(
             reason = "launches this binary's own serve daemon in a new session, inheriting caller env; bounded by startup channel close or Ctrl-C"
         )
     )]
-    let mut command = std::process::Command::new(std::env::current_exe()?);
+    let mut command = octocode_engine::process::command(std::env::current_exe()?);
     command
         .arg("serve")
         .arg("--socket")

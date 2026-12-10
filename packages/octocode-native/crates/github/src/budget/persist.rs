@@ -70,28 +70,43 @@ fn running(write: &Write) -> bool {
     write.clone().now_or_never().is_none()
 }
 
+/// Track `write` until it ends; the returned handle awaits it too. `by`
+/// names who started it, which tests read (`KeyState::has_running_write`).
+fn track(write: tokio::task::JoinHandle<()>, by: usize) -> Write {
+    use futures_util::FutureExt as _;
+    let ended: fn(Result<(), tokio::task::JoinError>) = |_| {};
+    let write = write.map(ended).shared();
+    let mut tracked = writes();
+    tracked.retain(|tracked| running(&tracked.write));
+    tracked.push(Tracked {
+        write: write.clone(),
+        #[cfg(test)]
+        by,
+    });
+    #[cfg(not(test))]
+    let _ = by;
+    write
+}
+
+/// Run `write` on the blocking pool without awaiting it, tracked like a
+/// detached rate-limit write until [`flush_detached`] awaits it. With no
+/// runtime it runs here, now.
+pub(super) fn detach(write: impl FnOnce() + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        // `track` keeps its own handle: the returned one is dropped on purpose.
+        Ok(handle) => drop(track(
+            handle.spawn_blocking(octocode_io::notice::carried(write)),
+            0,
+        )),
+        Err(_) => write(),
+    }
+}
+
 impl KeyState {
     /// Track `write`, which this key state started, until it ends; the
     /// returned handle awaits it too.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::unused_self,
-            reason = "only tests read which key state started a write (`has_running_write`)"
-        )
-    )]
     fn track(self: &Arc<Self>, write: tokio::task::JoinHandle<()>) -> Write {
-        use futures_util::FutureExt as _;
-        let ended: fn(Result<(), tokio::task::JoinError>) = |_| {};
-        let write = write.map(ended).shared();
-        let mut tracked = writes();
-        tracked.retain(|tracked| running(&tracked.write));
-        tracked.push(Tracked {
-            write: write.clone(),
-            #[cfg(test)]
-            by: Arc::as_ptr(self).addr(),
-        });
-        write
+        track(write, Arc::as_ptr(self).addr())
     }
 
     /// Whether a write this key state started is tracked and still running:
@@ -126,9 +141,15 @@ pub(super) async fn flush_detached() {
 
 /// Say on stderr, once per process ([`octocode_io::notice`]), that the shared
 /// record cannot be used and this process paces alone: the request still goes
-/// ahead under its own limits.
-fn warn_unshared(action: &str, path: &Path, error: &dyn std::fmt::Display) {
-    octocode_io::notice::raise(
+/// ahead under its own limits. Outside every call it reaches only the calls
+/// of `audience`, the state's own.
+fn warn_unshared(
+    audience: &octocode_io::notice::Audience,
+    action: &str,
+    path: &Path,
+    error: &dyn std::fmt::Display,
+) {
+    audience.raise(
         octocode_io::notice::kind::GITHUB_BUDGET_UNSHARED,
         format!(
             "[octocode] warning: GitHub rate-limit state shared with other octocode processes cannot be used ({action} {}: {error}); this process paces its GitHub requests alone.",
@@ -139,7 +160,7 @@ fn warn_unshared(action: &str, path: &Path, error: &dyn std::fmt::Display) {
 
 /// The state file's bytes: `None` when it does not exist yet, or cannot be
 /// read (with the warning).
-fn read_state(path: &Path) -> Option<Vec<u8>> {
+fn read_state(audience: &octocode_io::notice::Audience, path: &Path) -> Option<Vec<u8>> {
     #[cfg(test)]
     tests::record_io(path);
     match octocode_io::read::read_file_limited(path, 1024 * 1024) {
@@ -149,12 +170,12 @@ fn read_state(path: &Path) -> Option<Vec<u8>> {
                 std::io::ErrorKind::InvalidData,
                 "budget state file exceeds 1 MiB",
             );
-            warn_unshared("read", path, &oversize);
+            warn_unshared(audience, "read", path, &oversize);
             None
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            warn_unshared("read", path, &error);
+            warn_unshared(audience, "read", path, &error);
             None
         }
     }
@@ -275,10 +296,18 @@ impl KeyState {
         }
         let path = dir.join(self.key.file_name());
         if let Err(error) = octocode_io::atomic::create_private_dir_all(dir) {
-            warn_unshared("create the directory of", &path, &error);
+            warn_unshared(&self.audience, "create the directory of", &path, &error);
             return;
         }
         *persist = Some(Persist { path, seen: None });
+    }
+
+    /// Whether this key mirrors its facts to a file ([`Self::attach_dir`]).
+    pub(super) fn mirrors_disk(&self) -> bool {
+        self.persist
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// Merge the on-disk view when another process has written it since we
@@ -298,7 +327,7 @@ impl KeyState {
             return;
         }
         persist.seen = Some(stamp);
-        let Some(disk) = read_state(&persist.path)
+        let Some(disk) = read_state(&self.audience, &persist.path)
             .and_then(|bytes| serde_json::from_slice::<KeyFacts>(&bytes).ok())
         else {
             return;
@@ -332,9 +361,10 @@ impl KeyState {
         let Some(path) = path else {
             return Ok(reserve(&mut self.facts()));
         };
-        let lock = lock_file(&path, deadline, cancellation, waits).await?;
+        let lock = lock_file(&self.audience, &path, deadline, cancellation, waits).await?;
+        let audience = self.audience.clone();
         let (lock, path, on_disk) = off_worker(move || {
-            let on_disk = read_state(&path);
+            let on_disk = read_state(&audience, &path);
             (lock, path, on_disk)
         })
         .await?;
@@ -438,16 +468,17 @@ impl KeyState {
         // A lock not taken in time defers the write: `adjust` lands in the
         // in-memory facts, which the next write merges in, so a skipped write
         // costs freshness while an unlocked one could drop a peer's facts.
-        let _lock = match lock_file_blocking(&path, Instant::now() + WRITE_LOCK_WAIT) {
-            WriteLock::Held(lock) => Some(lock),
-            WriteLock::Unsupported => None,
-            WriteLock::Unavailable => {
-                adjust(&mut self.facts());
-                return;
-            }
-        };
+        let _lock =
+            match lock_file_blocking(&self.audience, &path, Instant::now() + WRITE_LOCK_WAIT) {
+                WriteLock::Held(lock) => Some(lock),
+                WriteLock::Unsupported => None,
+                WriteLock::Unavailable => {
+                    adjust(&mut self.facts());
+                    return;
+                }
+            };
         let now = now_ms();
-        let on_disk = read_state(&path);
+        let on_disk = read_state(&self.audience, &path);
         let disk = on_disk
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<KeyFacts>(bytes).ok());
@@ -476,7 +507,7 @@ impl KeyState {
         // No fsync: this is a rebuildable cache, and a flush here would hold the
         // peer lock for a disk write (see `WRITE_LOCK_WAIT`). The rename keeps it whole.
         if let Err(error) = octocode_io::atomic::write_atomic(path, &bytes, false) {
-            warn_unshared("write", path, &error);
+            warn_unshared(&self.audience, "write", path, &error);
             return;
         }
         if let Some(stamp) = file_stamp(path)

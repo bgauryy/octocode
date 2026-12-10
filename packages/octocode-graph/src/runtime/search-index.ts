@@ -115,9 +115,18 @@ const hasVowel = (base: string) => /[aeiou]|(?<=.)y/.test(base);
 // Ends consonant-vowel-consonant, the last not w, x or y (`hop` → `hope`, never `bow`).
 const cvc = (s: string) => /[^aeiou][aeiouy][^aeiouwxy]$/.test(s);
 
+const STEM_CACHE_LIMIT = 32_768;
+const stemCache = new Map<string, string>();
+
 /** Porter's step 1 (plurals, -ed, -ing, final y): `retries`/`retry` → `retri`, `counted` → `count`. */
 export function stem(word: string) {
-  if (word.length < 4 || /\d/.test(word)) return word;
+  if (word.length < 4) return word;
+  const cached = stemCache.get(word);
+  if (cached !== undefined) return cached;
+  if (/\d/.test(word)) {
+    if (stemCache.size < STEM_CACHE_LIMIT) stemCache.set(word, word);
+    return word;
+  }
   let w = word;
   if (w.endsWith('sses')) w = w.slice(0, -2);
   else if (w.endsWith('ies')) w = w.slice(0, -2);
@@ -144,6 +153,7 @@ export function stem(word: string) {
     const m = measure(base);
     if (m > 1 || (m === 1 && !cvc(base))) w = base;
   }
+  if (stemCache.size < STEM_CACHE_LIMIT) stemCache.set(word, w);
   return w;
 }
 

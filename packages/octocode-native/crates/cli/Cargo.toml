@@ -45,7 +45,9 @@ url = { workspace = true }
 flate2 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
+tokio = { workspace = true, features = ["rt", "macros", "signal", "net", "io-util", "io-std", "time", "process"] }
+# The C allocations of the Tree-sitter runtime go to the same allocator (`main`).
+tree-sitter = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["server", "tokio"] }
 http-body-util = "0.1"
@@ -53,16 +55,20 @@ subtle = "2"
 # The MCP server (`octocode-mcp`, bare or `mcp`): stdio transport over the shared runtime.
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 
+# One allocator on every shipped target. System allocators contend when the
+# engine's rayon workers and tokio allocate heavily across threads (musl's
+# malloc serializes them on one lock), and glibc keeps per-thread arenas it
+# never trims in a long-lived server. `libmimalloc-sys` (the same build
+# `mimalloc` links) gives the C entry points: Tree-sitter's allocator hooks and
+# `mi_collect` for `engine::memory::release_freed_memory`.
+mimalloc = { version = "0.1.52", default-features = false }
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"
-
-# musl's own malloc serializes the engine's rayon and tokio threads on one lock;
-# the musl (Alpine) builds allocate through mimalloc instead.
-[target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
 
 [build-dependencies]
 toml = { workspace = true }
@@ -72,6 +78,7 @@ toml = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
 wiremock = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

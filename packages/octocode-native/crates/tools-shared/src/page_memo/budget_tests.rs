@@ -11,8 +11,9 @@ const UPPER_MEMO_OWNERS: [&str; 2] = ["runtime-base/src/cache.rs", "tools-shared
 
 /// Files in lower crates (`engine`, `lsp`) allowed to construct
 /// `Memo::new(&...MEMORY)` directly (because they sit below `tools-shared`).
-const LOWER_MEMO_OWNERS: [&str; 12] = [
+const LOWER_MEMO_OWNERS: [&str; 13] = [
     "engine/src/process_env/global_ignore.rs",
+    "engine/src/search/walk/rule_files.rs",
     "engine/src/search/trigram_index.rs",
     "syntax/src/structural/octo/matching.rs",
     "syntax/src/structural/files/kept.rs",
@@ -27,9 +28,10 @@ const LOWER_MEMO_OWNERS: [&str; 12] = [
 ];
 
 /// Additional `Memo::new(&...MEMORY)` owners in `runtime-base` below `tools-shared`.
-const RUNTIME_BASE_MEMO_OWNERS: [&str; 3] = [
+const RUNTIME_BASE_MEMO_OWNERS: [&str; 4] = [
     "runtime-base/src/cache/local_index.rs",
     "providers/src/github/auth/discovery.rs",
+    "providers/src/github/auth/home_store.rs",
     "runtime-base/src/contracts/validate/schema/pattern.rs",
 ];
 

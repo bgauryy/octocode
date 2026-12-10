@@ -58,5 +58,22 @@ pub(in crate::cli) fn reply(
     }
 }
 
+/// Run `render` (a finished call's reply: its serialization or text view)
+/// on the blocking pool, not the reactor: a reply as large as a whole file
+/// would otherwise hold every other connection's frames and progress for as
+/// long as it renders. A panic while rendering unwinds into the caller, as
+/// it did on the reactor; `None` when the runtime is shutting down.
+pub(in crate::cli) async fn off_reactor<T: Send + 'static>(
+    render: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    match tokio::task::spawn_blocking(render).await {
+        Ok(rendered) => Some(rendered),
+        Err(error) => match error.try_into_panic() {
+            Ok(payload) => std::panic::resume_unwind(payload),
+            Err(_) => None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests;

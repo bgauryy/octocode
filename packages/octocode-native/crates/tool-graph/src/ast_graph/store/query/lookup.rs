@@ -141,6 +141,15 @@ impl Graph {
         self.t.str(self.t.nodes[id as usize].key)
     }
 
+    /// `a`'s key against `b`'s, as the key strings order: a snapshot's
+    /// string ids order its record keys as the strings do (the reader
+    /// refuses a dictionary out of order), so the ids compare, not the text.
+    pub(super) fn key_order(&self, a: u32, b: u32) -> std::cmp::Ordering {
+        self.t.nodes[a as usize]
+            .key
+            .cmp(&self.t.nodes[b as usize].key)
+    }
+
     /// The file a node lies in: a symbol's file; a file or package itself.
     pub(super) fn file_of(&self, id: u32) -> u32 {
         let node = &self.t.nodes[id as usize];

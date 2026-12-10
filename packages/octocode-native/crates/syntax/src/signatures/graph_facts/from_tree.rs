@@ -12,13 +12,14 @@ use octocode_engine::graph::{GraphFactCode, GraphFactDiagnostic, GraphFactsDocum
 /// Graph facts from the parsed tree (an error: no tree, and the facts say
 /// they are incomplete and which bound ended the parse).
 pub(super) fn facts_from_tree(
-    content: &str,
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
     deadline: std::time::Instant,
     declarations_only: bool,
     parsed: Result<&tree_sitter::Tree, &crate::signatures::extractor::ParseFailure>,
 ) -> Option<crate::signatures::GraphFactsExtraction> {
+    let content = source.text();
     let tree = parsed.ok();
     // One spelling per language for every dispatch below: `pyi` is `py`,
     // `hpp` is `cpp`, as the language registry lists them.
@@ -39,8 +40,9 @@ pub(super) fn facts_from_tree(
         acc.diagnostics
             .push(js_fallback::route_note(content, file_path, extension));
     }
-    acc.source_templates = octocode_engine::text::analysis::SourceTemplates::new(
+    acc.source_templates = octocode_engine::text::analysis::SourceTemplates::with_digest(
         content,
+        source.text_digest(),
         octocode_engine::text::analysis::Producer::new(format!("tree-sitter-facts:{ext}"), "6"),
         if declarations_only {
             octocode_engine::text::analysis::AnalysisOperation::Declarations

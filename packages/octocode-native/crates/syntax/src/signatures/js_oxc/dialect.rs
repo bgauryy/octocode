@@ -5,7 +5,9 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 use super::with_thread_allocator;
-use octocode_engine::deep_stack::{job_cancelled, run_on_deep_stack};
+use octocode_engine::deep_stack::{
+    job_cancelled, on_deep_stack, run_here_on_deep_stack, run_on_deep_stack,
+};
 use octocode_engine::text::JS_TS_EXTENSIONS;
 
 pub(super) fn source_type_for(ext: &str, file_path: &str, content: &str) -> SourceType {
@@ -54,8 +56,11 @@ pub(super) fn is_oxc_dialect(file_path: &str, parser: Option<&str>) -> bool {
 
 /// Run an oxc `job` on the deep-stack pool to completion: one file cannot be
 /// paged (see `extractor::whole_file_deadline`); the caller's cancel stops
-/// it. `None` for a non-JS/TS path. oxc can ICE on pathological input; the unwind is contained
-/// by `run_on_deep_stack`, which answers `None`, so it never aborts the process.
+/// it. `None` for a non-JS/TS path. oxc can ICE on pathological input; the
+/// unwind is contained by the deep-stack runner, which answers `None`, so it
+/// never aborts the process. On a deep-stack worker already (a graph scan's)
+/// the job runs here on the caller's text; elsewhere the text is copied to
+/// go with the job to the pool.
 pub(super) fn on_oxc_worker<T: Send + 'static>(
     content: &str,
     file_path: &str,
@@ -64,6 +69,9 @@ pub(super) fn on_oxc_worker<T: Send + 'static>(
 ) -> Option<T> {
     if !is_oxc_dialect(file_path, parser) {
         return None;
+    }
+    if on_deep_stack() {
+        return run_here_on_deep_stack(|| job(content, file_path)).flatten();
     }
     let content = content.to_owned();
     let file_path = file_path.to_owned();

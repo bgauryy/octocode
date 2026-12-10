@@ -15,6 +15,11 @@ mod charges;
 pub(crate) use charges::read_charge;
 pub(crate) use charges::{ORIGIN_INDEX_BYTES, build_budget, build_charge};
 
+/// Cheap steps between polls of a request's cancellation: a step is a few
+/// instructions, while a poll can take the request's lock, so a stop is
+/// still seen within microseconds.
+pub(crate) const POLL_STEPS: u32 = 256;
+
 /// The bounds one graph build and its snapshot obey.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Limits {

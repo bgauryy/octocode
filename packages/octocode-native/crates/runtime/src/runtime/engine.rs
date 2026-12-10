@@ -42,6 +42,26 @@ pub struct HostOptions {
     /// start does not read them again; `env`, `cwd` and `surface` still decide.
     #[serde(skip)]
     pub loaded: Option<config::ConfigInput>,
+    /// Whether the host serves later calls or ends with its one call. Never
+    /// read from a request: a warm server's runtimes serve later calls
+    /// whatever process asked for them.
+    #[serde(skip)]
+    pub lifetime: HostLifetime,
+}
+
+/// How long a runtime's host lives, which decides what a call may leave
+/// running after its reply.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HostLifetime {
+    /// The host serves later calls (the MCP server, the warm server): work a
+    /// reply does not need, starting language servers and writing saved
+    /// symbol answers, runs after it.
+    #[default]
+    Serving,
+    /// The host ends with its one call (a one-shot CLI run): nothing starts
+    /// in the background, since the process stops every language server
+    /// when it exits, and what a call saves is written before it answers.
+    OneCall,
 }
 
 #[derive(Debug, Serialize)]
@@ -218,15 +238,6 @@ impl ToolRuntime {
         tool: &str,
     ) -> Option<&octocode_runtime_base::execution::availability::Availability> {
         self.availability.get(tool)
-    }
-
-    /// This runtime for a host that ends with its one call (a one-shot CLI
-    /// run): it starts no language server in the background, since the
-    /// process stops every server when it exits.
-    #[must_use]
-    pub fn for_one_call(self) -> Self {
-        octocode_tool_lsp::lsp_search::prewarm::close(&self.lsp_execution_config);
-        self
     }
 
     /// The resolved language-server settings `lspSearch` discovers with.

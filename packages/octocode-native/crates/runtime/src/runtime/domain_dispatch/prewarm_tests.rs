@@ -62,6 +62,15 @@ impl Session {
     }
 
     fn runtime(&self, prewarm: &str) -> crate::runtime::ToolRuntime {
+        self.runtime_for(prewarm, crate::runtime::HostLifetime::Serving)
+    }
+
+    /// [`Self::runtime`] for a host that lives `lifetime`.
+    fn runtime_for(
+        &self,
+        prewarm: &str,
+        lifetime: crate::runtime::HostLifetime,
+    ) -> crate::runtime::ToolRuntime {
         use octocode_runtime_base::config::{ConfigInput, FileInput, RuntimeSurface};
         let env = std::collections::BTreeMap::from([
             (
@@ -71,7 +80,7 @@ impl Session {
             ("OCTOCODE_ENABLE_LOCAL".to_owned(), "true".to_owned()),
             ("OCTOCODE_LSP_PREWARM".to_owned(), prewarm.to_owned()),
         ]);
-        crate::runtime::ToolRuntime::with_limits(
+        crate::runtime::ToolRuntime::build(
             ConfigInput {
                 env,
                 cwd: self.cwd.clone(),
@@ -91,6 +100,8 @@ impl Session {
                 runtime_surface: RuntimeSurface::Mcp,
             },
             octocode_runtime_base::execution::RuntimeLimits::DEFAULT,
+            None,
+            lifetime,
         )
         .expect("runtime")
     }
@@ -176,7 +187,7 @@ async fn a_search_only_session_starts_no_language_server() {
 async fn a_one_call_runtime_starts_no_language_server() {
     let session = Session::new();
     for prewarm in ["targeted", "all"] {
-        let runtime = session.runtime(prewarm).for_one_call();
+        let runtime = session.runtime_for(prewarm, crate::runtime::HostLifetime::OneCall);
         session.lsp_search(&runtime).await;
         session.search_and_read(&runtime).await;
         assert_eq!(admitted(&runtime), 0, "{prewarm}");

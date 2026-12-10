@@ -30,7 +30,15 @@ fn lpt_chunk_order_schedules_tail_large_ast_file_in_first_wave_with_exact_walk_o
     expected_paths.push(tail_full.to_string_lossy().into_owned());
     candidates.push(tail_full);
 
-    let order = lpt_chunk_order(&candidates);
+    let (order, metadata) = lpt_chunk_order(&candidates);
+    // Each candidate's metadata is read once, for the order and for its own
+    // evaluation.
+    assert_eq!(metadata.len(), candidates.len());
+    assert!(metadata.iter().all(Option::is_some));
+    assert_eq!(
+        metadata[500].as_ref().map(std::fs::Metadata::len),
+        Some(huge.len() as u64)
+    );
     assert_eq!(order[0], 500);
     assert_eq!(&order[1..], &(0..500).collect::<Vec<_>>()[..]);
 

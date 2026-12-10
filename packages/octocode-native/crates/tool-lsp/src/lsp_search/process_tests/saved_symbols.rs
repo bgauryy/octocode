@@ -299,6 +299,38 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
     );
 }
 
+/// A host that serves later calls writes a live outline after its reply:
+/// the reply returns while the write still waits, and the write lands once
+/// it may. A one-shot host replies after its write (the test above).
+#[test]
+fn a_serving_host_writes_the_outline_after_its_reply() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "alpha\nbeta\n")]);
+    let (open, saved_symbols) = SavedSymbols::new(Some(workspace.store.clone()))
+        .writing_after_reply(true)
+        .gated(SLOW);
+    let execution = crate::lsp_search::LspExecutionConfig {
+        saved_symbols,
+        ..workspace.execution(None)
+    };
+    let query = serde_json::json!({
+        "operation": "documentSymbols",
+        "path": workspace.root.join("src/a.ts").to_string_lossy(),
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let pool = fake_server_pool();
+    let (live, _) = timed(&runtime, &pool, &workspace, &execution, &query);
+    assert!(!warns(&live, OUTLINE_SAVED), "{live}");
+    assert_eq!(workspace.saved(), 0, "the reply came before the write");
+    open.send(()).expect("open");
+    runtime.block_on(pool.clear_all());
+    // A runtime's shutdown waits for its blocking work: the write.
+    drop(runtime);
+    assert_eq!(workspace.saved(), 1, "the write landed after the reply");
+}
+
 /// A live definition is saved; on a fresh pool whose server takes seconds
 /// to start, the unchanged workspace's definition answers at once with the
 /// same rows and the saved-definition warning. An edit anywhere the

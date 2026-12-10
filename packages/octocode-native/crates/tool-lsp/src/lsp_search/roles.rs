@@ -4,21 +4,23 @@
 //! starts a declaration of the file's declarations parse is a declaration
 //! ([`binding_role`]), and one on a name its imports bind is an import
 //! ([`binding_role`], each line of a multi-line import group). JS/TS sites read one oxc parse of their file
-//! ([`classify_sites`]); every other site, and a name the parse holds no
+//! ([`classify_sites`](super::call_sites::classify_sites)); every other site, and a name the parse holds no
 //! node for, reads the text rule of its own line. In a file with no
 //! declarations parse (a language octocode has no grammar for), the
 //! server's own outline names its declarations, as the callers walk reads it.
 use super::call_sites::text_rule::is_call_site;
-use super::call_sites::{classify_sites, flatten_symbols, is_declaration_name};
+use super::call_sites::{flatten_symbols, is_declaration_name};
 use super::failure::LspFailure;
 use super::recovery::{BindingRole, binding_role};
 use super::render::uri_to_path;
 use super::source::SourceCache;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use octocode_engine::graph::GraphPosition;
 use octocode_engine::text::LineIndex;
 use octocode_lsp::client::NativeLspClient;
 use octocode_lsp::types::LspRange;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
+use octocode_syntax::signatures::ReferenceSite;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -39,24 +41,41 @@ pub(super) async fn assign_roles(
             by_file.entry(uri_to_path(uri)).or_default().push(index);
         }
     }
+    let point = |row: &Value, edge: &str| GraphPosition {
+        line: octocode_engine::num::saturating_u32(
+            row["range"][edge]["line"].as_u64().unwrap_or(0),
+        ),
+        character: octocode_engine::num::saturating_u32(
+            row["range"][edge]["character"].as_u64().unwrap_or(0),
+        ),
+    };
+    // Each file's source, read once through the request's cache, the files
+    // side by side.
+    sources.read_all(by_file.keys().map(String::as_str)).await;
+    let mut files = Vec::with_capacity(by_file.len());
     for (path, indices) in by_file {
         let Some(source) = sources.get(&path).await else {
             continue;
-        };
-        let point = |row: &Value, edge: &str| GraphPosition {
-            line: octocode_engine::num::saturating_u32(
-                row["range"][edge]["line"].as_u64().unwrap_or(0),
-            ),
-            character: octocode_engine::num::saturating_u32(
-                row["range"][edge]["character"].as_u64().unwrap_or(0),
-            ),
         };
         let starts = indices
             .iter()
             .map(|index| point(&rows[*index], "start"))
             .collect::<Vec<_>>();
-        let declared = parsed_roles(cancel, &path, &source, &starts).await?;
-        let parsed = classify_sites(cancel, &source, &path, starts).await?;
+        files.push((path, indices, source, starts));
+    }
+    // The files' parses share nothing: they run side by side on blocking
+    // workers, the call's share of the cores at a time, and are applied in
+    // file order, so the rows read as a one-at-a-time pass would leave them.
+    let width = octocode_engine::cpu::host().share();
+    let parses = stream::iter(
+        files
+            .iter()
+            .map(|(path, _, source, starts)| file_roles(cancel, path, source, starts)),
+    )
+    .buffered(width)
+    .try_collect::<Vec<_>>()
+    .await?;
+    for ((path, indices, source, _), (declared, parsed)) in files.into_iter().zip(parses) {
         let lines = LineIndex::new(&source.content);
         let mut text_decided = Vec::new();
         let parsed_roles = declared.as_deref().unwrap_or_default();
@@ -119,6 +138,66 @@ pub(super) async fn assign_roles(
     Ok(())
 }
 
+/// The role the file's digest-cached declarations parse gives each of
+/// `starts`, read off the async workers: `declaration` where it begins a
+/// declaration (its name or its start), `import` on a name an import
+/// binds, else `None`; `None` for a file without one.
+async fn parsed_roles(
+    cancel: &dyn CancellationCheck,
+    path: &str,
+    source: &std::sync::Arc<super::source::Source>,
+    starts: &[GraphPosition],
+) -> Result<Option<Vec<Option<BindingRole>>>, LspFailure> {
+    let (path, source, starts) = (
+        path.to_owned(),
+        std::sync::Arc::clone(source),
+        starts.to_vec(),
+    );
+    let roles = super::blocking_cancellable(cancel, move |_| {
+        declared_roles(&source.content, &path, &starts)
+    })
+    .await?;
+    Ok(roles.flatten())
+}
+
+/// [`parsed_roles`] on this thread.
+fn declared_roles(
+    content: &str,
+    path: &str,
+    starts: &[GraphPosition],
+) -> Option<Vec<Option<BindingRole>>> {
+    let document = octocode_tools_shared::declarations::file_document(content, path)?;
+    Some(
+        starts
+            .iter()
+            .map(|start| binding_role(&document, start.line, start.character))
+            .collect(),
+    )
+}
+
+/// The declarations-parse roles ([`parsed_roles`]) and the oxc site
+/// classes ([`classify_sites`](super::call_sites::classify_sites)) of `starts` in one file, read in one
+/// blocking job.
+async fn file_roles(
+    cancel: &dyn CancellationCheck,
+    path: &str,
+    source: &std::sync::Arc<super::source::Source>,
+    starts: &[GraphPosition],
+) -> Result<(Option<Vec<Option<BindingRole>>>, Option<Vec<ReferenceSite>>), LspFailure> {
+    let (path, source, starts) = (
+        path.to_owned(),
+        std::sync::Arc::clone(source),
+        starts.to_vec(),
+    );
+    let parsed = super::blocking_cancellable(cancel, move |_| {
+        let declared = declared_roles(&source.content, &path, &starts);
+        let sites = octocode_syntax::signatures::reference_sites(&source.content, &path, &starts);
+        (declared, sites)
+    })
+    .await?;
+    Ok(parsed.unwrap_or((None, None)))
+}
+
 /// Whether each zero-based `(line, character)` site of `path` is an import
 /// binding (`use a::{f}`, `import { f }`), by the rules [`assign_roles`]
 /// reads: the declarations parse, else the text of the site's line. `None`
@@ -166,34 +245,6 @@ fn mark_declarations(rows: &mut [Value], indices: &[usize], outline: &Value) {
             rows[index]["role"] = json!("declaration");
         }
     }
-}
-
-/// The role the file's digest-cached declarations parse gives each of
-/// `starts`, read off the async workers: `declaration` where it begins a
-/// declaration (its name or its start), `import` on a name an import
-/// binds, else `None`; `None` for a file without one.
-async fn parsed_roles(
-    cancel: &dyn CancellationCheck,
-    path: &str,
-    source: &std::sync::Arc<super::source::Source>,
-    starts: &[GraphPosition],
-) -> Result<Option<Vec<Option<BindingRole>>>, LspFailure> {
-    let (path, source) = (path.to_owned(), std::sync::Arc::clone(source));
-    let starts = starts
-        .iter()
-        .map(|start| (start.line, start.character))
-        .collect::<Vec<_>>();
-    let roles = super::blocking_cancellable(cancel, move |_| {
-        let document = octocode_tools_shared::declarations::file_document(&source.content, &path)?;
-        Some(
-            starts
-                .iter()
-                .map(|&(line, character)| binding_role(&document, line, character))
-                .collect::<Vec<_>>(),
-        )
-    })
-    .await?;
-    Ok(roles.flatten())
 }
 
 /// The role of a site that names the type as `Self` (Rust, Swift): inside

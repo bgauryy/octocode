@@ -41,7 +41,7 @@ flate2 = { workspace = true }
 secrecy = { workspace = true }
 keyring-core = "1"
 hex = { workspace = true }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
+tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 
 [dev-dependencies]
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
@@ -50,6 +50,8 @@ octocode-test-support = { path = "../test-support" }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 futures-util = { workspace = true }
+# Tests and benches drive multi-thread runtimes; the binary runs current-thread ones.
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }

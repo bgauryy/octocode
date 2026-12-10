@@ -54,6 +54,11 @@ struct Manifest {
     resource: String,
     total: usize,
     chunks: Vec<ChunkRef>,
+    /// How the set ages, as its writer stored every part: a read restarts
+    /// the chunks it does not decode only as often as their class needs.
+    /// Absent in a manifest an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    class: Option<CacheClass>,
 }
 
 impl Manifest {
@@ -206,6 +211,7 @@ impl RowStore {
             resource: key.resource.clone(),
             total: rows.len(),
             chunks,
+            class: Some(class),
         };
         let size = serde_json::to_vec(&manifest).map_or(usize::MAX, |bytes| bytes.len());
         self.manifests
@@ -229,7 +235,11 @@ impl RowStore {
             let chunk_key = Self::chunk_key(key, &chunk.digest);
             if start == end || chunk.start >= end || chunk.start + chunk.rows <= start {
                 // The set lives while any reader uses it, as one entry did.
-                if !self.chunks.refresh(&chunk_key) {
+                let live = match manifest.class {
+                    Some(class) => self.chunks.refresh_as(&chunk_key, class),
+                    None => self.chunks.refresh(&chunk_key),
+                };
+                if !live {
                     return None;
                 }
                 continue;

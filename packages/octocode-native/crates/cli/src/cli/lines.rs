@@ -338,9 +338,16 @@ fn with_declarations(
     let Value::Array(mut rows) = matches else {
         return (matches, declarations.cloned());
     };
-    let declaration = |index: &Value| {
+    let listed = match declarations {
+        Some(Value::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let mut referenced = vec![false; listed];
+    let mut declaration = |index: &Value| {
         let index = usize::try_from(index.as_u64()?).ok()?;
-        declarations?.get(index).cloned()
+        let named = declarations?.get(index).cloned()?;
+        referenced[index] = true;
+        Some(named)
     };
     let mut indexed = false;
     for row in &mut rows {
@@ -348,7 +355,7 @@ fn with_declarations(
             let named = match row.get(field) {
                 Some(Value::Array(indexes)) => indexes
                     .iter()
-                    .map(&declaration)
+                    .map(&mut declaration)
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Array),
                 Some(index) => declaration(index),
@@ -365,7 +372,12 @@ fn with_declarations(
             .iter()
             .any(|row| row.get("enclosing").is_some() || row.get("declaration").is_some())
     {
-        return (Value::Array(rows), None);
+        // The rows name their enclosing declarations by index; a hit on a
+        // declaration's first line declares it by that line alone, and a
+        // declaration neither claims is still printed: none is lost.
+        let leftover =
+            hits::attach_declared_lines(&mut rows, declarations, file_matched, referenced);
+        return (Value::Array(rows), leftover);
     }
     let leftover = hits::attach_span_declarations(&mut rows, declarations, file_matched);
     (Value::Array(rows), leftover)

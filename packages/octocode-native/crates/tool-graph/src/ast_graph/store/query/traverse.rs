@@ -53,7 +53,7 @@ impl Query<'_> {
                 .node_ids()
                 .filter(|id| self.g.t.nodes[*id as usize].kind == NodeKind::File)
                 .collect::<Vec<_>>();
-            files.sort_by(|a, b| self.g.key(*a).cmp(self.g.key(*b)));
+            files.sort_by(|a, b| self.g.key_order(*a, *b));
             return Ok(files);
         }
         sources

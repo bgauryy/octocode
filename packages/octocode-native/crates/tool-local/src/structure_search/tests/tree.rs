@@ -117,6 +117,40 @@ fn folders_at_the_depth_limit_state_their_entry_count() {
     assert!(!all["files"].to_string().contains("/ ("), "{all}");
 }
 
+/// Folder counts decide ignored entries by the rules a listing of the
+/// folder itself would: the root's and its parent's rule files, and its own,
+/// listed through the real path or through a link to it alike.
+#[test]
+fn folder_counts_honor_the_ignore_rules_above_and_inside_each_folder() {
+    let root = Fixture::new();
+    std::fs::create_dir_all(root.0.join("real/.git")).expect("git dir");
+    root.write("real/.gitignore", "*.log\n");
+    root.write("real/a/.ignore", "z.txt\n");
+    for folder in ["real/a/b", "real/a/c"] {
+        for file in ["x.rs", "w.rs", "y.log", "z.txt"] {
+            root.write(&format!("{folder}/{file}"), "1");
+        }
+    }
+    root.write("real/a/c/.gitignore", "w.rs\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.0.join("real"), root.0.join("link")).expect("link");
+    let listed_roots: &[&str] = if cfg!(unix) {
+        &["real", "link"]
+    } else {
+        &["real"]
+    };
+    for listed in listed_roots {
+        let out = run(
+            &root.0,
+            json!({"operation":"tree","path":root.0.join(listed),"maxDepth":2}),
+        )
+        .expect("tree");
+        let text = out["files"].to_string();
+        assert!(text.contains("b/ (2)"), "{listed}: {out}");
+        assert!(text.contains("c/ (1)"), "{listed}: {out}");
+    }
+}
+
 /// A listing of folders alone read no file's size: its summary states no
 /// bytes rather than 0.
 #[test]

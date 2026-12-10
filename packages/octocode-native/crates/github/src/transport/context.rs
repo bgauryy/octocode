@@ -142,19 +142,18 @@ impl RequestContext {
         );
     }
 
-    /// When the oldest answer this request reused without asking its origin
+    /// When the oldest answer this request used without asking its origin
     /// was observed (milliseconds since the Unix epoch): what it may not show.
+    /// Only the answers this request itself used count, replayed ones
+    /// included: what else the continuation it resumes holds states its own.
     pub fn reused_since(&self) -> Option<u64> {
-        self.journal.note(REUSED_SINCE)?.parse().ok()
+        self.journal.reused_since()
     }
 
-    /// Remember that an answer observed at `observed_ms` was reused unasked.
-    pub(super) fn record_reused(&self, observed_ms: u64) {
-        let oldest = self
-            .reused_since()
-            .map_or(observed_ms, |known| known.min(observed_ms));
-        self.journal
-            .set_note(REUSED_SINCE.to_owned(), oldest.to_string());
+    /// Remember that the answer to `request` (a request key), observed at
+    /// `observed_ms`, was reused unasked.
+    pub(super) fn record_reused(&self, request: &str, observed_ms: u64) {
+        self.journal.record_reused(request, observed_ms);
     }
 
     /// The listing route this request found for `owner`'s repositories.
@@ -364,9 +363,6 @@ impl RequestContext {
         Ok(self.budget.check()?)
     }
 }
-
-/// The request fact naming when a reused answer was observed.
-const REUSED_SINCE: &str = "reusedSince";
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

@@ -62,7 +62,7 @@ use reader::*;
 use sections::*;
 pub(crate) use selective::SnapshotReader;
 #[cfg(test)]
-pub(crate) use selective::full_validation;
+pub(crate) use selective::{full_validation, reads_during, topology_decodes_during};
 pub(crate) use strings::Strings;
 #[cfg(test)]
 pub(crate) use writer::encode_for_publish;

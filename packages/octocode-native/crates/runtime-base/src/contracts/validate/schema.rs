@@ -204,10 +204,10 @@ fn validate_schema_with_ref_depth(
             .filter(|reference| reference.starts_with("#/$defs/"))
             .and_then(|reference| reference.strip_prefix('#'))
             .and_then(|pointer| {
-                root.pointer(pointer).or_else(|| {
+                definition(root, pointer).or_else(|| {
                     super::super::parsed_contract()
                         .ok()
-                        .and_then(|contract| contract.pointer(pointer))
+                        .and_then(|contract| definition(contract, pointer))
                 })
             })
             .filter(|_| ref_depth < 32)
@@ -471,6 +471,16 @@ fn check_literals(
         ));
     }
     Ok(())
+}
+
+/// The schema `pointer` (`/$defs/<name>`) names in `document`: a name with no
+/// escape is looked up directly, as [`Value::pointer`] would find it, without
+/// unescaping each part into a new string; any other pointer goes through it.
+fn definition<'a>(document: &'a Value, pointer: &str) -> Option<&'a Value> {
+    match pointer.strip_prefix("/$defs/") {
+        Some(name) if !name.contains(['/', '~']) => document.get("$defs")?.get(name),
+        _ => document.pointer(pointer),
+    }
 }
 
 #[cfg(test)]

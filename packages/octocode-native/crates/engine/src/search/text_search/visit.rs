@@ -452,7 +452,7 @@ impl WalkScope<'_> {
                         crate::search::trigram_index::record_clean_judged_with(
                             path,
                             settled,
-                            bytes,
+                            &crate::digest::LazyDigest::new(bytes),
                             self.opts.index_store.as_deref(),
                         );
                     } else {
@@ -511,7 +511,7 @@ impl WalkScope<'_> {
                             crate::search::trigram_index::record_clean_judged_with(
                                 path,
                                 settled,
-                                &bytes,
+                                &crate::digest::LazyDigest::new(&bytes),
                                 self.opts.index_store.as_deref(),
                             );
                         } else {

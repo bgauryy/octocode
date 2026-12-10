@@ -230,10 +230,13 @@ impl Writer {
         }
         self.continued = self.text.ends_with("\\\n");
         if !self.text.is_empty() {
+            // The line keeps an exact copy; the buffer, grown to the longest
+            // line so far, writes the next one without growing again.
             self.kept.push(KeptLine {
                 line: self.line,
-                text: std::mem::take(&mut self.text),
+                text: self.text.as_str().to_owned(),
             });
+            self.text.clear();
         }
         self.line += 1;
         self.leading.clear();

@@ -26,6 +26,9 @@ aho-corasick = "1"
 hex = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
+# The patterns search through it directly: a search cache outlives the thread
+# that built it (`detector/regex_forms.rs`).
+regex-automata = "0.4"
 regex-syntax = "0.8"
 serde = { workspace = true }
 sha2 = { workspace = true }

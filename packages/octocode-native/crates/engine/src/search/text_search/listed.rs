@@ -207,7 +207,7 @@ fn count_in(
             note_read();
             (&file)
                 .seek(SeekFrom::Start(0))
-                .and_then(|_| searcher.search(&file, path))
+                .and_then(|_| searcher.search(&file, &meta, path))
         };
         // Binary from its leading bytes is outside a text search, whatever
         // its bytes matched.

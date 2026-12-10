@@ -559,53 +559,10 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         if let Some(disk) = &self.disk {
             let saved = disk.write::<V, C>(&key, &value, class, &self.config, wait);
             let value = Arc::new(value);
-            if let Some(memory) = &self.memory {
-                if saved.is_ok()
-                    && matches!(
-                        self.tier,
-                        TierPolicy::ContentAddressed | TierPolicy::StampValidated
-                    )
-                {
-                    if let Some(stamp) = fs::symlink_metadata(disk.file(&key))
-                        .ok()
-                        .and_then(|meta| SourceStamp::of(&meta))
-                    {
-                        memory.insert_full(
-                            Arc::new(key),
-                            Arc::clone(&value),
-                            L1Meta {
-                                class,
-                                stamp: Some(stamp),
-                                bytes,
-                            },
-                            bytes,
-                            class.ttl(),
-                            Instant::now(),
-                        );
-                    } else {
-                        memory.remove(&key);
-                    }
-                } else {
-                    memory.remove(&key);
-                }
-            }
+            self.after_disk_write(disk, key, &value, bytes, class, saved.is_ok());
             return (value, saved);
         }
-        let Some(memory) = &self.memory else {
-            return (Arc::new(value), Err(disk::NotStored::Refused));
-        };
-        let (value, kept) = memory.insert_full(
-            Arc::new(key),
-            value,
-            L1Meta {
-                class,
-                stamp: None,
-                bytes,
-            },
-            bytes,
-            class.ttl(),
-            Instant::now(),
-        );
+        let (value, kept) = self.keep_in_memory(key, value, bytes, class);
         (
             value,
             if kept {
@@ -616,6 +573,108 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         )
     }
 
+    /// The memory tier after a disk write of `key` (`saved`: it was kept):
+    /// the value beside the stamp of the file now on disk, or nothing.
+    fn after_disk_write(
+        &self,
+        disk: &Disk,
+        key: CacheKey,
+        value: &Arc<V>,
+        bytes: usize,
+        class: CacheClass,
+        saved: bool,
+    ) {
+        let Some(memory) = &self.memory else {
+            return;
+        };
+        let stamp = (saved
+            && matches!(
+                self.tier,
+                TierPolicy::ContentAddressed | TierPolicy::StampValidated
+            ))
+        .then(|| fs::symlink_metadata(disk.file(&key)).ok())
+        .flatten()
+        .and_then(|meta| SourceStamp::of(&meta));
+        match stamp {
+            Some(stamp) => {
+                memory.insert_full(
+                    Arc::new(key),
+                    Arc::clone(value),
+                    L1Meta {
+                        class,
+                        stamp: Some(stamp),
+                        bytes,
+                    },
+                    bytes,
+                    class.ttl(),
+                    Instant::now(),
+                );
+            }
+            None => memory.remove(&key),
+        }
+    }
+
+    /// Keep `value` in a store with no disk; whether it was kept.
+    fn keep_in_memory(
+        &self,
+        key: CacheKey,
+        value: V,
+        bytes: usize,
+        class: CacheClass,
+    ) -> (Arc<V>, bool) {
+        let Some(memory) = &self.memory else {
+            return (Arc::new(value), false);
+        };
+        memory.insert_full(
+            Arc::new(key),
+            value,
+            L1Meta {
+                class,
+                stamp: None,
+                bytes,
+            },
+            bytes,
+            class.ttl(),
+            Instant::now(),
+        )
+    }
+
+    /// Stage `value` under `key` (about `bytes` large) as one entry of
+    /// `batch`, kept with the others by [`Batch::publish`]. An entry this
+    /// store would refuse ([`Self::put_confirmed`]: an expired class, one
+    /// heavier than its budget, a store it cannot write) refuses the batch.
+    pub fn stage<'s>(
+        &'s self,
+        batch: &mut Batch<'s>,
+        key: CacheKey,
+        value: V,
+        bytes: usize,
+        class: CacheClass,
+    ) {
+        if !class.is_live(Duration::ZERO) {
+            batch.refused = true;
+            return;
+        }
+        let Some(disk) = &self.disk else {
+            batch.settles.push(Box::new(move |written| {
+                written && self.keep_in_memory(key, value, bytes, class).1
+            }));
+            return;
+        };
+        match disk.stage_value::<V, C>(&key, &value, class, &self.config, disk::Wait::Reuse) {
+            Ok(file) => batch.files.push((disk, self.config.disk_bytes, file)),
+            Err(_) => {
+                batch.refused = true;
+                return;
+            }
+        }
+        let value = Arc::new(value);
+        batch.settles.push(Box::new(move |published| {
+            self.after_disk_write(disk, key, &value, bytes, class, published);
+            published
+        }));
+    }
+
     /// Drop `key` from its authoritative store.
     pub fn remove(&self, key: &CacheKey) {
         if let Some(memory) = &self.memory {
@@ -624,6 +683,26 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         if let Some(disk) = &self.disk {
             let _ = fs::remove_file(disk.file(key));
         }
+    }
+
+    /// [`Self::refresh`] of an entry its writer stored as `class`. An idle
+    /// entry used less than `ttl / TOUCH_FRACTION` ago is live and keeps that
+    /// use, as a read of it would: only its file's status is read, with no
+    /// open or time update.
+    pub fn refresh_as(&self, key: &CacheKey, class: CacheClass) -> bool {
+        if let (Some(disk), Some(ttl)) = (&self.disk, class.idle())
+            && fs::symlink_metadata(disk.file(key)).is_ok_and(|meta| {
+                entry_readable(&meta)
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|used| SystemTime::now().duration_since(used).ok())
+                        .is_some_and(|age| age < ttl / disk::TOUCH_FRACTION)
+            })
+        {
+            return true;
+        }
+        self.refresh(key)
     }
 
     /// Whether `key` is retained, counting as a use of it.
@@ -705,15 +784,101 @@ impl<V: Send + Sync + 'static, C: DiskCodec<V>> Store<V, C> {
         self.disk.as_ref()?.read_link(key, &self.config)
     }
 
+    /// Whether this store still links `key`, counting as a use of the link
+    /// ([`Disk::refresh_link`]); none in memory.
+    pub fn refresh_link(&self, key: &CacheKey) -> bool {
+        self.disk
+            .as_ref()
+            .is_some_and(|disk| disk.refresh_link(key))
+    }
+
     pub fn clear_memory(&self) {
         if let Some(memory) = &self.memory {
             memory.clear();
         }
     }
+
+    /// Entry files this store's disk tier published or tried to publish
+    /// (none in memory).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn disk_writes(&self) -> usize {
+        self.disk.as_ref().map_or(0, Disk::writes)
+    }
+}
+
+/// Entries of several stores kept as one ([`Store::stage`]): each is encoded
+/// and written to its own temp file when staged, before any lock. Then
+/// [`Self::publish`] admits each run of entries that share a store
+/// directory under one hold of its lock and one reservation of the bytes
+/// they add, and renames them into place in the order staged. So entries
+/// that name one another are published in the order a reader may follow
+/// them, and the directory's budget is never exceeded: a run that does not
+/// fit is published not at all.
+#[must_use = "staged entries are kept only when the batch is published"]
+#[derive(Default)]
+pub struct Batch<'s> {
+    /// The disk entries in order: each with its store's disk and budget.
+    files: Vec<(&'s Disk, u64, disk::StagedFile)>,
+    /// Each entry's memory tier once the batch is written (`true`: it was),
+    /// in order; whether the entry was kept.
+    settles: Vec<Box<dyn FnOnce(bool) -> bool + 's>>,
+    /// An entry was refused when staged: nothing is published.
+    refused: bool,
+}
+
+impl Batch<'_> {
+    /// Keep every staged entry; whether all were kept. A store whose lock
+    /// stays busy refuses as [`Store::put_confirmed`] does: this is for
+    /// what only later reuse reads. Runs are written in order and the first
+    /// that fails stops the batch, so an entry is published only after every
+    /// entry staged before it; a rename that fails within a run leaves the
+    /// entries before it published and the rest counted until the store's
+    /// next scan.
+    pub fn publish(mut self) -> bool {
+        let written = !self.refused && self.write();
+        self.settles
+            .drain(..)
+            .fold(written, |kept, settle| settle(written) && kept)
+    }
+
+    fn write(&mut self) -> bool {
+        let mut at = 0;
+        while at < self.files.len() {
+            let disk = self.files[at].0;
+            let end = at
+                + self.files[at..]
+                    .iter()
+                    .take_while(|(other, ..)| disk.shares_directory(other))
+                    .count();
+            let budget = self.files[at..end]
+                .iter()
+                .map(|(_, budget, _)| *budget)
+                .min()
+                .unwrap_or(0);
+            let mut run = self.files[at..end]
+                .iter_mut()
+                .map(|(.., file)| file)
+                .collect::<Vec<_>>();
+            if disk
+                .publish_staged(&mut run, budget, disk::Wait::Reuse)
+                .is_err()
+            {
+                return false;
+            }
+            at = end;
+        }
+        true
+    }
+
+    /// The temp file of the `index`th disk entry staged, while unpublished.
+    #[cfg(test)]
+    pub(crate) fn staged_temp(&self, index: usize) -> Option<&std::path::Path> {
+        self.files.get(index)?.2.temp()
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use disk::ENTRY_READS;
+pub use disk::{ENTRY_READS, RESERVATIONS};
 
 #[cfg(test)]
 pub(crate) mod tests;

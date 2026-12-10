@@ -47,7 +47,8 @@ impl Query<'_> {
         };
         let graph = file_graph(g, &filter, self.cancel)?;
         let seeds = self.map_seeds(&graph)?;
-        let rank = map_rank(&graph, &seeds);
+        let rank = map_rank(&graph, &seeds, &|| self.cancel.check().is_err());
+        check(self.cancel)?;
         let n = graph.files.len();
         let mut order = (0..n).collect::<Vec<_>>();
         order.sort_by(|a, b| {
@@ -203,7 +204,7 @@ fn file_graph(
         g.t.node_ids()
             .filter(|id| g.t.nodes[*id as usize].kind == NodeKind::File)
             .collect::<Vec<_>>();
-    files.sort_by(|a, b| g.key(*a).cmp(g.key(*b)));
+    files.sort_by(|a, b| g.key_order(*a, *b));
     let mut index = vec![usize::MAX; g.t.nodes.len()];
     for (at, file) in files.iter().enumerate() {
         index[*file as usize] = at;
@@ -258,7 +259,7 @@ fn file_graph(
 /// Each file's map rank (see the module note): PageRank over the import
 /// cycles as nodes, each cycle's rank split by its files' PageRank over the
 /// file graph; teleporting evenly, or to `seeds` alone.
-fn map_rank(graph: &FileGraph, seeds: &[usize]) -> Vec<f64> {
+fn map_rank(graph: &FileGraph, seeds: &[usize], stopped: &dyn Fn() -> bool) -> Vec<f64> {
     let n = graph.files.len();
     if n == 0 {
         return Vec::new();
@@ -273,7 +274,7 @@ fn map_rank(graph: &FileGraph, seeds: &[usize]) -> Vec<f64> {
         teleport
     };
     let all = (0..octocode_engine::num::saturating_u32(n)).collect::<Vec<_>>();
-    let files = personalized_page_rank(n, &all, &graph.out, Some(&teleport));
+    let files = personalized_page_rank(n, &all, &graph.out, Some(&teleport), stopped);
     let groups =
         octocode_engine::graph::strongly_connected_components(all.iter().copied(), n, |at| {
             graph.imports[at as usize].iter().copied()
@@ -302,7 +303,8 @@ fn map_rank(graph: &FileGraph, seeds: &[usize]) -> Vec<f64> {
         .map(|targets| targets.into_iter().collect())
         .collect::<Vec<Vec<_>>>();
     let groups_all = (0..octocode_engine::num::saturating_u32(k)).collect::<Vec<_>>();
-    let group_rank = personalized_page_rank(k, &groups_all, &condensed, Some(&group_teleport));
+    let group_rank =
+        personalized_page_rank(k, &groups_all, &condensed, Some(&group_teleport), stopped);
     let mut rank = vec![0.0; n];
     for (group, members) in groups.iter().enumerate() {
         let within = members.iter().map(|m| files[*m as usize]).sum::<f64>();

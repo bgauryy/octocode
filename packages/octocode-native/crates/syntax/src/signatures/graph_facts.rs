@@ -11,6 +11,7 @@ use octocode_engine::graph::{
 };
 
 use super::languages;
+use octocode_engine::text::analysis::AdmittedSource;
 
 pub(super) mod c_family;
 mod go;
@@ -20,6 +21,7 @@ mod js_fallback;
 mod python;
 mod receiver;
 mod rust;
+mod rust_bodies;
 mod rust_cfg;
 mod rust_macro_args;
 mod scala;
@@ -143,6 +145,9 @@ struct GraphAccumulator {
     only_spelling: Option<crate::signatures::spelled::Spelled>,
     /// When set, the walk enters only the nodes touching these byte spans.
     only_spans: Option<walk::Spans>,
+    /// Where the file writes an item word, `#` or `'`: built by the first
+    /// outline walk of a Rust file and shared by its macro-body walks.
+    item_marks: Option<std::sync::Arc<rust_bodies::ItemMarks>>,
     test_context: test_adapter::TestContext,
     /// Python: the file's names for `typing.TYPE_CHECKING`.
     typing: python::TypingBindings,
@@ -202,6 +207,7 @@ impl GraphAccumulator {
             declarations_only: false,
             only_spelling: None,
             only_spans: None,
+            item_marks: None,
             test_context: test_adapter::TestContext::default(),
             typing: python::TypingBindings::default(),
             diagnostics: vec![note(GraphFactCode::SyntaxOnly)],
@@ -213,23 +219,23 @@ pub(crate) use from_tree::named_heritage_from_tree;
 pub use from_tree::{NamedSites, declarations_on_lines, named_sites_from_tree};
 
 pub(crate) fn extract_graph_facts_with_metadata_with_extension(
-    content: &str,
+    source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
 ) -> Option<super::GraphFactsExtraction> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        extract_graph_facts_with_metadata_inner(content, file_path, extension)
+        extract_graph_facts_with_metadata_inner(source, file_path, extension)
     }))
     .unwrap_or(None)
 }
 
 fn extract_graph_facts_with_metadata_inner(
-    content: &str,
+    source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
 ) -> Option<super::GraphFactsExtraction> {
     extract_graph_facts_with_metadata_before(
-        content,
+        source,
         file_path,
         extension,
         super::extractor::whole_file_deadline(),
@@ -237,16 +243,18 @@ fn extract_graph_facts_with_metadata_inner(
 }
 
 fn extract_graph_facts_with_metadata_before(
-    content: &str,
+    source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
     deadline: std::time::Instant,
 ) -> Option<super::GraphFactsExtraction> {
-    extract_facts_before(content, file_path, extension, deadline, false)
+    extract_facts_before(source, file_path, extension, deadline, false)
 }
 
+/// The facts of `source` parsed with `extension`'s grammar before
+/// `deadline`, named by the source's digest.
 pub(super) fn extract_facts_before(
-    content: &str,
+    source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
     deadline: std::time::Instant,
@@ -258,10 +266,10 @@ pub(super) fn extract_facts_before(
         octocode_engine::text::analysis::AnalysisOperation::GraphFacts
     })?;
     let parsed = octocode_engine::contain::within(octocode_engine::contain::Phase::Parse, || {
-        super::extractor::parse_with_deadline(content, &entry.language, deadline)
+        super::extractor::parse_with_deadline(source.text(), &entry.language, deadline)
     });
     facts_from_tree(
-        content,
+        source,
         file_path,
         extension,
         deadline,

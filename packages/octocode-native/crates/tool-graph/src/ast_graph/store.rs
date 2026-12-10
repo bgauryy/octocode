@@ -31,7 +31,6 @@ pub(super) use format::sources::PackedOrigins;
 use super::graph::GraphScan;
 use super::types::ImportOutcome;
 use octocode_contract_types::{ErrorCode, GraphBuildQuery};
-use octocode_io::atomic::write_atomic;
 use octocode_runtime_base::response::exit::ExitClass;
 use octocode_runtime_base::{
     execution::cancel::CancellationCheck, policy::path::PathPolicy, security::ContentSecurity,
@@ -204,6 +203,10 @@ pub struct IngestOptions {
     /// The call's language-server discovery settings: the SCIP tier reads the
     /// user's consent from them. `None`: no consent, no indexer.
     pub lsp: Option<octocode_lsp::config::LspDiscoveryOptions>,
+    /// The runtime's retained snapshot tables: a reuse check reads the
+    /// snapshot's topology through them, sharing the copy its queries hold.
+    /// `None` (a one-shot process): the check keeps its own.
+    pub snapshots: Option<std::sync::Arc<SnapshotReads>>,
 }
 
 impl IngestOptions {
@@ -225,6 +228,7 @@ impl IngestOptions {
                 .map(octocode_tools_shared::ast_rule::parser_globs)
                 .unwrap_or_default(),
             lsp: None,
+            snapshots: None,
         }
     }
 }

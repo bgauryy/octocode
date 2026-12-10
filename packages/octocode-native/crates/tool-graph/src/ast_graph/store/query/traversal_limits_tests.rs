@@ -33,7 +33,7 @@ fn wide_graph(leaves: u32) -> Graph {
     tables.index();
     Graph {
         id: "wide-snapshot".into(),
-        manifest: json_fixture(r#"{"root": "/fixture", "scan": {}}"#),
+        manifest: json_fixture(r#"{"root": "/fixture", "scan": {}}"#).into(),
         t: tables.into(),
         ..Default::default()
     }

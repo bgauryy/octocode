@@ -24,7 +24,7 @@ use clap::Parser;
 use commands::{AuthCommand, Command, ConfigCommand};
 use management::config_management;
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
 use output::exit_code;
 pub(super) use output::{write_json, write_text};
@@ -263,10 +263,14 @@ pub(crate) async fn run(args: Args) -> u8 {
         }
         command => command,
     };
-    let runtime = match ToolRuntime::from_host(cli_host()).map(ToolRuntime::for_one_call) {
+    let runtime = match ToolRuntime::from_host(HostOptions {
+        lifetime: HostLifetime::OneCall,
+        ..cli_host()
+    }) {
         Ok(runtime) => runtime,
         Err(error) => return start_failed(&error, mode),
     };
+    keep_facts_for(&runtime);
     let result = dispatch(command, &runtime, mode, package).await;
     runtime.close().await;
     result
@@ -277,6 +281,18 @@ fn cli_host() -> HostOptions {
     HostOptions {
         surface: RuntimeSurface::Cli,
         ..HostOptions::default()
+    }
+}
+
+/// A runtime this process built saves local results for reuse: keep what the
+/// process learns about the machine (which binary a rustup proxy runs) under
+/// its home for the processes after this one, so the next MCP server lists
+/// its tools without starting rustup. The first such runtime names the home
+/// ([`octocode_engine::host::keep_facts_under`]).
+pub(in crate::cli) fn keep_facts_for(runtime: &ToolRuntime) {
+    let config = runtime.config();
+    if octocode_runtime_base::config::saves_cached_local_results(&config.resolved) {
+        octocode_engine::host::keep_facts_under(config.home.clone());
     }
 }
 

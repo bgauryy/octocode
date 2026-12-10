@@ -29,8 +29,14 @@ pub(super) struct Periodic {
     stop: Cancellation,
     task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     observed_cache_epoch: AtomicU64,
+    /// The epoch file's stamp when last read, and the epoch it held: every
+    /// call checks the epoch, and an unchanged file (an advance replaces it)
+    /// needs no open and read.
+    epoch_file: std::sync::Mutex<Option<(octocode_engine::stamp::SourceStamp, u64)>>,
     #[cfg(test)]
     cache_epoch_invalidations: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    epoch_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Periodic {
@@ -39,8 +45,11 @@ impl Default for Periodic {
             stop: Cancellation::default(),
             task: std::sync::Mutex::new(None),
             observed_cache_epoch: AtomicU64::new(UNINITIALIZED_CACHE_EPOCH),
+            epoch_file: std::sync::Mutex::new(None),
             #[cfg(test)]
             cache_epoch_invalidations: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            epoch_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -135,8 +144,36 @@ impl Periodic {
         self.observed_cache_epoch.store(epoch, Ordering::Release);
     }
 
+    /// The epoch `home`'s epoch file holds, read again only when the file
+    /// changed since the last read.
+    fn cache_epoch(&self, home: &Path) -> u64 {
+        let path = octocode_runtime_base::cache::cache_epoch_path(home);
+        let Some(stamp) = fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|meta| octocode_engine::stamp::SourceStamp::of(&meta))
+        else {
+            return octocode_runtime_base::cache::read_cache_epoch(home);
+        };
+        let mut seen = self
+            .epoch_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((read, epoch)) = *seen
+            && read == stamp
+        {
+            return epoch;
+        }
+        #[cfg(test)]
+        self.epoch_reads.fetch_add(1, Ordering::Relaxed);
+        // Read after the stamp: a file replaced meanwhile pairs the older
+        // stamp with the newer epoch, which the next check reads again.
+        let epoch = octocode_runtime_base::cache::read_cache_epoch(home);
+        *seen = Some((stamp, epoch));
+        epoch
+    }
+
     pub(super) fn advance_cache_epoch(&self, home: &Path, fallback_initial: Option<u64>) -> bool {
-        let current = octocode_runtime_base::cache::read_cache_epoch(home);
+        let current = self.cache_epoch(home);
         let mut prev = self.observed_cache_epoch.load(Ordering::Acquire);
         if prev == UNINITIALIZED_CACHE_EPOCH {
             let initial = fallback_initial.unwrap_or(current);
@@ -170,6 +207,12 @@ impl Periodic {
     #[cfg(test)]
     pub(super) fn cache_epoch_invalidations(&self) -> usize {
         self.cache_epoch_invalidations.load(Ordering::Relaxed)
+    }
+
+    /// Times [`Self::advance_cache_epoch`] opened and read the epoch file.
+    #[cfg(test)]
+    pub(super) fn cache_epoch_reads(&self) -> usize {
+        self.epoch_reads.load(Ordering::Relaxed)
     }
 }
 

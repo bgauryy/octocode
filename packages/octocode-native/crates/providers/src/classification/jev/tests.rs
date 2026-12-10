@@ -488,10 +488,10 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
         crate::classification::provider()
             .build_singles(&state, &questions, "jev-latest", &|_| None);
     assert_eq!(singles.len(), questions.len());
-    for (built, question) in singles.iter().zip(&questions) {
+    for (built, question) in singles.zip(&questions) {
         let expected =
             crate::classification::provider().build(&state, &[question], "jev-latest", None);
-        assert_eq!(built, &expected);
+        assert_eq!(built, expected);
     }
 }
 

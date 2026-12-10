@@ -14,6 +14,16 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
 /// Largest body we accept from a server. Checked before the body is allocated.
 pub(super) const MAX_CONTENT_LENGTH: usize = 64 * 1024 * 1024;
+/// A body at least this long is parsed on a blocking worker, not on the
+/// connection's reader task, whose thread then serves other tasks.
+/// Measured (2026-12-10, Apple arm64): a `spawn_blocking` round trip costs a
+/// median 11 µs (p90 18 µs, debug build: an upper bound); a 64 KiB LSP
+/// location array parses in 2.9 ms in a debug build, and the release binary
+/// handles JSON requests at about 50 MB/s end to end (1.1 MB in ~20 ms),
+/// ~1.3 ms for 64 KiB. The handoff stays under a tenth of a 64 KiB parse at
+/// any parse rate below ~600 MB/s; smaller bodies, nearly every frame,
+/// parse in place.
+pub(crate) const OFF_REACTOR_FRAME_BYTES: usize = 64 * 1024;
 /// Upper bound on a single header line (e.g. `Content-Length: <n>`). A
 /// well-formed LSP header line is a few dozen bytes; anything approaching this
 /// cap is a server streaming an unterminated line to exhaust memory.

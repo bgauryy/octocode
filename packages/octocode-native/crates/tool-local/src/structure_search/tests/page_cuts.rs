@@ -62,12 +62,7 @@ fn a_stored_walk_weighs_the_heap_its_rows_hold() {
     tree(&root);
     let (walk, _) = stored(&root, query(&root), 120);
     let strings = |row: &Row| {
-        row.dir.capacity()
-            + row.entry.capacity()
-            + row.display_name.capacity()
-            + row.path.capacity()
-            + row.name.capacity()
-            + row.source.capacity()
+        row.dir.capacity() + row.path.capacity() + row.name.capacity() + row.source.capacity()
     };
     let held = walk.rows.capacity() * std::mem::size_of::<Row>()
         + walk.rows.iter().map(strings).sum::<usize>();
@@ -127,4 +122,106 @@ fn a_secret_looking_path_keeps_its_redacted_rank_across_window_edges() {
         Some(redacted) < at("a.rs"),
         "ranked by what it reads as: {by_path:?}"
     );
+}
+
+/// A walk keeps each row's fields, not its text: only the rows a page may
+/// list get their entry text built, however many rows the walk holds.
+#[test]
+fn a_page_builds_entry_text_for_its_own_rows_only() {
+    let root = Fixture::new();
+    let files = 600;
+    for at in 0..files {
+        root.write(&format!("f{at:04}.rs"), "x");
+    }
+    for view in ["paths", "details"] {
+        let before = super::super::rows::entry_texts_built();
+        let out = run(
+            &root.0,
+            json!({"operation":"files","path":root.0,"view":view,"limit":20}),
+        )
+        .expect("listing");
+        let shown = listed(&out).len();
+        assert!(shown < files, "{out}");
+        let built = super::super::rows::entry_texts_built() - before;
+        assert!(
+            built < files,
+            "{view}: {built} texts for {shown} listed rows"
+        );
+    }
+}
+
+/// A page builds each row's text once: the text that prices a row for the
+/// window is the one the page lists, in a paths view and in a details view
+/// that reads no detail of its own (a line rank already counted the lines).
+/// So it is whatever times the rows state: all in one second (the page
+/// states it once), every row another, or one second up to a row and
+/// another after it, near the page's end or past it.
+#[test]
+fn a_page_builds_each_row_text_once() {
+    const FILES: usize = 600;
+    let root = Fixture::new();
+    let paths: Vec<_> = (0..FILES)
+        .map(|at| root.write(&format!("f{at:04}.rs"), "x\n"))
+        .collect();
+    // Whole seconds long settled, and the moment the files were written,
+    // not yet settled (its rows may or may not share a second).
+    let settled = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let at_second = move |second: u64| settled + std::time::Duration::from_secs(second);
+    let written = std::time::SystemTime::now();
+    // Each layout's name, and the time it gives the row at each place.
+    type Layout = (String, Box<dyn Fn(usize) -> std::time::SystemTime>);
+    let mut times: Vec<Layout> = vec![
+        ("just written".into(), Box::new(move |_| written)),
+        ("one second".into(), Box::new(move |_| at_second(0))),
+        (
+            "a second each".into(),
+            Box::new(move |at| at_second(u64::from(at % 2 == 1))),
+        ),
+    ];
+    // Rows rank by name here (one line each): a second that changes at row
+    // `split`, around and past where a page of the shared time ends.
+    for split in [1, 100, 300, 400, 450, 500, 527, 528, 550, 599] {
+        times.push((
+            format!("another second from row {split}"),
+            Box::new(move |at| at_second(u64::from(at >= split))),
+        ));
+    }
+    for (times, time_of) in &times {
+        for (at, path) in paths.iter().enumerate() {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(time_of(at)))
+                .expect("dated");
+        }
+        for (view, sort) in [
+            ("paths", json!({"by":"path","order":"asc"})),
+            ("paths", json!({"by":"modifiedAt","order":"asc"})),
+            ("details", json!({"by":"totalLines","order":"desc"})),
+        ] {
+            let before = super::super::rows::entry_texts_built();
+            let out = run(
+                &root.0,
+                json!({"operation":"files","path":root.0,"view":view,"sort":sort}),
+            )
+            .expect("listing");
+            let built = super::super::rows::entry_texts_built() - before;
+            // The rows a page may list are those it shows and the one after,
+            // which tells the fit the next does not fit.
+            let rows = listed(&out);
+            let shown = rows.len();
+            assert!(
+                built <= shown + 1,
+                "{times}, {view} by {sort}: {built} texts for {shown} listed rows"
+            );
+            // A time the page states once is every listed entry's.
+            if let Some(time) = out["modifiedAt"].as_str() {
+                let files = out["files"].to_string();
+                assert!(
+                    !files.contains("Z)"),
+                    "{times}: an entry states its own time beside {time}: {out}"
+                );
+            }
+        }
+    }
 }

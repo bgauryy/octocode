@@ -8,16 +8,22 @@
 //!
 //! Its answer costs a process, and every lead and `lspSearch` request asks: it
 //! is kept per proxy, workspace and environment with the stamps of everything
-//! rustup reads to give it ([`inputs_of`]), and asked again as soon as one differs.
+//! rustup reads to give it ([`input_paths`]), and asked again as soon as one differs.
+//! A process that saves local results keeps answers on disk too ([`disk`]),
+//! so the next process (an MCP server starting, `octocode-mcp schema`) checks those
+//! stamps instead of starting rustup.
 use crate::commands::is_executable_path;
 use crate::config::kept::{Kept, follow_path_search, kept};
 use crate::config::probe::{ProbeError, probe_command_stdout};
 use octocode_engine::process_env::EnvMap;
-use octocode_engine::stamp::{Proof, settle_clock};
+use octocode_engine::stamp::{Link, Proof, settle_clock};
 use octocode_io::memo::Memo;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+mod disk;
+#[cfg(test)]
+mod tests;
 
 /// What finding the proxy reads, so it can be given explicitly.
 #[derive(Clone, Debug, Default)]
@@ -78,7 +84,7 @@ pub(in crate::config) fn toolchain_component(
 /// The binary the rustup `proxy` (`~/.cargo/bin/rust-analyzer -> rustup`)
 /// would run for `workspace_root`, as `rustup which` reports it; `Ok(None)`
 /// when `proxy` is not a rustup proxy or the selected toolchain lacks the
-/// binary or is not installed. A kept answer whose inputs ([`inputs_of`]) still
+/// binary or is not installed. A kept answer whose inputs ([`input_paths`]) still
 /// hold is served without a process.
 ///
 /// rustup runs in the workspace root, where it reads overrides and toolchain
@@ -91,6 +97,18 @@ pub(in crate::config) fn selected_component(
     view: &RustupView,
     proxy: &Path,
     workspace_root: &Path,
+) -> Result<Option<PathBuf>, ProbeError> {
+    let store = octocode_engine::host::facts_home().map(|home| home.join(ANSWER_FILE));
+    selected_component_in(view, proxy, workspace_root, store.as_deref())
+}
+
+/// [`selected_component`] with answers also kept in `store`, a file that
+/// outlives the process ([`disk`]); `None` keeps them in memory only.
+fn selected_component_in(
+    view: &RustupView,
+    proxy: &Path,
+    workspace_root: &Path,
+    store: Option<&Path>,
 ) -> Result<Option<PathBuf>, ProbeError> {
     if !is_rustup_proxy(proxy) {
         return Ok(None);
@@ -110,7 +128,27 @@ pub(in crate::config) fn selected_component(
     }
     let started = settle_clock();
     // Read before rustup runs: a change while it runs reads as a change.
-    let inputs = inputs_of(view, proxy, &rustup, workspace_root);
+    let paths = input_paths(view, proxy, &rustup, workspace_root);
+    let inputs = paths.as_deref().map(proof_of);
+    let seen = paths.as_deref().and_then(disk::stamps);
+    // An answer an earlier process kept: its stamps are read after the proof
+    // above, so a change between the two reads as a change.
+    if let (Some(store), Some(inputs), Some(seen)) = (store, &inputs, &seen)
+        && let Some(disk::Recalled(binary)) = disk::recall(store, &key, seen)
+    {
+        let mut inputs = inputs.clone();
+        if let Some(binary) = &binary {
+            inputs.follow(binary.clone());
+        }
+        keep_answer(
+            key,
+            Answer {
+                inputs,
+                binary: binary.clone(),
+            },
+        );
+        return Ok(binary);
+    }
     let binary = ask_rustup(view, &rustup, proxy, workspace_root)?.filter(|binary| {
         view.toolchain.is_some() || naming_toolchain_file(workspace_root, Some(binary)).is_none()
     });
@@ -119,6 +157,16 @@ pub(in crate::config) fn selected_component(
             inputs.follow(binary.clone());
         }
         if inputs.settled_before(started) {
+            if let (Some(store), Some(seen)) = (store, seen) {
+                match binary
+                    .clone()
+                    .map(|binary| disk::Seen::of(binary, Link::Follow))
+                {
+                    // A binary whose stamp proves nothing later is not kept.
+                    Some(None) => {}
+                    named => disk::record(store, &key, seen, named.flatten()),
+                }
+            }
             keep_answer(
                 key,
                 Answer {
@@ -130,6 +178,10 @@ pub(in crate::config) fn selected_component(
     }
     Ok(binary)
 }
+
+/// rustup's answers kept on disk, under the home the binary names
+/// ([`octocode_engine::host::facts_home`]), beside the managed server installs.
+const ANSWER_FILE: &str = "lsp/rustup-which.json";
 
 /// rustup's answer: `Ok(Some)` the binary it names, `Ok(None)` that the
 /// selected toolchain has none (a failure exit, or no executable named), or
@@ -150,7 +202,7 @@ fn ask_rustup(
             reason = "rustup which runs with cleared secret-free toolchain env under probe_command_stdout caller-stop containment"
         )
     )]
-    let mut which = Command::new(rustup);
+    let mut which = octocode_engine::process::command(rustup);
     which
         .env_clear()
         .arg("which")
@@ -216,12 +268,34 @@ const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 /// or any directory above it. `None` when rustup's home is unknown or the
 /// workspace cannot be resolved: what rustup reads cannot be named, so nothing
 /// proves an answer later.
-fn inputs_of(view: &RustupView, proxy: &Path, rustup: &Path, workspace: &Path) -> Option<Proof> {
+fn input_paths(
+    view: &RustupView,
+    proxy: &Path,
+    rustup: &Path,
+    workspace: &Path,
+) -> Option<Vec<(PathBuf, Link)>> {
+    let mut paths = vec![
+        (proxy.to_path_buf(), Link::Itself),
+        (rustup.to_path_buf(), Link::Follow),
+    ];
+    paths.extend(
+        selection_paths(view, workspace)?
+            .into_iter()
+            .map(|path| (path, Link::Follow)),
+    );
+    Some(paths)
+}
+
+/// The proof that `paths` are as they are now.
+fn proof_of(paths: &[(PathBuf, Link)]) -> Proof {
     let mut inputs = Proof::default();
-    inputs.link(proxy.to_path_buf());
-    inputs.follow(rustup.to_path_buf());
-    follow_selection(&mut inputs, view, workspace)?;
-    Some(inputs)
+    for (path, link) in paths {
+        match link {
+            Link::Itself => inputs.link(path.clone()),
+            Link::Follow => inputs.follow(path.clone()),
+        }
+    }
+    inputs
 }
 
 /// Stamp what selects a toolchain and its binaries for `workspace`: rustup's
@@ -233,28 +307,41 @@ pub(in crate::config) fn follow_selection(
     view: &RustupView,
     workspace: &Path,
 ) -> Option<()> {
+    for path in selection_paths(view, workspace)? {
+        inputs.follow(path);
+    }
+    Some(())
+}
+
+/// What [`follow_selection`] stamps, in the order it stamps them.
+fn selection_paths(view: &RustupView, workspace: &Path) -> Option<Vec<PathBuf>> {
     let home = view.home.as_ref()?;
     let toolchains = home.join("toolchains");
     let workspace = std::fs::canonicalize(workspace).ok()?;
-    inputs.follow(home.join("settings.toml"));
-    for toolchain in std::fs::read_dir(&toolchains)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        inputs.follow(toolchain.path().join("bin"));
-    }
-    inputs.follow(toolchains);
-    follow_toolchain_files(inputs, &workspace);
-    Some(())
+    let mut paths = vec![home.join("settings.toml")];
+    paths.extend(
+        std::fs::read_dir(&toolchains)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|toolchain| toolchain.path().join("bin")),
+    );
+    paths.push(toolchains);
+    paths.extend(toolchain_file_paths(&workspace));
+    Some(paths)
+}
+
+/// Each toolchain file rustup would read in `workspace` or above it.
+fn toolchain_file_paths(workspace: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    workspace
+        .ancestors()
+        .flat_map(|dir| TOOLCHAIN_FILES.iter().map(move |name| dir.join(name)))
 }
 
 /// Stamp each toolchain file rustup would read in `workspace` or above it.
 fn follow_toolchain_files(inputs: &mut Proof, workspace: &Path) {
-    for dir in workspace.ancestors() {
-        for name in TOOLCHAIN_FILES {
-            inputs.follow(dir.join(name));
-        }
+    for path in toolchain_file_paths(workspace) {
+        inputs.follow(path);
     }
 }
 

@@ -175,24 +175,33 @@ pub(in crate::lsp_search) fn name_callers(
 
 /// [`name_callers`] over a walk's incoming edges, with one `documentSymbol`
 /// request per file that needs one (a failed request keeps the server's
-/// items).
+/// items). A server that answers concurrently is asked about several files
+/// at once.
 pub(super) async fn name_module_callers(
     client: &NativeLspClient,
     edges: Vec<HierarchyEdge>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<HierarchyEdge>, LspFailure> {
-    let mut outlines: HashMap<String, std::sync::Arc<Value>> = HashMap::new();
-    for edge in edges.iter().filter(|edge| needs_outline(edge)) {
-        let Some(uri) = edge.node.get("uri").and_then(Value::as_str) else {
-            continue;
-        };
-        if !outlines.contains_key(uri) {
-            let found = cancellable(cancel, client.get_document_symbols(uri_to_path(uri)))
-                .await?
-                .unwrap_or_default();
-            outlines.insert(uri.to_owned(), found);
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let uris = edges
+        .iter()
+        .filter(|edge| needs_outline(edge))
+        .filter_map(|edge| edge.node.get("uri").and_then(Value::as_str))
+        .filter(|uri| seen.insert(*uri))
+        .collect::<Vec<_>>();
+    let width = if client.serves_requests_concurrently() {
+        crate::lsp_search::importers::CONCURRENT_FILE_VERIFICATIONS
+    } else {
+        1
+    };
+    let found = crate::lsp_search::importers::ordered_concurrently(uris, width, |uri| async move {
+        let found = cancellable(cancel, client.get_document_symbols(uri_to_path(uri)))
+            .await?
+            .unwrap_or_default();
+        Ok((uri.to_owned(), found))
+    })
+    .await?;
+    let outlines: HashMap<String, std::sync::Arc<Value>> = found.into_iter().collect();
     Ok(name_callers(edges, &outlines))
 }
 

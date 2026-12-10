@@ -325,7 +325,7 @@ pub async fn execute_judged(
 ) -> Result<Value, LspFailure> {
     // A background build of spelling entries yields while a request runs.
     let _in_flight = scope::in_flight();
-    let (query, scope) = answers.open(query)?;
+    let (query, scope, opened) = answers.open(query)?;
     let work = octocode_lsp::client::RESPONSE_SCOPE.scope(
         std::cell::RefCell::new(scope),
         scope::with_judged_files(
@@ -345,6 +345,7 @@ pub async fn execute_judged(
                 answers.retain(
                     &mut row,
                     &selected,
+                    opened.as_ref(),
                     octocode_runtime_base::execution::cancel::deadline_of(cancel),
                 )?;
                 Ok(row)

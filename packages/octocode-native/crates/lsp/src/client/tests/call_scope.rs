@@ -172,3 +172,80 @@ fn pull_diagnostics_name_the_previous_report_and_keep_it_when_unchanged() {
         server.abort();
     });
 }
+
+/// A request the server answers `ContentModified` is asked again as soon
+/// as the server is not working (it reports no open progress): no fixed
+/// pause stands between the attempts.
+#[test]
+fn content_modified_is_asked_again_without_a_fixed_pause() {
+    paused(|clock| async move {
+        let tmp = TmpDir::new();
+        let path = tmp.0.join("a.ts").to_string_lossy().into_owned();
+        std::fs::write(&path, "x\n".repeat(8)).expect("source");
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let server = tokio::spawn(async move {
+            let mut requests = 0;
+            loop {
+                let frame = read_client_frame(&mut reader).await;
+                if frame.get("id").is_none() {
+                    continue;
+                }
+                requests += 1;
+                let reply = if requests == 1 {
+                    json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32801,"message":"content modified"}})
+                } else {
+                    json!({"jsonrpc":"2.0","id":frame["id"],"result":line_at(&frame, 3)})
+                };
+                send_server_frame(&mut writer, reply).await;
+            }
+        });
+        let started = client.inner.clock.now();
+        let line = definition_line(&client, &path, scope(Some(CallId::next()))).await;
+        assert_eq!(line, 3, "the second attempt's answer stands");
+        assert_eq!(client.inner.clock.elapsed(started), Duration::ZERO);
+        server.abort();
+    });
+}
+
+/// A frame at least `OFF_REACTOR_FRAME_BYTES` long is parsed off the
+/// connection's reader task but keeps its place in the order the server
+/// wrote: a large progress `begin` and the small `end` written after it
+/// leave no work open, and a response written after both is read after
+/// them.
+#[test]
+fn a_large_frame_keeps_its_place_in_the_connection_order() {
+    paused(|clock| async move {
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 1024 * 1024).await;
+        let title = "x".repeat(crate::transport::OFF_REACTOR_FRAME_BYTES);
+        let server = tokio::spawn(async move {
+            let frame = read_client_frame(&mut reader).await;
+            send_server_frame(
+                &mut writer,
+                json!({"jsonrpc":"2.0","method":"$/progress","params":{
+                    "token":"large","value":{"kind":"begin","title":title}}}),
+            )
+            .await;
+            send_server_frame(
+                &mut writer,
+                json!({"jsonrpc":"2.0","method":"$/progress","params":{
+                    "token":"large","value":{"kind":"end"}}}),
+            )
+            .await;
+            send_server_frame(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":frame["id"],"result":["answer"]}),
+            )
+            .await;
+            (reader, writer)
+        });
+        let answer = client.workspace_symbol("q".into()).await.expect("answer");
+        assert_eq!(*answer, json!(["answer"]));
+        assert!(
+            !client.inner.progress.has_active(),
+            "the end written after the large begin closed it"
+        );
+        let _server = server.await.expect("server");
+    });
+}

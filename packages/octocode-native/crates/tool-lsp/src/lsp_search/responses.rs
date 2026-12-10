@@ -334,15 +334,19 @@ pub(super) async fn sync_watched_files(
                     cancel.check().map_err(LspFailure::cancelled)?;
                     return Err(watched_snapshot_failed());
                 };
-                let entries = std::sync::Arc::clone(&fingerprint.1);
+                // The fingerprint's entries are shared, not copied: a capture
+                // whose digest the stored snapshot came from is not compared.
+                let (digest, entries) =
+                    (fingerprint.0.clone(), std::sync::Arc::clone(&fingerprint.1));
                 let root = std::path::PathBuf::from(&scope.root);
                 let covered = scope.fingerprint_roots();
                 let update = blocking_cancellable(cancel, move |stopped| {
-                    octocode_lsp::client::WatchedFileUpdate::new(
+                    octocode_lsp::client::WatchedFileUpdate::of_capture(
                         &root,
                         &covered,
-                        previous.as_ref(),
-                        std::sync::Arc::unwrap_or_clone(entries),
+                        previous.as_deref(),
+                        &entries,
+                        &digest,
                         |relative, before, after| {
                             scope::same_file(&root.join(relative), before, after, stopped)
                         },

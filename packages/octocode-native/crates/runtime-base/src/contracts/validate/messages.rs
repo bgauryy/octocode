@@ -469,6 +469,15 @@ fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<Strin
             serde_json::json!({ "queries": [switched] })
         )];
     }
+    // Fields of one row field's objects sent on the row itself run as
+    // meant inside it, with the values sent (`startLine` and `endLine` in
+    // one `ranges` element).
+    if let Some(relocated) = rejected.and_then(|rejected| relocated_row(tool_name, rejected)) {
+        return vec![format!(
+            "{EXAMPLE}{}",
+            serde_json::json!({ "queries": [relocated] })
+        )];
+    }
     let row = rejected.map(|rejected| rejected.row);
     let example = rejected.and_then(|rejected| with_missing_fields(tool_name, rejected));
     let example = match example {
@@ -720,6 +729,63 @@ fn with_missing_fields(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value
         }
     }
     Some(Value::Object(shown))
+}
+
+/// The rejected row with each refused field moved into the one row field
+/// whose objects declare it ([`owning_row_fields`]), its value as sent: the
+/// fields one owner takes join one object, an array owner's one element
+/// (`{"ranges":[{"startLine":3,"endLine":9}]}`). The brief and page
+/// position stay out. `None` unless every issue is such a field, the row
+/// sent no value of its owner, and the row so moved is accepted.
+fn relocated_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
+    if rejected.faults.is_empty() {
+        return None;
+    }
+    let tool = crate::id::ToolId::from_name(tool_name)?;
+    let state = crate::contracts::state_fields(tool);
+    let row_fields = authored_row_fields(tool_name);
+    let mut shown = rejected
+        .row
+        .iter()
+        .filter(|(field, _)| {
+            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str()) && !state.contains(*field)
+        })
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    let mut owned: Vec<(&str, serde_json::Map<String, Value>)> = Vec::new();
+    for fault in &rejected.faults {
+        let [field] = fault.as_slice() else {
+            return None;
+        };
+        let [owner] = owning_row_fields(tool_name, &row_fields, field)[..] else {
+            return None;
+        };
+        if rejected.row.contains_key(owner) {
+            return None;
+        }
+        let value = shown.shift_remove(field)?;
+        match owned.iter_mut().find(|(known, _)| *known == owner) {
+            Some((_, members)) => {
+                members.insert(field.clone(), value);
+            }
+            None => owned.push((owner, std::iter::once((field.clone(), value)).collect())),
+        }
+    }
+    let accepted = |row: &serde_json::Map<String, Value>| {
+        super::validate(tool_name, serde_json::json!({ "queries": [row] })).is_ok()
+    };
+    for (owner, members) in owned {
+        let members = Value::Object(members);
+        let mut listed = shown.clone();
+        listed.insert(owner.to_owned(), Value::Array(vec![members.clone()]));
+        shown = if accepted(&listed) {
+            listed
+        } else {
+            shown.insert(owner.to_owned(), members);
+            shown
+        };
+    }
+    accepted(&shown).then_some(Value::Object(shown))
 }
 
 /// The rejected row under the selector values that admit every field its

@@ -237,3 +237,14 @@ fn run_parallel_carries_the_cache_bypass_scope() {
         );
     }
 }
+
+/// Every parallel run sizes itself from the core count: the system is asked
+/// once per process, whatever the number of runs.
+#[test]
+fn the_core_count_is_read_from_the_system_once() {
+    let first = host_cores();
+    for _ in 0..8 {
+        assert_eq!(host_cores(), first);
+    }
+    assert_eq!(HOST_CORE_READS.load(Ordering::Relaxed), 1);
+}

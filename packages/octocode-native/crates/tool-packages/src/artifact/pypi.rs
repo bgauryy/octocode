@@ -1,10 +1,11 @@
 //! PyPI: exact releases (PEP 440 pins and specifiers, yanked releases), the
 //! project's license and requirements, and the upstream release tag.
-use super::http::{JSON, RegistryClient};
+use super::http::{JSON, RegistryClient, View};
 use super::util::{
     github_slug, object_for, parse_url, release_time, repository_url, required, safe_url, string,
 };
 use super::versions::VersionSpec;
+use super::view::Shape;
 use super::{Advisory, ArtifactError, ArtifactItem, ArtifactProviderPage};
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
@@ -157,7 +158,15 @@ async fn latest_source(artifact: &mut ArtifactItem, client: &RegistryClient<'_>)
     ))
     .ok()?;
     let project = client
-        .json(ArtifactType::Pypi, url, true, None, None, JSON)
+        .json_view(
+            ArtifactType::Pypi,
+            url,
+            true,
+            None,
+            None,
+            JSON,
+            DOCUMENT_VIEW,
+        )
         .await
         .ok()??;
     let info = project.get("info").and_then(Value::as_object)?;
@@ -237,6 +246,30 @@ fn pypi_license(info: &serde_json::Map<String, Value>) -> Option<String> {
         })
 }
 
+/// What a row reads of a PyPI project or release document
+/// ([`super::view`]): `info` and `vulnerabilities` whole, each file's upload
+/// instant (`urls`: the release's files) and, of every file of every release
+/// (`releases`, a project document's: megabytes for a project with thousands
+/// of files), whether it is yanked.
+const DOCUMENT: Shape = Shape::Fields(&[
+    ("info", Shape::Whole),
+    ("vulnerabilities", Shape::Whole),
+    (
+        "urls",
+        Shape::Each(&Shape::Fields(&[("upload_time_iso_8601", Shape::Whole)])),
+    ),
+    (
+        "releases",
+        Shape::Values(&Shape::Each(&Shape::Fields(&[("yanked", Shape::Whole)]))),
+    ),
+]);
+
+/// A PyPI document as [`DOCUMENT`] keeps it.
+const DOCUMENT_VIEW: View = View {
+    name: "pypi document",
+    decode: |body| super::view::decode(DOCUMENT, body),
+};
+
 /// The release a PEP 440 `==`/`===` pin names (no wildcard, one clause):
 /// such a pin selects a yanked release too (PEP 592), so it is an exact
 /// lookup, not a specifier pip resolves.
@@ -277,23 +310,40 @@ async fn pypi_release_json(
     let response = match (requested, exact) {
         (None, _) => {
             client
-                .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
+                .json_view(
+                    ArtifactType::Pypi,
+                    project("")?,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                    DOCUMENT_VIEW,
+                )
                 .await?
         }
         (Some(asked), Some(version)) => {
             let found = client
-                .json(
+                .json_view(
                     ArtifactType::Pypi,
                     project(&format!("{}/", super::util::encode_component(version)))?,
                     true,
                     None,
                     None,
                     JSON,
+                    DOCUMENT_VIEW,
                 )
                 .await?;
             if found.is_none()
                 && let Some(project) = client
-                    .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
+                    .json_view(
+                        ArtifactType::Pypi,
+                        project("")?,
+                        true,
+                        None,
+                        None,
+                        JSON,
+                        DOCUMENT_VIEW,
+                    )
                     .await?
             {
                 return Err(pypi_version_not_found(&project, package_name, asked));
@@ -311,7 +361,15 @@ async fn pypi_release_json(
                 )
             })?;
             let Some(project_json) = client
-                .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
+                .json_view(
+                    ArtifactType::Pypi,
+                    project("")?,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                    DOCUMENT_VIEW,
+                )
                 .await?
             else {
                 return Ok(None);
@@ -335,13 +393,14 @@ async fn pypi_release_json(
                 ));
             };
             client
-                .json(
+                .json_view(
                     ArtifactType::Pypi,
                     project(&format!("{}/", super::util::encode_component(resolved)))?,
                     true,
                     None,
                     None,
                     JSON,
+                    DOCUMENT_VIEW,
                 )
                 .await?
         }

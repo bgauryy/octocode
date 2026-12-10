@@ -123,15 +123,11 @@ pub(in super::super) async fn judge_content(
             continue;
         };
         let file_path = std::path::Path::new(&path);
-        let settled = std::fs::symlink_metadata(file_path)
-            .ok()
-            .filter(|meta| u64::try_from(source.content.len()).ok() == Some(meta.len()))
-            .and_then(|meta| {
-                octocode_engine::stamp::SourceStamp::settled(
-                    &meta,
-                    octocode_engine::stamp::settle_clock(),
-                )
-            });
+        // The settled stamp the file had before the request read it: a file
+        // whose text is all its bytes is judged once per stamp, across tools.
+        let settled = source
+            .stamp
+            .filter(|stamp| u64::try_from(source.content.len()).ok() == Some(stamp.size));
         let text = if settled.is_some() {
             let judged_arc = octocode_tools_shared::judged_rows::judged_text_cached_at(
                 &source.content,

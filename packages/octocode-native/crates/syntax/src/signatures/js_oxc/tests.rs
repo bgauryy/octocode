@@ -2,6 +2,12 @@ use super::outline::symbol_kind_name;
 use super::*;
 use serde_json::Value;
 
+/// The declarations of `content`, a text no scan admitted.
+fn extract_declarations(content: &str, file_path: &str) -> Option<GraphFactsDocument> {
+    let digest = octocode_engine::digest::sha256(content.as_bytes());
+    extract_declarations_as(content, &digest, file_path, None)
+}
+
 /// JS/TS document symbols as a JSON `DocumentSymbol[]`; `None` for oversized
 /// input, a hard parse failure, or a file with no top-level symbols.
 fn extract_js_symbols(content: &str, file_path: &str) -> Option<String> {
@@ -116,3 +122,4 @@ mod nested_callers;
 mod nesting;
 mod nesting_pass;
 mod outline;
+mod worker;

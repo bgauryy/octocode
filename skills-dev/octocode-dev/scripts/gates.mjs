@@ -3,12 +3,14 @@
 //
 // A small dependency graph instead of a hand-written chain of commands:
 //   1. build        the host binary every later gate reads
-//   2. side by side lint, deny, shear, native script tests, dev script tests, docs:rust,
-//                   contract check, config tests, mcp tests, docs, skills, the Rust suite
-//                   (cargo work queues on the machine-wide build slots by itself)
-//   3. core         the sibling core's tests and typecheck, alone: they time out
+//   2. side by side deny, shear, native script tests, dev script tests, docs:rust,
+//                   contract check, config tests, mcp tests, docs, skills
+//                   (at most one target/-locking Cargo writer per stage so slots never idle on .cargo-lock)
+//   3. check        lint/typecheck + the clippy ratchet & release-feature cargo check, alone on target/
+//   4. test:rust    the Rust unit + nextest suite, alone on target/ and CPU
+//   5. core         the sibling core's tests and typecheck, alone: they time out
 //                   when they share the machine with the Rust suite
-//   4. e2e local    every local tool's end-to-end cases on the host binary of stage 1,
+//   6. e2e local    every local tool's end-to-end cases on the host binary of stage 1,
 //                   through the CLI and one MCP session (dev e2e --tier local), alone
 // Every gate runs to its end whatever the others do, except that a failed build
 // skips the rest (they would only repeat its failure). Output goes to one log per
@@ -49,7 +51,6 @@ export const STAGES = [
     },
   ],
   [
-    { name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) },
     {
       name: 'deny',
       run: yarn('workspace', '@octocodeai/octocode-native', 'deny'),
@@ -86,6 +87,9 @@ export const STAGES = [
     },
     { name: 'docs:verify', run: dev('docs:verify') },
     { name: 'skills:check', run: dev('skills:check') },
+  ],
+  [{ name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) }],
+  [
     {
       name: 'test:rust',
       run: yarn('test:rust'),
@@ -130,6 +134,13 @@ export function startRun(
   { now = new Date(), pid = process.pid } = {}
 ) {
   fs.mkdirSync(runs, { recursive: true });
+  try {
+    fs.closeSync(
+      fs.openSync(path.join(path.dirname(runs), '.metadata_never_index'), 'a')
+    );
+  } catch {
+    // best-effort Spotlight exclusion
+  }
   const dir = fs.mkdtempSync(
     path.join(runs, `${now.toISOString().replace(/[:.]/g, '-')}-`)
   );

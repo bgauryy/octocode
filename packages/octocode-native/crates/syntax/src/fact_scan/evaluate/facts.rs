@@ -61,7 +61,6 @@ impl<T> EntryEvaluator<'_, T> {
         parser: Option<&str>,
         content_digest: &str,
     ) -> Option<(crate::signatures::GraphFactsExtraction, bool)> {
-        let content = admitted.text();
         let checkpoint = self.reused_facts(admitted, relative_path, parser, content_digest);
         let reused = checkpoint.is_some();
         let extraction = if let Some(checkpoint) = checkpoint {
@@ -69,10 +68,8 @@ impl<T> EntryEvaluator<'_, T> {
                 facts: checkpoint.facts,
                 reference_counts: checkpoint.reference_counts,
             })
-        } else if let Some(extension) = parser {
-            crate::signatures::extract_graph_facts_parsed_as(content, relative_path, extension)
         } else {
-            crate::signatures::extract_graph_facts_with_metadata_inner(content, relative_path)
+            crate::signatures::graph_facts_extraction_of(admitted, relative_path, parser)
         };
         Some((extraction?, reused))
     }

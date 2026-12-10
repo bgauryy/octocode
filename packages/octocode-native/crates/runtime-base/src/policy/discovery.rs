@@ -235,7 +235,12 @@ pub enum EntryKind {
 impl EntryKind {
     /// The kind on disk, following symlinks; `Unknown` when it cannot be read.
     pub(crate) fn stat(path: &Path) -> Self {
-        match std::fs::metadata(path) {
+        Self::of(&std::fs::metadata(path))
+    }
+
+    /// The kind a stat that followed symlinks read; `Unknown` when it failed.
+    pub(crate) fn of(meta: &std::io::Result<std::fs::Metadata>) -> Self {
+        match meta {
             Ok(meta) if meta.is_dir() => Self::Dir,
             Ok(_) => Self::File,
             Err(_) => Self::Unknown,

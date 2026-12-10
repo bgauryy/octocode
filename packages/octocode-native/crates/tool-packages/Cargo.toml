@@ -42,7 +42,7 @@ semver = "1"
 flate2 = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-github = { path = "../github" }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
+tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 
 [dev-dependencies]
 sha2 = { workspace = true }

@@ -28,9 +28,7 @@ const MAX_POOL_THREADS: usize = 16;
 const STOP_POLL: Duration = Duration::from_millis(20);
 
 fn pool_threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(MIN_POOL_THREADS, std::num::NonZeroUsize::get)
-        .clamp(MIN_POOL_THREADS, MAX_POOL_THREADS)
+    crate::cpu::host_cores().clamp(MIN_POOL_THREADS, MAX_POOL_THREADS)
 }
 
 fn build_pool(threads: usize) -> Option<rayon::ThreadPool> {
@@ -42,8 +40,10 @@ fn build_pool(threads: usize) -> Option<rayon::ThreadPool> {
         .ok()
 }
 
+/// The pool, once built ([`pool`]).
+static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
 fn pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if let Some(pool) = POOL.get() {
         return Some(pool);
@@ -134,6 +134,46 @@ fn on_pool_thread(pool: &rayon::ThreadPool) -> bool {
     pool.current_thread_index().is_some()
 }
 
+/// `true` on a deep-stack worker: this thread already has [`STACK_SIZE`] of
+/// stack, and a job handed to [`run_on_deep_stack`] runs here, nested. A
+/// caller that would copy its input only to make a job `'static` runs it
+/// here instead ([`run_here_on_deep_stack`]), borrowing that input.
+#[must_use]
+pub fn on_deep_stack() -> bool {
+    POOL.get().is_some_and(on_pool_thread)
+}
+
+/// Run `f` here, as [`run_on_deep_stack`] runs a job nested in another: not
+/// at all when the work was stopped or the outer job cancelled
+/// (`T::default()`), otherwise under the outer job's cancel flag with its
+/// panic contained. `f` never leaves this thread, so it may borrow. `None`,
+/// with `f` not run, off a deep-stack worker ([`on_deep_stack`]): the caller
+/// hands its job to [`run_on_deep_stack`].
+pub fn run_here_on_deep_stack<T: Default>(f: impl FnOnce() -> T) -> Option<T> {
+    on_deep_stack().then(|| {
+        if caller_stopped() || job_cancelled() {
+            T::default()
+        } else {
+            nested(f)
+        }
+    })
+}
+
+/// A job nested in a pool job, run inline: blocking on our own pool could
+/// deadlock once every worker waits. It runs under the outer job's cancel
+/// flag, or the caller's stop when a parallel scan runs directly on the
+/// pool.
+fn nested<T: Default>(f: impl FnOnce() -> T) -> T {
+    let inherited = CURRENT_CANCEL
+        .with(|slot| slot.borrow().is_none())
+        .then(current_stop)
+        .flatten();
+    match inherited {
+        Some(stop) => run_job(&stop, f),
+        None => catch_unwind(AssertUnwindSafe(f)).unwrap_or_default(),
+    }
+}
+
 /// Run a parser or recursive AST walk on the large-stack pool and wait for it
 /// until it finishes or the caller's work is stopped ([`while_stoppable`]).
 /// Panics, pool-construction failure and a stopped caller yield `T::default()`.
@@ -144,19 +184,9 @@ pub fn run_on_deep_stack<T: Send + Default + 'static>(f: impl FnOnce() -> T + Se
     let Some(pool) = pool() else {
         return T::default();
     };
-    // Nested call from a pool job: already on a large stack, and blocking on
-    // our own pool could deadlock once every worker waits. Run inline under
-    // the outer job's cancel flag (or the caller's stoppable flag when a
-    // parallel scan runs directly on the deep-stack pool).
+    // Nested call from a pool job: already on a large stack.
     if on_pool_thread(pool) {
-        let inherited = CURRENT_CANCEL
-            .with(|slot| slot.borrow().is_none())
-            .then(current_stop)
-            .flatten();
-        return match inherited {
-            Some(stop) => run_job(&stop, f),
-            None => catch_unwind(AssertUnwindSafe(f)).unwrap_or_default(),
-        };
+        return nested(f);
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::sync_channel::<T>(1);

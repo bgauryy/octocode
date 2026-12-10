@@ -48,6 +48,8 @@ A JSON file you write for the round; paths in it are relative to the repository 
 | `pins` | Named binaries, each with `path` and `sha256`. A pin that is not the recorded file stops the round |
 | `arms` | Named toolsets. `kind: "mcp"` gives `server` (`command`, `args`, `env`) and optionally `pin`. `kind: "shell"` gives Bash with one `command` and the listed `filters`: `gh` (the default) runs through the read-only wrapper; any other command is the arm's `pin` on a PATH folder of the session's own, under that name. `subcommands` limits the command to the listed first words (`["--help", "ghGetFileContent"]`), and `env` adds variables. Each has the `instruction` line added to the question |
 | `warmup` | `true` runs one untimed session per arm before its first run, stored under `<pass dir>/warmup/<arm>/` and left out of every table, so no arm's first runs write the whole prompt to the cache while another arm's prompt is already there |
+| `sessionMode` | `"isolated"` (default: one fresh session per question) or `"persistent"` (one persistent agent per arm keeping MCP + prompt cache warm and answering task by task via `--resume <session_id>`) |
+| `retryNoAnswer` | `true` (default): automatically retries a run once when the host stops at `end_turn` with a `< 400`-byte placeholder and no thinking after the last tool reply |
 | `sets` | Question sets: `questions` (folder), `ids` (`"Q1-Q30"` or a list), `arms` (per arm `"all"` or the IDs it answers) |
 | `groups` | Named groups of questions for the tables; one per set unless stated |
 | `compare` | `[arm, otherArm]` pairs for the paired ratios |
@@ -106,7 +108,7 @@ A verdict is stored only when it scores every answer and states every fact of ev
 
 Prints per group of questions and writes the same to `numbers.json` and `tables.md`:
 
-- **Per arm:** answers, quality, tool calls and failed calls, model calls, reply characters, tokens and cost.
+- **Per arm:** answers, quality, tool calls and failed calls, model calls, reply characters, smart token breakdown (`nonCachedTotal = new + output`, `new`, `cached`, `output`, `totalInclCache`, `smartTokens.perAnswer`, `smartTokens.perQualityPoint`), and cost.
 - **Host and run health per arm:** the host version its sessions ran on (Claude Code's `claude_code_version` on
   each transcript's init line; `unknown` when a line names none), the sessions with a rate-limited tool reply
   (an Octocode `rateLimited` row, or GitHub's rate-limit message to a shell arm) and the sessions the runner

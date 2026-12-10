@@ -11,7 +11,7 @@ pub(crate) fn write_for_publish(
     let encoder = checked_encoder(tables, limits, cancel)?;
     let mut file = octocode_io::atomic::create_new(path, 0o600).map_err(io_error)?;
     let result = write_snapshot(&encoder, &mut file, limits, cancel)?;
-    file.sync_all().map_err(io_error)?;
+    crate::ast_graph::durable::sync_file(&file, path).map_err(io_error)?;
     Ok(result)
 }
 
@@ -51,6 +51,33 @@ pub(super) fn write_snapshot(
             let mut section = BlockedSection::begin(output, offset, texts.len(), limit, cancel)?;
             blocks::string_blocks(texts, &mut |body| section.sealed(tag, body))?;
             offset = section.finish(tag, &mut directory)?;
+            continue;
+        }
+        if tag == b"WITN" {
+            // The two evidence sections, adjacent in the file, deflate at
+            // once: WITN here, UNRS on a scoped thread. Each is the same
+            // sealed body a lone pass writes.
+            let (witnesses, unresolved) = std::thread::scope(|scope| {
+                let unresolved =
+                    scope.spawn(|| blocks::seal(b"UNRS", &encoder.unresolved(), limit));
+                (
+                    blocks::seal(b"WITN", &encoder.witnesses(), limit),
+                    unresolved.join(),
+                )
+            });
+            let unresolved = unresolved.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            for (tag, body) in [(*b"WITN", witnesses?), (*b"UNRS", unresolved)] {
+                cancel.check().map_err(ToolError::cancelled)?;
+                directory.extend(tag);
+                directory.extend(offset.to_le_bytes());
+                directory.extend((body.len() as u64).to_le_bytes());
+                directory.extend(blocks::digest(&tag, &body).map_err(invalid_graph)?);
+                offset = write_section(output, offset, &body, limit, cancel)?;
+            }
+            continue;
+        }
+        if tag == b"UNRS" {
+            // Written with WITN.
             continue;
         }
         let owned_flat: Vec<u8>;
@@ -101,8 +128,6 @@ pub(super) fn write_snapshot(
                     b"KEYX" => varints(&t.key_index),
                     b"NAMX" => varints(&t.name_index),
                     b"DIAG" => encoder.diagnostics(),
-                    b"WITN" => encoder.witnesses(),
-                    b"UNRS" => encoder.unresolved(),
                     b"DECL" => encoder.declarations(),
                     b"SRCE" => {
                         let (catalog, pool) =

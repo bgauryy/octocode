@@ -8,7 +8,9 @@
 use super::Net;
 use super::answer::typed;
 use super::repository::{RepoFacts, day};
-use crate::artifact::{ArtifactHttpRequest, JSON, rejection_detail};
+use crate::artifact::{
+    ArtifactHttpRequest, JSON, RegistryClient, RegistryLifetime, Reread, rejection_detail,
+};
 use octocode_contract_types::ErrorCode;
 use octocode_github::ProviderErrorKind;
 use serde_json::{Map, Value, json};
@@ -95,13 +97,18 @@ pub(super) async fn read(facts: &RepoFacts, net: &Net<'_>) -> Scorecard {
         dns_pin: None,
         validator: None,
     };
-    let response = net
-        .share
-        .requests
-        .once(format!("GET {}", request.url), async move {
-            net.http.get(request, net.budget).await
-        })
-        .await;
+    // deps.dev states how long its answer stands (`max-age`): a repeat
+    // within it is answered unasked, as every other kept read of the row.
+    let client = RegistryClient {
+        http: net.http,
+        budget: net.budget,
+        tags: None,
+        answers: net.answers,
+        reused: net.reused,
+        share: Some(net.share),
+        lifetime: RegistryLifetime::default(),
+    };
+    let response = client.answer(request, Reread::Registry, None).await;
     let unread = format!("the Scorecard of {named} was not read");
     let answer = match response {
         Err(error) => return failed(error.code, format!("deps.dev did not answer: {unread}.")),
@@ -116,7 +123,7 @@ pub(super) async fn read(facts: &RepoFacts, net: &Net<'_>) -> Scorecard {
         200..=299 => {}
         status => {
             let mut what = format!("deps.dev did not answer (HTTP {status})");
-            if let Some(detail) = rejection_detail(&answer.body) {
+            if let Some(detail) = rejection_detail(answer.body.bytes()) {
                 what = format!("{what}, saying \"{detail}\"");
             }
             return failed(
@@ -125,7 +132,8 @@ pub(super) async fn read(facts: &RepoFacts, net: &Net<'_>) -> Scorecard {
             );
         }
     }
-    let Ok(body) = serde_json::from_slice::<Value>(&answer.body) else {
+    let Ok(body) = serde_json::from_slice::<Value>(answer.body.bytes()) else {
+        client.discard(&answer);
         return failed(
             ErrorCode::ProviderError,
             format!("deps.dev answered with a body that is not JSON: {unread}."),

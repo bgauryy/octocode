@@ -175,7 +175,16 @@ function writeKeep(selection, artifacts, { success, targetRoot = TARGET, now = D
 }
 
 /** The post-run step of a build or test wrapper; returns the lines it printed. */
+function ensureNeverIndex(targetRoot) {
+  try {
+    if (fs.existsSync(targetRoot)) fs.closeSync(fs.openSync(path.join(targetRoot, '.metadata_never_index'), 'a'));
+  } catch {
+    // best-effort Spotlight exclusion on macOS
+  }
+}
+
 function finishCargoRun({ selection, messages, success, startedMs, targetRoot = TARGET, log = console.log }) {
+  ensureNeverIndex(targetRoot);
   const artifacts = collectArtifacts(messages);
   const removed = sweepStaleObjects(artifacts.rebuilt, startedMs);
   if (artifacts.stems.size) writeKeep(selection, artifacts, { success, targetRoot });
@@ -291,6 +300,8 @@ function planPrune(targetRoot, records) {
   add(path.join(targetRoot, 'debug'), 'incremental');
   add(path.join(targetRoot, 'rust-lint'), 'debug');
   add(path.join(targetRoot, 'rust-lint'), 'tmp');
+  add(targetRoot, 'doc');
+  if (!uplifted.has(path.join(targetRoot, 'profiling'))) add(targetRoot, 'profiling');
   return { plan, covered };
 }
 
@@ -301,6 +312,7 @@ function planPrune(targetRoot, records) {
 function prune({ targetRoot = TARGET, now = Date.now(), days = KEEP_DAYS, dryRun = false, processes = liveCargoProcesses } = {}) {
   const live = processes();
   if (live.length) return { refused: live };
+  if (!dryRun) ensureNeverIndex(targetRoot);
   const records = recentRecords(targetRoot, now - days * DAY_MS);
   const { plan, covered } = planPrune(targetRoot, records);
   const removed = [];

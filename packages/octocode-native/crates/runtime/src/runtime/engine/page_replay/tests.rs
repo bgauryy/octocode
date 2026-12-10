@@ -430,3 +430,53 @@ fn every_cursor_refusal_is_correct_input_naming_the_cursor() {
         changed.message
     );
 }
+
+/// A saved response is named by its request, content and page length: a
+/// repeat that saves the same response again restarts its lifetime and
+/// reuses the retained envelope instead of encoding and writing it anew.
+#[tokio::test]
+async fn saving_a_retained_response_again_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = super::super::construction_tests::runtime(
+        home.path(),
+        &[("OCTOCODE_STORAGE_MODE", "persistent")],
+    );
+    let memo = &runtime.page_replays;
+    let cursor = Cursor {
+        key: [4; 32],
+        digest: [5; 32],
+        length: 800,
+        offset: 1,
+    };
+    let replay = |access: [u8; 32]| PageReplay {
+        access,
+        github_identity: None,
+        structured: Sanitized::scrubbed(serde_json::json!({"results": [{"data": "rows"}]})),
+        response_query: serde_json::json!({"queries": [{"path": "src"}]}),
+        failure: None,
+        pages: SavedPages::default(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (first, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved");
+    assert!(kept);
+    let written = memo.store.disk_writes();
+    assert_eq!(written, 1);
+    let (again, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved again");
+    assert!(kept);
+    assert!(Arc::ptr_eq(&first, &again), "the retained response answers");
+    assert_eq!(memo.store.disk_writes(), written);
+    memo.store.clear_memory();
+    let (_, kept) = memo
+        .insert("localSearch", &cursor, replay([1; 32]), deadline)
+        .expect("saved after a restart");
+    assert!(kept);
+    assert_eq!(memo.store.disk_writes(), written, "found on disk");
+    // Another access identity's response is its own and is written.
+    memo.insert("localSearch", &cursor, replay([2; 32]), deadline)
+        .expect("other access");
+    assert_eq!(memo.store.disk_writes(), written + 1);
+}

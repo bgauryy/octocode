@@ -319,6 +319,69 @@ fn a_due_write_finishes_the_expired_backlog_in_one_scan() {
     }
 }
 
+/// Accounting older than the rescan interval still bounds the budget, so a
+/// write admits on it and the rescan runs after the write releases the lock:
+/// no request waits on a whole-directory scan the budget does not need.
+#[test]
+fn a_due_rescan_runs_after_the_write_not_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()));
+    for index in 0..64 {
+        store.put_confirmed(
+            key(&format!("old{index}"), "x"),
+            "v".into(),
+            1,
+            volatile(60),
+        );
+    }
+    store.put_confirmed(key("live", "x"), "v".into(), 1, volatile(600));
+    age_disk_entries(dir.path(), 120);
+    let record = |dir: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.join(".capacity")).unwrap()).unwrap()
+    };
+    let mut stale = record(dir.path());
+    let scanned_at = crate::cache::disk::now_unix() - 3600;
+    stale["scanned_at"] = scanned_at.into();
+    fs::write(
+        dir.path().join(".capacity"),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    let scans = crate::cache::disk::SCANS.with(std::cell::Cell::get);
+    assert!(
+        store
+            .put_confirmed(key("new", "x"), "v".into(), 1, volatile(600))
+            .1
+    );
+    assert_eq!(
+        crate::cache::disk::SCANS.with(std::cell::Cell::get),
+        scans,
+        "the write admitted on the recorded total"
+    );
+    let rescans = crate::cache::disk::RESCANS.with(std::cell::RefCell::take);
+    assert_eq!(rescans.len(), 1, "one rescan follows the write");
+    for rescan in rescans {
+        rescan.join().unwrap();
+    }
+    let rescanned = record(dir.path());
+    assert!(rescanned["scanned_at"].as_u64().unwrap() > scanned_at);
+    assert_eq!(
+        rescanned["used"].as_u64().unwrap(),
+        bytes(dir.path()),
+        "the rescan reconciled the total with the files left"
+    );
+    assert!(store.get(&key("live", "x")).is_some());
+    assert!(store.get(&key("new", "x")).is_some());
+    assert!(store.get(&key("old0", "x")).is_none());
+    // Fresh accounting starts no other rescan.
+    assert!(
+        store
+            .put_confirmed(key("next", "x"), "v".into(), 1, volatile(600))
+            .1
+    );
+    assert!(crate::cache::disk::RESCANS.with(|rescans| rescans.borrow().is_empty()));
+}
+
 /// Expiration is enforced on reads even before maintenance has run.
 #[test]
 fn an_expired_entry_is_never_served_before_a_sweep() {

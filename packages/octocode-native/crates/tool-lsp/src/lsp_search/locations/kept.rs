@@ -46,8 +46,9 @@ pub(super) struct Walked {
     pub(super) sizes: Vec<usize>,
     /// Sites whose target the server did not say (`through` unresolved).
     pub(super) unresolved: usize,
-    /// The digest of each file the rows name, as the answer read it.
-    pub(super) digests: BTreeMap<String, String>,
+    /// The digest of each file the rows name, as the answer read it, and
+    /// the stamp the file had before that read.
+    pub(super) digests: BTreeMap<String, FileRead>,
     /// What page 1's finished row says of the whole answer ([`REPLAYED`]),
     /// once it is settled ([`settle_walk`]).
     pub(super) replay: std::sync::Mutex<Option<serde_json::Map<String, Value>>>,
@@ -76,33 +77,49 @@ fn digest(text: &str) -> String {
     octocode_engine::digest::sha256(text.as_bytes())
 }
 
+/// What the answer read of one file: the digest of its text (empty when
+/// unreadable) and the settled stamp the file had before that read.
+pub(super) struct FileRead {
+    digest: String,
+    stamp: Option<octocode_engine::stamp::SourceStamp>,
+}
+
 impl Walked {
-    /// The digests of the files `entries` name, from the texts `sources` read.
+    /// The digests of the files `entries` name, from the texts `sources` read
+    /// (the files side by side), each with the stamp its read was taken at.
     pub(super) async fn file_digests(
         entries: &[Value],
         sources: &mut SourceCache<'_>,
-    ) -> BTreeMap<String, String> {
-        let mut digests = BTreeMap::new();
-        for entry in entries {
-            let Some(path) = row_path(entry) else {
-                continue;
-            };
-            if digests.contains_key(&path) {
-                continue;
+    ) -> BTreeMap<String, FileRead> {
+        let mut paths = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for path in entries.iter().filter_map(row_path) {
+            if seen.insert(path.clone()) {
+                paths.push(path);
             }
-            let read = sources
-                .get(&path)
-                .await
-                .map_or_else(String::new, |source| digest(&source.content));
+        }
+        sources.read_all(paths.iter().map(String::as_str)).await;
+        let mut digests = BTreeMap::new();
+        for path in paths {
+            let read = sources.get(&path).await;
+            let read = FileRead {
+                digest: read
+                    .as_ref()
+                    .map_or_else(String::new, |source| digest(&source.content)),
+                stamp: read.and_then(|source| source.stamp),
+            };
             digests.insert(path, read);
         }
         digests
     }
 
     /// Whether every file of the rows from `start` on holds the text this
-    /// answer read.
+    /// answer read: a file that still has the stamp it had before the
+    /// answer's read is not read again (one stat, after the read-policy
+    /// check); any other is read and its digest compared.
     async fn unserved_unchanged(&self, start: usize, sources: &mut SourceCache<'_>) -> bool {
         let mut checked = std::collections::HashSet::new();
+        let mut unproven = Vec::new();
         for entry in self.entries.get(start..).unwrap_or_default() {
             let Some(path) = row_path(entry) else {
                 continue;
@@ -110,11 +127,25 @@ impl Walked {
             if !checked.insert(path.clone()) {
                 continue;
             }
+            let Some(read) = self.digests.get(&path) else {
+                return false;
+            };
+            if read
+                .stamp
+                .as_ref()
+                .is_some_and(|stamp| sources.still_stamped(&path, stamp))
+            {
+                continue;
+            }
+            unproven.push(path);
+        }
+        sources.read_all(unproven.iter().map(String::as_str)).await;
+        for path in unproven {
             let now = sources
                 .get(&path)
                 .await
                 .map_or_else(String::new, |source| digest(&source.content));
-            if self.digests.get(&path) != Some(&now) {
+            if self.digests.get(&path).map(|read| &read.digest) != Some(&now) {
                 return false;
             }
         }
@@ -132,7 +163,7 @@ impl Walked {
             .saturating_add(rows(&self.locations))
             .saturating_add(rows(&self.entries))
             .saturating_add(self.sizes.len() * std::mem::size_of::<usize>())
-            .saturating_add(self.digests.len() * 160)
+            .saturating_add(self.digests.len() * (160 + std::mem::size_of::<FileRead>()))
     }
 }
 
@@ -246,3 +277,6 @@ pub(in super::super) fn settle_walk(row: &Value, policy: &str) {
         *slot = Some(replay);
     }
 }
+
+#[cfg(test)]
+mod tests;

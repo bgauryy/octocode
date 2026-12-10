@@ -149,6 +149,48 @@ async fn a_small_limit_repository_walk_reads_pages_that_double() {
     runtime.close().await;
 }
 
+/// A repository search's `limit` sizes every page of its walk, a cursor page
+/// as its first (as a history or code search's does): no page lists more
+/// than `limit` repositories, and the walk still lists every one once.
+#[tokio::test]
+async fn every_page_of_a_repository_walk_keeps_its_limit() {
+    const LIMIT: usize = 5;
+    let server = MockServer::builder().start().await;
+    let index = (0..RESULTS)
+        .map(|n| {
+            let name = format!("r{n:03}");
+            json!({
+                "name": name, "full_name": format!("o/{name}"),
+                "html_url": format!("https://github.com/o/{name}"), "default_branch": "main",
+                "stargazers_count": 1, "pushed_at": "2024-01-01T00:00:00Z"
+            })
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(SearchIndex(index))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&support::github_api(&server));
+    let start = json!({"queries": [{"operation": "search", "keywords": ["x"], "limit": LIMIT}]});
+    let pages = std::cell::RefCell::new(Vec::new());
+    let walked = support::walk(&runtime, "ghSearchRepo", start, |output| {
+        let rows = data_rows(output, "repositories", "repo");
+        pages.borrow_mut().push(rows.len());
+        rows
+    })
+    .await;
+    assert_eq!(walked.rows.len(), RESULTS);
+    let pages = pages.into_inner();
+    assert!(
+        pages.iter().all(|rows| *rows <= LIMIT),
+        "rows per page: {pages:?}"
+    );
+    assert_eq!(pages.len(), RESULTS.div_ceil(LIMIT), "{pages:?}");
+    runtime.close().await;
+}
+
 /// A limit-7 pull-request search walk (GitHub's issue search) over 139
 /// results doubles until the next size would pass GitHub's largest page, then
 /// reads whole provider pages, and lists every pull request once, in the

@@ -36,8 +36,10 @@ pub use crate::transport::{HealthLevel, NOT_QUIESCENT, OpenWork, Readiness, Serv
 pub use absence::{AskedAt, EmptyAnswer};
 use open_documents::{MAX_OPEN_DOCUMENTS, OpenDocuments};
 pub use requests::LocationRequest;
-pub use snippets::{SNIPPET_CONTENT_WITHHELD, SnippetPathAuthorizer, SnippetReadPolicy};
-pub use watched::WatchedFileUpdate;
+pub use snippets::{
+    SNIPPET_CONTENT_WITHHELD, SharedText, SnippetPathAuthorizer, SnippetReadPolicy,
+};
+pub use watched::{WatchedFileUpdate, WatchedSnapshot};
 
 pub(super) const REQUEST_TIMEOUT_MS: u32 = 30_000;
 /// After the first `didOpen` of a document, how long
@@ -58,12 +60,23 @@ pub struct LspClientOptions {
     /// sets zero.
     pub settle_cap: Option<Duration>,
 }
+/// Attempts after the first for a request the server answers
+/// `ContentModified` or `ServerCancelled`; each waits for the server's open
+/// work to end (see `requests.rs`), not for a fixed pause.
 pub(super) const CONTENT_MODIFIED_RETRIES: u8 = 3;
-pub(super) const CONTENT_MODIFIED_RETRY_DELAY_MS: u64 = 500;
 
 #[derive(Clone)]
 pub struct NativeLspClient {
     inner: Arc<NativeLspClientInner>,
+}
+
+/// The digest of `config` as its JSON with every object's keys in order: the
+/// environment is a `HashMap`, whose iteration order differs between two
+/// maps of the same entries, and JSON objects keep insertion order here.
+fn config_digest(config: &LspLanguageServerConfig) -> String {
+    let mut value = serde_json::to_value(config).unwrap_or(Value::Null);
+    value.sort_all_objects();
+    octocode_engine::digest::sha256(value.to_string().as_bytes())
 }
 
 /// The next [`NativeLspClientInner::instance`].
@@ -80,6 +93,10 @@ struct NativeLspClientInner {
     /// names as the server it came from.
     instance: u64,
     config: LspLanguageServerConfig,
+    /// The digest of `config` with every map in key order
+    /// ([`config_digest`]): what each recorded answer's key names of the
+    /// server, the same for every client of one configuration.
+    config_digest: String,
     child: Mutex<Option<Child>>,
     // Stored behind an `Arc` so callers can clone a handle out from under the
     // lock and then release the guard BEFORE awaiting the (potentially
@@ -143,7 +160,7 @@ struct NativeLspClientInner {
     /// The scope's files (relative path → stamp) as of the last request,
     /// for a server that registered for `workspace/didChangeWatchedFiles`:
     /// the next request sends it the difference (see `watched.rs`).
-    watched_files: StdMutex<Option<std::collections::BTreeMap<String, String>>>,
+    watched_files: StdMutex<Option<Arc<watched::WatchedSnapshot>>>,
     options: LspClientOptions,
     /// Who starts its process: a prewarm start downloads nothing.
     launch: Launch,
@@ -247,6 +264,7 @@ impl NativeLspClient {
         };
         Self {
             inner: Arc::new(NativeLspClientInner {
+                config_digest: config_digest(&config),
                 config,
                 instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 child: Mutex::new(None),
