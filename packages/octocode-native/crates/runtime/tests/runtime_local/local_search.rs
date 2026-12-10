@@ -10,7 +10,7 @@ async fn literal_and_regex_matchers_have_explicit_distinct_semantics() {
     for (engine, expected) in [("literal", vec![1, 3]), ("rust", vec![1, 2, 3, 4, 5])] {
         let found=call(&runtime,"localSearch",json!({"path":workspace.workspace,"matchString":["a.c","x|y"],"regexEngine":engine,"contextLines":{"before":0,"after":0}})).await.expect("search");
         assert_eq!(row_status(&found), "success");
-        let lines = row_data(&found)["files"][0]["matches"]
+        let lines = crate::support::hit_objects(row_data(&found))["files"][0]["matches"]
             .as_array()
             .expect("matches")
             .iter()
@@ -41,13 +41,14 @@ async fn excluded_source_is_disclosed_and_reachable_by_an_explicit_request() {
     )
     .await
     .expect("search");
+    // A files view states each file as its entry string (its path).
     let paths = |data: &serde_json::Value| {
-        data["files"]
-            .as_array()
-            .expect("files")
-            .iter()
-            .map(|file| file["path"].as_str().expect("path").to_owned())
-            .collect::<std::collections::BTreeSet<_>>()
+        octocode_runtime_base::response::groups::rows_of_summaries(
+            data["files"].as_array().expect("files"),
+        )
+        .iter()
+        .map(|file| file["path"].as_str().expect("path").to_owned())
+        .collect::<std::collections::BTreeSet<_>>()
     };
     assert_eq!(
         paths(row_data(&found)),
@@ -129,6 +130,7 @@ async fn long_unicode_lines_show_a_window_around_the_hit_and_lead_to_the_whole_l
                 .into_value()
         };
         checks::assert_output_contract("localSearch", &output);
+        let output = crate::support::hit_objects(&output);
         assert!(output.get("next").is_none(), "MCP={mcp}: one page");
         let rows = output["results"].as_array().expect("rows");
         assert_eq!(rows.len(), 1);
@@ -228,7 +230,7 @@ async fn a_decoded_source_read_preserves_the_hit_and_hides_only_its_secret() {
             found.structured_content
         );
         assert_eq!(row_data(&found)["matchCount"], 1);
-        let data = row_data(&found);
+        let data = &crate::support::hit_objects(row_data(&found));
         assert!(data.get("related").is_none(), "{data}");
         let hit = &data["files"][0];
         let end = hit["matches"][0]["line"].as_u64().expect("hit line");
@@ -299,7 +301,10 @@ async fn a_utf16_size_refusal_preserves_search_evidence_and_other_reads() {
             .expect("source")
             .lines()
             .collect::<Vec<_>>(),
-        ["1\tfirst", "2\tneedle here"]
+        [
+            octocode_runtime_base::response::numbered::fixture_rows("1\tfirst"),
+            octocode_runtime_base::response::numbered::fixture_rows("2\tneedle here")
+        ]
     );
     let both = call(&runtime, "localSearch", search(&workspace.workspace))
         .await

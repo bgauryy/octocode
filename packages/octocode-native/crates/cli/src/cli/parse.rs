@@ -84,11 +84,17 @@ pub(super) fn clap_error_envelope(error: &clap::Error) -> Value {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .partition(|line| line.starts_with("error: ") || line.starts_with("tip: "));
-    let message = message
+    let mut message = message
         .iter()
         .map(|line| line.strip_prefix("error: ").unwrap_or(line))
         .collect::<Vec<_>>()
         .join("; ");
+    if message.is_empty() {
+        message = match details.iter().find(|line| line.starts_with("Usage:")) {
+            Some(usage) => format!("missing required argument or subcommand ({usage})"),
+            None => "missing required argument or subcommand".to_owned(),
+        };
+    }
     // A rejected command line is the caller's input, like a bad query.
     error_envelope(ErrorCode::InvalidInput, &message, &details)
 }
@@ -181,7 +187,12 @@ where
             Ok(args)
         }
         Err(error) => {
-            let error = if is_help(&error) {
+            let mode = parse_error_mode(&argv);
+            if mode.json && error.kind() == clap::error::ErrorKind::DisplayVersion {
+                return Err(write_json(&super::version_json(package)));
+            }
+            let show_raw_help = is_raw_help(&error, mode.json);
+            let error = if show_raw_help {
                 help_command(package)
                     .try_get_matches_from(&argv)
                     .err()
@@ -189,13 +200,12 @@ where
             } else {
                 error
             };
-            let displays_text =
-                is_help(&error) || error.kind() == clap::error::ErrorKind::DisplayVersion;
+            let displays_text = is_raw_help(&error, mode.json)
+                || error.kind() == clap::error::ErrorKind::DisplayVersion;
             if displays_text {
                 let _ = error.print();
                 return Err(clap_exit_code(&error));
             }
-            let mode = parse_error_mode(&argv);
             let elsewhere = other_package_tool_note(package, &error, &argv);
             if !mode.json {
                 print_clap_error(&error);
@@ -259,6 +269,16 @@ pub(super) fn is_help(error: &clap::Error) -> bool {
         clap::error::ErrorKind::DisplayHelp
             | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     )
+}
+
+/// Under `--json`, only explicit `--help` (`DisplayHelp`) prints raw help text;
+/// `DisplayHelpOnMissingArgumentOrSubcommand` returns the structured JSON error.
+fn is_raw_help(error: &clap::Error, json: bool) -> bool {
+    if json {
+        error.kind() == clap::error::ErrorKind::DisplayHelp
+    } else {
+        is_help(error)
+    }
 }
 
 /// Help lists tools allowed by configuration; schema and execution also

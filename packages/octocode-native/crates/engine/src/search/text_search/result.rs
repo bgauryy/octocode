@@ -63,7 +63,8 @@ fn collapse_unique_matches(
     matches: Vec<TextSearchMatch>,
     include_counts: bool,
 ) -> Vec<TextSearchMatch> {
-    let mut seen: HashMap<String, usize> = HashMap::with_capacity(matches.len());
+    let mut seen: HashMap<String, usize, foldhash::fast::FixedState> =
+        HashMap::with_capacity_and_hasher(matches.len(), foldhash::fast::FixedState::default());
     let mut unique: Vec<TextSearchMatch> = Vec::with_capacity(matches.len());
 
     for mut matched in matches {

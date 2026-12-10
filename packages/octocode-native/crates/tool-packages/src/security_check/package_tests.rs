@@ -10,7 +10,7 @@ use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::osv_double::OsvPages;
 use octocode_contract_types::ArtifactType;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
@@ -96,7 +96,6 @@ async fn answer_viewed(
             version,
             resume,
             // securityCheck declares no brief field: only clasify takes one.
-            brief: Map::new(),
         },
         &Net {
             http,
@@ -106,6 +105,7 @@ async fn answer_viewed(
             config: &crate::security_check::tests::default_config(),
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -392,10 +392,8 @@ async fn an_unpublished_version_a_record_lists_is_affected() {
         assert_eq!(row["versionListed"], false, "{row}");
         // OSV's match at the version, not every record of the name.
         let ids = json!(
-            row["advisories"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            crate::security_check::summary::advisory_rows(&row["advisories"])
+                .iter()
                 .map(|advisory| advisory["id"].clone())
                 .collect::<Vec<_>>()
         );
@@ -515,7 +513,8 @@ async fn a_go_rows_fixes_are_spelled_with_the_v_of_its_version() {
     )
     .await
     .expect("row");
-    let fixed = &data["advisories"][0]["fixedIn"];
+    let listed = crate::security_check::summary::advisory_rows(&data["advisories"]);
+    let fixed = &listed[0]["fixedIn"];
     assert_eq!(fixed, &json!([data["upgradeTo"].clone()]), "{data}");
     assert!(
         data["upgradeTo"]
@@ -712,10 +711,16 @@ async fn the_answer_takes_no_free_text_from_a_source() {
     // CVEs are stated once in structure, on each advisory (check C R4).
     assert!(data.get("cves").is_none(), "{data}");
     // A record's own text stays in its own fields, data and never the answer.
-    let record = &data["advisories"][0];
+    let listed = crate::security_check::summary::advisory_rows(&data["advisories"]);
+    let record = &listed[0];
     assert_eq!(record["summary"], injected, "{data}");
+    // A CVE id is named once, under `cves`; `aliases` keeps the other ids.
     assert!(
-        record["aliases"].to_string().contains("CVE-2020-0001"),
+        record["cves"].to_string().contains("CVE-2020-0001"),
+        "{data}"
+    );
+    assert!(
+        !record["aliases"].to_string().contains("CVE-2020-0001"),
         "{data}"
     );
 }
@@ -850,9 +855,11 @@ async fn twin_records_of_one_advisory_are_counted_and_listed_once() {
         [json!("GHSA-aaaa"), json!("GHSA-bbbb"), json!("PYSEC-1")],
         "{data}"
     );
+    // Its CVE id under `cves`, its other ids under `aliases`.
+    assert_eq!(rows[0]["aliases"], json_fixture(r#"["PYSEC-1"]"#), "{data}");
     assert_eq!(
-        rows[0]["aliases"],
-        json_fixture(r#"["CVE-2020-28500", "PYSEC-1"]"#),
+        rows[0]["cves"],
+        json_fixture(r#"["CVE-2020-28500"]"#),
         "{data}"
     );
     assert!(!rows[0].to_string().contains("4.17.21"), "{data}");
@@ -888,7 +895,7 @@ async fn an_advisorys_one_fix_is_the_one_every_record_of_it_clears() {
     .await
     .expect("row");
     assert_eq!(data["upgradeTo"], "4.18.1", "{data}");
-    let rows = data["advisories"].as_array().expect("advisories");
+    let rows = crate::security_check::summary::advisory_rows(&data["advisories"]);
     assert_eq!(rows.len(), 1, "{data}");
     assert_eq!(rows[0]["fixedIn"], json!(["4.18.1"]), "{data}");
 }
@@ -985,7 +992,6 @@ async fn the_latest_read_runs_alongside_osv() {
         name: "lodash",
         version: Some("4.17.20"),
         resume: None,
-        brief: Map::new(),
     };
     let net = Net {
         http: &http,
@@ -995,6 +1001,7 @@ async fn the_latest_read_runs_alongside_osv() {
         config: &config,
         github: None,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let row = run(&package, &net);
@@ -1088,7 +1095,6 @@ async fn monorepo_page(
             name: "lodash",
             version: Some("4.17.20"),
             resume,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(http, &budget, &reused, &config, github),
     )
@@ -1945,7 +1951,6 @@ async fn a_resumed_page_whose_osv_read_fails_is_still_an_error() {
             name: "lodash",
             version: Some("4.17.20"),
             resume: Some(&resume),
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
     )
@@ -2050,7 +2055,6 @@ async fn moved_row(github: &crate::security_check::github_double::Double) -> Val
             name: "minimist",
             version: Some("1.2.0"),
             resume: None,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, github),
     )
@@ -2223,7 +2227,6 @@ async fn minimist_page(
             name: "minimist",
             version: Some("1.2.0"),
             resume,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(http, &budget, &reused, &config, github),
     )
@@ -2726,7 +2729,6 @@ async fn npms_placeholder_states_no_repository_trust() {
             name: "lodash",
             version: Some("0.0.1-security"),
             resume: None,
-            brief: Map::new(),
         },
         &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
     )
@@ -3217,7 +3219,6 @@ fn every_name_search_lead_runs_without_a_repair() {
             name: "x",
             version: None,
             resume: None,
-            brief: Map::new(),
         };
         let near = crate::artifact::lookalike::Near {
             own: None,
@@ -3262,11 +3263,61 @@ fn a_missing_scoped_npm_name_searches_its_scope() {
         name: "@octocodeai/definitely-not-a-real-pkg-zz9",
         version: None,
         resume: None,
-        brief: Map::new(),
     };
     let error = not_on_registry(ArtifactType::Npm, &package, None);
     let lead = &error.calls.expect("lead")["broadenSearch"]["input"]["queries"][0];
     assert_eq!(lead["keywords"], json!(["@octocodeai"]), "{lead}");
+}
+
+#[tokio::test]
+async fn an_uppercase_scoped_npm_name_emits_a_lowercase_repair_lead() {
+    let http = RouteHttp::new();
+    let query: octocode_contract_types::SecurityCheckQuery = serde_json::from_value(json!({
+        "operation": "package",
+        "ecosystem": "npm",
+        "packageName": "@OctocodeAI/mcp",
+        "version": "1.2.3"
+    }))
+    .expect("valid SecurityCheckQuery");
+    let budget = crate::artifact::test_http::test_budget();
+    let reused = octocode_providers::saved_answers::ReusedSince::default();
+    let config = octocode_runtime_base::config::ResolvedConfig::default();
+    let share = crate::artifact::CallShare::new();
+    let net = crate::security_check::Net {
+        http: &http,
+        budget: &budget,
+        answers: None,
+        reused: &reused,
+        config: &config,
+        github: None,
+        osv_api: "https://api.osv.dev",
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
+        share: &share,
+    };
+    let error = crate::security_check::run(&query, &net)
+        .await
+        .expect_err("uppercase @Scope/pkg refused before registry lookup");
+    assert!(
+        error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("@octocodeai/mcp")),
+        "{:?}",
+        error.hints
+    );
+    let repair = &error.calls.expect("repair call")["repair"];
+    assert_eq!(repair["tool"], "securityCheck", "{repair}");
+    let repaired_query = &repair["input"]["queries"][0];
+    assert_eq!(
+        repaired_query["packageName"], "@octocodeai/mcp",
+        "{repaired_query}"
+    );
+    assert_eq!(repaired_query["version"], "1.2.3", "{repaired_query}");
+    octocode_runtime_base::contracts::validate(
+        ToolId::SecurityCheck.as_str(),
+        repair["input"].clone(),
+    )
+    .expect("repaired SecurityCheck input validates");
 }
 
 /// A crate version OSV clears that the registry yanked is no upgrade: the row
@@ -3325,10 +3376,11 @@ async fn a_yanked_fix_steps_to_the_next_published_crate_release() {
 }
 
 /// A repository block names the repository as `repo` beside `owner`, states
-/// no URL its owner and name derive, and dates its read as `readOn`:
-/// `observedAt` stays the time a saved answer was reused.
+/// no URL its owner and name derive, and dates when GitHub answered as
+/// `observedAt`, the one name for it (concept 12); the row itself states no
+/// `observedAt`, which would say a saved answer was reused.
 #[tokio::test]
-async fn the_repository_block_names_repo_and_dates_its_read_as_read_on() {
+async fn the_repository_block_names_repo_and_dates_its_read_as_observed_at() {
     let http = monorepo_registry().osv_pages(vec![(200, json!({}))]);
     let data = monorepo_page(&http, &monorepo_github("GHSA-mono-twin-aaaa"), None).await;
     let repository = &data["repository"];
@@ -3336,12 +3388,13 @@ async fn the_repository_block_names_repo_and_dates_its_read_as_read_on() {
     assert_eq!(repository["repo"], "mono", "{data}");
     assert!(repository.get("name").is_none(), "{data}");
     assert!(repository.get("url").is_none(), "{data}");
-    assert!(repository["readOn"].is_string(), "{data}");
-    assert!(github_entry(&data)["readOn"].is_string(), "{data}");
+    assert!(repository["observedAt"].is_string(), "{data}");
+    assert!(github_entry(&data)["observedAt"].is_string(), "{data}");
     assert!(
-        !data.to_string().contains("observedAt"),
+        data.get("observedAt").is_none(),
         "no saved answer was reused: {data}"
     );
+    assert!(!data.to_string().contains("readOn"), "{data}");
 }
 
 /// Every record GitHub withdrew is named in one sentence, in both views: it
@@ -3381,7 +3434,6 @@ async fn withdrawn_advisories_are_one_sentence_in_both_views_and_never_read() {
                 name: "lodash",
                 version: Some("4.17.20"),
                 resume: None,
-                brief: Map::new(),
             },
             &crate::security_check::github_double::net(&http, &budget, &reused, &config, &github),
         )

@@ -375,7 +375,7 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
     })
     .await;
     let workspace = workspace();
-    let osv_api: &'static str = Box::leak(format!("{}/v1", server.uri()).into_boxed_str());
+    let osv_api: &'static str = octocode_test_support::kept::<str>(format!("{}/v1", server.uri()));
     let mut env = support::github_api(&server).to_vec();
     env.extend([
         ("OCTOCODE_ENABLE_SECURITY", "true".to_owned()),
@@ -385,6 +385,7 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
         &env,
         RuntimeLimits {
             osv_api,
+            deps_dev_api: octocode_test_support::kept::<str>(format!("{}/v3", server.uri())),
             ..PROVIDER_LIMITS
         },
     );
@@ -406,14 +407,15 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
         cases.push(case(tool, state, Value::Object(summary)));
     }
     if with_paged {
-        // A commit's summary fits any page; the read that pages is its
-        // file list.
+        // A commit's summary fits any page, and so does the recorded
+        // commit's one-file list (`"M +1 -1 README"`); the read that pages
+        // is its patch text.
         let mut row = row;
         if tool == "ghGetHistoryItem"
             && row["operation"] == "commit"
             && row.get("sections").is_none()
         {
-            row["sections"] = json!(["files"]);
+            row["sections"] = json!(["patches"]);
         }
         cases.push(paged(tool, row));
     }

@@ -67,7 +67,7 @@ pub(super) fn yaml_entries(content: &str) -> Vec<Entry> {
                 open.push((indent, entries.len()));
                 entries.push(Entry::at(line, open.len()));
                 (
-                    Some(item[colon + 1..].trim_start()),
+                    Some(item.get(colon + 1..).unwrap_or("").trim_start()),
                     indent,
                     Some(entries.len() - 1),
                 )
@@ -106,7 +106,7 @@ fn continues(value: &str, parent_indent: usize) -> Option<Continued> {
         return Some(Continued::Block { parent_indent });
     }
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    (!quote_closes(&value[1..], quote)).then_some(Continued::Quoted(quote))
+    (!quote_closes(value.get(1..).unwrap_or(""), quote)).then_some(Continued::Quoted(quote))
 }
 
 /// Whether `text` holds the quote that closes a YAML `quote` scalar: an
@@ -136,15 +136,17 @@ fn yaml_key(item: &str) -> Option<usize> {
     }
     let body = item.split(" #").next().unwrap_or(item).trim_end();
     let colon = match body.chars().next() {
-        Some(quote @ ('"' | '\'')) => body[1..].find(quote).map(|end| end + 2),
+        Some(quote @ ('"' | '\'')) => body.get(1..)?.find(quote).map(|end| end + 2),
         _ => body
             .find(": ")
             .or_else(|| body.ends_with(':').then(|| body.len() - 1)),
     };
     colon.filter(|at| {
         *at > 0
-            && body[*at..].starts_with(':')
-            && body[*at + 1..]
+            && body.get(*at..).is_some_and(|tail| tail.starts_with(':'))
+            && body
+                .get(*at + 1..)
+                .unwrap_or("")
                 .chars()
                 .next()
                 .is_none_or(|next| next == ' ')

@@ -188,7 +188,7 @@ fn test_plan_is_ready_without_github_and_guides_pull_request_input() {
         without["hint"]
             .as_str()
             .is_some_and(|hint| hint.contains("Pull-request")
-                && hint.contains("run npx -y octocode-mcp auth login or configure")),
+                && hint.contains("run npx -y @octocodeai/octocode-mcp auth login or configure")),
         "{without}"
     );
     let rows = without["params"].as_array().unwrap();

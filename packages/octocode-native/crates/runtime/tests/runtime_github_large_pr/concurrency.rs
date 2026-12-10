@@ -39,9 +39,11 @@ async fn selected_patch_scan_reads_file_batches_concurrently() {
     assert!(overlapping > 0, "sequential scan: {times:?}");
 }
 
-/// Rows of one call share one patch budget, so two large patch
-/// reads fit one response page instead of spilling into response
-/// pagination; each row keeps its own exact patch continuation.
+/// Rows of one call share one patch budget: two large patch reads take one
+/// page's patch characters between them, not a whole window each. A row that
+/// still outgrows its share splits into parts the reply's `next` reaches,
+/// losing nothing; after the last part, that one `next` continues both rows'
+/// patch walks, each row at its own exact offset.
 #[tokio::test]
 async fn patch_rows_in_one_call_share_one_budget() {
     let server = MockServer::builder().start().await;
@@ -65,7 +67,6 @@ async fn patch_rows_in_one_call_share_one_budget() {
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
     let row = |file: &str| {
         json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 9,
-               
                "sections": ["patches"], "include": [file]})
     };
     let outcome = runtime
@@ -76,32 +77,71 @@ async fn patch_rows_in_one_call_share_one_budget() {
         )
         .await
         .expect("two patch rows");
-    let content = &outcome.structured_content;
-    assert!(
-        content.get("expiresAt").is_none(),
-        "two rows overflowed the page: {content}"
-    );
-    // An unpaged response leaves each row its own section walk: a row
-    // branch, not the reply's next.
-    assert!(content.get("next").is_none(), "{content}");
+    // Every part of the one response (replayed), then the reply's one walk,
+    // which continues both rows.
+    let mut pages = vec![outcome.structured_content.into_value()];
+    let mut walked = None;
+    while let Some(next) = support::next_input(pages.last().expect("a page")) {
+        assert!(pages.len() < 10, "the response's parts end");
+        let page = runtime
+            .run(
+                format!("part-{}", pages.len()),
+                "ghGetHistoryItem".into(),
+                next,
+            )
+            .await
+            .expect("the next part")
+            .structured_content
+            .into_value();
+        if page["replayed"] != true {
+            walked = Some(page);
+            break;
+        }
+        pages.push(page);
+    }
+    // Each row's window, from whichever of its parts holds it, and where the
+    // walk reads that row on.
+    let mut windows: [Option<Value>; 2] = [None, None];
+    for row in pages
+        .iter()
+        .flat_map(|page| page["results"].as_array().into_iter().flatten())
+    {
+        let index = usize::try_from(row["index"].as_u64().expect("index")).expect("index");
+        let pr = &row["data"]["pullRequests"][0];
+        if let Some(window) = pr.pointer("/sectionPagination/patches") {
+            windows[index].get_or_insert_with(|| window.clone());
+        }
+    }
+    let walked = walked.expect("the reply's next continues the patch walks");
+    let mut walks: [Option<Value>; 2] = [None, None];
+    for row in walked["results"].as_array().into_iter().flatten() {
+        let index = usize::try_from(row["index"].as_u64().expect("index")).expect("index");
+        if let Some(window) = row.pointer("/data/pullRequests/0/sectionPagination/patches") {
+            walks[index].get_or_insert_with(|| window["offset"].clone());
+        }
+    }
+    let mut taken = 0;
     for index in 0..2 {
-        let data = &content["results"][index]["data"];
-        let taken = data["pullRequests"][0]["sectionPagination"]["patches"]["length"]
-            .as_u64()
-            .unwrap_or(0);
-        // Half the default window each (one budget), not a whole window each.
-        assert!((4_000..=20_000).contains(&taken), "row {index}: {taken}");
-        assert!(
-            data["pullRequests"][0]["sectionPagination"]["patches"]
-                .get("hasMore")
-                .is_none(),
-            "row {index}: {data}"
-        );
-        assert!(
-            data["pullRequests"][0]["next"]["patches"]["input"]["cursor"].is_string(),
-            "row {index}: {data}"
+        let window = windows[index].as_ref().expect("each row states its window");
+        assert!(window.get("hasMore").is_none(), "row {index}: {window}");
+        let length = window["length"].as_u64().unwrap_or(0);
+        assert!(length > 0, "row {index}: {window}");
+        taken += length;
+        assert_eq!(
+            walks[index].as_ref().and_then(Value::as_u64),
+            Some(length),
+            "row {index} reads on at its own offset"
         );
     }
+    // One budget: both windows together fit the call's automatic page (one
+    // page per query, `page_model::automatic_page`), where a whole window
+    // each would not.
+    let page = u64::try_from(octocode_runtime_base::response::page_model::automatic_page(
+        octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS,
+        2,
+    ))
+    .expect("page");
+    assert!(taken <= page, "{taken} patch chars on a {page}-char page");
     runtime.close().await;
 }
 

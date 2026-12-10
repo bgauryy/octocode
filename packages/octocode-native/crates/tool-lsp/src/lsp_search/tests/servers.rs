@@ -62,7 +62,7 @@ async fn an_oversized_source_is_refused_with_a_read_of_it() {
     let file = root.join("bundle.min.ts");
     let handle = std::fs::File::create(&file).expect("source");
     handle
-        .set_len(octocode_engine::lsp::MAX_LSP_SOURCE_BYTES + 1)
+        .set_len(octocode_lsp::MAX_LSP_SOURCE_BYTES + 1)
         .expect("size");
     let row = serde_json::json!({
         "operation": "documentSymbols", "path": file.to_string_lossy()
@@ -95,8 +95,15 @@ async fn an_unresolved_anchor_reports_whether_its_server_would_launch() {
         });
         let result = run_row(row, &paths, &user_server(&root, ".ts", &command)).await;
         assert_eq!(result["errorCode"], "notFound", "{result}");
+        // The level says it: absent (server) when the server would launch,
+        // text when none would; no flag repeats it.
+        assert!(result.pointer("/lsp/serverAvailable").is_none(), "{result}");
         assert_eq!(
-            result["lsp"]["serverAvailable"], available,
+            result
+                .pointer("/lsp/level")
+                .and_then(serde_json::Value::as_str)
+                == Some("text"),
+            !available,
             "{command}: {result}"
         );
     }
@@ -240,7 +247,12 @@ async fn markdown_with_a_custom_server_keeps_the_configured_route() {
     });
     let result = run_row(row, &paths, &execution).await;
     assert_eq!(result["errorCode"], "notFound", "{result}");
-    assert_eq!(result["lsp"]["serverAvailable"], true, "{result}");
+    // The configured server would launch: the row is no text-level row.
+    assert_ne!(
+        result.pointer("/lsp/level"),
+        Some(&serde_json::json!("text")),
+        "{result}"
+    );
 }
 
 #[test]
@@ -284,7 +296,7 @@ fn workspace_symbol_accepts_directory_path() {
     let resolved = resolve_paths(
         &mut q,
         &paths,
-        &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+        &octocode_lsp::config::LspDiscoveryOptions::default(),
     )
     .expect("a directory path is the root");
     let src = root.join("src").canonicalize().expect("canonical");
@@ -302,7 +314,7 @@ fn workspace_symbol_accepts_directory_path() {
         resolve_paths(
             &mut refs,
             &paths,
-            &octocode_engine::lsp::config::LspDiscoveryOptions::default()
+            &octocode_lsp::config::LspDiscoveryOptions::default()
         )
         .is_err()
     );
@@ -344,4 +356,104 @@ fn declared_in_paths_are_workspace_relative() {
         ],
         "{row}"
     );
+}
+
+/// A hover names its file once, on the row: its `hover` restates no path.
+/// The syntax rung answers here (the configured server does not start).
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_hover_restates_no_path_of_its_own_file() {
+    let (_dir, root, paths) = temp_workspace();
+    std::fs::write(root.join("a.ts"), "export function greet() { return 1; }\n").expect("file");
+    let missing = root.join("missing-server").to_string_lossy().into_owned();
+    let row = serde_json::json!({
+        "operation": "hover", "path": root.join("a.ts").to_string_lossy(),
+        "symbolName": "greet", "line": 1
+    });
+    let result = run_row(row, &paths, &user_server(&root, ".ts", &missing)).await;
+    let hover = result["hover"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a hover: {result}"));
+    assert!(hover.get("path").is_none(), "{result}");
+    let lsp = result["lsp"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a syntax receipt: {result}"));
+    assert_eq!(
+        lsp.get("level"),
+        Some(&serde_json::json!("syntax")),
+        "{result}"
+    );
+    assert!(
+        lsp.get("serverAvailable").is_none() && lsp.get("provider").is_none(),
+        "{result}"
+    );
+}
+
+/// Workspace symbols are filed under the file that declares them, as every
+/// other lspSearch location is: each file's path once, its rows without it.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn workspace_symbols_are_filed_under_their_files() {
+    let (_dir, root, paths) = temp_workspace();
+    std::fs::write(
+        root.join("a.ts"),
+        "export function query() { return 1; }\nexport function queryAll() { return 2; }\n",
+    )
+    .expect("a");
+    std::fs::write(
+        root.join("b.ts"),
+        "export function query() { return 3; }\nexport function queryOne() { return 4; }\n",
+    )
+    .expect("b");
+    let missing = root.join("missing-server").to_string_lossy().into_owned();
+    let row = serde_json::json!({
+        "operation": "workspaceSymbol", "path": root.to_string_lossy(),
+        "symbolName": "query"
+    });
+    let result = run_row(row, &paths, &user_server(&root, ".ts", &missing)).await;
+    assert!(result.get("matches").is_none(), "{result}");
+    let files = result["files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("files: {result}"));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rows = 0;
+    for file in files {
+        let path = file["path"].as_str().expect("path");
+        assert!(seen.insert(path.to_owned()), "each file once: {result}");
+        for found in file["matches"].as_array().expect("matches") {
+            assert!(found.get("path").is_none(), "{result}");
+            assert!(
+                found["symbolName"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("query")),
+                "{result}"
+            );
+            rows += 1;
+        }
+    }
+    assert!(rows >= 3 && seen.len() >= 2, "{result}");
+}
+
+/// Declaration kinds speak the vocabulary localSearch and astSearch name the
+/// same declaration with (the syntax declaration kinds astSearch's
+/// symbolKinds takes): a type alias is `type`, a trait `trait`, a data
+/// member `property`.
+#[test]
+fn lsp_kinds_name_declarations_as_the_syntax_tools_do() {
+    use crate::lsp_search::render::symbol_kind_name;
+    for (kind, named) in [
+        (json!("type"), "type"),
+        (json!("trait"), "trait"),
+        (json!("union"), "struct"),
+        (json!(octocode_engine::symbol_kind::FIELD), "property"),
+        (json!(octocode_engine::symbol_kind::PROPERTY), "property"),
+        (json!(octocode_engine::symbol_kind::STRUCT), "struct"),
+    ] {
+        let name = symbol_kind_name(Some(&kind));
+        assert_eq!(name, named, "{kind}");
+        assert!(
+            octocode_syntax::signatures::DECLARATION_KINDS.contains(&name.as_str()),
+            "{kind} -> {name}"
+        );
+    }
 }

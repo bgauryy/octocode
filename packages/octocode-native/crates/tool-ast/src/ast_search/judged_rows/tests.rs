@@ -209,7 +209,7 @@ fn rows_of_multi_line_redactions_are_cut_at_their_own_place() {
                 hidden.len() >= 2,
                 "{layout}: the key block is hidden: {read}"
             );
-            let placeholder = octocode_engine::security::placeholder_regex();
+            let placeholder = octocode_security::placeholder_regex();
             layouts += 1;
 
             let symbols = run(&file, json_fixture(r#"{"operation": "symbols"}"#), &policy);

@@ -148,3 +148,133 @@ async fn a_server_that_went_silent_is_not_reconnected_to() {
     // nothing this test must stop.
     drop(wedged);
 }
+
+#[tokio::test]
+async fn client_streaming_request_across_idle_boundary_completes_without_mid_read_drop() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let fixture = Fixture::new();
+    let socket = fixture.home.path().join("serve-boundary.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
+    let cwd = fixture.dir("a");
+    let id = fixture.identity(&cwd);
+    let env = served_env(fixture.env.clone());
+    let proc_id = own_process_identity();
+    let input = json!({ "queries": [{ "matchString": ["alpha"], "path": "." }] });
+    let req = Request {
+        tool: "localSearch",
+        input: &input,
+        json_out: true,
+        cwd: &cwd,
+        env: &env,
+        identity: &id,
+        process: &proc_id,
+        surface: Surface::Cli,
+    }
+    .line();
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            // Queue a partial request before polling the server. Two checks
+            // are already due: one may accept it, and the next must retain
+            // the connected stream even though no complete request arrived.
+            let mut client = tokio::net::UnixStream::connect(&socket)
+                .await
+                .expect("connect");
+            let bytes = req.trim_end_matches('\n').as_bytes();
+            let mid = bytes.len() / 2;
+            client.write_all(&bytes[..mid]).await.expect("first half");
+            let server_daemon = std::rc::Rc::clone(&daemon);
+            let mut serving = Box::pin(async move {
+                serve_on_since(
+                    listener,
+                    &server_daemon,
+                    BOUND,
+                    std::time::Instant::now() - BOUND * 2,
+                    || {},
+                )
+                .await;
+            });
+            let mut leaving = std::pin::pin!(daemon.leaving());
+            std::future::poll_fn(|cx| {
+                assert!(
+                    serving.as_mut().poll(cx).is_pending(),
+                    "an accepted partial request keeps the server alive"
+                );
+                assert!(
+                    leaving.as_mut().poll(cx).is_pending(),
+                    "expired idle checks must not close the accepted stream"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let server = tokio::task::spawn_local(serving);
+            client.write_all(&bytes[mid..]).await.expect("second half");
+            client.write_all(b"\n").await.expect("newline");
+            let mut reader = BufReader::new(client);
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.expect("reply");
+            assert!(
+                n > 0,
+                "request accepted before idle expiry must receive a reply"
+            );
+            let reply: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(reply["exit"], 0, "{reply}");
+            drop(reader);
+            daemon.stop.notify_one();
+            server.await.expect("server");
+        })
+        .await;
+    shut_down(&daemon).await;
+}
+
+#[tokio::test]
+async fn stop_frame_succeeds_immediately_even_when_all_execution_slots_are_saturated() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let fixture = Fixture::new();
+    let socket = fixture.home.path().join("serve-saturated.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
+    // Saturate all 64 tool execution slots (`exec_slots`), leaving queued/control
+    // connection slots available.
+    let held_exec = daemon
+        .exec_slots
+        .clone()
+        .acquire_many_owned(u32::try_from(crate::cli::serve::pool::MAX_CONNECTIONS).expect("64"))
+        .await
+        .expect("hold all 64 exec slots");
+    let mut reader = tokio::task::LocalSet::new()
+        .run_until(async {
+            let server_daemon = std::rc::Rc::clone(&daemon);
+            let server = tokio::task::spawn_local(async move {
+                serve_on(listener, &server_daemon, IDLE_EXIT, || {}).await;
+            });
+            let mut control = tokio::net::UnixStream::connect(&socket)
+                .await
+                .expect("control connect");
+            control
+                .write_all(b"{\"stop\":true,\"drain\":true}\n")
+                .await
+                .expect("send stop");
+            let mut reader = BufReader::new(control);
+            let mut line = String::new();
+            let n = tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+                .await
+                .expect("stop handled without waiting on exec_slots")
+                .expect("read");
+            assert!(n > 0, "{line}");
+            let reply: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(reply["draining"], 0, "{reply}");
+            server.await.expect("server exits");
+            reader
+        })
+        .await;
+    drop(held_exec);
+    shut_down(&daemon).await;
+    let mut stopped_line = String::new();
+    reader
+        .read_line(&mut stopped_line)
+        .await
+        .expect("read stopped");
+    let stopped: Value = serde_json::from_str(&stopped_line).expect("json");
+    assert_eq!(stopped["stopped"], true, "{stopped}");
+}

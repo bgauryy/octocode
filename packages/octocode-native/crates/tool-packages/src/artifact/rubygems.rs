@@ -1,8 +1,9 @@
 //! rubygems.org: exact gems and offset-paged discovery.
-use super::http::{JSON, RegistryClient};
+use super::http::{JSON, RegistryClient, View};
 use super::util::{
-    date_prefix, endpoint, license, object_for, parse_url, required, rows, safe_url, string,
+    endpoint, license, object_for, parse_url, release_time, required, rows, safe_url, string,
 };
+use super::view::Shape;
 use super::{ArtifactError, ArtifactItem, ArtifactProviderPage, ArtifactProviderState};
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
@@ -39,7 +40,7 @@ fn gem(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, ArtifactErr
             .as_deref()
             .and_then(|version| super::util::release_ref_in(&link, version));
     }
-    artifact.published_at = date_prefix(row.get("version_created_at"));
+    artifact.published_at = release_time(row.get("version_created_at"));
     artifact.dependencies = row
         .get("dependencies")
         .and_then(|dependencies| dependencies.get("runtime"))
@@ -168,6 +169,18 @@ pub(crate) async fn rubygems(
     })
 }
 
+/// Of each version of a gem's listing only its number: the listing states
+/// every version's authors, checksums, metadata and more besides.
+const NUMBERS: View = View {
+    name: "rubygems version numbers",
+    decode: |body| {
+        super::view::decode(
+            Shape::Each(&Shape::Fields(&[("number", Shape::Whole)])),
+            body,
+        )
+    },
+};
+
 /// The gem at `wanted`, from that version's own document. A 404 there says
 /// neither gem nor version is known: the gem's versions list tells them apart.
 async fn exact_release(
@@ -191,7 +204,15 @@ async fn exact_release(
         "https://rubygems.org/api/v1/versions/{gem_path}.json"
     ))?;
     let Some(versions) = client
-        .json(ArtifactType::Rubygems, listing, true, None, None, JSON)
+        .json_view(
+            ArtifactType::Rubygems,
+            listing,
+            true,
+            None,
+            None,
+            JSON,
+            NUMBERS,
+        )
         .await?
     else {
         return Ok(ArtifactProviderPage::empty(Some(0)));

@@ -1,6 +1,6 @@
 //! JSON walker that redacts every domain string leaf — including `location`
 //! values and the `query`/`why` leaves of executable `next` continuations —
-//! while preserving object structure and the executable `tool` identifier.
+//! while preserving object structure.
 //!
 //! Every leaf is handed to the sanitizer with the `path` of the nearest
 //! enclosing object that names one (a returned file's content, a search
@@ -8,11 +8,10 @@
 //! else about the net is relaxed.
 //!
 //! Redaction is a no-op unless a real secret matches, so scanning continuation
-//! and location leaves is safe: it fires only on an actual secret (better to
-//! break a continuation than to leak a credential), and the `tool` field that
-//! selects the next call is always left verbatim. What a continuation carries
-//! of the runtime's own state (an issued handle, a query row's `x-cursor`
-//! fields) is never judged: no file, provider or request wrote it.
+//! and location leaves is safe: only known secret patterns match. Tool names
+//! pass the same check; no content can bypass it by using a field named `tool`.
+//! Continuation state is scanned too: shape alone cannot establish who wrote
+//! it, and an opaque runtime handle contains no known credential pattern.
 //!
 //! A secret is often recognisable only by its context (`awsSecret = "…"`),
 //! while another leaf about the same source repeats the bare value (an
@@ -49,7 +48,8 @@ impl Rewrite for Option<String> {
 /// Each object key's change within one walk, by key text. A sanitizer is a
 /// pure function of its text and path, and a key is scanned without a path,
 /// so a key every row repeats (`line`, `value`, `path`) is scanned once.
-type KeyChanges = HashMap<String, Option<String>>;
+/// Keys are short and looked up once per object entry: a fast hash.
+type KeyChanges = HashMap<String, Option<String>, foldhash::fast::RandomState>;
 
 /// A sanitizer failed on a leaf: the walk stops there, and the caller that
 /// adapted the sanitizer returns the error it kept.
@@ -87,10 +87,9 @@ pub(crate) enum Messages {
     Judged,
     /// Never judged as text of the row's file: out of the structured pass,
     /// judged by the pathless net alone, and a value the walk hid in another
-    /// leaf is hidden where a message repeats it. A message builds the
-    /// outside text it quotes (a provider's error, a server's diagnostic, a
-    /// file's rule or path) through [`super::quoted`]; until every site
-    /// does, the pathless net stays the backstop for the rest.
+    /// leaf is hidden where a message repeats it. Tool handlers compose
+    /// messages; this response boundary screens their quoted outside text
+    /// without applying an unrelated source file's assignment rules.
     Authored,
 }
 
@@ -132,12 +131,8 @@ impl Held {
 /// repeats it ([`Hidden`]), except inside a string of `own`, the request's
 /// admitted text, that a leaf repeats ([`super::Admitted::replace_outside`]).
 ///
-/// The runtime state of every continuation call
-/// ([`crate::contracts::envelope::state_paths`]) is held out of the
-/// whole walk: it is no text of any file, provider or request, and a
-/// placeholder there would only break the call. With
-/// [`Messages::Authored`], the envelope's own messages are held out of the
-/// structured pass and the file-context walk ([`Messages::Authored`]).
+/// With [`Messages::Authored`], envelope messages are scanned without a file
+/// context. All continuation strings and keys still pass the same detector.
 pub(crate) fn sanitize_judged_json<E, R: Rewrite>(
     value: &mut Value,
     judged: &super::JudgedLeaves,
@@ -145,7 +140,6 @@ pub(crate) fn sanitize_judged_json<E, R: Rewrite>(
     messages: Messages,
     sanitize: &mut impl FnMut(&str, Option<&str>, Option<&str>) -> Result<R, E>,
 ) -> Result<bool, E> {
-    let state = Held::take(value, crate::contracts::envelope::state_paths(value));
     let mut error = None;
     let changed = judge_json(value, judged, own, messages, &mut |text, path, source| {
         sanitize(text, path, source)
@@ -155,7 +149,6 @@ pub(crate) fn sanitize_judged_json<E, R: Rewrite>(
                 Refused
             })
     });
-    state.restore(value);
     match error {
         Some(error) => Err(error),
         // Only the sanitizer refuses, and its error is kept above.
@@ -177,22 +170,24 @@ fn judge_json(
     let mut redacted: Vec<Hidden> = Vec::new();
     let mut changed = false;
     let mut marks = if judged.is_empty() {
-        HashMap::new()
+        HashMap::default()
     } else {
         judged.resolve(value)
     };
-    let judging = walk(value, None, &mut KeyChanges::new(), &mut |text: &str,
-                                                                  path: Option<
-        &str,
-    >| {
-        let source = marks.remove(&(text.as_ptr() as usize));
-        let clean = sanitize(text, path, source)?;
-        if let Some(clean) = &clean {
-            changed = true;
-            Hidden::of_leaf(text, clean, path, &mut redacted);
-        }
-        Ok(clean)
-    });
+    let judging = walk(
+        value,
+        None,
+        &mut KeyChanges::default(),
+        &mut |text: &str, path: Option<&str>| {
+            let source = marks.remove(&(text.as_ptr() as usize));
+            let clean = sanitize(text, path, source)?;
+            if let Some(clean) = &clean {
+                changed = true;
+                Hidden::of_leaf(text, clean, path, &mut redacted);
+            }
+            Ok(clean)
+        },
+    );
     let judging = judging.and_then(|()| {
         for (_, message) in &mut authored.0 {
             let Value::String(text) = message else {
@@ -220,25 +215,39 @@ fn judge_json(
             .then_with(|| a.source.cmp(&b.source))
     });
     redacted.dedup_by(|a, b| a.secret == b.secret && a.source == b.source && a.origin == b.origin);
-    walk(value, None, &mut KeyChanges::new(), &mut |text: &str,
-                                                    path: Option<
-        &str,
-    >| {
-        let mut changed: Option<String> = None;
-        let digest = std::cell::OnceCell::new();
-        for hidden in &redacted {
-            if !hidden.reaches(text, path, &digest) {
-                continue;
+    // Preserve longest-first order within each source, and never compare a
+    // leaf against secrets of unrelated files.
+    let mut by_source: HashMap<Option<&str>, Vec<&Hidden>> = HashMap::new();
+    for hidden in &redacted {
+        by_source
+            .entry(hidden.source.as_deref())
+            .or_default()
+            .push(hidden);
+    }
+    walk(
+        value,
+        None,
+        &mut KeyChanges::default(),
+        &mut |text: &str, path: Option<&str>| {
+            let Some(secrets) = by_source.get(&path) else {
+                return Ok(None);
+            };
+            let mut changed: Option<String> = None;
+            let digest = std::cell::OnceCell::new();
+            for hidden in secrets {
+                if !hidden.reaches(text, &digest) {
+                    continue;
+                }
+                let current = changed.as_deref().unwrap_or(text);
+                if let Some(replaced) =
+                    own.replace_outside(current, &hidden.secret, &hidden.placeholder)
+                {
+                    changed = Some(replaced);
+                }
             }
-            let current = changed.as_deref().unwrap_or(text);
-            if let Some(replaced) =
-                own.replace_outside(current, &hidden.secret, &hidden.placeholder)
-            {
-                changed = Some(replaced);
-            }
-        }
-        Ok(changed)
-    })?;
+            Ok(changed)
+        },
+    )?;
     Ok(changed)
 }
 
@@ -268,15 +277,7 @@ impl Hidden {
     }
 
     /// Whether this value is hidden in the leaf `text`, about `path`.
-    fn reaches(
-        &self,
-        text: &str,
-        path: Option<&str>,
-        digest: &std::cell::OnceCell<[u8; 32]>,
-    ) -> bool {
-        if self.source.as_deref() != path {
-            return false;
-        }
+    fn reaches(&self, text: &str, digest: &std::cell::OnceCell<[u8; 32]>) -> bool {
         *digest.get_or_init(|| octocode_engine::digest::sha256_digest(text.as_bytes()))
             != self.origin
     }
@@ -302,17 +303,22 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
             }
             continue;
         }
-        let placeholders: Vec<_> = octocode_engine::security::placeholder_regex()
+        let placeholders: Vec<_> = octocode_security::placeholder_regex()
             .find_iter(after)
             .collect();
         let Some(last) = placeholders.last() else {
             continue;
         };
         last_placeholder = Some(last.as_str());
-        let Some(rest) = before.strip_prefix(&after[..placeholders[0].start()]) else {
+        let Some(prefix) = after.get(..placeholders[0].start()) else {
             continue;
         };
-        let tail = &after[last.end()..];
+        let Some(rest) = before.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some(tail) = after.get(last.end()..) else {
+            continue;
+        };
         let Some(mut rest) = rest.strip_suffix(tail) else {
             continue;
         };
@@ -321,12 +327,14 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
         for (index, placeholder) in placeholders.iter().enumerate() {
             let separator = placeholders
                 .get(index + 1)
-                .map(|next| &after[placeholder.end()..next.start()])
+                .and_then(|next| after.get(placeholder.end()..next.start()))
                 .filter(|separator| !separator.is_empty());
             match separator.and_then(|separator| rest.find(separator).map(|at| (at, separator))) {
                 Some((at, separator)) => {
-                    push_value(&rest[..at], placeholder.as_str(), out);
-                    rest = &rest[at + separator.len()..];
+                    if let Some(head) = rest.get(..at) {
+                        push_value(head, placeholder.as_str(), out);
+                    }
+                    rest = rest.get(at + separator.len()..).unwrap_or_default();
                 }
                 None => {
                     push_value(rest, placeholder.as_str(), out);
@@ -340,7 +348,7 @@ fn redacted_values(original: &str, clean: &str, out: &mut Vec<(String, String)>)
 fn push_value(value: &str, placeholder: &str, out: &mut Vec<(String, String)>) {
     if value.chars().count() >= MIN_PROPAGATED_SECRET_CHARS
         && value.chars().any(char::is_alphanumeric)
-        && !octocode_engine::security::placeholder_regex().is_match(value)
+        && !octocode_security::placeholder_regex().is_match(value)
     {
         out.push((value.to_owned(), placeholder.to_owned()));
     }
@@ -367,23 +375,47 @@ fn walk(
             Ok(())
         }
         Value::Object(map) => {
-            // Read before any redaction rewrites the entry: only its extension
-            // is consulted.
-            let own = map.get("path").and_then(Value::as_str).map(str::to_owned);
-            let path = own.as_deref().or(path);
             sanitize_keys(map, keys, sanitize)?;
-            for (key, child) in map.iter_mut() {
-                match key.as_str() {
-                    // `location` is scanned like any other subtree — its string
-                    // leaves (e.g. a cloned location.path) can carry a secret.
-                    "next" => sanitize_next_map(child, path, keys, sanitize)?,
-                    _ => walk(child, path, keys, sanitize)?,
+            // An object's own `path` names the source of its leaves, read
+            // before any redaction rewrites it. Its buffer is taken out of its
+            // slot (the same bytes, no copy), so the leaves beside it borrow it
+            // while the walk rewrites them, and is put back afterwards.
+            let Some(Value::String(slot)) = map.get_mut("path") else {
+                for child in map.values_mut() {
+                    walk(child, path, keys, sanitize)?;
                 }
+                return Ok(());
+            };
+            let own = std::mem::take(slot);
+            let mut own_clean = None;
+            let walked = walk_beside(map, &own, &mut own_clean, keys, sanitize);
+            if let Some(Value::String(slot)) = map.get_mut("path") {
+                *slot = own_clean.unwrap_or(own);
             }
-            Ok(())
+            walked
         }
         _ => Ok(()),
     }
+}
+
+/// [`walk`] of the entries of an object whose own `path` value, `own`, is out
+/// of its slot: that entry's sanitized text goes to `own_clean` (unchanged:
+/// `None`), every other entry is walked with `own` as its path.
+fn walk_beside(
+    map: &mut Map<String, Value>,
+    own: &str,
+    own_clean: &mut Option<String>,
+    keys: &mut KeyChanges,
+    sanitize: &mut Sanitize<'_>,
+) -> Result<(), Refused> {
+    for (key, child) in map.iter_mut() {
+        if key == "path" {
+            *own_clean = sanitize(own, Some(own))?;
+        } else {
+            walk(child, Some(own), keys, sanitize)?;
+        }
+    }
+    Ok(())
 }
 
 /// Redact secrets in object keys (content-derived keys such as paths or ids
@@ -427,46 +459,6 @@ fn sanitize_keys(
             n += 1;
         }
         map.insert(unique, value);
-    }
-    Ok(())
-}
-
-fn sanitize_next_map(
-    next: &mut Value,
-    path: Option<&str>,
-    keys: &mut KeyChanges,
-    sanitize: &mut Sanitize<'_>,
-) -> Result<(), Refused> {
-    let Some(map) = next.as_object_mut() else {
-        return walk(next, path, keys, sanitize);
-    };
-    // Flat form: `next` is itself a single executable call (`{tool, query, …}`).
-    if map.get("tool").is_some_and(Value::is_string) {
-        return sanitize_call_fields(map, path, keys, sanitize);
-    }
-    // Named-call form: each value under `next` is a call object.
-    for call in map.values_mut() {
-        match call.as_object_mut() {
-            Some(fields) => sanitize_call_fields(fields, path, keys, sanitize)?,
-            None => walk(call, path, keys, sanitize)?,
-        }
-    }
-    Ok(())
-}
-
-/// Sanitize every leaf of a continuation call (`query`, `why`, …) except the
-/// `tool` identifier, which must survive verbatim so the call stays executable.
-fn sanitize_call_fields(
-    fields: &mut Map<String, Value>,
-    path: Option<&str>,
-    keys: &mut KeyChanges,
-    sanitize: &mut Sanitize<'_>,
-) -> Result<(), Refused> {
-    for (key, value) in fields.iter_mut() {
-        if key == "tool" {
-            continue;
-        }
-        walk(value, path, keys, sanitize)?;
     }
     Ok(())
 }

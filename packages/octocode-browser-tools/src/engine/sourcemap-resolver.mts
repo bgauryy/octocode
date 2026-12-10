@@ -1,4 +1,10 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Session } from './cdp-connection.mjs';
+
+/** Hard byte ceiling for any single source map loaded from network, data: URI, or workspace file://. */
+export const MAX_SOURCEMAP_BYTES = 32 * 1024 * 1024;
 
 /** Regular source map fields; indexed maps recursively contain complete maps. */
 type SourceMapJson = {
@@ -344,15 +350,24 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
     throw new Error(`Source map load failed: ${why.join(', ') || 'no stream'}`);
   }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   try {
     for (;;) {
       const part = await cdp.send('IO.read', {
         handle: resource.stream,
         size: MAP_BYTES_PER_READ,
       });
-      chunks.push(
-        Buffer.from(part.data ?? '', part.base64Encoded ? 'base64' : 'utf8')
+      const chunk = Buffer.from(
+        part.data ?? '',
+        part.base64Encoded ? 'base64' : 'utf8'
       );
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_SOURCEMAP_BYTES) {
+        throw new Error(
+          `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+        );
+      }
+      chunks.push(chunk);
       if (part.eof) break;
     }
   } finally {
@@ -363,6 +378,11 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
 
 /** Decodes regular or embedded indexed maps; malformed and external URL sections fail explicitly. */
 export function parseSourceMap(text: string, baseUrl?: string): ParsedMap {
+  if (Buffer.byteLength(text, 'utf8') > MAX_SOURCEMAP_BYTES) {
+    throw new Error(
+      `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+    );
+  }
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -385,24 +405,103 @@ function originOf(url: string) {
 }
 
 /**
+ * Resolves a `file://` source map path and enforces canonical confinement inside `workspace`.
+ */
+export function resolveWorkspaceFileSourceMap(
+  mapFileUrl: string,
+  workspace = process.cwd()
+): string {
+  let rawPath: string;
+  try {
+    rawPath = fileURLToPath(mapFileUrl);
+  } catch {
+    throw new Error(`Refused: invalid file:// source map URL ${mapFileUrl}`);
+  }
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(workspace);
+  } catch {
+    realRoot = resolve(workspace);
+  }
+  let realMap: string;
+  try {
+    realMap = realpathSync(rawPath);
+  } catch {
+    const resolvedCandidate = resolve(rawPath);
+    const relCandidate = relative(realRoot, resolvedCandidate);
+    if (
+      relCandidate === '' ||
+      relCandidate.startsWith(`..${sep}`) ||
+      relCandidate === '..' ||
+      isAbsolute(relCandidate)
+    ) {
+      throw new Error(
+        `Refused: file:// source map escapes workspace root (${mapFileUrl})`
+      );
+    }
+    throw new Error(`Source map load failed: file not found (${mapFileUrl})`);
+  }
+  const rel = relative(realRoot, realMap);
+  if (
+    rel === '' ||
+    rel.startsWith(`..${sep}`) ||
+    rel === '..' ||
+    isAbsolute(rel)
+  ) {
+    throw new Error(
+      `Refused: file:// source map escapes workspace root (${mapFileUrl})`
+    );
+  }
+  const info = statSync(realMap);
+  if (!info.isFile()) {
+    throw new Error(`Refused: file:// source map is not a regular file`);
+  }
+  if (info.size > MAX_SOURCEMAP_BYTES) {
+    throw new Error(
+      `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+    );
+  }
+  return readFileSync(realMap, 'utf8');
+}
+
+/**
  * A script's map text: a data: URI decodes locally; an http(s) map loads through the page's Chrome
- * (Network.loadNetworkResource) only when it shares the script's origin. A foreign origin, or a relative URL with no
- * script URL, is refused so the recipe never widens network access.
+ * (Network.loadNetworkResource) only when it shares the script's origin; a file: map is allowed
+ * only when the script itself is a workspace-confined file: URL and the map stays inside workspace root.
  */
 export async function readScriptMapText(
   cdp: Session,
   sourceMapURL: string,
   scriptUrl: string,
-  frameId?: string
+  frameId?: string,
+  workspace = process.cwd()
 ): Promise<string> {
   if (sourceMapURL.startsWith('data:')) {
     const text = decodeDataUri(sourceMapURL);
     if (text === null) throw new Error('Malformed source map: bad data: URI');
     return text;
   }
+  if (sourceMapURL.startsWith('file:')) {
+    if (!scriptUrl || !scriptUrl.startsWith('file:')) {
+      throw new Error(
+        `Refused: file:// source map not allowed for non-file script ${scriptUrl || '(none)'}`
+      );
+    }
+    resolveWorkspaceFileSourceMap(scriptUrl, workspace);
+    return resolveWorkspaceFileSourceMap(sourceMapURL, workspace);
+  }
   if (!scriptUrl)
     throw new Error('Refused: a relative source map needs a script URL');
   const mapUrl = new URL(sourceMapURL, scriptUrl).href;
+  if (mapUrl.startsWith('file:')) {
+    if (!scriptUrl.startsWith('file:')) {
+      throw new Error(
+        `Refused: file:// source map not allowed for non-file script ${scriptUrl}`
+      );
+    }
+    resolveWorkspaceFileSourceMap(scriptUrl, workspace);
+    return resolveWorkspaceFileSourceMap(mapUrl, workspace);
+  }
   if (!/^https?:/.test(mapUrl))
     throw new Error(`Refused: unsupported source map scheme ${mapUrl}`);
   if (originOf(mapUrl) !== originOf(scriptUrl))
@@ -415,15 +514,35 @@ export async function readScriptMapText(
 /** The text of a data: URI (base64 or percent-encoded); null when malformed. */
 function decodeDataUri(sourceMapURL: string): string | null {
   const b64start = sourceMapURL.indexOf('base64,');
-  if (b64start !== -1)
-    return Buffer.from(sourceMapURL.slice(b64start + 7), 'base64').toString(
-      'utf8'
-    );
+  if (b64start !== -1) {
+    const encoded = sourceMapURL.slice(b64start + 7);
+    if (Math.floor((encoded.length * 3) / 4) > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.length > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    return buf.toString('utf8');
+  }
   const comma = sourceMapURL.indexOf(',');
   if (comma === -1) return null;
   try {
-    return decodeURIComponent(sourceMapURL.slice(comma + 1));
-  } catch {
+    const decoded = decodeURIComponent(sourceMapURL.slice(comma + 1));
+    if (Buffer.byteLength(decoded, 'utf8') > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    return decoded;
+  } catch (err) {
+    if (err instanceof Error && /exceeds maximum size/.test(err.message)) {
+      throw err;
+    }
     return null;
   }
 }

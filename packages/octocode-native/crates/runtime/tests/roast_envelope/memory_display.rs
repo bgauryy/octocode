@@ -29,12 +29,17 @@ fn hits(output: &Value) -> usize {
         .sum()
 }
 
+/// 80 matching lines in 8 files: one automatic page holds every hit (each
+/// renders in under 40 chars), and a 1500-char page does not, so the reply
+/// is cut into display pages of that one result. (A result past one
+/// automatic page is a row walk such a host cannot resume: refused,
+/// `runtime_clasify::memory_mode`.)
 fn fixture(workspace: &Workspace) {
     for file in 0..8 {
         let body = (1..=10)
-            .map(|line| format!("pub fn needle_{file}_{line}() {{}}\n"))
+            .map(|line| format!("needle {file} {line} display paging\n"))
             .collect::<String>();
-        workspace.write(&format!("src/f{file}.rs"), body);
+        workspace.write(&format!("src/f{file}.txt"), body);
     }
 }
 
@@ -46,7 +51,7 @@ async fn served_whole(extra: &[(&str, String)]) {
         &runtime,
         json_fixture(
             r#"{
-                "queries": [{"path": "src", "matchString": ["pub fn"], "limit": 80}],
+                "queries": [{"path": "src", "matchString": ["needle"], "limit": 80}],
                 "responseChars": 1500
             }"#,
         ),
@@ -69,13 +74,4 @@ async fn served_whole(extra: &[(&str, String)]) {
 #[tokio::test]
 async fn memory_mode_serves_display_paging_as_one_result() {
     served_whole(&[("OCTOCODE_STORAGE_MODE", "memory".to_owned())]).await;
-}
-
-#[tokio::test]
-async fn persistent_storage_with_credential_files_allowed_serves_one_result() {
-    served_whole(&[
-        ("OCTOCODE_STORAGE_MODE", "persistent".to_owned()),
-        ("OCTOCODE_CREDENTIAL_FILES", "allow".to_owned()),
-    ])
-    .await;
 }

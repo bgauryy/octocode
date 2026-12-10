@@ -52,7 +52,7 @@ fn sanitize(security: &ContentSecurity, text: &str) -> Option<String> {
                     assert!(text.is_empty(), "injected sanitizer panic");
                 });
                 assert!(recovered.is_err());
-                return Some(octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
+                return Some(octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned());
             }
             Some((_, Fault::Unwind)) => assert!(text.is_empty(), "injected redact panic"),
             None => {}
@@ -181,7 +181,8 @@ pub(in crate::ast_graph::store) fn redact_secrets(
 ) -> Result<(), Unscanned> {
     #[cfg(test)]
     PASSES.with(|passes| passes.set(passes.get() + 1));
-    for source in &mut tables.sources.descriptors.snapshots {
+    // A build's catalog is its own: nothing shares it yet.
+    for source in &mut std::sync::Arc::make_mut(&mut tables.sources.descriptors).snapshots {
         if let std::borrow::Cow::Owned(path) = security.sanitize_text(&source.path, None).content {
             source.path = path;
         }

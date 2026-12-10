@@ -120,7 +120,8 @@ fn a_page_ends_at_limit_or_the_response_budget() {
 #[test]
 fn a_budget_cut_page_holds_every_row_that_fits() {
     let dir = Fixture::new();
-    let source = (0..120)
+    // Enough rows that the largest window still cuts a page.
+    let source = (0..400)
         .map(|n| format!("export function f{n}(){{ missing{n}(); }}\n"))
         .collect::<String>();
     dir.write("app/a.ts", source);

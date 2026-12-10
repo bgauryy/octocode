@@ -196,11 +196,15 @@ pub(super) fn merge_context_windows(
         /// The bytes of its line each hit covers, beside `match_lines`.
         match_spans: Vec<(u32, u32)>,
     }
-    // Every window is numbered `<line>\t<text>`, so a cited
-    // line never has to be counted from `line`.
+    // Every window is numbered rows, a hit line `<line>:<text>` and a
+    // context line `<line>-<text>`, so a cited line never has to be counted
+    // from `line`.
     fn flush(block: Block) -> SearchMatch {
+        use octocode_runtime_base::response::numbered::{Mark, push_row};
         let mut head = block.head;
         head.first_line = block.start;
+        // A match over several lines matches each of them.
+        let own = head.line..=head.end_line.unwrap_or(head.line).max(head.line);
         // One number per window line, blank lines included (a window can end
         // on an empty line, which a split-based numberer would drop).
         let mut value = String::new();
@@ -208,7 +212,12 @@ pub(super) fn merge_context_windows(
             if index > 0 {
                 value.push('\n');
             }
-            octocode_runtime_base::response::numbered::push_numbered(&mut value, number, line);
+            let mark = if own.contains(&number) || block.match_lines.contains(&number) {
+                Mark::Selected
+            } else {
+                Mark::Context
+            };
+            push_row(&mut value, number, mark, line);
         }
         head.value = value;
         if block.match_lines.len() > 1 {

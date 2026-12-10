@@ -52,6 +52,7 @@ fn key_of(
         ast_search_query_symbols::exclude(q),
         ast_search_query_symbols::include(q),
         ast_search_query_symbols::scan_offset(q),
+        ast_search_query_symbols::max_depth(q),
         q.test_code,
         q.default_excludes.defaults(),
         q.include_ignored,
@@ -141,7 +142,7 @@ impl Continuation {
     /// The set the first page stored for the snapshot this continuation
     /// page carries, while nothing it read changed.
     pub(super) fn stored(&self, q: &AstSearchQuerySymbols) -> Option<Arc<SymbolSet>> {
-        if ast_search_query_symbols::page(q) <= 1 {
+        if !ast_search_query_symbols::continues(q) {
             return None;
         }
         SETS.get(ast_search_query_symbols::snapshot(q)?, &self.key)
@@ -208,9 +209,9 @@ impl Continuation {
         let mut sources = self.sources.clone();
         sources.extend(dirs.iter().cloned());
         let mut rules =
-            octocode_engine::search::walk::external_ignore_inputs_with(&self.root, global);
+            octocode_engine::search::walk::external_ignore_inputs_with(&self.root, global.clone());
         for dir in std::iter::once(&self.root).chain(dirs) {
-            let inputs = directory_ignore_inputs_with(dir, &self.root, global, |ignore| {
+            let inputs = directory_ignore_inputs_with(dir, &self.root, global.clone(), |ignore| {
                 discovery.permits_entry(ignore, None)
             });
             if inputs.untracked {

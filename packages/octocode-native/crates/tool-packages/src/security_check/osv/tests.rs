@@ -5,7 +5,7 @@ use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::ecosystem::osv_name;
 use crate::security_check::osv_double::OsvPages;
 use octocode_contract_types::ArtifactType;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 
@@ -36,6 +36,7 @@ async fn on(
         config: &config,
         github: None,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     // The selection a package row asks with, as `ask` builds it.
@@ -366,6 +367,7 @@ async fn an_advisory_reads_by_id_and_a_withdrawn_one_keeps_the_field() {
         config: &config,
         github: None,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let found = check_advisory(&net, "GHSA-8rfx-6mr3-5jh3")
@@ -578,7 +580,7 @@ async fn an_ecosystem_osv_cannot_order_is_asked_by_name_and_compared_here() {
 /// limit, one read for each distinct record, and a walk that resumes exactly.
 mod batch_walk {
     use super::*;
-    use octocode_runtime_base::providers::saved_answers::KeptAnswers;
+    use octocode_providers::saved_answers::KeptAnswers;
     use octocode_test_support::json_fixture;
     use std::collections::BTreeMap;
 
@@ -597,8 +599,9 @@ mod batch_walk {
             config,
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             // Each net is a row of its own call.
-            share: Box::leak(Box::new(crate::artifact::CallShare::new())),
+            share: octocode_test_support::kept(crate::artifact::CallShare::new()),
         }
     }
 
@@ -610,12 +613,12 @@ mod batch_walk {
         json!({"results": results})
     }
 
-    fn lodash(version: &str) -> Ask<'static> {
+    fn lodash(version: &str) -> Ask<'_> {
         Ask::Package {
             ecosystem: osv_ecosystem(ArtifactType::Npm),
             release: None,
             name: "lodash",
-            version: Some(Box::leak(version.to_owned().into_boxed_str())),
+            version: Some(version),
             import: None,
             by_name: false,
         }
@@ -821,11 +824,15 @@ mod batch_walk {
     /// positionally: result `i` of the request is query `i` of it.
     #[tokio::test]
     async fn queries_beyond_osvs_batch_limit_split_and_map_positionally() {
-        let asks = (0..=batch::OSV_QUERYBATCH_MAX_QUERIES)
-            .map(|index| Ask::Package {
+        let names = (0..=batch::OSV_QUERYBATCH_MAX_QUERIES)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
+        let asks = names
+            .iter()
+            .map(|name| Ask::Package {
                 ecosystem: osv_ecosystem(ArtifactType::Npm),
                 release: None,
-                name: Box::leak(format!("p{index}").into_boxed_str()),
+                name,
                 version: None,
                 import: None,
                 by_name: false,
@@ -1230,7 +1237,8 @@ mod batch_walk {
 
         // The same list observed before the window opened is asked again.
         let asked = first.post_bodies().remove(0);
-        let (scope, identity) = super::batch::list_key(&net, &asked).expect("key");
+        let (scope, identity) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&asked)).expect("key");
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, &identity).expect("kept list");
         saved.observed_ms = saved.observed_ms.saturating_sub(
@@ -1309,7 +1317,8 @@ mod batch_walk {
 
         // Advance only this cached list by its owning window, without sleeping.
         let asked = first.post_bodies().remove(0);
-        let (scope, identity) = super::batch::list_key(&net, &asked).expect("list key");
+        let (scope, identity) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&asked)).expect("list key");
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, &identity).expect("list");
         saved.observed_ms = saved.observed_ms.saturating_sub(
@@ -1366,6 +1375,7 @@ mod batch_walk {
             config: &config,
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         };
         let started = std::time::Instant::now();
@@ -1449,6 +1459,7 @@ mod batch_walk {
             config,
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share,
         }
     }
@@ -1584,7 +1595,8 @@ mod batch_walk {
         assert_eq!(gets(&http, "GHSA-1"), 1);
         assert!(repeat.get().is_some(), "the reuse is disclosed");
         // Past the window it is read again.
-        let (scope, _) = super::batch::list_key(&net, &json!({})).expect("scope");
+        let (scope, _) =
+            super::batch::list_key(&net, &super::batch::Asked::new(&json!({}))).expect("scope");
         let identity = "OSV record GHSA-1";
         let mut saved =
             octocode_github::SavedAnswers::load(&store, &scope, identity).expect("kept");

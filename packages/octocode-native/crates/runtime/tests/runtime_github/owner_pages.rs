@@ -93,12 +93,8 @@ async fn a_user_listing_resolves_its_route_once_for_every_page() {
             .as_array()
             .into_iter()
             .flatten()
-            .flat_map(|row| {
-                row["data"]["repositories"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
+            // Each repository line read back as its row.
+            .flat_map(|row| octocode_tool_github::test_support::repository_rows(&row["data"]))
             .map(|repository| repository["repo"].as_str().unwrap_or_default().to_owned())
             .collect();
         walker.accept(support::checks::Page { output, rows });
@@ -106,5 +102,86 @@ async fn a_user_listing_resolves_its_route_once_for_every_page() {
     let walked = walker.finish();
     assert!(continued > 0, "{:?}", walked.queries);
     assert_eq!(walked.rows.len(), PAGES, "{:?}", walked.rows);
+    runtime.close().await;
+}
+
+/// A repeated first page of an owner listing inside the reuse window sends
+/// nothing: its listing page stands for its stated lifetime, and the total
+/// the page states is kept as a search's counts are, disclosed by when it was
+/// observed.
+#[tokio::test]
+async fn a_repeated_owner_listing_and_its_total_send_nothing() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/orgs/o/repos"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("cache-control", "private, max-age=60, s-maxage=60")
+                .insert_header("etag", "\"listing\"")
+                .set_body_json(json!([{
+                    "name": "r", "full_name": "o/r", "owner": {"login":"o"},
+                    "html_url": "https://github.com/o/r", "archived": false, "fork": false,
+                    "stargazers_count": 1, "pushed_at": "2024-01-01T00:00:00Z",
+                    "updated_at": "2024-01-01T00:00:00Z", "default_branch": "main"
+                }])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "viewer": {"login": "me"},
+            "repositoryOwner": {
+                "__typename": "Organization",
+                "any": {"totalCount": 1},
+                "public": {"totalCount": 1}
+            }
+        }})))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&support::github_api(&server));
+    let query = json_fixture(r#"{"queries": [{"owner": "o", "operation": "list", "limit": 5}]}"#);
+    let sent = |requests: &[wiremock::Request]| {
+        requests
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url.path()))
+            .collect::<Vec<_>>()
+    };
+    let first = runtime
+        .run("first".into(), "ghSearchRepo".into(), query.clone())
+        .await
+        .expect("first listing")
+        .structured_content
+        .into_value();
+    let after_first = server.received_requests().await.expect("recorded");
+    assert!(
+        sent(&after_first).iter().any(|r| r == "POST /api/graphql"),
+        "the listing's total: {:?} {first}",
+        sent(&after_first)
+    );
+    for _ in 0..2 {
+        let output = runtime
+            .run("repeat".into(), "ghSearchRepo".into(), query.clone())
+            .await
+            .expect("repeated listing")
+            .structured_content
+            .into_value();
+        // The reused total is disclosed by when it was observed.
+        assert!(
+            output["results"][0]["data"]["observedAt"].is_string(),
+            "{output}"
+        );
+        assert_eq!(
+            output["results"][0]["data"]["repositories"],
+            first["results"][0]["data"]["repositories"],
+            "{output}"
+        );
+    }
+    let repeats = sent(&server.received_requests().await.expect("recorded")[after_first.len()..]);
+    assert!(
+        repeats.is_empty(),
+        "repeats inside the window sent {repeats:?}"
+    );
     runtime.close().await;
 }

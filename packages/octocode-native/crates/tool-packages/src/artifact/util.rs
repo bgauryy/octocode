@@ -145,11 +145,21 @@ pub(crate) fn invalid(artifact_type: ArtifactType) -> ArtifactError {
     )
 }
 
-/// The `YYYY-MM-DD` prefix of an RFC 3339 / ISO 8601 timestamp.
-pub(crate) fn date_prefix(value: Option<&Value>) -> Option<String> {
+/// A registry timestamp as every row states a date (concept 12): UTC whole
+/// seconds (`YYYY-MM-DDTHH:MM:SSZ`) of an RFC 3339 instant, else the
+/// `YYYY-MM-DD` day it opens with (a registry that states the day alone).
+pub(crate) fn release_time(value: Option<&Value>) -> Option<String> {
     let value = string(value)?;
+    if let Some((secs, _)) = octocode_runtime_base::civil_date::parse_rfc3339(&value) {
+        return Some(octocode_runtime_base::civil_date::iso8601_secs(secs));
+    }
     let date = value.get(..10)?;
     (date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-').then(|| date.to_owned())
+}
+
+/// An epoch-milliseconds publish instant in UTC whole seconds.
+pub(crate) fn millis_time(millis: i64) -> String {
+    octocode_runtime_base::civil_date::iso8601_secs(millis.div_euclid(1_000))
 }
 
 /// `(owner, repo)` of a link into a GitHub repository, in any form

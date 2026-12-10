@@ -128,6 +128,7 @@ async fn each_row_discloses_its_own_client_waits() {
             ..crate::support::FIXTURE_LIMITS
         },
     );
+    let started = std::time::Instant::now();
     let outcome = call(
         &runtime,
         "ghSearchRepo",
@@ -144,40 +145,27 @@ async fn each_row_discloses_its_own_client_waits() {
     .expect("both rows");
     let rows = &outcome.structured_content["results"];
     assert_eq!(rows[0]["status"], "empty", "{}", outcome.structured_content);
-    // Row 0 sat out the spent quota, one entry per kind.
-    let waited = rows[0]["data"]["clientWaits"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let quota = waited
-        .iter()
-        .filter(|wait| wait["kind"] == "quotaPacing")
-        .collect::<Vec<_>>();
-    assert_eq!(quota.len(), 1, "{}", outcome.structured_content);
     assert!(
-        quota[0]["ms"].as_i64().is_some_and(|ms| ms > 0),
+        started.elapsed() >= std::time::Duration::from_millis(900),
+        "row 0 waited out the spent search quota: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        rows[0]["data"].get("clientWaits").is_none(),
         "{}",
         outcome.structured_content
     );
-    let kinds = waited
-        .iter()
-        .map(|wait| wait["kind"].to_string())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(kinds.len(), waited.len(), "summed by kind: {waited:?}");
-    // Row 1 answers and never carries row 0's wait for the spent search
-    // quota.
     assert_eq!(
-        rows[1]["data"]["repositories"][0]["repo"], "d",
+        octocode_tool_github::test_support::repository_rows(&rows[1]["data"])[0]["repo"],
+        "d",
         "{}",
         outcome.structured_content
     );
     assert!(
         rows[1]["data"].get("clientWaits").is_none(),
-        "row 0's wait stays on row 0: {}",
+        "{}",
         outcome.structured_content
     );
-    // A row with nothing to wait for (the quota reset, no other row in
-    // flight) says nothing.
     let alone = call(
         &runtime,
         "ghSearchRepo",
@@ -187,7 +175,7 @@ async fn each_row_discloses_its_own_client_waits() {
     .expect("an unpaced row");
     assert!(
         row_data(&alone).get("clientWaits").is_none(),
-        "the row that waited for nothing: {}",
+        "{}",
         alone.structured_content
     );
     runtime.close().await;
@@ -367,23 +355,13 @@ async fn an_mcp_row_sleeps_a_quota_wait_past_the_reply_budget_up_to_it() {
         "the named wait is the quota's: {payload}"
     );
     assert_eq!(data["next"]["retry"]["tool"], "ghSearchCode", "{payload}");
-    let slept: u64 = data["clientWaits"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the part slept is disclosed: {payload}"))
-        .iter()
-        .filter_map(|wait| wait["ms"].as_u64())
-        .sum();
+    assert!(data.get("clientWaits").is_none(), "{payload}");
     let budget = reset_in / 20;
-    assert!(
-        u128::from(slept) >= budget.as_millis() * 8 / 10
-            && u128::from(slept) < reset_in.as_millis(),
-        "slept up to the reply budget, not the whole wait: {payload}"
-    );
+    let total_elapsed = asked.elapsed();
     assert_eq!(code_searches(&server).await, 1, "the search is not re-sent");
     assert!(
-        asked.elapsed() < reset_in,
-        "the row answered before the quota reset: {:?}",
-        asked.elapsed()
+        total_elapsed >= budget * 8 / 10 && total_elapsed < reset_in,
+        "the row waited up to the reply budget ({budget:?}) and answered before the quota reset: {total_elapsed:?}"
     );
     runtime.close().await;
 }
@@ -402,12 +380,7 @@ async fn a_caller_budget_and_the_cli_wait_out_the_quota_the_reply_budget_refuses
     };
     let waited = |row: &serde_json::Value, shown: &serde_json::Value| {
         assert_eq!(row["status"], "empty", "{shown}");
-        assert!(
-            row["data"]["clientWaits"]
-                .as_array()
-                .is_some_and(|waits| !waits.is_empty()),
-            "the wait is disclosed: {shown}"
-        );
+        assert!(row["data"].get("clientWaits").is_none(), "{shown}");
     };
     // MCP, with the caller's own budget.
     let workspace = Workspace::new();
@@ -501,23 +474,13 @@ async fn a_continuation_page_carries_none_of_the_first_pages_waits() {
     .await
     .expect("page 1");
     let data = row_data(&first);
-    assert!(
-        data["clientWaits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|wait| wait["kind"] == "quotaPacing" && wait["ms"].as_i64() > Some(0)),
-        "page 1 keeps its own wait: {data}"
-    );
+    assert!(data.get("clientWaits").is_none(), "{data}");
     let next = first.structured_content["next"]["input"].clone();
     assert!(next.is_object(), "page 1 offers page 2: {data}");
     let second = call(&runtime, "ghSearchCode", next).await.expect("page 2");
     let data = row_data(&second);
     assert!(data["files"].is_array(), "page 2 is served: {data}");
-    assert!(
-        data.get("clientWaits").is_none(),
-        "page 2 carries none of page 1's waits: {data}"
-    );
+    assert!(data.get("clientWaits").is_none(), "{data}");
     runtime.close().await;
 }
 
@@ -582,6 +545,20 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
         )))
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+            r#"{
+                "sha": "0123456789abcdef0123456789abcdef01234567",
+                "truncated": false,
+                "tree": [
+                    {"path": "a.txt", "mode": "100644", "type": "blob"},
+                    {"path": "b.txt", "mode": "100644", "type": "blob"}
+                ]
+            }"#,
+        )))
+        .mount(&server)
+        .await;
     let workspace = Workspace::new();
     let runtime = workspace.runtime_with(
         &[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))],
@@ -590,6 +567,7 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
             ..crate::support::FIXTURE_LIMITS
         },
     );
+    let started = std::time::Instant::now();
     let outcome = call(
         &runtime,
         "ghGetFileContent",
@@ -604,34 +582,37 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
     )
     .await
     .expect("batch");
-    let disclosing = (0..2)
-        .filter(|&index| {
-            outcome.structured_content["results"][index]["data"]["clientWaits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|wait| wait["kind"] == "secondaryLimit" && wait["ms"].as_i64() > Some(0))
-        })
-        .count();
-    assert_eq!(
-        disclosing, 1,
-        "one row discloses the warm-up's wait: {}",
-        outcome.structured_content
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(800),
+        "waited out the warm-up's retry-after: {:?}",
+        started.elapsed()
     );
+    for index in 0..2 {
+        assert!(
+            outcome.structured_content["results"][index]["data"]["content"]
+                .as_str()
+                .is_some_and(|content| content.starts_with("1:hello")),
+            "{}",
+            outcome.structured_content
+        );
+        assert!(
+            outcome.structured_content["results"][index]["data"]
+                .get("clientWaits")
+                .is_none(),
+            "{}",
+            outcome.structured_content
+        );
+    }
     runtime.close().await;
 }
 
 /// Results each extension's mock code search holds.
 const CODE_RESULTS: usize = 12;
 
-/// The `per_page` of the third page's read in a `limit: 4` walk over two
-/// extensions (two results each a page): twice a page.
-const DOUBLED_PAGE: &str = "4";
-
-/// A mock code search per extension that reports the quota GitHub would: the
-/// first pages at a small `limit` leave plenty, then on the provider page the
-/// walk doubles to (`DOUBLED_PAGE` results) `rs` leaves one search, `ts` spends
-/// the last, and the reset is an hour away.
+/// A mock code search per extension that reports the quota GitHub would:
+/// `rs` leaves one search, `ts` spends the last, and the reset is an hour
+/// away. A `limit: 4` walk's first page reads each extension's one provider
+/// page, which holds every later page of the walk.
 fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
     move |extension: &str| {
         struct Quota(
@@ -641,14 +622,10 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
         );
         impl wiremock::Respond for Quota {
             fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
-                let whole = request
-                    .url
-                    .query_pairs()
-                    .any(|(key, value)| key == "per_page" && value == DOUBLED_PAGE);
                 self.2
                     .respond(request)
                     .insert_header("x-ratelimit-limit", "10")
-                    .insert_header("x-ratelimit-remaining", if whole { self.0 } else { "9" })
+                    .insert_header("x-ratelimit-remaining", self.0)
                     .insert_header("x-ratelimit-reset", self.1.to_string().as_str())
                     .insert_header("x-ratelimit-resource", "code_search")
             }
@@ -673,9 +650,10 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
 }
 
 /// A continuation whose searches its journal answers needs no quota: with the
-/// code-search quota spent and its reset past the request deadline, page 4 of
-/// a multi-extension walk (read from the pages page 3 recorded) is served,
-/// while a fresh search in the same state is refused before it is sent.
+/// code-search quota spent and its reset past the request deadline, the later
+/// pages of a multi-extension walk (read from the provider pages page 1
+/// recorded) are served with nothing sent, while a fresh search in the same
+/// state is refused before it is sent.
 #[tokio::test]
 async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
     let server = MockServer::builder().start().await;
@@ -716,24 +694,25 @@ async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
     let data = row_data(&first);
     let next = first.structured_content["next"]["input"].clone();
     assert!(next.is_object(), "page 1 offers page 2: {data}");
-    let second = call(&runtime, "ghSearchCode", next).await.expect("page 2");
-    let data = row_data(&second);
-    let next = second.structured_content["next"]["input"].clone();
-    assert!(next.is_object(), "page 2 offers page 3: {data}");
-    // Page 3 reads the provider page the walk doubles to, which holds page 4
-    // too; its answers report the quota spent.
-    let third = call(&runtime, "ghSearchCode", next).await.expect("page 3");
-    let data = row_data(&third);
-    let next = third.structured_content["next"]["input"].clone();
-    assert!(next.is_object(), "page 3 offers page 4: {data}");
+    // Page 1's answers reported the quota spent.
     let sent = server.received_requests().await.expect("recorded").len();
-    let fourth = call(&runtime, "ghSearchCode", next).await.expect("page 4");
-    let data = row_data(&fourth);
-    assert!(data["files"].is_array(), "page 4 is served: {data}");
+    let mut next = next;
+    for page in 2..=4 {
+        let later = call(&runtime, "ghSearchCode", next)
+            .await
+            .expect("later page");
+        let data = row_data(&later);
+        assert!(data["files"].is_array(), "page {page} is served: {data}");
+        next = later.structured_content["next"]["input"].clone();
+        assert!(
+            page == 4 || next.is_object(),
+            "page {page} offers more: {data}"
+        );
+    }
     assert_eq!(
         server.received_requests().await.expect("recorded").len(),
         sent,
-        "the journal answered page 4: nothing was sent"
+        "the journal answered the later pages: nothing was sent"
     );
     let fresh = call(
         &runtime,
@@ -813,11 +792,16 @@ async fn a_clone_discloses_its_git_admission_cooldown_on_its_own_row() {
             .filter(|request| request.url.path().starts_with("/api/v3/repos/"))
             .count()
     };
-    let clone = call(
-        &runtime,
-        "ghCloneRepo",
-        json_fixture(r#"{"owner": "a", "repo": "b", "ref": "main"}"#),
-    );
+    let clone_started = std::time::Instant::now();
+    let clone = async {
+        let out = call(
+            &runtime,
+            "ghCloneRepo",
+            json_fixture(r#"{"owner": "a", "repo": "b", "ref": "main"}"#),
+        )
+        .await;
+        (out, clone_started.elapsed())
+    };
     let trigger = async {
         // Once the clone's commit lookup is in flight, another call meets
         // the abuse limit: the key cools down for 3 s.
@@ -831,6 +815,7 @@ async fn a_clone_discloses_its_git_admission_cooldown_on_its_own_row() {
     };
     let searched = async {
         let before = trigger.await;
+        let search_started = std::time::Instant::now();
         // Its own request id: the clone runs beside it.
         let search = runtime
             .run(
@@ -842,9 +827,9 @@ async fn a_clone_discloses_its_git_admission_cooldown_on_its_own_row() {
             )
             .await
             .expect("the search row");
-        (before, search)
+        (before, search, search_started.elapsed())
     };
-    let (clone, (before, search)) = tokio::join!(clone, searched);
+    let ((clone, clone_elapsed), (before, search, search_elapsed)) = tokio::join!(clone, searched);
     let clone = clone.expect("the clone row");
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(
@@ -852,35 +837,12 @@ async fn a_clone_discloses_its_git_admission_cooldown_on_its_own_row() {
         before,
         "no API read of the clone followed the cooldown: its wait is git's"
     );
-    let waits = row_data(&clone)["clientWaits"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
     assert!(
-        waits
-            .iter()
-            .any(|wait| wait["kind"] == "secondaryLimit" && wait["ms"].as_i64() > Some(0)),
-        "the clone row discloses its git admission wait: {}",
-        clone.structured_content
+        clone_elapsed >= std::time::Duration::from_millis(2500)
+            && search_elapsed >= std::time::Duration::from_millis(2500),
+        "both git admission ({clone_elapsed:?}) and search ({search_elapsed:?}) waited out the 3 s secondary cooldown"
     );
-    // Each row carries its own share of the one cooldown, never the other's:
-    // the search waited all of it before its retry, the clone only what was
-    // left once its commit lookup answered.
-    let secondary = |data: &serde_json::Value| {
-        data["clientWaits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|wait| wait["kind"] == "secondaryLimit")
-            .filter_map(|wait| wait["ms"].as_i64())
-            .sum::<i64>()
-    };
-    let (cloned, searched) = (secondary(row_data(&clone)), secondary(row_data(&search)));
-    assert!(
-        searched >= 2500 && cloned < searched,
-        "clone {cloned} ms, search {searched} ms: {} / {}",
-        clone.structured_content,
-        search.structured_content
-    );
+    assert!(row_data(&clone).get("clientWaits").is_none());
+    assert!(row_data(&search).get("clientWaits").is_none());
     runtime.close().await;
 }

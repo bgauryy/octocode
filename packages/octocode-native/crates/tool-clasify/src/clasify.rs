@@ -1,7 +1,7 @@
 //! Public `clasify`: typed judgments and model discovery. Evaluation rows
 //! hold keyed `noul`/`choice`/`score`/`box` questions over
 //! exactly one input: the caller's literal `content`, a `source` captured
-//! completely through the authorized readers ([`source_capture`](octocode_tools_shared::source_capture)), or
+//! completely through the authorized readers ([`source_capture`](crate::source_capture)), or
 //! `resources`, each judged whole as a `source` is. The row
 //! returns the provider's validated answers, the answering model and usage,
 //! and source provenance; never a body. A source the provider window refuses
@@ -14,13 +14,11 @@
 //! alike. Every call's evaluations are fresh provider requests; nothing is
 //! saved. Identical evaluations inside one call (same provider request
 //! payload) share one request and are counted once.
+use crate::judgment::{ClassificationError, Evaluator, Judged, shared::Evaluations};
+use crate::source_capture::{Captured, SourceReader};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::response::result::ErrorClass;
 use octocode_runtime_base::security::CheckedQuery;
-use octocode_tools_shared::judgment::{
-    ClassificationError, Evaluator, Judged, shared::Evaluations,
-};
-use octocode_tools_shared::source_capture::{Captured, SourceReader};
 use serde_json::{Value, json};
 
 mod across;
@@ -33,6 +31,7 @@ mod preview;
 mod recovery;
 mod reply;
 mod rows;
+mod scout;
 pub mod sections;
 pub mod units;
 mod view;
@@ -56,8 +55,9 @@ struct Row {
     /// What the judge reads beside every unit, unjudged: the row's goal and
     /// its `background` ([`rows::judge_context`]).
     context: Option<String>,
-    /// The row's own `mainGoal` and `background`, which a call emitted for
-    /// it carries again ([`rows::carry_brief`]).
+    /// The call's `mainGoal`, which every row's judge reads, and the row's
+    /// own `background`, which a call emitted for it carries again
+    /// ([`rows::carry_background`]).
     goal: Option<String>,
     background: Option<String>,
     model: Option<String>,
@@ -114,9 +114,12 @@ enum Target {
 /// Evaluate every row; a failed row keeps its own error and never hides a
 /// sibling's answers. The shared runtime merges admission failures back
 /// into their original positions and sanitizes the complete envelope.
+/// `goal` is the call's `mainGoal`, stated once beside `queries`: the goal
+/// every row's judge reads ([`rows::judge_context`]).
 pub fn call(
     evaluator: &Evaluator,
     rows: &[CheckedQuery],
+    goal: Option<&str>,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     section_runtime: sections::Runtime<'_>,
@@ -124,7 +127,7 @@ pub fn call(
     if !evaluator.is_configured() {
         return Err(ExecutionError::WorkerFailed);
     }
-    let parsed = parse_rows(rows);
+    let parsed = parse_rows(rows, goal);
     let gate = evaluator.gate();
     let evaluations = Evaluations::default();
     let section_budget = sections::Budget::new(dispatcher.limits().selection);
@@ -146,6 +149,7 @@ pub fn call(
                     if let Some(saved) = &row.saved_page {
                         return RowOutcome::Combined(Box::new(combined::Combined {
                             output: units::saved_details(saved),
+                            spent: None,
                         }));
                     }
                     match &row.input {
@@ -288,7 +292,15 @@ fn shaped(
             )),
         ),
         RowOutcome::Preview(data) => (data, None),
-        RowOutcome::Combined(combined) => (combined.output, None),
+        RowOutcome::Combined(combined) => {
+            let value = combined.finish();
+            let source = match &row.input {
+                Input::Judge(Target::Source(source)) => Some(source),
+                _ => None,
+            };
+            across.judged(index, row, source, None, &typed_answers(row, &value));
+            (value, None)
+        }
         RowOutcome::Units(Ok(units)) => (units.finish(), None),
         RowOutcome::Units(Err(error)) => (
             failed(row, &error, None, can_resume),
@@ -300,17 +312,24 @@ fn shaped(
             related,
         } => {
             for resource in &resources {
-                if let RowOutcome::Judgment {
-                    judged: Ok(judged), ..
-                } = &resource.outcome
-                {
-                    across.judged(
+                match &resource.outcome {
+                    RowOutcome::Judgment {
+                        judged: Ok(judged), ..
+                    } => across.judged(
                         index,
                         row,
                         resource.source.as_ref(),
                         Some(&resource.key),
                         &judged.answers,
-                    );
+                    ),
+                    RowOutcome::Combined(combined) => across.judged(
+                        index,
+                        row,
+                        resource.source.as_ref(),
+                        Some(&resource.key),
+                        &typed_answers(row, &combined.output),
+                    ),
+                    _ => {}
                 }
             }
             // Each resource keeps its own error; a row none of whose
@@ -397,6 +416,24 @@ fn mark_default(models: &mut Value, model: &str) {
     }
 }
 
+/// A combined row's answers in question order, each with its question's
+/// type, as a judgment states them; a question it has no answer for is
+/// `null`.
+fn typed_answers(row: &Row, output: &Value) -> Vec<Value> {
+    row.keys
+        .iter()
+        .zip(&row.questions)
+        .map(|(key, question)| match output["answers"].get(key) {
+            Some(Value::Object(answer)) => {
+                let mut typed = answer.clone();
+                typed.insert("type".into(), question["type"].clone());
+                Value::Object(typed)
+            }
+            _ => Value::Null,
+        })
+        .collect()
+}
+
 pub enum RowOutcome {
     Preview(Value),
     Judgment {
@@ -404,7 +441,7 @@ pub enum RowOutcome {
         captured: Option<Box<Captured>>,
         assets: Option<Value>,
         /// The evaluation's identity: rows with one share one request.
-        identity: Option<octocode_tools_shared::judgment::shared::Identity>,
+        identity: Option<crate::judgment::shared::Identity>,
         /// What its requests were planned at before any was sent.
         price: Option<reply::Price>,
     },
@@ -438,12 +475,9 @@ fn settle_shared_spend(outcomes: &mut [RowOutcome]) {
         .flat_map(|outcome| match outcome {
             RowOutcome::Resources { resources, .. } => resources
                 .iter_mut()
-                .map(|resource| Asker::Judgment(&mut resource.outcome))
+                .flat_map(|resource| askers(&mut resource.outcome))
                 .collect::<Vec<_>>(),
-            RowOutcome::Units(Ok(units)) => {
-                units.spends.iter_mut().map(Asker::Unit).collect::<Vec<_>>()
-            }
-            other => vec![Asker::Judgment(other)],
+            other => askers(other),
         })
         .collect::<Vec<_>>();
     let mut lead = std::collections::HashMap::new();
@@ -460,6 +494,20 @@ fn settle_shared_spend(outcomes: &mut [RowOutcome]) {
     }
 }
 
+/// The askers of one outcome: each request of a units or combined row, else
+/// the outcome's own judgment.
+fn askers(outcome: &mut RowOutcome) -> Vec<Asker<'_>> {
+    match outcome {
+        RowOutcome::Units(Ok(units)) => units.spends.iter_mut().map(Asker::Unit).collect(),
+        RowOutcome::Combined(combined) => combined
+            .spent
+            .iter_mut()
+            .flat_map(|spent| spent.spends.iter_mut().map(Asker::Unit))
+            .collect(),
+        other => vec![Asker::Judgment(other)],
+    }
+}
+
 /// One asker of an evaluation: a row's judgment or one unit of a units row.
 enum Asker<'a> {
     Judgment(&'a mut RowOutcome),
@@ -467,7 +515,7 @@ enum Asker<'a> {
 }
 
 impl Asker<'_> {
-    fn identity(&self) -> Option<octocode_tools_shared::judgment::shared::Identity> {
+    fn identity(&self) -> Option<crate::judgment::shared::Identity> {
         match self {
             Asker::Judgment(RowOutcome::Judgment { identity, .. }) => *identity,
             Asker::Unit(spend) => spend.identity,

@@ -138,3 +138,36 @@ fn a_page_size_beside_a_cursor_is_left_for_the_opened_cursor() {
         crate::contracts::validate("localSearch", input).expect_err("refused");
     }
 }
+
+#[test]
+fn history_item_bots_drops_without_discussion_and_stays_when_comments_apply() {
+    let summary = json!({
+        "queries": [{
+            "operation": "pullRequest",
+            "owner": "o",
+            "repo": "r",
+            "number": 1,
+            "bots": false
+        }]
+    });
+    let (cleaned, notes) = normalized_readings("ghGetHistoryItem", summary);
+    assert!(cleaned["queries"][0].get("bots").is_none(), "{cleaned}");
+    assert!(
+        notes.iter().any(|msg| msg.contains("bots dropped")),
+        "{notes:?}"
+    );
+
+    let issue_match = json!({
+        "queries": [{
+            "operation": "issue",
+            "owner": "o",
+            "repo": "r",
+            "number": 7,
+            "matchString": ["needle"],
+            "bots": false
+        }]
+    });
+    let (kept, notes) = normalized_readings("ghGetHistoryItem", issue_match.clone());
+    assert_eq!(kept, issue_match);
+    assert!(notes.is_empty(), "{notes:?}");
+}

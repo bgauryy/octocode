@@ -21,6 +21,9 @@ fn plan(omit: Vec<Omit>, holders: Vec<Holder>, batch: Batch) -> Plan {
         batch,
         refs: Vec::new(),
         outline: Vec::new(),
+        hits: Vec::new(),
+        summaries: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -47,6 +50,17 @@ fn recovered(plan: &Plan, envelope: &Value, row: usize, path: &[String]) -> Opti
     let data = &envelope["results"][row]["data"];
     if let Some(value) = data.pointer(&crate::json_pointer::of(path)) {
         return Some(value.clone());
+    }
+    // A hit the stage wrote as a hit string reads back from it.
+    if let Some(at) = path.iter().position(|step| step == "matches")
+        && path.len() > at + 2
+        && let Some(Value::String(text)) = data.pointer(&crate::json_pointer::of(&path[..at + 2]))
+        && let Some(value) = crate::response::symbol_outline::hit_row(text).and_then(|hit| {
+            hit.pointer(&crate::json_pointer::of(&path[at + 2..]))
+                .cloned()
+        })
+    {
+        return Some(value);
     }
     for entry in &plan.omit {
         let Some(bound) = bound_by(&entry.at, path) else {
@@ -306,5 +320,40 @@ fn rows_are_compared_as_executed_text() {
     assert_eq!(
         same_data(&rows, false),
         vec![None, None, None, None, Some(1), None, None, None]
+    );
+}
+
+/// A hit on its declaration's own line names nothing a reader lacks: the
+/// declaration row states that line, so the hit leaves its `declares` tag
+/// out; a hit inside a declaration keeps `in`, and one that declares a
+/// declaration on another line keeps `declares`.
+#[test]
+fn a_hit_on_its_declarations_line_leaves_declares_out() {
+    let mut data = json!({"files": [{
+        "path": "src/key_order.rs",
+        "declarations": [
+            {"symbolName": "reorder", "kind": "function", "line": 254, "endLine": 274},
+            {"symbolName": "Pass", "kind": "struct", "line": 160, "endLine": 164}
+        ],
+        "matches": [
+            {"line": 254, "value": "fn reorder() {", "declaration": 0},
+            {"line": 260, "value": "x", "enclosing": 0},
+            {"line": 158, "value": "#[derive(Debug)]", "declaration": 1}
+        ]
+    }]});
+    let data = data.as_object_mut().expect("data");
+    apply_on(crate::id::ToolId::LocalSearch, data);
+    assert_eq!(
+        data["files"][0]["matches"],
+        json!([
+            "254:fn reorder() {",
+            "260:x (in 0)",
+            "158:#[derive(Debug)] (declares 1)"
+        ]),
+        "{data:?}"
+    );
+    assert_eq!(
+        data["files"][0]["declarations"],
+        json!(["254-274:function reorder", "160-164:struct Pass"])
     );
 }

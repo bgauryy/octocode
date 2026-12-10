@@ -54,7 +54,7 @@ export const sections: ContractInput['sections'] = {
         default: null,
         displayDefault: '<workspace>/.octocode/graph',
         description:
-          "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
+          "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
         notes:
           'Home-only, so a repository cannot choose where Octocode writes.',
         env: {
@@ -74,8 +74,7 @@ export const sections: ContractInput['sections'] = {
         values: ['default', 'full', 'local', 'github'],
         description:
           'Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, astSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it.',
-        notes:
-          'Home-only, so a repository cannot choose a preset.',
+        notes: 'Home-only, so a repository cannot choose a preset.',
         env: {
           name: 'OCTOCODE_TOOLS_PRESET',
           dotenv: 'home',
@@ -113,7 +112,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          'Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.',
+          'Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.',
         notes:
           'Home-only, so a repository can turn it off for MCP but cannot turn it on.',
         env: {
@@ -148,7 +147,7 @@ export const sections: ContractInput['sections'] = {
         type: 'enum',
         values: ['prompt', 'off', 'auto'],
         description:
-          'Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.',
+          'Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto.',
         env: {
           name: 'OCTOCODE_LSP_AUTO_INSTALL',
           dotenv: 'home',
@@ -159,7 +158,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          'Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries.',
+          'Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries.',
         env: {
           name: 'OCTOCODE_TRUST_PROJECT_LSP_CONFIG',
           dotenv: 'home',
@@ -182,7 +181,7 @@ export const sections: ContractInput['sections'] = {
         type: 'enum',
         values: ['targeted', 'all', 'off'],
         description:
-          "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+          "Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold.",
         env: {
           name: 'OCTOCODE_LSP_PREWARM',
           normalize: 'lower',
@@ -197,7 +196,7 @@ export const sections: ContractInput['sections'] = {
         type: 'boolean',
         default: false,
         description:
-          "Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them.",
+          'Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them.',
         env: {
           name: 'OCTOCODE_REDACT_EMAILS',
           dotenv: 'home',
@@ -215,11 +214,20 @@ export const sections: ContractInput['sections'] = {
           workspaceNarrowsTo: 'true',
         },
       },
+      minifyDefault: {
+        type: 'boolean',
+        default: false,
+        description:
+          'false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.',
+        env: {
+          name: 'OCTOCODE_MINIFY_DEFAULT',
+        },
+      },
       mcpResult: {
         type: 'enum',
-        values: ['json', 'text'],
+        values: ['json', 'text', 'yaml'],
         description:
-          'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON.',
+          'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON; yaml sends the JSON result\'s same tree as YAML, multi-line text as literal blocks without escapes.',
         env: {
           name: 'OCTOCODE_MCP_RESULT',
           normalize: 'lower',
@@ -228,29 +236,20 @@ export const sections: ContractInput['sections'] = {
       },
     },
   },
-  security: {
-    title: 'Security',
-    fields: {
-      credentialFiles: {
-        type: 'enum',
-        typeName: 'CredentialFilesPolicy',
-        values: ['withhold', 'allow'],
-        description:
-          'Whether local read and search tools may read the known credential files (.env and .env.*, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace and allowed paths so results match ripgrep. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved local results in memory, so a cursor ends with its process.',
-        notes:
-          'Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.',
-        env: {
-          name: 'OCTOCODE_CREDENTIAL_FILES',
-          dotenv: 'home',
-          normalize: 'lower',
-          workspaceNarrowsTo: 'withhold',
-        },
-      },
-    },
-  },
   storage: {
     title: 'Runtime storage',
     fields: {
+      cache: {
+        type: 'boolean',
+        default: true,
+        description:
+          'Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.',
+        env: {
+          name: 'OCTOCODE_CACHE',
+          dotenv: 'home',
+          workspaceNarrowsTo: 'false',
+        },
+      },
       mode: {
         type: 'enum',
         typeName: 'StorageMode',
@@ -268,7 +267,7 @@ export const sections: ContractInput['sections'] = {
         type: 'string',
         default: '5GiB',
         description:
-          'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the one just published stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
+          'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
         env: {
           name: 'OCTOCODE_CLONE_CACHE_LIMIT',
           dotenv: 'home',

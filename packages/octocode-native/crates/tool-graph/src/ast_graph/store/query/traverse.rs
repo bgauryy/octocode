@@ -53,7 +53,7 @@ impl Query<'_> {
                 .node_ids()
                 .filter(|id| self.g.t.nodes[*id as usize].kind == NodeKind::File)
                 .collect::<Vec<_>>();
-            files.sort_by(|a, b| self.g.key(*a).cmp(self.g.key(*b)));
+            files.sort_by(|a, b| self.g.key_order(*a, *b));
             return Ok(files);
         }
         sources
@@ -393,7 +393,7 @@ impl Query<'_> {
                 ));
             }
         }
-        if how.filter.kinds.contains(&EdgeKind::Calls) {
+        if how.filter.binds() {
             for weaker in [Confidence::Medium, Confidence::Low] {
                 if weaker <= how.filter.weakest {
                     continue;
@@ -501,8 +501,10 @@ impl Query<'_> {
         let direction = self.flags.direction.unwrap_or(Direction::Out);
         let mut out = path(g, from, to, direction, &filter, self.cancel)?;
         out.value["interpretation"] = json!({"kind":"candidate","conditionCompatibility":"notAssessed","execution":"notObserved"});
-        if filter.kinds.contains(&EdgeKind::Calls) {
+        if filter.binds() {
             out.value["confidence"] = json!(filter.weakest.as_str());
+        }
+        if filter.kinds.contains(&EdgeKind::Calls) {
             out.value["coverage"] = g.coverage(from);
         }
         if out.value["found"] == false {
@@ -562,13 +564,22 @@ impl Query<'_> {
         // What the ranking counts is one static fact of the walk: stated once,
         // in `rankBy` and `testEdges`, with the first page (a fresh request's
         // `edges` and defaulted `confidence` are dropped as echoes of its
-        // query), never repeated by the pages after it.
+        // query), never repeated by the pages after it. The default ranking
+        // of the kind asked is the output description's: not restated.
         let mut extra = Map::new();
         if first_page(self.options) {
-            extra.insert(
-                "rankBy".into(),
-                json!(ranking(&filter, direction, self.flags.rank_by)),
-            );
+            let ranked = ranking(&filter, direction, self.flags.rank_by);
+            let default = if natural == EdgeKind::Calls {
+                format!(
+                    "fanIn of calls (confidence {})",
+                    super::flags::DEFAULT_CONFIDENCE.as_str()
+                )
+            } else {
+                "fanIn of imports".to_owned()
+            };
+            if ranked != default {
+                extra.insert("rankBy".into(), json!(ranked));
+            }
             extra.insert("testEdges".into(), json!("excluded"));
         }
         Ok(run_page(self.options, self.g, extra, page))
@@ -577,7 +588,7 @@ impl Query<'_> {
 
 /// What a `hubs` page ranks by: the row value it sorts on, the edge kinds
 /// counted (reversed for a PageRank over outgoing edges), what weights them
-/// and, when calls are among them, the weakest call confidence.
+/// and, when name-bound kinds are among them, the weakest confidence.
 fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String {
     let kinds = filter
         .kinds
@@ -593,7 +604,7 @@ fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String
         }
         (RankBy::PageRank, _) => format!("pageRank of {kinds} weighted by sites"),
     };
-    if filter.kinds.contains(&EdgeKind::Calls) {
+    if filter.binds() {
         format!("{ranked} (confidence {})", filter.weakest.as_str())
     } else {
         ranked

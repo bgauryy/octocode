@@ -2,15 +2,15 @@
 
 The agent brainstorms options for a decision or tries to refute a plan. It searches for and against each claim, checks every quote on its source page, and recommends one option. Each answer shows a confidence level, the strongest objection and the cheapest next test. The agent's instructions are in [SKILL.md](SKILL.md).
 
-Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer`.
+Use it for: "brainstorm ways to cut CI time", "challenge our move to Kafka", "form hypotheses for this regression", "prove this claim", "which of these libraries is best supported?". For one fact, just ask. For a choice inside your own code, use `octocode-engineer` when installed.
 
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-brainstorming --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-brainstorming --platform codex --project-dir .
 ```
 
-`--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`. Add `--global` to install for every project. Requirements: Node.js. Optional: `pdftotext`, to check quotes in PDFs, and GitHub sign-in (`npx -y octocode-mcp auth login`).
+`--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`. Add `--global` to install for every project. Requirements: Node.js. Optional: `pdftotext`, to check quotes in PDFs, and GitHub sign-in (`npx -y @octocodeai/octocode-mcp auth login`).
 
 ## Add search keys (optional)
 
@@ -27,7 +27,7 @@ Save a key one of these ways. Humans and agents use the same commands; an agent 
 
 | Where | How | Applies to |
 |---|---|---|
-| Home `.env` (recommended) | `npx -y octocode-mcp config set TAVILY_API_KEY --stdin`, then paste the key | All projects |
+| Home `.env` (recommended) | `npx -y @octocodeai/octocode-mcp config set TAVILY_API_KEY --stdin`, then paste the key | All projects |
 | Project `.env` | Add the line `TAVILY_API_KEY=...` to `<project>/.octocode/.env` | This project, if the key is not in your home `.env` |
 | MCP client config | `"env": {"TAVILY_API_KEY": "..."}` in the Octocode server entry | That client |
 | One command | `TAVILY_API_KEY=... node <skill-folder>/scripts/search.mjs --query "..."` | That run |
@@ -42,18 +42,20 @@ Check which keys are set, and where each comes from, without showing values:
 node <skill-folder>/scripts/keys.mjs list TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY
 ```
 
-To remove a key from the home `.env`, run `npx -y octocode-mcp config unset TAVILY_API_KEY`.
+To remove a key from the home `.env`, run `npx -y @octocodeai/octocode-mcp config unset TAVILY_API_KEY`.
 
 `<skill-folder>` is where `skill install` put the skill, for example `.agents/skills/octocode-brainstorming`.
 
 ### Proxy endpoints (advanced)
 
-To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` or `DEEPSEEK_BASE_URL`. Set these only in the process environment or your home `.env`, for example with `npx -y octocode-mcp config set EXA_BASE_URL https://gateway.example.com`. A project `.env` cannot set them, so a cloned repository cannot redirect your key. Each vendor's default URL, request fields and costs: [search APIs](references/search-apis.md).
+To send a vendor's requests through your own gateway, set `TAVILY_BASE_URL`, `EXA_BASE_URL`, `SERPER_BASE_URL` or `DEEPSEEK_BASE_URL`. Set these only in the process environment or your home `.env`, for example with `npx -y @octocodeai/octocode-mcp config set EXA_BASE_URL https://gateway.example.com`. A project `.env` cannot set them, so a cloned repository cannot redirect your key. Each vendor's default URL, request fields and costs: [search APIs](references/search-apis.md).
 
 ## What you get
 
-- **The answer:** a recommendation, a table of the deciding claims (`proven`, `contradicted` or `unresolved`, with sources on each side), the strongest objection, the next test and the gaps left open.
-- **Working files:** `<project>/.octocode/tmp/octocode-brainstorming/<run>/` holds the plan, the evidence ledgers and downloads. Safe to delete.
+- **The answer:** a recommendation, a table of the deciding claims (`supported`, `contradicted` or `unresolved`, with sources on each side), the strongest objection, the next test and the gaps left open.
+- **Hypothesis testing:** competing explanations, discriminating predictions, controls, falsifiers and explicit inconclusive outcomes; surviving alternatives remain visible.
+- **Proof protocols:** the [menu](references/proof-protocols.md#protocol-menu) selects formal proof, reproducible demonstration, causal/statistical testing or independent corroboration according to the claim. Each argument states its evidence, assumptions and limits.
+- **Working files:** `<project>/.octocode/tmp/octocode-brainstorming/<run>/` holds the plan, preserved protocol snapshots, source ledgers, raw POC results and downloads. Safe to delete after the result no longer needs them.
 - **Saved report:** `<project>/.octocode/octocode-brainstorming/<date>-<slug>.md`, when you ask for one. View your saved reports as HTML with `node <skill-folder>/scripts/render-report.mjs <project>/.octocode --open`.
 
 ## Troubleshooting
@@ -76,11 +78,11 @@ Each script takes `--help`.
 | Script | What it does |
 |---|---|
 | `keys.mjs` | Lists, checks and saves the search keys. |
-| `search.mjs` | Searches every configured vendor and merges the results. |
-| `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. |
+| `search.mjs` | Searches every configured vendor and merges the results. Literal flag queries work as `--query '--no-install'` or `--query=--lang=ts`. |
+| `read-page.mjs` | Finds phrases on a page, so quotes are copied exactly. Search CLI flags with `--grep '--no-install'` or `--grep=--lang=ts`; values are literal, including `--help`. |
 | `verify-claims.mjs` | Checks that each quote is on its page. |
 | `fetch-asset.mjs` | Shows a download plan, then saves PDF or data evidence once approved. |
-| `pool-options.mjs`, `research-tree.mjs` | Merge options; check the research plan and its coverage. |
+| `pool-options.mjs`, `research-tree.mjs` | Count option novelty; validate hypothesis protocols/revisions/POC records and list unresolved claims with their next checks. |
 | `render-report.mjs`, `residue-scan.mjs` | Render reports as HTML; find tool leftovers in a draft. |
 
 Maintainers: this folder's `package.json` builds `scripts/keys.mjs` from `@octocodeai/config` (`yarn build`). Edit `src/keys.mjs`, not the built file. Run `yarn test` to test.

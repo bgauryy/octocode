@@ -31,11 +31,11 @@ export function blankLiterals(text: string): string {
     kept = end;
   };
   const ident = /[A-Za-z0-9_]/;
-  const opener = /[/r"']/g;
-  const rawOpener = /r(#*)"/y;
+  const opener = /[/rbc"']/g;
+  const rawOpener = /(?:b|c)?r(#*)"/y;
   let i = 0;
   while (i < text.length) {
-    // Only these four characters can open a comment or a literal; the source between them stays as it is.
+    // Only these characters can open a comment or a literal; the source between them stays as it is.
     opener.lastIndex = i;
     const found = opener.exec(text);
     if (!found) break;
@@ -43,24 +43,37 @@ export function blankLiterals(text: string): string {
     const c = found[0];
     rawOpener.lastIndex = i;
     const raw =
-      c === 'r' && !ident.test(text[i - 1] ?? '') ? rawOpener.exec(text) : null;
+      (c === 'r' || c === 'b' || c === 'c') && !ident.test(text[i - 1] ?? '')
+        ? rawOpener.exec(text)
+        : null;
     if (c === '/' && text[i + 1] === '/') {
       const end = text.indexOf('\n', i);
       const stop = end === -1 ? text.length : end;
       blank(i, stop);
       i = stop;
     } else if (c === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2);
-      const stop = end === -1 ? text.length : end + 2;
-      blank(i, stop);
-      i = stop;
+      let depth = 1;
+      let j = i + 2;
+      while (j < text.length && depth > 0) {
+        if (text[j] === '/' && text[j + 1] === '*') {
+          depth += 1;
+          j += 2;
+        } else if (text[j] === '*' && text[j + 1] === '/') {
+          depth -= 1;
+          j += 2;
+        } else {
+          j += 1;
+        }
+      }
+      blank(i, j);
+      i = j;
     } else if (raw) {
       const hashes = raw[1] ?? '';
-      const open = i + 1 + hashes.length + 1;
+      const open = i + raw[0].length;
       const end = text.indexOf(`"${hashes}`, open);
       const stop = end === -1 ? text.length : end;
       blank(open, stop);
-      i = stop + 1 + hashes.length;
+      i = end === -1 ? text.length : stop + 1 + hashes.length;
     } else if (c === '"') {
       let j = i + 1;
       while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;

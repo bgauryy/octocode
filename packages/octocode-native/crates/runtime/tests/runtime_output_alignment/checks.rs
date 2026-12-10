@@ -252,12 +252,98 @@ fn restates(request: &(Vec<String>, Value), response: &(Vec<String>, Value)) -> 
     }
 }
 
-/// B4, Rule E: no response field restates a request value.
+/// The collections `tool`'s contract declares, as [`place`] spells a node
+/// in one (`/data/files/*/matches` is `files[].matches`).
+fn collection_places(tool: &str) -> BTreeSet<String> {
+    super::tool_facts(tool)["collectionPaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|pointer| pointer.strip_prefix("/data/"))
+        .map(|pointer| {
+            let segments: Vec<String> = pointer
+                .split('/')
+                .map(|segment| if segment == "*" { "[]" } else { segment }.to_owned())
+                .collect();
+            place(&segments)
+        })
+        .collect()
+}
+
+/// The places of `data`'s `path` leaves that locate findings: a `path` of a
+/// collection's item that also holds findings in a collection the contract
+/// declares under it (a file row's `matches`, `declarations`,
+/// `matchedLines`). Such a path is where evidence lies, whatever the request
+/// named: a search of one file answers with rows in that file. A place
+/// counts only when every `path` there locates findings, so an item that
+/// holds none never hides behind one that does.
+fn finding_locations(data: &Value, collections: &BTreeSet<String>) -> BTreeSet<Vec<String>> {
+    struct Found {
+        located: BTreeSet<Vec<String>>,
+        bare: BTreeSet<Vec<String>>,
+    }
+    fn walk(
+        value: &Value,
+        path: &mut Vec<String>,
+        collections: &BTreeSet<String>,
+        found: &mut Found,
+    ) {
+        if is_call(value) {
+            return;
+        }
+        match value {
+            Value::Object(fields) => {
+                let item = path.last().is_some_and(|segment| segment == "[]");
+                let holds_findings = item
+                    && fields.iter().any(|(key, child)| {
+                        child.as_array().is_some_and(|items| !items.is_empty()) && {
+                            path.push(key.clone());
+                            let declared = collections.contains(&place(path));
+                            path.pop();
+                            declared
+                        }
+                    });
+                for (key, child) in fields {
+                    path.push(key.clone());
+                    if key == "path" && child.is_string() {
+                        if holds_findings {
+                            found.located.insert(path.clone());
+                        } else {
+                            found.bare.insert(path.clone());
+                        }
+                    }
+                    walk(child, path, collections, found);
+                    path.pop();
+                }
+            }
+            Value::Array(items) => {
+                path.push("[]".to_owned());
+                for item in items {
+                    walk(item, path, collections, found);
+                }
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut found = Found {
+        located: BTreeSet::new(),
+        bare: BTreeSet::new(),
+    };
+    walk(data, &mut Vec::new(), collections, &mut found);
+    found.located.difference(&found.bare).cloned().collect()
+}
+
+/// B4, Rule E: no response field restates a request value. A `path` that
+/// locates findings ([`finding_locations`]) states where evidence lies, not
+/// the request, even when the request named the same file.
 pub(super) fn echoes(report: &mut Report, request: &Value, data: &Value) {
     let tool = octocode_runtime_base::id::ToolId::from_name(report.tool);
     let Some(request) = request.as_object() else {
         return;
     };
+    let locations = finding_locations(data, &collection_places(report.tool));
     let sent: Vec<_> = request
         .iter()
         .filter(|(key, _)| !matches!(key.as_str(), "mainGoal" | "reasoning"))
@@ -282,7 +368,10 @@ pub(super) fn echoes(report: &mut Report, request: &Value, data: &Value) {
             })
         })
         .collect();
-    for response in &stated {
+    for response in stated
+        .iter()
+        .filter(|response| !locations.contains(&response.0))
+    {
         for request in sent.iter().filter(|request| restates(request, response)) {
             report.add(
                 "B4 echo",

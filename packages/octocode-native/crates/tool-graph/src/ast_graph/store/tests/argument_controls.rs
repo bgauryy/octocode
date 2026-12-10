@@ -67,7 +67,7 @@ fn argument_binding_premises_exclude_unrelated_members() {
         imported.value
     );
     assert_eq!(imported.value["rows"][0]["to"], "app/exported.ts#handler");
-    assert_eq!(imported.value["rows"][0]["detail"], "import-binding");
+    assert_eq!(imported.value["rows"][0]["via"], "import-binding");
     let rust = ask(&dir.0, "witnesses", Some("scope.rs"), |o| {
         o.edges = vec!["passes".into()];
     });

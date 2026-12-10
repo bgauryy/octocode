@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   binPath, callText, findTarballs, graphResultIds, graphVerdict, isolatedEnv, killTree, listDaemons, listFiles,
-  LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
+  LAUNCHER_BIN, LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
 } from './upgrade-path-lib.mjs';
 import { pathChecks } from './upgrade-path-steps.mjs';
 
@@ -274,15 +274,14 @@ function nativeBinary(dir, kind) {
 }
 
 async function resolveFrom() {
-  for (const name of LAUNCHERS) {
-    if (options.from[name]) {
-      report.from[name] = options.from[name];
-      continue;
-    }
-    const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
-    if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
-    report.from[name] = view.stdout.trim();
+  if (options.from[LAUNCHER_BIN]) {
+    report.from[LAUNCHER_BIN] = options.from[LAUNCHER_BIN];
+    return;
   }
+  const name = LAUNCHERS[0];
+  const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
+  if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
+  report.from[LAUNCHER_BIN] = view.stdout.trim();
 }
 
 async function cleanup() {

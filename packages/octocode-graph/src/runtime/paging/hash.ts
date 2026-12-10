@@ -1,5 +1,6 @@
-// SHA-256 over UTF-8, shared by Node and the offline browser worker. Continuations identify the actual graph
-// bytes rather than its modification time; this deliberately has no Node crypto dependency.
+// SHA-256 over UTF-8, shared by Node and the offline browser worker. On Node >=22.3, uses native OpenSSL crypto via
+// `process.getBuiltinModule('node:crypto')` with zero static `node:crypto` imports (so browser bundles have zero
+// externals and fall back seamlessly to the pure-JS implementation).
 const K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
   0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -16,7 +17,7 @@ const K = [
 const rotate = (n: number, count: number) =>
   (n >>> count) | (n << (32 - count));
 
-export function sha256(text: string): string {
+export function sha256Js(text: string): string {
   const input = new TextEncoder().encode(text);
   const bytes = new Uint8Array(Math.ceil((input.length + 9) / 64) * 64);
   bytes.set(input);
@@ -58,4 +59,105 @@ export function sha256(text: string): string {
     });
   }
   return [...state].map(n => n.toString(16).padStart(8, '0')).join('');
+}
+
+interface NodeHashLike {
+  update(data: string, encoding: 'utf8'): { digest(encoding: 'hex'): string };
+}
+
+interface NodeProcessLike {
+  versions?: { node?: string };
+  getBuiltinModule?: (id: string) =>
+    | {
+        createHash?: (algorithm: string) => NodeHashLike;
+      }
+    | undefined;
+}
+
+let cachedCreateHash: ((algorithm: string) => NodeHashLike) | null | undefined;
+
+function getNodeCreateHash(): ((algorithm: string) => NodeHashLike) | null {
+  if (cachedCreateHash !== undefined) return cachedCreateHash;
+  const proc = (globalThis as { process?: NodeProcessLike }).process;
+  if (proc && Boolean(proc.versions?.node)) {
+    const createHash = proc.getBuiltinModule?.('node:crypto')?.createHash;
+    if (typeof createHash === 'function') {
+      cachedCreateHash = createHash;
+      return cachedCreateHash;
+    }
+  }
+  cachedCreateHash = null;
+  return null;
+}
+
+export function sha256(text: string): string {
+  const createHash = getNodeCreateHash();
+  if (createHash)
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+  return sha256Js(text);
+}
+
+interface MemoizedGraphEntry {
+  keys: string;
+  values: unknown[];
+  lengths: number[];
+  firsts: unknown[];
+  lasts: unknown[];
+  digest: string;
+}
+
+const graphDigests = new WeakMap<object, MemoizedGraphEntry>();
+
+function snapshotMatches(graph: object, entry: MemoizedGraphEntry): boolean {
+  const keys = Object.keys(graph);
+  if (keys.join('\0') !== entry.keys) return false;
+  const rec = graph as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i++) {
+    const val = rec[keys[i]];
+    if (!Object.is(val, entry.values[i])) return false;
+    if (Array.isArray(val)) {
+      if (val.length !== entry.lengths[i]) return false;
+      if (!Object.is(val[0], entry.firsts[i])) return false;
+      if (!Object.is(val[val.length - 1], entry.lasts[i])) return false;
+    }
+  }
+  return true;
+}
+
+function captureSnapshot(graph: object, digest: string): MemoizedGraphEntry {
+  const keys = Object.keys(graph);
+  const rec = graph as Record<string, unknown>;
+  const values: unknown[] = [];
+  const lengths: number[] = [];
+  const firsts: unknown[] = [];
+  const lasts: unknown[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const val = rec[keys[i]];
+    values.push(val);
+    if (Array.isArray(val)) {
+      lengths.push(val.length);
+      firsts.push(val[0]);
+      lasts.push(val[val.length - 1]);
+    } else {
+      lengths.push(-1);
+      firsts.push(undefined);
+      lasts.push(undefined);
+    }
+  }
+  return { keys: keys.join('\0'), values, lengths, firsts, lasts, digest };
+}
+
+/**
+ * Computes and caches the SHA-256 digest of a `QueryData` / `GraphDiff` object in a `WeakMap` so repeated
+ * continuations over the same graph object run in O(1), while invalidating on top-level property or array mutations.
+ */
+export function memoizedGraphDigest(
+  graph: object,
+  serialize: () => string = () => JSON.stringify(graph)
+): string {
+  const hit = graphDigests.get(graph);
+  if (hit && snapshotMatches(graph, hit)) return hit.digest;
+  const digest = sha256(serialize());
+  graphDigests.set(graph, captureSnapshot(graph, digest));
+  return digest;
 }

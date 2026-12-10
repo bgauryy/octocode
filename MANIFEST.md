@@ -219,7 +219,7 @@ The artifacts generated during the RDD process itself.
 
 ### The Research Engine Architecture
 
-One Rust engine serves both interfaces through one command, `octocode-mcp`: run bare by an MCP client, it is the MCP server; `npx -y octocode-mcp <command>` is the CLI:
+One Rust engine serves both interfaces through one command, `octocode-mcp`: run bare by an MCP client, it is the MCP server; `npx -y @octocodeai/octocode-mcp <command>` is the CLI:
 
 ```
 +-------------------------------------------------------------------+

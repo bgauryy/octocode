@@ -31,6 +31,7 @@ pub(super) fn walk_listing<Q: Listing>(
     cancel: &dyn CancellationCheck,
     requested: usize,
     listing_budget: std::time::Duration,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Walked, ToolError> {
     #[cfg(test)]
     LISTING_WALKS.with(|walks| walks.set(walks.get() + 1));
@@ -81,16 +82,23 @@ pub(super) fn walk_listing<Q: Listing>(
             budget,
             global_ignore: paths.global_ignore(),
         },
-        (&left, &policy),
+        (&mut left, &policy, paths),
         cancel,
     )?;
-    let mut lines = line_counts(&mut native, &sort, (paths, cancel), budget)?;
+    let mut lines = line_counts(&mut native, &sort, (paths, cancel), budget, index_store)?;
     let window = if ranked.sorted() {
         TimeWindow::Whole
     } else {
         end_window(&mut native, window_end)
     };
     // `end_window` keeps a walk-order prefix: the counts of its entries.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Align line_counts vector with end_window's walk-order prefix; next cursor reaches the remaining entries"
+        )
+    )]
     lines.truncate(native.entries.len());
     let standing = ranked.standing();
     let kept = standing.map_or(0, |standing| standing.entries.len());
@@ -164,6 +172,11 @@ pub(super) fn walk_listing<Q: Listing>(
         ranking.rows(&native.entries, &lines, (root, security), window)
     };
     start.report_with(&mut native, paused);
+    // An ignored file the name filters could not have listed is no path this
+    // listing skipped; an ignored directory may hold matches.
+    native
+        .ignored
+        .retain(|entry| entry.ends_with('/') || policy.probe.could_list(&root.join(entry)));
     let entries = std::mem::take(&mut native.entries);
     let shown = if paused { 0 } else { available };
     let mut walk = Walked::finish(
@@ -271,11 +284,12 @@ fn line_counts(
     sort: &octocode_contract_types::StructureSearchSort,
     (paths, cancel): (&PathPolicy, &dyn CancellationCheck),
     budget: Option<std::time::Duration>,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Vec<Option<rows::Lines>>, ToolError> {
     if sort_key(sort) != Some(SortKey::TotalLines) {
         return Ok(vec![None; native.entries.len()]);
     }
-    let (lines, cut) = rows::count_lines(
+    let (lines, cut) = rows::count_lines_with_index(
         &native
             .entries
             .iter()
@@ -284,6 +298,7 @@ fn line_counts(
         paths,
         cancel,
         budget.map(|budget| octocode_engine::scan_budget::walk_now() + budget),
+        index_store,
     )?;
     if let Some(at) = cut {
         cut_walk_before(native, at);

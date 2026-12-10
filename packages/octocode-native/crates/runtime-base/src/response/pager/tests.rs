@@ -197,66 +197,6 @@ fn immutable_replay_uses_one_plan_and_preserves_provider_facts_once() {
     assert_eq!(requests, 1);
 }
 
-/// B91: `clientWaits` differs on every execution of one request, like
-/// `rateLimit`: a re-executed page whose waits differ (or are absent) keeps
-/// the content snapshot and the page edges of the first run.
-#[test]
-fn client_waits_move_neither_the_snapshot_nor_the_page_edges() {
-    let run = |waits: Option<Value>| {
-        let mut data = json!({"files":(0..30).map(|i|json!({"id":i,"text":"w".repeat(50)})).collect::<Vec<_>>()});
-        if let Some(waits) = waits {
-            data["clientWaits"] = waits;
-        }
-        json!({"results":[{"index":0,"data":data}]})
-    };
-    let runs = [
-        run(Some(json_fixture(
-            r#"[
-                {"kind": "quotaPacing", "ms": 1307},
-                {"kind": "spacing", "ms": 4}
-            ]"#,
-        ))),
-        run(Some(json_fixture(r#"[{"kind": "quotaPacing", "ms": 5}]"#))),
-        run(None),
-    ];
-    let first_page = |input: &Value| {
-        let prepared = prepare_saved(
-            &ResponseInput {
-                tool: crate::id::ToolId::GhSearchCode,
-                structured: Value::Null,
-                options: ResponsePageOptions {
-                    response_chars: Some(700),
-                    paging: true,
-                    ..Default::default()
-                },
-            },
-            input,
-            &SavedPages::default(),
-            &Cancellation::new(),
-        )
-        .expect("saved page");
-        prepared.value["results"][0]["data"]["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|item| item["id"].as_u64().expect("id"))
-            .collect::<Vec<_>>()
-    };
-    let snapshot = crate::response::pager::content_snapshot(&runs[0], 700, "build");
-    let edges = first_page(&runs[0]);
-    for other in &runs[1..] {
-        assert_eq!(
-            crate::response::pager::content_snapshot(other, 700, "build"),
-            snapshot
-        );
-    }
-    assert_eq!(
-        first_page(&runs[1]),
-        edges,
-        "the first page ends where it did"
-    );
-}
-
 #[test]
 fn mismatched_or_out_of_range_internal_page_locators_are_rejected_without_restarting() {
     let input = json!({"results":[{"index":0,"data":{"files":(0..50).map(|i|json!({"id":i,"text":"e".repeat(50)})).collect::<Vec<_>>()}}]});

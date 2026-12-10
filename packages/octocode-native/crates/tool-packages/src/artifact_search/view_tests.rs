@@ -25,6 +25,7 @@ fn full_row() -> ArtifactItem {
     item.requires_python = Some(">=3.10".into());
     item.rust_version = Some("1.56".into());
     item.downloads_monthly = Some(7);
+    item.recent_downloads = Some(9);
     item.deprecated = Some("use 6".into());
     item.advisories = Some(vec![crate::artifact::Advisory {
         id: Some("GHSA-9wx4-h78v-vm56".into()),
@@ -92,7 +93,7 @@ fn a_resolve_summary_is_the_release_and_its_source() {
                 "repositoryDirectory": "packages/vite",
                 "publishedAt": "2024-08-15",
                 "deprecated": "use 6",
-                "ref": "b44c20cb60b56e626aa6dbec03889812de2549b8",
+                "commitSha": "b44c20cb60b56e626aa6dbec03889812de2549b8",
                 "verification": "provenance"
             }"#
         ),
@@ -159,9 +160,11 @@ fn a_named_registry_is_stated_in_the_summary() {
     );
 }
 
-/// A search row is a name to resolve: the name, the version, what it is for.
+/// A search row is a name to resolve: the name, the version, what it is for,
+/// and what a reader chooses among hits by that the registry states with
+/// the page (npm's monthly downloads).
 #[test]
-fn a_search_summary_is_the_name_the_version_and_the_description() {
+fn a_search_summary_is_the_name_the_version_the_description_and_the_downloads() {
     let search = |view: &str| json!({"operation": "search", "ecosystem": "npm", "keywords": ["vite"], "view": view});
     let summary = rows(search("summary"));
     assert_eq!(
@@ -171,7 +174,9 @@ fn a_search_summary_is_the_name_the_version_and_the_description() {
                 "packageName": "vite",
                 "version": "5.4.1",
                 "description": "Native-ESM powered web dev build tool",
-                "deprecated": "use 6"
+                "deprecated": "use 6",
+                "downloadsMonthly": 7,
+                "recentDownloads": 9
             }"#
         ),
         "{summary}"

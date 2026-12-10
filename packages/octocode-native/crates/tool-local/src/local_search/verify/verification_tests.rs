@@ -76,6 +76,7 @@ fn a_parallel_redaction_records_in_file_order() {
         security: &security,
         cancel: &NeverCancel,
         judged: &super::JudgedWindows::default(),
+        outlines: None,
     };
     let redact = || {
         let mut parsed = scan.clone();
@@ -207,7 +208,7 @@ fn an_unbufferable_line_mentioning_a_private_key_fails_closed() {
     // Longer than a whole read keeps: a line that fits is read and judged.
     let giant = format!(
         "{}PRIVATE KEY{}",
-        " ".repeat(octocode_engine::security::LONG_LINE_BYTES + 3),
+        " ".repeat(octocode_security::LONG_LINE_BYTES + 3),
         "-".repeat(10)
     );
     std::fs::write(
@@ -318,7 +319,7 @@ fn a_stored_digest_binds_the_check_to_the_stored_bytes() {
 fn a_row_of_a_line_past_what_a_search_holds_whole_stands() {
     let dir = tempfile::tempdir().expect("fixture");
     let source = dir.path().join("source.txt");
-    let giant = "a".repeat(octocode_engine::security::LONG_LINE_BYTES + 3);
+    let giant = "a".repeat(octocode_security::LONG_LINE_BYTES + 3);
     std::fs::write(&source, format!("{giant}\n")).expect("fixture");
     let mut file = scanned_now(&source, vec![hit(1, "…aaaa…")]);
     let verified = guard_source_secrets(
@@ -345,7 +346,7 @@ fn a_row_of_a_line_past_what_a_search_holds_whole_stands() {
 fn rows_of_lines_the_search_showed_whole_are_checked_whatever_they_sum_to() {
     let dir = tempfile::tempdir().expect("fixture");
     let source = dir.path().join("source.txt");
-    let line = "a".repeat(octocode_engine::security::LONG_LINE_BYTES * 4 / 5);
+    let line = "a".repeat(octocode_security::LONG_LINE_BYTES * 4 / 5);
     std::fs::write(&source, format!("{line}\n{line}\n")).expect("fixture");
     let mut file = scanned_now(&source, vec![hit(1, "…aaaa…"), hit(2, "…aaaa…")]);
     let verified = guard_source_secrets(
@@ -512,10 +513,7 @@ fn a_row_its_window_cannot_place_is_withheld_as_unplaced() {
 #[test]
 fn a_key_block_row_of_a_large_source_judges_its_other_lines_in_their_window() {
     const KEY: &str = "q8Zr4LmT2vXw9KpN7sYd3HfJ6gBc1QeRu5WaVo0MiExDzlUt";
-    let pad = format!(
-        "# {}\n",
-        "x".repeat(octocode_engine::security::LONG_LINE_BYTES + 3)
-    );
+    let pad = format!("# {}\n", "x".repeat(octocode_security::LONG_LINE_BYTES + 3));
     let text = format!(
         "untrusted comment: signify secret key\n{KEY}\n-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n-----END PRIVATE KEY-----\n{pad}"
     );
@@ -790,7 +788,7 @@ fn a_withheld_row_that_shows_a_replaced_span_is_reported() {
     std::fs::write(&path, format!("needle 1\nneedle 2 {token}\nneedle 3\n")).expect("fixture");
     let mut matched = hit(2, "");
     matched.deferred = Some(1);
-    let mut file = octocode_engine::types::TextSearchFile {
+    let file = octocode_engine::types::TextSearchFile {
         sort_time: None,
         term_counts: Vec::new(),
         path: path.to_string_lossy().into_owned(),
@@ -818,11 +816,35 @@ fn a_withheld_row_that_shows_a_replaced_span_is_reported() {
         security: &security,
         cancel: &NeverCancel,
         judged: &super::JudgedWindows::default(),
+        outlines: None,
+    };
+    let layout = crate::local_search::layout::Layout {
+        list: false,
+        shown: vec![(0, 0..1)],
+        more: false,
+        total_items: 1,
+        offset: 0,
+        length: 1,
+        row_unit: "lines",
+        out_of_range: false,
+        merge_context: None,
+        walk: None,
+    };
+    let mut parsed = octocode_engine::types::TextSearchResult {
+        files: vec![file],
+        stats: octocode_engine::types::TextSearchStats::default(),
     };
     let mut redacted = Redacted::new();
-    let verified = verify_candidate(&scope, &mut file, (&mut redacted, &Withheld::new()))
-        .expect("a fresh page withholds rather than fails");
-    assert!(!verified, "a withheld row is unverified");
+    let unverified = verify_shown(
+        &scope,
+        &mut parsed,
+        &layout,
+        (&mut redacted, &Withheld::new()),
+        (&mut CutOutlines::default(), &mut Outlines::new()),
+    )
+    .expect("a fresh page withholds rather than fails");
+    assert!(unverified, "a withheld row is unverified");
+    let file = &parsed.files[0];
     let shown = &file.matches[0].value;
     assert!(!shown.contains(token), "{shown:?}");
     assert!(shown.contains("[REDACTED-"), "{shown:?}");

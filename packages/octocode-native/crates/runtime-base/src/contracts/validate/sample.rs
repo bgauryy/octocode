@@ -55,13 +55,14 @@ fn schemas_of_own<'a>(
     defs: &'a Value,
     path: &[String],
     own: &Value,
+    row_holder: Option<&Value>,
 ) -> Vec<&'a Value> {
     let mut found = vec![schema];
     for (depth, segment) in path.iter().enumerate() {
-        // The row itself is not at hand: its field is taken in every form.
-        let holder = depth
-            .checked_sub(1)
-            .and_then(|inside| own.pointer(&crate::json_pointer::of(&path[1..=inside])));
+        let holder = match depth.checked_sub(1) {
+            Some(inside) => own.pointer(&crate::json_pointer::of(&path[1..=inside])),
+            None => row_holder,
+        };
         let narrowed = found
             .iter()
             .flat_map(|schema| children_of(schema, defs, segment, holder, 0))
@@ -271,6 +272,35 @@ fn sample_object(shape: &Value, defs: &Value, name: &str, depth: usize) -> Optio
     Some(Value::Object(fields))
 }
 
+/// Fallback sample for an object schema whose plain [`sample`] is `{}` yet the
+/// parent schema rejects empty objects (e.g. range/filter objects without an
+/// explicit `minProperties` keyword): populates the first declared property
+/// with a valid sample so a mistyped optional field stays in `Example:`.
+fn sample_first_member_object(schema: &Value, defs: &Value, name: &str) -> Option<Value> {
+    let shape = resolve_ref(schema, defs);
+    for union in ["oneOf", "anyOf"] {
+        if let Some(branches) = shape[union].as_array() {
+            return branches
+                .iter()
+                .find_map(|branch| sample_first_member_object(branch, defs, name));
+        }
+    }
+    let declared = property_order(shape, defs).into_iter().find_map(|prop| {
+        let val = property_schemas(shape, defs, prop)
+            .into_iter()
+            .find_map(|s| sample_within(s, defs, prop, 1))?;
+        Some((prop, val))
+    });
+    match declared {
+        Some((prop, val)) => {
+            let mut fields = serde_json::Map::new();
+            fields.insert(prop.to_owned(), val);
+            Some(Value::Object(fields))
+        }
+        None => sample_record(shape, defs, name, 1),
+    }
+}
+
 /// A record (an object of any keys, each value of one schema) that refuses
 /// an empty object: as many entries as it requires, each key a numbered
 /// placeholder of the field's `name` (`CRITERIA_1`, `CRITERIA_2`: a key
@@ -336,7 +366,12 @@ pub(super) fn literals(tool_name: &str, path: &[String]) -> Vec<Value> {
 /// schema ([`sample`]), a key the schema does not declare is removed, a
 /// required key the value lacks is set. One candidate per form of the schema
 /// that declares a fault, the plainest first.
-pub(super) fn sampled(tool_name: &str, own: &Value, faults: &[&[String]]) -> Vec<Value> {
+pub(super) fn sampled(
+    tool_name: &str,
+    row: &serde_json::Map<String, Value>,
+    own: &Value,
+    faults: &[&[String]],
+) -> Vec<Value> {
     let Some(tool) = crate::id::ToolId::from_name(tool_name)
         .and_then(|id| crate::contracts::tool_contract(id).ok())
     else {
@@ -344,13 +379,14 @@ pub(super) fn sampled(tool_name: &str, own: &Value, faults: &[&[String]]) -> Vec
     };
     let schema = resolve_ref(&tool["querySchema"], &Value::Null);
     let defs = &schema["$defs"];
-    let (settled, left) = settle_named_siblings(schema, defs, own, faults);
-    let mut candidates = shown_faults(schema, defs, &settled, &left);
+    let row_val = Value::Object(row.clone());
+    let (settled, left) = settle_named_siblings(schema, defs, own, faults, Some(&row_val));
+    let mut candidates = shown_faults(schema, defs, &settled, &left, Some(&row_val));
     // A sibling found without the row's form (its `operation` is not in
     // `own`) may belong to another form: the faults as sent follow, each
     // shown by its own schema.
     if left.len() < faults.len() {
-        for candidate in shown_faults(schema, defs, own, faults) {
+        for candidate in shown_faults(schema, defs, own, faults, None) {
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
             }
@@ -360,7 +396,13 @@ pub(super) fn sampled(tool_name: &str, own: &Value, faults: &[&[String]]) -> Vec
 }
 
 /// `own` with each of `faults` shown ([`sampled`]).
-fn shown_faults(schema: &Value, defs: &Value, own: &Value, faults: &[&[String]]) -> Vec<Value> {
+fn shown_faults(
+    schema: &Value,
+    defs: &Value,
+    own: &Value,
+    faults: &[&[String]],
+    row_holder: Option<&Value>,
+) -> Vec<Value> {
     let samples = faults
         .iter()
         .map(|fault| {
@@ -372,18 +414,24 @@ fn shown_faults(schema: &Value, defs: &Value, own: &Value, faults: &[&[String]])
                 .find(|segment| segment.parse::<usize>().is_err())
                 .map_or("", String::as_str);
             let sent = own.pointer(&crate::json_pointer::of(&fault[1..]));
-            schemas_of_own(schema, defs, fault, own)
+            schemas_of_own(schema, defs, fault, own, row_holder)
                 .into_iter()
-                .filter_map(|schema| {
+                .flat_map(|schema| {
                     // The value sent, in the type its field takes (the fix
                     // its error names: `"5"`, not `5`), before a sample.
-                    sent.and_then(|sent| {
-                        super::repair::repaired_value(schema, defs, sent)
-                            .or_else(|| number_within_range(schema, defs, sent))
-                            .or_else(|| text_within_pattern(schema, defs, sent))
-                            .or_else(|| nearest_member(schema, defs, sent))
-                    })
-                    .or_else(|| sample(schema, defs, name))
+                    let primary = sent
+                        .and_then(|sent| {
+                            super::repair::repaired_value(schema, defs, sent)
+                                .or_else(|| number_within_range(schema, defs, sent))
+                                .or_else(|| text_within_pattern(schema, defs, sent))
+                                .or_else(|| nearest_member(schema, defs, sent))
+                        })
+                        .or_else(|| sample(schema, defs, name));
+                    let non_empty_fallback = primary
+                        .as_ref()
+                        .filter(|val| val.as_object().is_some_and(serde_json::Map::is_empty))
+                        .and_then(|_| sample_first_member_object(schema, defs, name));
+                    primary.into_iter().chain(non_empty_fallback)
                 })
                 .collect::<Vec<_>>()
         })
@@ -402,7 +450,7 @@ fn shown_faults(schema: &Value, defs: &Value, own: &Value, faults: &[&[String]])
         }
         drop_repeated_entries(&mut value, &shown);
         for fault in faults {
-            if schemas_of_own(schema, defs, fault, own).is_empty() {
+            if schemas_of_own(schema, defs, fault, own, row_holder).is_empty() {
                 fill_emptied_parent(schema, defs, &mut value, fault);
             }
         }
@@ -490,20 +538,21 @@ fn number_within_range(schema: &Value, defs: &Value, sent: &Value) -> Option<Val
         .cloned()
 }
 
-/// The text `sent` reduced to the characters its schema's `pattern`
-/// accepts one by one (`.js` → `js` for an extension that may hold no `.`),
-/// when that text satisfies the pattern whole and differs from `sent`:
-/// the fix the constraint itself states, from the caller's own value.
+/// The text `sent` with the characters its schema's `pattern` refuses one
+/// by one trimmed off both ends (`.js` → `js` for an extension that may
+/// hold no `.`), when that text satisfies the pattern whole and differs
+/// from `sent`: the fix the constraint itself states, from the caller's own
+/// value. A refused character inside the text is never removed: "Jun Yang"
+/// is no login "JunYang", so it has no such fix.
 fn text_within_pattern(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
     let shape = resolve_ref(schema, defs);
     let pattern = shape["pattern"].as_str()?;
     let sent = sent.as_str()?;
-    let kept = sent
-        .chars()
-        .filter(|character| super::schema::pattern_matches(pattern, &character.to_string()))
-        .collect::<String>();
-    (kept != sent && !kept.is_empty() && super::schema::pattern_matches(pattern, &kept))
-        .then_some(Value::String(kept))
+    let refused =
+        |character: char| !super::schema::pattern_matches(pattern, &character.to_string());
+    let kept = sent.trim_matches(refused);
+    (kept != sent && !kept.is_empty() && super::schema::pattern_matches(pattern, kept))
+        .then(|| Value::String(kept.to_owned()))
 }
 
 /// `own` with each fault that is a text outside an enum naming a boolean
@@ -516,6 +565,7 @@ fn settle_named_siblings<'a>(
     defs: &Value,
     own: &Value,
     faults: &[&'a [String]],
+    row_holder: Option<&Value>,
 ) -> (Value, Vec<&'a [String]>) {
     let fold = |text: &str| {
         text.chars()
@@ -535,13 +585,13 @@ fn settle_named_siblings<'a>(
                 own.pointer(&crate::json_pointer::of(&fault[1..]))?
                     .as_str()?,
             );
-            let outside_enum = schemas_of_own(schema, defs, fault, own)
+            let outside_enum = schemas_of_own(schema, defs, fault, own, row_holder)
                 .into_iter()
                 .any(|shape| resolve_ref(shape, defs)["enum"].is_array());
             if sent.len() < 3 || !outside_enum {
                 return None;
             }
-            schemas_of_own(schema, defs, parent, own)
+            schemas_of_own(schema, defs, parent, own, row_holder)
                 .into_iter()
                 .find_map(|holder| {
                     let holder = resolve_ref(holder, defs);

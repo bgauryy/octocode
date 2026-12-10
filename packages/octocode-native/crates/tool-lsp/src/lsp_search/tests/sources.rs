@@ -6,6 +6,51 @@ use octocode_test_support::json_fixture;
 
 mod long_lines;
 
+/// One request reads a file once for its snippets and its sources: a file
+/// the snippets read is taken from them after the read-policy check, the
+/// anchor document read here is handed to the snippets, and a refused path
+/// is refused whatever the snippets hold.
+#[tokio::test(flavor = "current_thread")]
+async fn snippets_and_sources_share_one_read_per_file() {
+    let (_dir, root, paths) = temp_workspace();
+    let read_by_snippets = root.join("snippets.ts");
+    std::fs::write(&read_by_snippets, "export const s = 1;\n").expect("file");
+    let read_by_snippets = read_by_snippets.to_string_lossy().into_owned();
+    let anchor = root.join("anchor.ts").to_string_lossy().into_owned();
+    let snippets = snippet_policy(&paths).shared_reads();
+    snippets.share_text(
+        &read_by_snippets,
+        octocode_lsp::client::SharedText {
+            content: "export const s = 1;\n".to_owned(),
+            warning: None,
+            stamp: None,
+        },
+    );
+    snippets.share_text(
+        "/etc/hosts",
+        octocode_lsp::client::SharedText {
+            content: "outside".to_owned(),
+            warning: None,
+            stamp: None,
+        },
+    );
+    let mut sources = SourceCache::new(&paths);
+    sources.share_reads_with(&snippets);
+    let source = sources.get(&read_by_snippets).await.expect("shared source");
+    assert_eq!(source.content, "export const s = 1;\n");
+    assert_eq!(sources.reads(), 0, "the snippets' read is not repeated");
+    assert!(
+        sources.get("/etc/hosts").await.is_none(),
+        "the read policy decides first"
+    );
+    sources.insert(&anchor, "export const anchor = 1;\n".to_owned());
+    assert_eq!(
+        snippets.shared_text(&anchor).map(|text| text.content),
+        Some("export const anchor = 1;\n".to_owned()),
+        "the anchor document is the snippets' text"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn source_cache_reads_each_authorized_bounded_file_once() {
     let (_dir, root, paths) = temp_workspace();
@@ -55,7 +100,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
     for file in [&large, &binary] {
         let path = file.to_string_lossy().into_owned();
         assert!(sources.get(&path).await.is_none(), "{path} has no content");
-        let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+        let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
         assert!(
             sources.uri_authorized(&uri),
             "unreadable content must not memoize {path} as unauthorized"
@@ -71,7 +116,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
         .iter()
         .map(|file| {
             serde_json::json!({
-                "uri": octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
+                "uri": octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                 "value": unavailable
             })
@@ -85,6 +130,7 @@ async fn unreadable_in_policy_files_stay_authorized_and_keep_their_locations() {
         snippets,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(result["pagination"]["total"], 2, "{result}");
@@ -118,9 +164,9 @@ async fn locations_outside_the_read_roots_are_reported_withheld() {
         "operation": "definition", "path": anchor.to_string_lossy(), "symbolName": "WalkBuilder", "line": 2
     }));
     let snippets = vec![serde_json::json!({
-        "uri": octocode_engine::lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri"),
+        "uri": octocode_lsp::uri::path_to_uri(&target.to_string_lossy()).expect("uri"),
         "range": {"start": {"line": 0, "character": 11}, "end": {"line": 0, "character": 22}},
-        "value": octocode_engine::lsp::client::SNIPPET_CONTENT_WITHHELD
+        "value": octocode_lsp::client::SNIPPET_CONTENT_WITHHELD
     })];
     let row = locations(
         &q,
@@ -130,6 +176,7 @@ async fn locations_outside_the_read_roots_are_reported_withheld() {
         snippets,
         TEST_BUDGET,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(row["status"], "empty", "{row}");
@@ -208,7 +255,7 @@ async fn context_windows_come_from_one_cached_read_per_file() {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("a.ts");
     std::fs::write(&file, "l1\nl2\nl3\nl4\nl5\n").expect("a.ts");
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri");
     let location = |line: u64| {
         serde_json::json!({
             "uri": uri,
@@ -237,15 +284,16 @@ async fn context_windows_come_from_one_cached_read_per_file() {
     )
     .await;
     assert_eq!(sources.reads(), 1);
+    // Each window states its lines and, for its marks, its own range's.
     assert_eq!(first["value"], "l1\nl2\n");
     assert_eq!(
         first["displayRange"],
-        json_fixture(r#"{"startLine": 1, "endLine": 2}"#)
+        json_fixture(r#"{"startLine": 1, "endLine": 2, "hitStartLine": 1, "hitEndLine": 1}"#)
     );
     assert_eq!(last["value"], "l4\nl5\n");
     assert_eq!(
         last["displayRange"],
-        json_fixture(r#"{"startLine": 4, "endLine": 5}"#)
+        json_fixture(r#"{"startLine": 4, "endLine": 5, "hitStartLine": 5, "hitEndLine": 5}"#)
     );
 }
 
@@ -274,7 +322,7 @@ fn symbol_anchors_resolve_on_the_synchronized_text_not_the_disk() {
     // Found on its line: the receipt adds the column, not echoes.
     assert!(resolved.get("foundAtLine").is_none(), "{resolved}");
     assert!(resolved.get("name").is_none(), "{resolved}");
-    assert_eq!(resolved["foundAtCharacter"], 16);
+    assert_eq!(resolved["foundAtColumn"], 16);
     // Found off its hint: the line and the deviation are new facts.
     let off = query(json_fixture(
         r#"{
@@ -361,6 +409,7 @@ async fn clipped_definition_rows_name_their_partial_reason() {
         })],
         500,
         &octocode_runtime_base::security::ContentSecurity::new(),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .await;
     assert_eq!(row["isPartial"], true, "{row}");

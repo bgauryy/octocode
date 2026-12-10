@@ -12,6 +12,9 @@ fn a_missing_capability_lists_the_operations_the_server_advertises() {
         return;
     }
     let (_dir, root, script) = fixture();
+    // A callable anchor: a literal constant is answered `notCallable` before
+    // any server is asked.
+    std::fs::write(root.join("a.ts"), "const a = () => 1;\n").expect("source");
     let config = root.join("lsp-servers.json");
     std::fs::write(
         &config,
@@ -48,7 +51,7 @@ fn a_missing_capability_lists_the_operations_the_server_advertises() {
     assert_eq!(row["errorCode"], "capabilityUnavailable", "{row}");
     assert_eq!(
         row["lsp"],
-        serde_json::json!({"serverAvailable": true, "level": "server", "receipt": {
+        serde_json::json!({"receipt": {
             "command": script.to_string_lossy(), "source": "user",
             "operations": ["hover", "diagnostic"]
         }}),

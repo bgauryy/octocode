@@ -1,3 +1,4 @@
+#![cfg(feature = "http")]
 use super::*;
 use reqwest::header::HeaderValue;
 
@@ -243,4 +244,21 @@ async fn bodies_are_read_within_the_limit_and_the_budget() {
         read_bounded(response, &budget, 64).await,
         Err(BodyError::Stopped(BudgetStop::Cancelled))
     );
+}
+
+/// A declared length sizes the body's one buffer, up to the limit; past it
+/// the body is refused unread; an undeclared one grows as it arrives.
+#[test]
+fn a_declared_length_sizes_the_body_buffer_within_the_limit() {
+    for limit in [0_usize, 1, 64, 1 << 20] {
+        assert_eq!(declared_capacity(None, limit), Ok(0));
+        for declared in [0_usize, 1, 63, 64, 65, 1 << 20, (1 << 20) + 1] {
+            let sized = declared_capacity(Some(declared as u64), limit);
+            if declared <= limit {
+                assert_eq!(sized, Ok(declared), "{declared} within {limit}");
+            } else {
+                assert_eq!(sized, Err(BodyError::TooLarge), "{declared} over {limit}");
+            }
+        }
+    }
 }

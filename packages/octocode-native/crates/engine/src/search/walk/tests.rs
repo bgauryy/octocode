@@ -312,3 +312,88 @@ fn readable_rule_files_disclose_nothing() {
     assert!(rules.is_ignored(&repo.path().join("excluded.txt"), false));
     assert!(rules.unreadable_rule_files().is_empty());
 }
+
+/// Rule files compiled on this thread so far.
+fn rule_files_compiled() -> usize {
+    rule_files::RULE_FILES_COMPILED.with(std::cell::Cell::get)
+}
+
+#[test]
+fn a_second_walk_compiles_no_unchanged_rule_file() {
+    let repo = fixture();
+    let root = repo.path();
+    crate::stamp::settle_written_so_far();
+    let before = rule_files_compiled();
+    let first = decided(root);
+    assert!(
+        rule_files_compiled() > before,
+        "the first walk compiles its rules"
+    );
+    let before = rule_files_compiled();
+    assert_eq!(decided(root), first);
+    assert_eq!(
+        rule_files_compiled(),
+        before,
+        "a walk of an unchanged tree compiles a rule file again"
+    );
+    // An edited file moves its stamp: compiled again, and only it.
+    write(&root.join("app/.ignore"), "!gen/\nlocal.txt\nmain.rs\n");
+    crate::stamp::settle_written_so_far();
+    let before = rule_files_compiled();
+    let edited = decided(root);
+    assert_eq!(rule_files_compiled(), before + 1);
+    assert!(first.contains("app/main.rs"));
+    assert!(!edited.contains("app/main.rs"));
+}
+
+#[test]
+fn a_rule_file_written_within_its_settle_window_is_compiled_every_walk() {
+    let repo = fixture();
+    let root = repo.path();
+    // Dated ahead, the rule files stay inside every settle window: no stamp
+    // proves them, whatever this thread's clock reads.
+    let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    for file in [
+        ".gitignore",
+        "app/.gitignore",
+        "app/.ignore",
+        ".git/info/exclude",
+    ] {
+        fs::File::options()
+            .write(true)
+            .open(root.join(file))
+            .and_then(|file| file.set_modified(ahead))
+            .expect("date ahead");
+    }
+    let before = rule_files_compiled();
+    decided(root);
+    let first = rule_files_compiled() - before;
+    let before = rule_files_compiled();
+    decided(root);
+    assert_eq!(rule_files_compiled() - before, first);
+}
+
+#[test]
+fn leaves_out_agrees_with_why() {
+    let repo = fixture();
+    let rules = IgnoreRules::new(repo.path());
+    for (path, is_dir) in [
+        ("a.rs", false),
+        ("a.log", false),
+        ("keep.log", false),
+        ("excluded.txt", false),
+        ("build", true),
+        ("build/out.rs", false),
+        ("app/main.rs", false),
+        ("app/gen", true),
+        ("app/local.txt", false),
+    ] {
+        let path = repo.path().join(path);
+        assert_eq!(
+            rules.leaves_out(&path, is_dir),
+            rules.why(&path, is_dir).is_some(),
+            "{}",
+            path.display()
+        );
+    }
+}

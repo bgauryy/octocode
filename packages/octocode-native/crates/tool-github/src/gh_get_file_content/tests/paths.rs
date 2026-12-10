@@ -201,25 +201,22 @@ fn submodule_urls_resolve_on_the_configured_host_only() {
         "git@github.com:o/r.git",
     ] {
         assert_eq!(
-            octocode_tools_shared::gh_shared::hosted_repository(url, &public),
+            crate::gh_shared::hosted_repository(url, &public),
             named,
             "{url}"
         );
         assert_eq!(
-            octocode_tools_shared::gh_shared::hosted_repository(url, &enterprise),
+            crate::gh_shared::hosted_repository(url, &enterprise),
             None,
             "{url}"
         );
     }
     assert_eq!(
-        octocode_tools_shared::gh_shared::hosted_repository(
-            "git@ghe.example.com:o/r.git",
-            &enterprise
-        ),
+        crate::gh_shared::hosted_repository("git@ghe.example.com:o/r.git", &enterprise),
         named
     );
     assert_eq!(
-        octocode_tools_shared::gh_shared::hosted_repository("https://gitlab.com/o/r.git", &public),
+        crate::gh_shared::hosted_repository("https://gitlab.com/o/r.git", &public),
         None
     );
 }
@@ -295,8 +292,8 @@ async fn a_missing_path_at_a_ref_names_the_ref_and_its_commit() {
 /// GitHub tool, and an unauthenticated one names the sign-in step.
 #[test]
 fn a_failed_read_takes_the_shared_provider_hint() {
+    pub(crate) use crate::gh_shared::provider_hint;
     use octocode_github::{ProviderError, ProviderErrorKind};
-    pub(crate) use octocode_tools_shared::gh_shared::provider_hint;
     let query: GhGetFileContentQuery = serde_json::from_value(json_fixture(
         r#"{"owner": "a", "repo": "b", "path": "src/lib.rs"}"#,
     ))

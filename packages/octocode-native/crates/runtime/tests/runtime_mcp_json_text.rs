@@ -1,7 +1,7 @@
 //! The MCP text channel is JSON only: every `CallToolResult` carries exactly
 //! one text block and no duplicate structured copy.
 
-use crate::support::{Run as _, Workspace, clasify_runtime, mcp_payload};
+use crate::support::{Run as _, Workspace, clasify_runtime, hits_in_one_window, mcp_payload};
 use octocode_native::runtime::ToolRuntime;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -26,8 +26,10 @@ async fn mcp(runtime: &ToolRuntime, tool: &str, input: Value) -> Value {
     result
 }
 
+/// Matching lines one automatic page holds whole (a match renders in under
+/// 64 characters): a smaller `responseChars` pages them.
 fn lines(word: &str) -> String {
-    (0..200)
+    (0..hits_in_one_window(64))
         .map(|index| format!("needle {word} {index}\n"))
         .collect()
 }
@@ -43,29 +45,58 @@ async fn an_unpaged_row_is_json_text() {
     runtime.close().await;
 }
 
-/// Every page scope, its saved replay included, answers in JSON text.
+/// Every page of `input`'s walk through `tool`, as MCP payloads; each page
+/// is checked to be one JSON text block on the way.
+async fn walk_pages(runtime: &ToolRuntime, tool: &str, input: Value) -> Vec<Value> {
+    let mut pages = vec![mcp_payload(&mcp(runtime, tool, input).await)];
+    while let Some(input) = pages
+        .last()
+        .and_then(|page| page.pointer("/next/input"))
+        .cloned()
+    {
+        crate::support::assert_cursor_only(&input);
+        pages.push(mcp_payload(&mcp(runtime, tool, input).await));
+        assert!(pages.len() < 300, "finite response pages");
+    }
+    pages
+}
+
+/// Every page scope answers in JSON text: a search's fresh walk pages (a
+/// localSearch page re-reads its walk from the row it stops at, so no later
+/// page is a replay) and a saved row's replayed parts (one read cut into
+/// display pages, [`crate::support::display`]).
 #[tokio::test]
 async fn every_page_and_its_saved_replay_is_json_text() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[]);
     let file = workspace.write("pages.txt", lines("paged"));
-    let mut page = mcp(
+    let walked = walk_pages(
         &runtime,
         "localSearch",
         json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":900}),
     )
     .await;
-    let mut pages = 1;
-    let mut payload = mcp_payload(&page);
-    while let Some(input) = payload.pointer("/next/input").cloned() {
-        crate::support::assert_cursor_only(&input);
-        page = mcp(&runtime, "localSearch", input).await;
-        payload = mcp_payload(&page);
-        assert_eq!(payload["replayed"], true);
-        pages += 1;
-        assert!(pages < 300, "finite response pages");
+    assert!(walked.len() > 1, "the search pages");
+    for page in &walked[1..] {
+        assert!(page.get("replayed").is_none(), "a fresh walk page: {page}");
     }
-    assert!(pages > 1);
+    let source = workspace.write("line.txt", crate::support::display::line());
+    let replayed = walk_pages(
+        &runtime,
+        crate::support::display::TOOL,
+        json!({"queries":[crate::support::display::query(&source)],"responseChars":900}),
+    )
+    .await;
+    assert!(replayed.len() > 1, "the read pages");
+    // A later part of a split row is the saved row's replay.
+    let mut parts = 0;
+    for page in &replayed {
+        if page["results"][0]["rowPart"]["part"].as_u64() > Some(1) {
+            parts += 1;
+            assert_eq!(page["replayed"], true, "a saved part replays: {page}");
+        }
+    }
+    assert!(parts > 0, "a row splits into parts");
     runtime.close().await;
 }
 

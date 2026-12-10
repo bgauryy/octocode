@@ -20,6 +20,7 @@ mod preview;
 pub use preview::preview;
 mod record;
 pub mod repository;
+mod scorecard;
 mod source;
 mod summary;
 mod trust;
@@ -30,12 +31,13 @@ mod url_source;
 use crate::artifact::{ArtifactError, ArtifactHttp, SystemArtifactHttp};
 pub use advisories::{AdvisoryFuture, AdvisoryRead, GhsaFuture, GhsaRead};
 pub use commit::{CommitFacts, CommitFuture, CommitLookup, OtherRefs, Unread};
+use futures_util::StreamExt as _;
 use octocode_contract_types::{ErrorCode, SecurityCheckQuery, SecurityCheckView};
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
 use octocode_io::cancellation::Cancellation;
+use octocode_providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::config::ResolvedConfig;
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::response::paging::{self, PartialReason};
 use octocode_runtime_base::response::result::Continuation;
 use package::Package;
@@ -61,6 +63,8 @@ pub struct SecurityCall<'a> {
     pub github: Option<&'a dyn RepositoryRead>,
     /// OSV's API base (`RuntimeLimits::osv_api`).
     pub osv_api: &'a str,
+    /// deps.dev's v3 API base (`RuntimeLimits::deps_dev_api`).
+    pub deps_dev_api: &'a str,
     /// What the rows of this call share ([`crate::artifact::CallShare`]); `None`: the
     /// row shares with no other.
     pub share: Option<&'a crate::artifact::CallShare>,
@@ -76,6 +80,9 @@ pub(super) struct Net<'a> {
     pub github: Option<&'a dyn RepositoryRead>,
     /// OSV's API base, with no trailing slash.
     pub osv_api: &'a str,
+    /// deps.dev's v3 API base, with no trailing slash: a public repository's
+    /// OpenSSF Scorecard ([`scorecard`]).
+    pub deps_dev_api: &'a str,
     /// What the row shares with the other rows of its call: reads made once,
     /// and one bound on OSV requests in flight.
     pub share: &'a crate::artifact::CallShare,
@@ -105,6 +112,7 @@ pub async fn execute(
         config: call.config,
         github: call.github,
         osv_api: call.osv_api,
+        deps_dev_api: call.deps_dev_api,
         share,
     };
     let mut data = run(&query, &net).await?;
@@ -112,15 +120,6 @@ pub async fn execute(
         disclose_reuse(&mut data, observed);
     }
     Ok(data)
-}
-
-/// The brief of a row ([`octocode_runtime_base::contracts::BRIEF_FIELDS`]).
-fn brief(query: &SecurityCheckQuery) -> Map<String, Value> {
-    let row = serde_json::to_value(query).unwrap_or_default();
-    octocode_runtime_base::contracts::BRIEF_FIELDS
-        .into_iter()
-        .filter_map(|field| Some((field.to_owned(), row.get(field)?.clone())))
-        .collect()
 }
 
 async fn run(query: &SecurityCheckQuery, net: &Net<'_>) -> Result<Value, ArtifactError> {
@@ -171,7 +170,6 @@ async fn operation(query: &SecurityCheckQuery, net: &Net<'_>) -> Result<Value, A
                     ),
                     release: row.release.as_deref().map(String::as_str),
                     resume: row.resume.as_deref().map(String::as_str),
-                    brief: brief(query),
                     view,
                 },
                 net,
@@ -182,13 +180,12 @@ async fn operation(query: &SecurityCheckQuery, net: &Net<'_>) -> Result<Value, A
             repository::run(
                 (&row.owner, &row.repo),
                 row.resume.as_deref().map(String::as_str),
-                brief(query),
                 view,
                 net,
             )
             .await
         }
-        SecurityCheckQuery::Url(row) => from_url(&row.url, brief(query), view, net).await,
+        SecurityCheckQuery::Url(row) => from_url(&row.url, view, net).await,
         SecurityCheckQuery::Advisory(row) => {
             advisory(&row.id, named(&row.owner, &row.repo), view, net).await
         }
@@ -197,7 +194,6 @@ async fn operation(query: &SecurityCheckQuery, net: &Net<'_>) -> Result<Value, A
                 &row.ref_,
                 named(&row.owner, &row.repo),
                 row.resume.as_deref().map(String::as_str),
-                brief(query),
                 view,
                 net,
             )
@@ -219,7 +215,6 @@ fn named<'a, T: std::ops::Deref<Target = String>>(
 /// advisory and runs as that; one that names none ends the row here, having sent nothing.
 async fn from_url(
     text: &str,
-    brief: Map<String, Value>,
     view: SecurityCheckView,
     net: &Net<'_>,
 ) -> Result<Value, ArtifactError> {
@@ -228,10 +223,10 @@ async fn from_url(
             return advisory(&id, None, view, net).await;
         }
         Some(Ok(url_source::GithubUrl::Repository { owner, repo })) => {
-            return repository::run((&owner, &repo), None, brief, view, net).await;
+            return repository::run((&owner, &repo), None, view, net).await;
         }
         Some(Ok(url_source::GithubUrl::Commit { owner, repo, sha })) => {
-            return commit(&sha, Some((&owner, &repo)), None, brief, view, net).await;
+            return commit(&sha, Some((&owner, &repo)), None, view, net).await;
         }
         Some(Err(why)) => return Err(ArtifactError::new(ErrorCode::InvalidInput, why.reason)),
         None => {}
@@ -245,7 +240,6 @@ async fn from_url(
             version: found.version.as_deref(),
             release: found.release.as_deref(),
             resume: None,
-            brief,
             view,
         },
         net,
@@ -373,7 +367,7 @@ async fn advisory(
                 .collect::<Vec<_>>();
             let mut rows = record::advisory_groups(&records)
                 .iter()
-                .map(|group| record::group_summary(group))
+                .map(|group| record::group_brief(group))
                 .collect::<Vec<_>>();
             record::most_severe_first(&mut rows);
             data["advisories"] = Value::Array(rows);
@@ -399,10 +393,10 @@ struct Aliases {
 /// A record whose `affected` entries name no package (OSV's CVE records: no
 /// entry, or only a GIT range) states no package or fix; the records of its
 /// aliases, the same advisory in another database, do. Each alias no record
-/// of the row already is gets read from OSV, all at once, and its records are
-/// listed with the source that answered. A related record is another
-/// advisory and is not read, and an alias the row holds (GitHub's record of
-/// it) is not read again.
+/// of the row already is gets read from OSV, up to [`osv::CONCURRENT_READS`]
+/// at once, and its records are listed with the source that answered. A
+/// related record is another advisory and is not read, and an alias the row
+/// holds (GitHub's record of it) is not read again.
 async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) -> Aliases {
     let held = results
         .iter()
@@ -434,7 +428,9 @@ async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) 
         .map(|(_, alias)| Target::Advisory(alias.clone()))
         .collect::<Vec<_>>();
     let reads =
-        futures_util::future::join_all(targets.iter().map(|target| source::ask_all(target, net)))
+        futures_util::stream::iter(targets.iter().map(|target| source::ask_all(target, net)))
+            .buffered(osv::CONCURRENT_READS)
+            .collect::<Vec<_>>()
             .await;
     let mut aliases = Aliases::default();
     for ((record, alias), read) in wanted.into_iter().zip(reads) {
@@ -455,11 +451,7 @@ async fn follow_aliases(results: &mut Vec<source::SourceResult>, net: &Net<'_>) 
                 }
                 aliases.read.push((record, alias));
             }
-            Err(error) => aliases.unread.push((
-                record,
-                alias,
-                octocode_runtime_base::security::quoted(&error.message).into_owned(),
-            )),
+            Err(error) => aliases.unread.push((record, alias, error.message)),
         }
     }
     aliases
@@ -510,7 +502,6 @@ async fn commit(
     commit: &str,
     repo: Option<(&str, &str)>,
     resume: Option<&str>,
-    brief: Map<String, Value>,
     view: SecurityCheckView,
     net: &Net<'_>,
 ) -> Result<Value, ArtifactError> {
@@ -533,15 +524,19 @@ async fn commit(
     // The lead counts after GitHub's twins merged: a withdrawal either twin
     // states is the advisory's, on a commit row as on every other.
     let (lead, answer) = answer::commit_lead(commit, &answer::Facts::of(&results));
-    let mut data = source::into_row(lead, &results, View::of(view));
+    let rows = match View::of(view) {
+        View::Brief => View::CommitBrief,
+        whole => whole,
+    };
+    let mut data = source::into_row(lead, &results, rows);
     if let Some((owner, name, read)) = &github {
-        commit::apply(&mut data, (owner, name, commit), read, &brief, view)?;
+        commit::apply(&mut data, (owner, name, commit), read, view)?;
     }
     if let Some(warning) = repo.and_then(|repo| other_repository(repo, &results)) {
         paging::push_warnings(&mut data, [warning]);
     }
     if let Some(resumed) = results.iter().find_map(|result| result.resume.as_ref()) {
-        let mut next = brief;
+        let mut next = Map::new();
         next.insert("operation".into(), json!("commit"));
         next.insert("ref".into(), json!(commit));
         if let Some((owner, name)) = repo {

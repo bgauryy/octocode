@@ -45,7 +45,7 @@ async fn fields_project_listed_commits_end_to_end() {
     // Projection keeps the complete identity needed to read the commit: a
     // page of one repository states it once, beside the rows.
     assert_eq!(
-        data["commits"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "commits", 0),
         json_fixture(r#"{"commitSha": "aaa"}"#),
         "{data}"
     );
@@ -56,9 +56,9 @@ async fn fields_project_listed_commits_end_to_end() {
     );
 }
 
-/// A default commit row names its author (the login, else the git name,
-/// never an email) from the listing that already carries it: who wrote a
-/// commit needs no second request.
+/// A default commit row names its author as `filters.author` takes it back
+/// (the login, else the git email) from the listing that already carries
+/// it: who wrote a commit needs no second request.
 #[tokio::test]
 async fn a_default_commit_row_names_its_author() {
     use wiremock::MockServer;
@@ -105,8 +105,10 @@ async fn a_default_commit_row_names_its_author() {
     .expect("commit listing");
     let author = |at: usize| octocode_test_support::commit_field(&data["commits"][at], "author");
     assert_eq!(author(0), "dev", "{data}");
-    assert_eq!(author(1), "Git Name", "{data}");
-    assert!(!data.to_string().contains("example.test"), "{data}");
+    assert!(!data.to_string().contains("dev@example.test"), "{data}");
+    // No login: the email the author filter takes back, never the name
+    // ("Git Name" is no value a filter accepts).
+    assert_eq!(author(1), "git@example.test", "{data}");
 }
 
 /// A picked key no row carries (here `committer`, omitted when it repeats
@@ -154,7 +156,7 @@ async fn an_absent_picked_key_is_named_once() {
     .await
     .expect("commit listing");
     assert_eq!(
-        data["commits"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "commits", 0),
         json_fixture(r#"{"commitSha": "aaa"}"#),
         "{data}"
     );
@@ -220,11 +222,9 @@ async fn picked_keys_survive_the_implied_drop() {
     .await
     .expect("pull request search");
     assert_eq!(
-        data["pullRequests"][0],
+        crate::gh_search_history::lines::parse::line_row(&data, "pullRequests", 0),
         json_fixture(
             r#"{
-                "owner": "o",
-                "repo": "r",
                 "number": 7,
                 "state": "merged",
                 "createdAt": "2026-09-19T10:00:00Z"
@@ -232,6 +232,8 @@ async fn picked_keys_survive_the_implied_drop() {
         ),
         "{data}"
     );
+    // One repository is the page's, stated once.
+    assert_eq!((&data["owner"], &data["repo"]), (&json!("o"), &json!("r")));
     assert!(data.get("warnings").is_none(), "{data}");
 }
 
@@ -274,7 +276,7 @@ async fn a_zero_count_is_carried_not_reported_missing() {
     )
     .await
     .expect("issue search");
-    for row in data["issues"].as_array().expect("issues") {
+    for row in &crate::gh_search_history::lines::parse::rows(&data, "issues") {
         assert_eq!(row["commentsCount"], 0, "{data}");
     }
     assert!(data.get("warnings").is_none(), "{data}");
@@ -320,15 +322,21 @@ async fn since_until_reach_the_request_of_every_operation() {
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/o/r/commits"))
-        .and(query_param("since", "2026-10-01T00:00:00Z"))
-        .and(query_param("until", "2026-10-03T23:59:59Z"))
-        .and(query_param("path", "src"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the size read of the same
+    // list (one row per page), which a page that is the whole list may drop
+    // unsent: both carry the window.
+    for (per_page, sent) in [("50", 1..=1), ("1", 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/o/r/commits"))
+            .and(query_param("since", "2026-10-01T00:00:00Z"))
+            .and(query_param("until", "2026-10-03T23:59:59Z"))
+            .and(query_param("path", "src"))
+            .and(query_param("per_page", per_page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let provider = one_shot_provider(&server);
     for row in [
         json_fixture(r#"{"operation": "pullRequest", "owner": "o", "repo": "r"}"#),
@@ -384,11 +392,11 @@ async fn since_until_reach_the_request_of_every_operation() {
     }
 }
 
-/// `fields` takes any key a search row of any operation carries: a key the
-/// operation's rows lack is a query that runs and is named afterwards; a key
-/// no search row has (`mergedBy`, which a ghGetHistoryItem read carries) is no query.
+/// `fields` is scoped per operation: each operation takes its own row keys
+/// (and its body/merge keys) and refuses keys that belong to another operation
+/// or to `ghGetHistoryItem`.
 #[test]
-fn a_fields_pick_takes_any_history_row_key_and_refuses_the_rest() {
+fn a_fields_pick_is_scoped_per_operation_and_refuses_foreign_keys() {
     let query = |operation: &str, field: &str| {
         serde_json::from_value::<octocode_contract_types::GhSearchHistoryQuery>(json!({
             "operation": operation, "owner": "o", "repo": "r", "fields": [field]
@@ -401,8 +409,8 @@ fn a_fields_pick_takes_any_history_row_key_and_refuses_the_rest() {
     ] {
         assert!(query(operation, own).is_ok(), "{operation} takes {own}");
         assert!(
-            query(operation, foreign).is_ok(),
-            "{operation} takes {foreign}"
+            query(operation, foreign).is_err(),
+            "{operation} refuses {foreign}"
         );
     }
     for operation in ["pullRequest", "issue", "commit"] {

@@ -1,4 +1,5 @@
 use super::*;
+use octocode_runtime_base::response::numbered::{Mark, fixture_rows, numbered_row};
 use octocode_test_support::json_fixture;
 
 /// A row of hit `line` whose value the search joined from `first_line` on.
@@ -32,21 +33,24 @@ fn a_window_beside_a_left_out_line_is_numbered_at_its_own_lines() {
         SearchContext::symmetric(2),
         &[w(5, 4, 7)],
     );
-    assert_eq!(before_gap[0].value, "4\tl4\n5\tl5\n6\tl6\n7\tl7");
+    assert_eq!(
+        before_gap[0].value,
+        fixture_rows("4-\tl4\n5\tl5\n6-\tl6\n7-\tl7")
+    );
     // Hit 5, ±2, line 6 left out: the value joins lines 3..=5.
     let after_gap = merge_context_windows(
         vec![row(3, 5, "l3\nl4\nl5")],
         SearchContext::symmetric(2),
         &[w(5, 3, 5)],
     );
-    assert_eq!(after_gap[0].value, "3\tl3\n4\tl4\n5\tl5");
+    assert_eq!(after_gap[0].value, fixture_rows("3-\tl3\n4-\tl4\n5\tl5"));
     // Both sides cut: hit 5, ±2, lines 3 and 7 left out.
     let both = merge_context_windows(
         vec![row(4, 5, "l4\nl5\nl6")],
         SearchContext::symmetric(2),
         &[w(5, 4, 6)],
     );
-    assert_eq!(both[0].value, "4\tl4\n5\tl5\n6\tl6");
+    assert_eq!(both[0].value, fixture_rows("4-\tl4\n5\tl5\n6-\tl6"));
     // A neighbouring hit's window still merges at its true lines.
     let merged = merge_context_windows(
         vec![row(4, 5, "l4\nl5\nl6\nl7"), row(5, 7, "l5\nl6\nl7\nl8\nl9")],
@@ -54,7 +58,10 @@ fn a_window_beside_a_left_out_line_is_numbered_at_its_own_lines() {
         &[w(5, 4, 7), w(7, 5, 9)],
     );
     assert_eq!(merged.len(), 1, "{merged:?}");
-    assert_eq!(merged[0].value, "4\tl4\n5\tl5\n6\tl6\n7\tl7\n8\tl8\n9\tl9");
+    assert_eq!(
+        merged[0].value,
+        fixture_rows("4-\tl4\n5\tl5\n6-\tl6\n7\tl7\n8-\tl8\n9-\tl9")
+    );
     assert_eq!(merged[0].match_lines, Some(vec![5, 7]));
     // A value whose lines disagree with where it starts is shown verbatim.
     let withheld = merge_context_windows(
@@ -77,7 +84,8 @@ fn w(line: u32, first: u32, last: u32) -> HitWindow {
 
 /// Every numbered line of `rows`, checked: each number once, each inside the
 /// window of the row showing it (`windows`: first and last line per row
-/// head), and the set of shown numbers is `expected`. Returns the lines.
+/// head), a selected row exactly when it is one of its row's hit lines, and
+/// the set of shown numbers is `expected`. Returns the lines.
 fn shown_once(
     rows: &[SearchMatch],
     windows: &[(u32, u32, u32)],
@@ -87,8 +95,20 @@ fn shown_once(
     for row in rows {
         let lines = crate::local_search::enclosing::row_lines(row);
         for numbered in row.value.split('\n') {
-            let (number, text) = numbered.split_once('\t').expect("a numbered line");
-            let number: u32 = number.parse().expect("a line number");
+            let numbered = numbered_row(numbered).expect("a numbered line");
+            let (number, text) = (
+                u32::try_from(numbered.line).expect("a line number"),
+                numbered.text,
+            );
+            let own = lines.contains(&number)
+                || row
+                    .end_line
+                    .is_some_and(|last| (row.line..=last).contains(&number));
+            assert_eq!(
+                numbered.mark == Mark::Selected,
+                own,
+                "line {number}: a hit line is a selected row, any other a context row: {rows:?}"
+            );
             assert!(
                 windows
                     .iter()
@@ -204,7 +224,7 @@ fn a_multiline_match_window_is_numbered_from_its_first_context_line() {
     let merged = merge_context_windows(vec![spanned], SearchContext::symmetric(1), &[w(3, 2, 5)]);
     assert_eq!(
         merged[0].value,
-        "2\ttwo\n3\tfn new()\n4\t  -> Self\n5\tfive"
+        fixture_rows("2-\ttwo\n3\tfn new()\n4\t  -> Self\n5-\tfive")
     );
     assert_eq!(
         (merged[0].end_line, &merged[0].match_lines),
@@ -268,7 +288,7 @@ fn every_window_line_has_one_owning_hit() {
     );
     assert_eq!(
         merged[0].value,
-        "12\tl12\n13\tl13\n14\tl14\n15\tl15\n16\tl16"
+        fixture_rows("12-\tl12\n13\tl13\n14-\tl14\n15-\tl15\n16-\tl16")
     );
 }
 
@@ -281,7 +301,10 @@ fn splices_only_when_shared_lines_agree() {
         &[],
     );
     assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].value, "4\tl4\n5\tl5\n6\tl6\n7\tl7");
+    assert_eq!(
+        merged[0].value,
+        fixture_rows("4-\tl4\n5\tl5\n6\tl6\n7-\tl7")
+    );
     assert_eq!(merged[0].match_lines, Some(vec![5, 6]));
     // A window ending on a blank line keeps that line numbered.
     let blank = merge_context_windows(
@@ -289,7 +312,7 @@ fn splices_only_when_shared_lines_agree() {
         SearchContext::symmetric(1),
         &[],
     );
-    assert_eq!(blank[0].value, "4\tl4\n5\tl5\n6\t");
+    assert_eq!(blank[0].value, fixture_rows("4-\tl4\n5\tl5\n6-\t"));
     // A redacted/rewritten shared line keeps both rows verbatim.
     let apart = merge_context_windows(
         vec![row(4, 5, "l4\nl5\nl6"), row(5, 6, "l5\n[REDACTED]\nl7")],
@@ -320,7 +343,10 @@ fn splices_only_when_shared_lines_agree() {
         &[],
     );
     assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].value, "4\tl4\n5\tl5\n6\tl6\n7\tl7");
+    assert_eq!(
+        merged[0].value,
+        fixture_rows("4-\tl4\n5\tl5\n6\tl6\n7-\tl7")
+    );
 }
 
 #[test]
@@ -336,10 +362,13 @@ fn wide_overlapping_windows_merge_without_repeating_source_lines() {
     let merged = merge_context_windows(rows, SearchContext::symmetric(3), &[]);
     assert_eq!(merged.len(), 1, "{merged:?}");
     let numbered = (2..=12)
-        .map(|n| format!("{n}\tline{n:02}"))
+        .map(|n| {
+            let mark = if [5, 7, 9].contains(&n) { "" } else { "-" };
+            format!("{n}{mark}\tline{n:02}")
+        })
         .collect::<Vec<_>>()
         .join("\n");
-    assert_eq!(merged[0].value, numbered);
+    assert_eq!(merged[0].value, fixture_rows(&numbered));
     assert_eq!(merged[0].match_lines, Some(vec![5, 7, 9]));
 }
 
@@ -439,8 +468,7 @@ fn a_single_and_a_multiline_match_on_one_line_keep_the_covered_lines() {
     let mut shown = std::collections::BTreeSet::new();
     for row in &rows {
         for numbered in row.value.split('\n') {
-            let (number, _) = numbered.split_once('\t').expect("numbered");
-            let number: u32 = number.parse().expect("number");
+            let number = numbered_row(numbered).expect("numbered").line;
             assert!(shown.insert(number), "line {number} twice: {rows:?}");
         }
     }
@@ -451,7 +479,7 @@ fn a_single_and_a_multiline_match_on_one_line_keep_the_covered_lines() {
     );
     assert!(
         rows.iter()
-            .any(|row| row.end_line == Some(4) && row.value.contains("4\t  bar)")),
+            .any(|row| row.end_line == Some(4) && row.value.contains(&fixture_rows("4\t  bar)"))),
         "{rows:?}"
     );
 }
@@ -506,7 +534,11 @@ fn a_redacted_multiline_row_stays_whole_beside_a_trimmed_neighbour() {
     let merged = merge_context_windows(vec![redacted, nearby], context, &hits);
     assert_eq!(merged[0].value, "[REDACTED: secret]");
     assert_eq!(merged[0].end_line, Some(4));
-    assert!(merged[1].value.starts_with("5\tl5"), "{:?}", merged[1]);
+    assert!(
+        merged[1].value.starts_with(&fixture_rows("5-\tl5")),
+        "{:?}",
+        merged[1]
+    );
 }
 
 /// What the wire says of each row of a multiline search over

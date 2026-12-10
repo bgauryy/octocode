@@ -57,7 +57,7 @@ pub(super) fn stays_on_import(
     let stops = resolved
         .iter()
         .map(|identity| {
-            let mut parts = identity[prefix.len()..].split(':');
+            let mut parts = identity.get(prefix.len()..)?.split(':');
             let line = parts.next().and_then(|part| part.parse::<u32>().ok());
             let character = parts.next().and_then(|part| part.parse::<u32>().ok());
             line.zip(character)
@@ -134,7 +134,7 @@ pub(super) fn module_candidates(base: &Path) -> Vec<PathBuf> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut candidates = Vec::new();
-    for (compiled, sources) in octocode_engine::signatures::languages::JS_SOURCE_SWAPS {
+    for (compiled, sources) in octocode_syntax::signatures::languages::JS_SOURCE_SWAPS {
         if let Some(stem) = name.strip_suffix(&format!(".{compiled}")) {
             candidates.extend(
                 sources

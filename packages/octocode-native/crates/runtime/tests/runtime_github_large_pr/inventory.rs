@@ -2,7 +2,7 @@
 
 use super::{
     mount_file_batches, mount_pr, no_continuation, no_optional_lead, numbered, raw_patch,
-    rest_file, run,
+    rest_file, run, run_inventory_of,
 };
 use crate::support::{self};
 use octocode_test_support::json_fixture;
@@ -61,12 +61,18 @@ async fn pr_inventory_carries_the_identity_header_and_its_own_next_steps_only() 
         Duration::ZERO,
     )
     .await;
-    let data = run(&server, json_fixture(r#"{"sections": ["files"]}"#)).await;
+    // On a page that holds the whole inventory.
+    let data = run_inventory_of(&server, json_fixture(r#"{"sections": ["files"]}"#), 250).await;
     let row = &data["pullRequests"][0];
-    // A section read keeps what names the PR and the commits code is read at.
-    for kept in ["number", "state", "headCommitSha", "mergeCommitSha"] {
+    // A section read keeps what names the PR and the commits code is read at
+    // (a merged one's state as its `mergedAt`).
+    for kept in ["number", "headCommitSha", "mergeCommitSha"] {
         assert!(row.get(kept).is_some(), "{kept} missing: {row}");
     }
+    assert!(
+        row.get("state").is_some() || row.get("mergedAt").is_some(),
+        "state missing: {row}"
+    );
     // The first page of a file inventory states how many files it lists.
     assert_eq!(row["changedFileCount"], 250, "{row}");
     // The rest of the header is the summary read's.
@@ -308,7 +314,7 @@ async fn pr_inventory_page_reports_the_provider_total() {
         Duration::ZERO,
     )
     .await;
-    let data = run(&server, json_fixture(r#"{"sections": ["files"]}"#)).await;
+    let data = run_inventory_of(&server, json_fixture(r#"{"sections": ["files"]}"#), 250).await;
     // The provider total (250) is listed in full on this one page: the
     // row states it as `changedFileCount` and lists every file, and no
     // pagination block restates either.

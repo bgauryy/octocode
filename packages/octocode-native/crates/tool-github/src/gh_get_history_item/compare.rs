@@ -6,7 +6,7 @@ use super::file_page::{first_page, lead_first};
 use super::filter::FileScope;
 use super::patch_hop::{DiffCursors, attach_diff_continuations};
 use super::util::{str_at, usize_at};
-use super::window::COMPARE_FILE_LIMIT;
+use super::window::{COMPARE_FILE_LIMIT, fit_patches};
 use super::{HistoryItemRequest, ItemOperation, fetch, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
@@ -22,9 +22,10 @@ mod leads;
 mod pages;
 #[cfg(test)]
 mod tests;
+mod touching;
 mod trees;
 
-use identity::compare_identity;
+use identity::{compare_identity, ends_at};
 use leads::capped_file_leads;
 use pages::{CommitPage, attach_commit_page, attach_file_page};
 use trees::tree_changed_files;
@@ -42,10 +43,11 @@ pub(super) async fn compare(
     // `changedFileCount`), each list one section away (`next.commits` and
     // `next.files` read their first pages). A file
     // filter (`include`, `fileStatus`) or a `matchString`
-    // asks about files: it answers with its file page. Neither scopes the
-    // commits: a filtered read pages them apart, from their first page, by
-    // `next.commits` or `sections: ["commits"]`. A patch window
-    // continues one file page's patches only.
+    // asks about files: it answers with its file page, and pages the
+    // commits apart, from their first page, by `next.commits` or
+    // `sections: ["commits"]`. `include` also scopes those commits: a page
+    // keeps the ones that change a matching path ([`touching`]). A patch
+    // window continues one file page's patches only.
     let window = gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0);
     let sections = query.sections();
     let named = gh_get_history_item_query::has_sections(query);
@@ -60,6 +62,11 @@ pub(super) async fn compare(
         base_sha,
         head_sha,
     } = read_comparison(provider, source, query, context, wants_commits).await?;
+    let scoped = if wants_commits {
+        touching::keep_touching(source, query, &mut raw, context).await?
+    } else {
+        None
+    };
     let capped = raw
         .get("files")
         .and_then(Value::as_array)
@@ -94,141 +101,154 @@ pub(super) async fn compare(
         .get("files")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty);
-    let mut listed_files = raw.get_mut("files").map(Value::take);
-    let mut out = json!({"baseCommitSha":base_sha,"headCommitSha":head_sha,
+    let listed = raw.get_mut("files").map(Value::take);
+    // The row's patch window fits its share as the row publishes: shaping
+    // the loaded comparison again costs no request.
+    let out = fit_patches(query, |query| {
+        let mut listed_files = listed.clone();
+        let mut out = json!({"baseCommitSha":base_sha,"headCommitSha":head_sha,
         "mergeBaseCommitSha":str_at(&raw, "/merge_base_commit/sha"),
         "aheadBy":usize_at(&raw,"/ahead_by"),"behindBy":usize_at(&raw,"/behind_by")});
-    if more {
-        octocode_runtime_base::response::paging::set_partial(&mut out, true);
-    }
-    // The changed files lead the row (what the comparison changed), the
-    // commit page follows (why): each is paged apart by its own continuation.
-    // One marker: the file list stops at GitHub's cap and the trees could
-    // not extend it. Its lead below reads the range's commits instead.
-    if wants_files && file_limit {
-        octocode_runtime_base::response::paging::mark_partial(
-            &mut out,
-            octocode_runtime_base::response::paging::PartialReason::ProviderFileLimit,
-            &[],
-        );
-    }
-    // Continuations read the same two commits.
-    let pinned = query.with_compare_refs(&base_sha, &head_sha)?;
-    let file_page = if wants_files {
-        let merge_base = str_at(&raw, "/merge_base_commit/sha");
-        Some(attach_file_page(
-            &mut out,
-            listed_files.take(),
-            merge_base,
-            &pinned,
-            file_limit,
-        )?)
-    } else {
-        None
-    };
-    let mut cursors = file_page
-        .as_ref()
-        .map_or_else(DiffCursors::default, |page| page.cursors);
-    // Nothing ahead of the base: an identical range is an empty answer, as a
-    // commit or PR with nothing in scope is. A head behind its base (refs
-    // given in reverse) is an answer, stated as such.
-    let behind = usize_at(&raw, "/behind_by");
-    let nothing_ahead = total == 0 && usize_at(&raw, "/ahead_by") == 0 && no_files;
-    if nothing_ahead && behind == 0 {
-        out["status"] = json!("empty");
-    }
-    if nothing_ahead && behind > 0 {
-        push_warnings(
-            &mut out,
-            [format!(
-                "head is behind base by {behind}: nothing ahead; swap base and head to compare the other way."
-            )],
-        );
-    }
-    // A range with no commits lists no commit page.
-    let commits = (wants_commits && (named || total > 0)).then(|| {
-        attach_commit_page(
+        // More commit pages are the walk's to read (`next`), not a gap: the
+        // row is partial only for a reason it names.
+        // The changed files lead the row (what the comparison changed), the
+        // commit page follows (why): each is paged apart by its own continuation.
+        // One marker: the file list stops at GitHub's cap and the trees could
+        // not extend it. Its lead below reads the range's commits instead.
+        if wants_files && file_limit {
+            octocode_runtime_base::response::paging::mark_partial(
+                &mut out,
+                octocode_runtime_base::response::paging::PartialReason::ProviderFileLimit,
+                &[],
+            );
+        }
+        // Continuations read the same two commits.
+        let pinned = query.with_compare_refs(&base_sha, &head_sha)?;
+        let file_page = if wants_files {
+            let merge_base = str_at(&raw, "/merge_base_commit/sha");
+            Some(attach_file_page(
+                &mut out,
+                listed_files.take(),
+                merge_base,
+                &pinned,
+                file_limit,
+            )?)
+        } else {
+            None
+        };
+        let mut cursors = file_page
+            .as_ref()
+            .map_or_else(DiffCursors::default, |page| page.cursors);
+        // Nothing ahead of the base: an identical range is an empty answer, as a
+        // commit or PR with nothing in scope is. A head behind its base (refs
+        // given in reverse) is an answer, stated as such.
+        let behind = usize_at(&raw, "/behind_by");
+        let nothing_ahead = total == 0 && usize_at(&raw, "/ahead_by") == 0 && no_files;
+        if nothing_ahead && behind == 0 {
+            out["status"] = json!("empty");
+        }
+        if nothing_ahead && behind > 0 {
+            push_warnings(
+                &mut out,
+                [format!(
+                    "head is behind base by {behind}: nothing ahead; swap base and head to compare the other way."
+                )],
+            );
+        }
+        // A range with no commits lists no commit page.
+        let commits = (wants_commits && (named || total > 0)).then(|| {
+            attach_commit_page(
+                &mut out,
+                &raw,
+                query,
+                CommitPage {
+                    page,
+                    per,
+                    total,
+                    more,
+                    scoped,
+                },
+            )
+        });
+        cursors.commit_page = more.then(|| saturating_u64(page + 1));
+        // A file answer and the summary leave the range's commits to their own
+        // pages: `next.commits` lists them from the first. `aheadBy` counts them
+        // (GitHub's `total_commits` is that count), so no empty page block
+        // repeats it; only a count that differs is stated there. An empty file
+        // answer is the whole answer.
+        let files_first = files_asked && !window && first_page(query);
+        if (files_first || summary) && total > 0 && out["status"] != "empty" {
+            if out.get("aheadBy") != Some(&json!(total)) {
+                out["sectionPagination"][Axis::Commits.key()] =
+                    octocode_runtime_base::response::pages::PageFacts::unshown(total).to_value();
+            }
+            cursors.commit_page = Some(1);
+        }
+        // The summary states the changed files the same way: `changedFileCount`
+        // counts them and `next.files` lists them from the first. At GitHub's
+        // cap the count is a floor: no row count claims it, and the empty files
+        // block states the floor (`countScope`).
+        if summary && !no_files {
+            let listed = listed_files
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if capped {
+                let mut files =
+                    octocode_runtime_base::response::pages::PageFacts::unshown(listed).to_value();
+                files["countScope"] = json!("partial");
+                out["sectionPagination"][Axis::Files.key()] = files;
+            } else {
+                out["changedFileCount"] = json!(listed);
+            }
+            cursors.file_page = Some(1);
+        }
+        attach_diff_continuations(&mut out, &pinned, ItemOperation::Compare, None, cursors);
+        // A literal that hit nothing leads with its recovery, as on a commit.
+        let (without_match, side_reads) = file_page
+            .map(|page| (page.without_match, page.side_reads))
+            .unwrap_or_default();
+        let mut leads = Vec::from_iter(without_match);
+        leads.extend(capped_file_leads(
+            query,
             &mut out,
             &raw,
-            query,
-            CommitPage {
-                page,
-                per,
-                total,
-                more,
-            },
-        )
-    });
-    cursors.commit_page = more.then(|| saturating_u64(page + 1));
-    // A file answer and the summary leave the range's commits to their own
-    // pages: `next.commits` lists them from the first. `aheadBy` counts them
-    // (GitHub's `total_commits` is that count), so no empty page block
-    // repeats it; only a count that differs is stated there. An empty file
-    // answer is the whole answer.
-    let files_first = files_asked && !window && first_page(query);
-    if (files_first || summary) && total > 0 && out["status"] != "empty" {
-        if out.get("aheadBy") != Some(&json!(total)) {
-            out["sectionPagination"][Axis::Commits.key()] =
-                octocode_runtime_base::response::pages::PageFacts::unshown(total).to_value();
+            file_limit,
+            wants_files,
+            commits.as_ref(),
+        ));
+        leads.extend(side_reads);
+        // The commits `include` left out stay one call away.
+        if scoped.is_some_and(|scoped| scoped.left_out() > 0) {
+            leads.push((
+                "withoutInclude".to_owned(),
+                touching::without_include(&pinned),
+            ));
         }
-        cursors.commit_page = Some(1);
-    }
-    // The summary states the changed files the same way: `changedFileCount`
-    // counts them and `next.files` lists them from the first. At GitHub's
-    // cap the count is a floor: no row count claims it, and the empty files
-    // block states the floor (`countScope`).
-    if summary && !no_files {
-        let listed = listed_files
-            .as_ref()
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if capped {
-            let mut files =
-                octocode_runtime_base::response::pages::PageFacts::unshown(listed).to_value();
-            files["countScope"] = json!("partial");
-            out["sectionPagination"][Axis::Files.key()] = files;
-        } else {
-            out["changedFileCount"] = json!(listed);
+        // A literal that emptied the file page answers with its recovery alone.
+        if leads
+            .first()
+            .is_none_or(|(name, _)| *name != "withoutMatchString")
+        {
+            leads.extend(
+                commits
+                    .and_then(|commits| commits.read)
+                    .map(|read| ("readCommit".to_owned(), read)),
+            );
         }
-        cursors.file_page = Some(1);
-    }
-    attach_diff_continuations(&mut out, &pinned, ItemOperation::Compare, None, cursors);
-    // A literal that hit nothing leads with its recovery, as on a commit.
-    let (without_match, side_reads) = file_page
-        .map(|page| (page.without_match, page.side_reads))
-        .unwrap_or_default();
-    let mut leads = Vec::from_iter(without_match);
-    leads.extend(capped_file_leads(
-        query,
-        &mut out,
-        &raw,
-        file_limit,
-        wants_files,
-        commits.as_ref(),
-    ));
-    leads.extend(side_reads);
-    // A literal that emptied the file page answers with its recovery alone.
-    if leads
-        .first()
-        .is_none_or(|(name, _)| *name != "withoutMatchString")
-    {
-        leads.extend(
-            commits
-                .and_then(|commits| commits.read)
-                .map(|read| ("readCommit".to_owned(), read)),
-        );
-    }
-    // The tree source is a static fact of the comparison: stated once, on
-    // its first page, when the read's scope keeps a tree-derived row.
-    if first_page(query) && tree_listed {
-        push_warnings(
-            &mut out,
-            [format!(
-                "GitHub's compare lists {COMPARE_FILE_LIMIT} changed files; the rest come from the two commits' trees: no line counts or patches (each reads at headCommitSha), and a rename shows as a removal plus an addition."
-            )],
-        );
-    }
-    lead_first(&mut out, leads);
+        // The tree source is a static fact of the comparison: stated once, on
+        // its first page, when the read's scope keeps a tree-derived row.
+        if first_page(query) && tree_listed {
+            push_warnings(
+                &mut out,
+                [format!(
+                    "GitHub's compare lists {COMPARE_FILE_LIMIT} changed files; the rest come from the two commits' trees: no line counts or patches (each reads at headCommitSha), and a rename shows as a removal plus an addition."
+                )],
+            );
+        }
+        lead_first(&mut out, leads);
+        Ok::<_, ProviderError>(out)
+    })?;
     Ok(ToolData::from(out))
 }
 
@@ -259,44 +279,59 @@ async fn read_comparison(
         gh_get_history_item_query::base(query).ok_or_else(|| validation("base is required"))?;
     let head =
         gh_get_history_item_query::head(query).ok_or_else(|| validation("head is required"))?;
-    // The head commit is the last of the comparison, often past this commit
-    // page: resolve a movable head (branch, tag) to the commit read so the
-    // row and every continuation name one comparison; the resolution is the
-    // current resolution, carried by every continuation. A
-    // cross-repository `owner:ref` head is pinned below, from the
-    // comparison's own commits.
-    let head = if head.contains(':') || octocode_github::is_full_sha(head) {
-        head.to_owned()
-    } else {
-        provider
-            .resolve_reference(
-                gh_get_history_item_query::owner(query),
-                gh_get_history_item_query::repo(query),
-                Some(head),
-                context,
-            )
-            .await?
-    };
-    let refs = format!("{base}...{head}");
     // GitHub pages the commit list; the changed files come whole with any
     // page, so a files-only read asks for the first commit page.
     let (commit_page, commit_per) = if wants_commits { (page, per) } else { (1, per) };
-    let (raw, link_more) = fetch(
-        source,
-        &[
-            "repos",
-            gh_get_history_item_query::owner(query),
-            gh_get_history_item_query::repo(query),
-            "compare",
-            &refs,
-        ],
-        &[
-            ("page", commit_page.to_string()),
-            ("per_page", commit_per.to_string()),
-        ],
-        context,
-    )
-    .await?;
+    let owner = gh_get_history_item_query::owner(query);
+    let repo = gh_get_history_item_query::repo(query);
+    let read = |refs: String| async move {
+        let read = fetch(
+            source,
+            &["repos", owner, repo, "compare", &refs],
+            &[
+                ("page", commit_page.to_string()),
+                ("per_page", commit_per.to_string()),
+            ],
+            context,
+        )
+        .await;
+        (refs, read)
+    };
+    // The head commit is the last of the comparison, often past this commit
+    // page: a movable head (branch, tag) is pinned to the commit read so the
+    // row and every continuation name one comparison; the resolution is the
+    // current resolution, carried by every continuation. It resolves beside
+    // the comparison asked by name, which stands when it ended at that
+    // commit; else (the ref moved between the two reads, or the read by
+    // name failed) the comparison is asked at the commit. A
+    // cross-repository `owner:ref` head is pinned below, from the
+    // comparison's own commits.
+    let (refs, (raw, link_more), head) = if head.contains(':') || octocode_github::is_full_sha(head)
+    {
+        let (refs, read) = read(format!("{base}...{head}")).await;
+        (refs, read?, head.to_owned())
+    } else {
+        use futures_util::future::{Either, select};
+        let resolve = std::pin::pin!(provider.resolve_reference(owner, repo, Some(head), context));
+        let named = std::pin::pin!(read(format!("{base}...{head}")));
+        let (commit, (_, named)) = match select(resolve, named).await {
+            Either::Left((commit, named)) => {
+                let commit = commit?;
+                (commit, named.await)
+            }
+            Either::Right((named, resolve)) => (resolve.await?, named),
+        };
+        match named {
+            Ok((raw, more)) if ends_at(&raw, &commit) => {
+                (format!("{base}...{commit}"), (raw, more), commit)
+            }
+            Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+            _ => {
+                let (refs, read) = read(format!("{base}...{commit}")).await;
+                (refs, read?, commit)
+            }
+        }
+    };
     let total = usize_at(&raw, "/total_commits");
     let more = wants_commits && (link_more || page.saturating_mul(per) < total);
     let (base_sha, mut head_sha) = compare_identity(&raw, base, &head);

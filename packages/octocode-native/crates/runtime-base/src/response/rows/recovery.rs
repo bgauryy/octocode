@@ -19,21 +19,21 @@ pub(crate) fn attach_diagnostics(
 
 /// The guide's URL as a literal, so texts that embed it `concat!` the one
 /// spelling instead of copying it.
+#[macro_export]
 macro_rules! github_token_guide {
     () => {
         "https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#github-token-for-mcp"
     };
 }
-pub(crate) use github_token_guide;
 
 /// The sign-in command as a literal, for the same reason: it runs with or
 /// without a global install, so every notice and hint gives this one form.
+#[macro_export]
 macro_rules! github_login_command {
     () => {
-        "npx -y octocode-mcp auth login"
+        "npx -y @octocodeai/octocode-mcp auth login"
     };
 }
-pub(crate) use github_login_command;
 
 /// The guide to giving Octocode a GitHub token: [`GITHUB_LOGIN_COMMAND`], or
 /// a token in the MCP server's `env`. Every notice and hint about a missing

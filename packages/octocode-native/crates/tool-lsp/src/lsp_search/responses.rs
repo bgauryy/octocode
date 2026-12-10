@@ -27,7 +27,7 @@ pub(super) fn flag_still_loading(
 fn still_loading_notice() -> String {
     format!(
         "The language server was still loading the project after {} ms; results may be incomplete.",
-        octocode_engine::lsp::client::OPEN_READY_TIMEOUT_MS
+        octocode_lsp::client::OPEN_READY_TIMEOUT_MS
     )
 }
 
@@ -40,10 +40,10 @@ pub(super) const LIGHT_LOAD_NOTICE: &str = "This fetched checkout was loaded wit
 /// Say that the answering server loaded its workspace light
 /// ([`LspLanguageServerConfig::light_load`]).
 ///
-/// [`LspLanguageServerConfig::light_load`]: octocode_engine::lsp::types::LspLanguageServerConfig::light_load
+/// [`LspLanguageServerConfig::light_load`]: octocode_lsp::types::LspLanguageServerConfig::light_load
 pub(super) fn flag_light_load(
     result: &mut Value,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
 ) {
     if config.light_load && result.get("status") != Some(&"error".into()) {
         octocode_runtime_base::response::paging::push_notice(result, LIGHT_LOAD_NOTICE);
@@ -53,8 +53,11 @@ pub(super) fn flag_light_load(
 #[cfg(test)]
 mod light_load_tests;
 
-/// Incoming relation answers depend on the scope as well as the anchor.
-pub(super) const SCOPED_OPERATIONS: [Op; 3] = [Op::References, Op::Callers, Op::Callees];
+/// Call walks depend on the scope as well as the anchor: a continuation
+/// re-proves both. A references page pins the rows it has not yet served
+/// instead (`locations::snapshots`), so only the anchor's text and those
+/// rows decide whether its walk goes on.
+pub(super) const SCOPED_OPERATIONS: [Op; 2] = [Op::Callers, Op::Callees];
 
 /// Separates a scoped revision's instant (Unix nanoseconds) from its digest;
 /// an unscoped revision (the anchor digest, hex) never holds it.
@@ -70,7 +73,7 @@ pub(super) fn response_scope(
     content_digest: String,
     observed: SystemTime,
     fingerprint: Option<&str>,
-) -> octocode_engine::lsp::client::ResponseScope {
+) -> octocode_lsp::client::ResponseScope {
     let generation = if SCOPED_OPERATIONS.contains(&lsp_search_query::op(query)) {
         let nanos = observed
             .duration_since(UNIX_EPOCH)
@@ -84,7 +87,7 @@ pub(super) fn response_scope(
     } else {
         content_digest
     };
-    octocode_engine::lsp::client::ResponseScope {
+    octocode_lsp::client::ResponseScope {
         generation,
         ..Default::default()
     }
@@ -104,7 +107,7 @@ pub(super) async fn scope_responses(
     // fingerprint digests a recently modified file's content, so observing
     // it at another instant would change the revision of an unchanged scope
     // once that file ages.
-    let pinned_observed = octocode_engine::lsp::client::RESPONSE_SCOPE
+    let pinned_observed = octocode_lsp::client::RESPONSE_SCOPE
         .try_with(|scope| observed_at(&scope.borrow().generation))
         .ok()
         .flatten();
@@ -122,7 +125,7 @@ pub(super) async fn scope_responses(
             None
         };
     let next = response_scope(query, digest, observed, fingerprint.as_deref());
-    Ok(octocode_engine::lsp::client::RESPONSE_SCOPE
+    Ok(octocode_lsp::client::RESPONSE_SCOPE
         .try_with(|scope| {
             let mut scope = scope.borrow_mut();
             if !scope.generation.is_empty() && scope.generation != next.generation {
@@ -146,13 +149,23 @@ const UNSETTLED: &str = "unsettled";
 /// if no file it covers was written since `started`, the instant the page
 /// began ([`scope::written_since`]); otherwise the revision is
 /// [`UNSETTLED`], and the next page answers `staleSnapshot` with its restart
-/// lead, the refusal of any changed scope. A file the answer cites that is
-/// gone by then ([`scope::Scope::answered_removed`]) leaves no stamp, so it
-/// unsettles the revision too.
+/// lead, the refusal of any changed scope. A file the answer cites that was
+/// removed since `started` ([`scope::Scope::cited_removed`]) leaves no
+/// stamp, so it unsettles the revision too.
+///
+/// `answered_from` names the anchor file when the answering engine read its
+/// text from `document` itself (the server rung sends that text as
+/// `didOpen`/`didChange`, the syntax rung parses it). The revision digests
+/// that text, so a write to the anchor is either what the page read or a
+/// digest the next page does not match: its write time proves nothing more,
+/// and an anchor written just before the page began (inside the settle
+/// window, as when a page follows an edit by milliseconds) keeps the
+/// continuation.
 pub(super) async fn seal_scope_revision(
     query: &LspSearchQuery,
     scope: &scope::Scope,
     document: Option<&source::Source>,
+    answered_from: Option<&str>,
     started: SystemTime,
     cancel: &dyn CancellationCheck,
 ) -> Result<(), LspFailure> {
@@ -174,12 +187,15 @@ pub(super) async fn seal_scope_revision(
             .as_ref()
             .map(|(digest, _)| digest.as_str()),
     );
+    let digested = answered_from.map(|path| scope.entry_key(path));
     if !before_reads
-        && (walked
-            .fingerprint
-            .as_ref()
-            .is_some_and(|(_, entries)| scope::written_since(entries, started))
-            || scope.answered_removed(cancel).await?)
+        && (walked.fingerprint.as_ref().is_some_and(|(_, entries)| {
+            let settle_proved = entries
+                .iter()
+                .filter(|(path, _)| digested.as_ref() != Some(*path))
+                .map(|(_, stamp)| stamp.as_str());
+            scope::written_since(settle_proved, started)
+        }) || scope.cited_removed(started, cancel).await?)
     {
         let nanos = walked
             .observed
@@ -187,7 +203,7 @@ pub(super) async fn seal_scope_revision(
             .map_or(0, |since| since.as_nanos());
         sealed.generation = format!("{nanos}{OBSERVED_AT}{UNSETTLED}");
     }
-    let _ = octocode_engine::lsp::client::RESPONSE_SCOPE.try_with(|scope| {
+    let _ = octocode_lsp::client::RESPONSE_SCOPE.try_with(|scope| {
         scope.borrow_mut().generation = sealed.generation;
     });
     Ok(())
@@ -222,7 +238,6 @@ pub(super) fn annotate(
         scope,
     );
     if let Some(reason) = &session.fell_back_from {
-        let reason = octocode_runtime_base::security::quoted(reason);
         octocode_runtime_base::response::paging::push_warnings(
             result,
             [format!(
@@ -256,7 +271,7 @@ pub(super) fn annotate_target(
     result: &mut Value,
     query: &LspSearchQuery,
     target: &Target,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     scope: &scope::Scope,
     resolved_symbol: Option<Value>,
     stopped: &dyn Fn() -> bool,
@@ -300,7 +315,7 @@ pub(super) fn annotate_target(
 /// A server that registers for no file events makes no synchronization walk.
 pub(super) async fn sync_watched_files(
     scope: &scope::Scope,
-    client: &octocode_engine::lsp::client::NativeLspClient,
+    client: &octocode_lsp::client::NativeLspClient,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<scope::Walked>, LspFailure> {
     if !client.watches_files().await {
@@ -319,15 +334,19 @@ pub(super) async fn sync_watched_files(
                     cancel.check().map_err(LspFailure::cancelled)?;
                     return Err(watched_snapshot_failed());
                 };
-                let entries = std::sync::Arc::clone(&fingerprint.1);
+                // The fingerprint's entries are shared, not copied: a capture
+                // whose digest the stored snapshot came from is not compared.
+                let (digest, entries) =
+                    (fingerprint.0.clone(), std::sync::Arc::clone(&fingerprint.1));
                 let root = std::path::PathBuf::from(&scope.root);
                 let covered = scope.fingerprint_roots();
                 let update = blocking_cancellable(cancel, move |stopped| {
-                    octocode_engine::lsp::client::WatchedFileUpdate::new(
+                    octocode_lsp::client::WatchedFileUpdate::of_capture(
                         &root,
                         &covered,
-                        previous.as_ref(),
-                        std::sync::Arc::unwrap_or_clone(entries),
+                        previous.as_deref(),
+                        &entries,
+                        &digest,
                         |relative, before, after| {
                             scope::same_file(&root.join(relative), before, after, stopped)
                         },

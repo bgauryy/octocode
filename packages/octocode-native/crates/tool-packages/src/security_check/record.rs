@@ -98,13 +98,24 @@ impl SecurityAdvisory {
             .filter(|class| *class != "reviewed")
     }
 
-    /// What decides: the record's id, its CVEs, the database's severity word,
-    /// the fixed versions, a withdrawal or dispute, and the link to read it
-    /// at; GitHub's class when it is not `reviewed`. All the rest (summary,
-    /// details, ranges, references, EPSS, the database's own file) is one `advisory` call away, which the
-    /// row offers once for the whole list.
+    /// The record's one-line title: its summary, else the first sentence of
+    /// its details ([`first_sentence`]); the whole text stays in `details`.
+    fn title(&self) -> Option<&str> {
+        self.summary
+            .as_deref()
+            .or_else(|| first_sentence(self.details.as_deref()?))
+    }
+
+    /// What decides: the record's id and title, its CVEs, the database's
+    /// severity word, the fixed versions, a withdrawal or dispute, and the
+    /// link to read it at; GitHub's class when it is not `reviewed`. All the
+    /// rest (details, ranges, references, EPSS, the database's own file) is
+    /// one `advisory` call away, which the row offers once for the whole list.
     pub(super) fn brief(&self) -> Value {
         let mut row = json!({"id": self.id});
+        if let Some(title) = self.title() {
+            row["summary"] = json!(title);
+        }
         let cves = self.cves().collect::<Vec<_>>();
         if !cves.is_empty() {
             row["cves"] = json!(cves);
@@ -140,6 +151,24 @@ impl SecurityAdvisory {
     }
 }
 
+/// The first sentence of `text`: its first non-empty line, cut after the
+/// first `.`, `!` or `?` a space follows (so never mid-word, and not inside
+/// a version such as `1.0.2`); a line with no sentence end is whole. A
+/// database that states no title (Debian's CVE records) describes the flaw
+/// in a paragraph a line long: its first sentence names it.
+fn first_sentence(text: &str) -> Option<&str> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let end = line.char_indices().find_map(|(at, mark)| {
+        let after = at + mark.len_utf8();
+        (matches!(mark, '.' | '!' | '?')
+            && line
+                .get(after..)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+        .then_some(after)
+    });
+    Some(end.and_then(|end| line.get(..end)).unwrap_or(line))
+}
+
 /// Brief rows with the most severe first, by the severity word each database
 /// states (`critical`, `high`, `moderate` or `medium`, `low`), or, with no
 /// word, the CVSS rating of its vectors ([`ranked_severity`]); a row with
@@ -167,23 +196,6 @@ pub(super) fn severity_rank(row: &Value) -> u8 {
         Some("low") => 3,
         _ => 4,
     }
-}
-
-/// One row for one advisory in the `summary` view of the advisory read:
-/// its brief with the database's one-line summary. The ranges and fixes are
-/// in the row's `answer`; the text, references and scores are `details`.
-pub(super) fn group_summary(group: &[&SecurityAdvisory]) -> Value {
-    let mut row = group_brief(group);
-    let stated = group.iter().find_map(|record| record.summary.as_deref());
-    if let (Some(fields), Some(summary)) = (row.as_object_mut(), stated) {
-        // Before the one reference, which a brief row states last.
-        let at = fields
-            .keys()
-            .position(|key| key == "link" || key == "source")
-            .unwrap_or(fields.len());
-        fields.shift_insert(at, "summary".to_owned(), json!(summary));
-    }
-    row
 }
 
 /// The records of `rows` that name one advisory, grouped
@@ -261,6 +273,17 @@ pub(super) fn group_brief(group: &[&SecurityAdvisory]) -> Value {
     if group.len() == 1 {
         return row;
     }
+    // The advisory's title: the first record stating a summary, live ones
+    // first, before any record's details.
+    let title = stated
+        .iter()
+        .chain(group)
+        .find_map(|record| record.summary.as_deref())
+        .or_else(|| stated.iter().find_map(|record| record.title()));
+    if let (Some(title), Some(fields)) = (title, row.as_object_mut()) {
+        fields.shift_remove("summary");
+        fields.shift_insert(1, "summary".to_owned(), json!(title));
+    }
     let mut add = |key: &str, values: Vec<&str>| {
         let mut listed = row[key].as_array().cloned().unwrap_or_default();
         for value in values {
@@ -329,6 +352,72 @@ pub(super) fn group_brief(group: &[&SecurityAdvisory]) -> Value {
     row
 }
 
+/// A commit row's brief of one advisory ([`group_brief`]) with `fixCommits`:
+/// each repository its live records' `GIT` ranges name, once (spelled with
+/// or without `.git`), a GitHub one as `owner` and `repo` and any other as
+/// `url`, with the commits that fix it, in the order the records state them.
+pub(super) fn commit_brief(group: &[&SecurityAdvisory]) -> Value {
+    let mut row = group_brief(group);
+    let standing = Standing::of(group);
+    let stated = if standing.is_withdrawn() {
+        group.to_vec()
+    } else {
+        standing.live
+    };
+    let mut fixes: Vec<(String, &str, Vec<&str>)> = Vec::new();
+    for range in stated
+        .iter()
+        .flat_map(|record| &record.affected)
+        .flat_map(|entry| list(entry.get("ranges")))
+        .filter(|range| range.get("type").and_then(Value::as_str) == Some("GIT"))
+    {
+        let Some(repo) = range.get("repo").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = repo
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_ascii_lowercase();
+        let at = match fixes.iter().position(|(known, ..)| *known == key) {
+            Some(at) => at,
+            None => {
+                fixes.push((key, repo, Vec::new()));
+                fixes.len() - 1
+            }
+        };
+        for fixed in list(range.get("events"))
+            .iter()
+            .filter_map(|event| event.get("fixed").and_then(Value::as_str))
+        {
+            if !fixes[at].2.contains(&fixed) {
+                fixes[at].2.push(fixed);
+            }
+        }
+    }
+    let stated = fixes
+        .into_iter()
+        .filter(|(.., fixed)| !fixed.is_empty())
+        .map(
+            |(_, repo, fixed)| match crate::artifact::github_slug(repo) {
+                Some((owner, name)) => json!({"owner": owner, "repo": name, "fixed": fixed}),
+                None => json!({"url": repo, "fixed": fixed}),
+            },
+        )
+        .collect::<Vec<_>>();
+    if stated.is_empty() {
+        return row;
+    }
+    // Before the one reference, which a brief row states last.
+    if let Some(fields) = row.as_object_mut() {
+        let at = fields
+            .keys()
+            .position(|key| key == "link" || key == "source")
+            .unwrap_or(fields.len());
+        fields.shift_insert(at, "fixCommits".to_owned(), Value::Array(stated));
+    }
+    row
+}
+
 /// Drops a brief row's `cves` when it lists only the row's own `id`: the id
 /// already states that CVE.
 fn drop_own_cve(row: &mut Value) {
@@ -351,7 +440,7 @@ pub(super) fn repositories(row: &SecurityAdvisory) -> impl Iterator<Item = &str>
 }
 
 /// `CVE-2021-44228`, and nothing a record could write beside it.
-fn is_cve(id: &str) -> bool {
+pub(super) fn is_cve(id: &str) -> bool {
     id.strip_prefix("CVE-")
         .and_then(|rest| rest.split_once('-'))
         .is_some_and(|(year, number)| {
@@ -521,14 +610,15 @@ pub(super) fn advisory(
         cwes: texts(database.and_then(|value| value.get("cwe_ids"))),
         summary: text(fields.get("summary")),
         details: text(fields.get("details")),
-        published_at: text(fields.get("published")),
-        modified_at: text(fields.get("modified")),
+        // UTC whole seconds, the one date form (OSV states fractions).
+        published_at: text(fields.get("published")).map(|at| super::repository::whole_seconds(&at)),
+        modified_at: text(fields.get("modified")).map(|at| super::repository::whole_seconds(&at)),
         fixed_in: if names_one_package(&own) {
             fixed_in(&own)
         } else {
             Vec::new()
         },
-        withdrawn: text(fields.get("withdrawn")),
+        withdrawn: text(fields.get("withdrawn")).map(|at| super::repository::whole_seconds(&at)),
         also_affects: also_affects(&other),
         disputed_by: Vec::new(),
         affected: own.iter().map(|entry| affected_row(entry)).collect(),
@@ -708,19 +798,27 @@ pub(super) fn drop_restated_fixes(rows: &mut [Value]) {
 /// line endings).
 const TEXT_FIELDS: [&str; 2] = ["summary", "details"];
 
+/// A details record that holds its own text: its id, link, each text field
+/// and its references ([`drop_restated_text`]).
+type TextHolder = (String, String, [Option<String>; 2], Vec<Value>);
+
 /// States each advisory's text once across its details records: a later
 /// record of an id drops each of `summary` and `details` equal to an earlier
 /// record's, line endings aside, and names that record by its `link` in
 /// `textSameAs`. Only a record that still holds all its own text is pointed
 /// to, so the pointer always resolves to the text; text that differs stays.
+/// A record that points so and holds every reference of the record it
+/// names lists only the references that one lacks (that record's, then
+/// these, rebuild its own); one that lacks any of them keeps its own whole.
 pub(super) fn drop_restated_text(rows: &mut [Value]) {
     let unified = |row: &Value, field: &str| {
         row.get(field)
             .and_then(Value::as_str)
             .map(|text| text.replace("\r\n", "\n"))
     };
-    // Records that hold their own text: (id, link, each text field).
-    let mut holders: Vec<(String, String, [Option<String>; 2])> = Vec::new();
+    // Records that hold their own text: (id, link, each text field, its
+    // references).
+    let mut holders: Vec<TextHolder> = Vec::new();
     for row in rows {
         let (Some(id), Some(link)) = (
             row.get("id").and_then(Value::as_str).map(str::to_owned),
@@ -731,17 +829,29 @@ pub(super) fn drop_restated_text(rows: &mut [Value]) {
         let texts = TEXT_FIELDS.map(|field| unified(row, field));
         let same =
             |held: &[Option<String>; 2], at: usize| texts[at].is_some() && held[at] == texts[at];
-        let holder = holders.iter().find(|(held_id, _, held)| {
+        let holder = holders.iter().find(|(held_id, _, held, _)| {
             *held_id == id && (0..TEXT_FIELDS.len()).any(|at| same(held, at))
         });
-        let Some((_, holder_link, held)) = holder else {
-            holders.push((id, link, texts));
+        let Some((_, holder_link, held, held_references)) = holder else {
+            let references = list(row.get("references")).to_vec();
+            holders.push((id, link, texts, references));
             continue;
         };
         let restated = (0..TEXT_FIELDS.len())
             .filter(|at| same(held, *at))
             .collect::<Vec<_>>();
         let pointer = holder_link.clone();
+        let own = list(row.get("references")).to_vec();
+        let extra = (!held_references.is_empty()
+            && held_references
+                .iter()
+                .all(|reference| own.contains(reference)))
+        .then(|| {
+            own.iter()
+                .filter(|reference| !held_references.contains(reference))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         if let Some(fields) = row.as_object_mut() {
             let at = fields
                 .keys()
@@ -755,6 +865,15 @@ pub(super) fn drop_restated_text(rows: &mut [Value]) {
                 "textSameAs".to_owned(),
                 json!(pointer),
             );
+            match extra {
+                Some(extra) if extra.is_empty() => {
+                    fields.shift_remove("references");
+                }
+                Some(extra) => {
+                    fields.insert("references".to_owned(), Value::Array(extra));
+                }
+                None => {}
+            }
         }
     }
 }

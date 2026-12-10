@@ -1,5 +1,5 @@
+use crate::gh_shared::{query::SearchTerms, ranges};
 use octocode_contract_types::{GhSearchRepoQuery, GitHubArchive};
-use octocode_tools_shared::gh_shared::{query::SearchTerms, ranges};
 
 pub(super) fn repositories(query: &GhSearchRepoQuery) -> String {
     let keywords = super::access::keywords(query);

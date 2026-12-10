@@ -1,5 +1,5 @@
 //! MCP install for all supported clients: the server runs from npm through
-//! `--method` (`npx -y octocode-mcp@latest` by default, or bunx/pnpm), never
+//! `--method` (`npx -y @octocodeai/octocode-mcp@latest` by default, or bunx/pnpm), never
 //! `octo mcp`. JSON clients use their native server map; codex writes
 //! `[mcp_servers.octocode]` TOML.
 //! `--scope` picks the config file the way the config view does
@@ -11,7 +11,7 @@ mod dry_run;
 use super::mcp_clients::{self, CLIENTS};
 use super::mcp_manage::{self, Method, ServerSpec};
 pub(super) use apply::valid_server;
-use apply::{install, rollback_destination};
+use apply::{install, is_valid_rollback_target, rollback_destination};
 use clients::{client_status, list_clients, select_client, unknown_client_message};
 use dry_run::{Existing, already_installed, command_line, dry_run_report, dry_run_text};
 use octocode_contract_types::ErrorCode;
@@ -67,8 +67,24 @@ pub(super) fn entry_lists_local_tools<'a>(env: impl Fn(&str) -> Option<&'a str> 
 /// contract's `ENV_TOKEN_VARS` (a unit test pins that).
 const PASS_ENV_TOKEN: &str = octocode_runtime_base::config::environment::GITHUB_TOKEN;
 
+fn resolve_native_command() -> String {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| std::fs::canonicalize(&exe).unwrap_or(exe))
+        .filter(|exe| {
+            exe.is_file()
+                && exe.file_stem().and_then(std::ffi::OsStr::to_str) == Some("octocode-mcp")
+        })
+        .map(|exe| exe.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "octocode-mcp".to_owned())
+}
+
 fn server_spec(args: &InstallArgs) -> ServerSpec {
-    let mut spec = ServerSpec::new(args.method);
+    let mut spec = if args.native {
+        ServerSpec::native_bin(resolve_native_command())
+    } else {
+        ServerSpec::new(args.method)
+    };
     if args.pass_env {
         for key in local_enabled_env()
             .into_iter()
@@ -126,7 +142,7 @@ pub(super) struct InstallArgs {
     #[arg(long, value_enum, default_value_t)]
     pub scope: Scope,
     /// Remove the Octocode entry; an entry install did not write needs --force.
-    #[arg(long, conflicts_with_all = ["check", "enable_local", "preset", "pass_env", "method"])]
+    #[arg(long, conflicts_with_all = ["check", "enable_local", "preset", "pass_env", "method", "native"])]
     pub remove: bool,
     /// Overwrite (or, with --remove, delete) an entry that differs from the one install writes.
     #[arg(long)]
@@ -162,6 +178,9 @@ pub(super) struct InstallArgs {
     /// Installation runner.
     #[arg(long, value_enum, default_value_t)]
     pub method: Method,
+    /// Write the direct native `octocode-mcp` binary path instead of an npm package runner (`npx`/`bunx`/`pnpm`).
+    #[arg(long, conflicts_with = "method")]
+    pub native: bool,
     /// Restore a client config from the `.bak` file an earlier install left beside it.
     #[arg(long, value_name = "FILE")]
     pub rollback: Option<String>,
@@ -171,13 +190,6 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
     // Rollback mode: restore the backup an earlier install left beside the config
     if let Some(ref bak_str) = args.rollback {
         let bak = PathBuf::from(bak_str);
-        if !bak.exists() {
-            return fail(
-                ErrorCode::NotFound,
-                &format!("rollback: backup file not found: {}", bak.display()),
-                args.json,
-            );
-        }
         if bak.extension().and_then(|value| value.to_str()) != Some("bak") {
             return fail(
                 ErrorCode::InvalidInput,
@@ -186,6 +198,20 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
             );
         }
         let dest = rollback_destination(&bak);
+        if !is_valid_rollback_target(&bak, &dest) {
+            return fail(
+                ErrorCode::InvalidInput,
+                "rollback: target must be a JSON or TOML client configuration file outside system directories",
+                args.json,
+            );
+        }
+        if !bak.exists() {
+            return fail(
+                ErrorCode::NotFound,
+                &format!("rollback: backup file not found: {}", bak.display()),
+                args.json,
+            );
+        }
         if args.dry_run {
             if args.json {
                 return super::write_json(
@@ -289,7 +315,7 @@ pub(super) fn run(mut args: InstallArgs) -> u8 {
     }
     let target = match mcp_manage::target(client.id, args.scope.name(), &cwd) {
         Ok(target) => target,
-        Err(message) => return fail(ErrorCode::ExecutionFailed, &message, args.json),
+        Err(message) => return fail(ErrorCode::ExecutionFailed, message.as_str(), args.json),
     };
     match install(&target, &args) {
         Ok(code) => code,

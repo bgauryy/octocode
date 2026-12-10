@@ -95,7 +95,7 @@ impl Typed {
     }
 }
 
-async fn provider(expected: u64) -> MockServer {
+async fn provider(expected: impl Into<wiremock::Times>) -> MockServer {
     let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))
@@ -104,6 +104,36 @@ async fn provider(expected: u64) -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// The source text one provider request judges: a packed request's units
+/// in order, one unit sent alone (under its context), or a text judged
+/// whole.
+pub(crate) fn judged_text(body: &Value) -> String {
+    let state = &body["state"];
+    if let Some(units) = state["units"].as_object() {
+        return units
+            .values()
+            .filter_map(|unit| unit["text"].as_str())
+            .collect();
+    }
+    let content = state.get("content").unwrap_or(state);
+    content["text"]
+        .as_str()
+        .or(content["target"]["text"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The text `question` of a provider request `body` is about: the unit its
+/// target names in a packed request, else the request's whole judged text.
+pub(crate) fn question_text(body: &Value, question: &Value) -> String {
+    question["instructions"]["target"]
+        .as_str()
+        .and_then(|label| label.strip_prefix("`units."))
+        .and_then(|rest| rest.split('`').next())
+        .and_then(|id| body["state"]["units"][id]["text"].as_str())
+        .map_or_else(|| judged_text(body), str::to_owned)
 }
 
 /// Provider request bodies, in arrival order.
@@ -173,19 +203,13 @@ pub(crate) async fn clasify(
         .into_value()
 }
 
-/// `security.credentialFiles: allow` opens credential files to local reads, not
-/// to a provider: the row a clasify source captures goes through the egress
-/// policy, so nothing is sent.
+/// A credential source is denied before any text reaches a provider.
 #[tokio::test]
-async fn a_clasify_source_never_reads_an_allowed_credential_file() {
+async fn a_clasify_source_never_reads_a_credential_file() {
     let workspace = crate::support::Workspace::new();
     workspace.write(".env", "PLAIN=plain_value_kept\n");
     let server = provider(0).await;
-    let runtime = crate::support::clasify_runtime(
-        &workspace,
-        &server,
-        &[("OCTOCODE_CREDENTIAL_FILES", "allow".to_owned())],
-    );
+    let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
     let result = clasify(
         &runtime,
         vec![json!({

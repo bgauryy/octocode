@@ -86,7 +86,7 @@ fn served_references_print_as_hit_lines_under_each_file() {
 /// lines keep their numbers and the one-line row prints at its own line.
 #[test]
 fn an_unnumbered_row_beside_a_numbered_body_prints_at_its_line() {
-    let definition = json_fixture(
+    let definition = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -100,7 +100,7 @@ fn an_unnumbered_row_beside_a_numbered_body_prints_at_its_line() {
                 }
             ]
         }"#,
-    );
+    ));
     let lines = render(ToolId::LspSearch, &definition, &json!({}), None).expect("lines");
     assert_eq!(
         lines.out,

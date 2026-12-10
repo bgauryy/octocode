@@ -68,3 +68,33 @@ fn identity_and_policy_match_the_embedded_contract() {
         );
     }
 }
+
+/// A listing names every entry from the `path` its row states, so that path
+/// is never dropped as an echo of the request: an entry copied from a fresh
+/// reply, joined to the reply's own `path`, opens without the request.
+/// Every other owner, repo and path a row would only repeat from its
+/// request is left out alike on every tool: the reading rule takes it from
+/// the request.
+#[test]
+fn a_listing_never_drops_the_path_its_entries_are_named_from() {
+    for tool in [ToolId::StructureSearch, ToolId::GhStructure] {
+        assert_eq!(tool.echo_query_field("path"), None, "{tool:?}");
+    }
+    for (tool, field) in [
+        (ToolId::LspSearch, "path"),
+        (ToolId::GhStructure, "owner"),
+        (ToolId::GhStructure, "repo"),
+        (ToolId::GhSearchRepo, "owner"),
+        (ToolId::GhGetFileContent, "path"),
+    ] {
+        assert_eq!(
+            tool.echo_query_field(field),
+            Some(field),
+            "{tool:?} {field}"
+        );
+    }
+    assert_eq!(
+        ToolId::StructureSearch.echo_query_field("commitSha"),
+        Some("commitSha")
+    );
+}

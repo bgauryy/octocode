@@ -7,11 +7,18 @@ import { fileURLToPath } from 'url';
 import { existsSync, readFileSync, realpathSync, mkdirSync } from 'fs';
 import { propagateOctocodeEnv } from './octocode-config.mjs';
 import { flagArgs } from './cli-flags.mjs';
-import { octocodeOutputBase, packageTmpDir } from './engine-io.mjs';
+import {
+  OCTOCODE_DIR,
+  octocodeOutputBase,
+  packageTmpDir,
+} from './engine-io.mjs';
 import { stageHelpers, pruneOldRunDirs } from './sandbox-staging.mjs';
 import { originViolation, readSessionMeta } from './session-meta.mjs';
 import { errorMessage } from './error-message.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
+import { actionCacheWritePaths } from './action-cache.mjs';
+import { createRunDir } from './cdp-runner-session.mjs';
+import { sessionTmpDir } from './session-registry.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const RUNNER = resolve(__dir, 'cdp-runner.mjs');
@@ -44,13 +51,13 @@ const CORE_ENGINE_READ_MODULES = [
   'cli-catalog.mjs',
   'cli-flags.mjs',
   'cli-options.mjs',
-  'human-input-types.mjs',
   'sandbox-staging.mjs',
   // The one CDP policy and the live-schema gate the runner and plan steps apply.
   'cdp-policy.mjs',
   'cdp-schema.mjs',
   // Scope routing and dynamic enable for cdp plan steps.
   'cdp-scope.mjs',
+  'cdp-connection.mjs',
   'engine-io.mjs',
   'error-message.mjs',
   // The runner's own modules, and the page-owner lookup it shares with browser plans.
@@ -64,37 +71,32 @@ const CORE_ENGINE_READ_MODULES = [
   'octocode-tab-ux.mjs',
   'visual-tab-group.mjs',
   'target-owner.mjs',
+  'mandatory-stealth.mjs',
+  'undercover.mjs',
+  'target-events.mjs',
+  'dom-actionability.mjs',
+  'human-input.mjs',
+  'ax-snapshot.mjs',
+  // Remembered locators for cached act steps.
+  'action-cache.mjs',
   // Source maps for dev-server-check stacks.
   'sourcemap-resolver.mjs',
+  'chrome-host-client.mjs',
   'warm-runner.mjs',
 ];
 
 function engineReadPaths(octocodeBase: string, extra: string[] = []): string[] {
+  const withReal = (p: string) => [p, safePath(p)];
   return [
     ...new Set([
-      RUNNER,
-      safePath(RUNNER),
-      resolve(__dir, 'cdp-connection.mjs'),
-      safePath(resolve(__dir, 'cdp-connection.mjs')),
-      resolve(__dir, 'cdp-checks'),
-      safePath(resolve(__dir, 'cdp-checks')),
-      resolve(__dir, 'mandatory-stealth.mjs'),
-      resolve(__dir, 'undercover.mjs'),
-      resolve(__dir, 'target-events.mjs'),
-      safePath(resolve(__dir, 'target-events.mjs')),
+      ...withReal(RUNNER),
+      ...withReal(resolve(__dir, 'cdp-checks')),
       CONFIG_ENTRY,
       CONFIG_ENTRY_REAL,
-      ...CORE_ENGINE_READ_MODULES.flatMap(name => [
-        resolve(__dir, name),
-        safePath(resolve(__dir, name)),
-      ]),
-      octocodeBase,
-      safePath(octocodeBase),
-      ...[
-        'dom-actionability.mjs',
-        'human-input.mjs',
-        'ax-snapshot.mjs',
-      ].flatMap(name => [resolve(__dir, name), safePath(resolve(__dir, name))]),
+      ...CORE_ENGINE_READ_MODULES.flatMap(name =>
+        withReal(resolve(__dir, name))
+      ),
+      ...withReal(octocodeBase),
       ...extra,
     ]),
   ];
@@ -102,16 +104,15 @@ function engineReadPaths(octocodeBase: string, extra: string[] = []): string[] {
 
 const CONFIG_ENTRY_REAL = safePath(CONFIG_ENTRY);
 
+/** Hard cap on concurrent warm sandbox worker processes across all ports/workspaces. */
+export const MAX_TOTAL_WARM_WORKERS = 8;
+
 /** Builds the Node `--permission` argv and hermetic env for a persistent warm runner scoped to the workspace's tmp tree. */
 export function warmSandboxSpawnConfig(cwd = process.cwd()) {
   propagateOctocodeEnv({ cwd, trusted: true });
-  const prevCwd = process.cwd();
-  let octocodeBase: string;
-  try {
-    if (prevCwd !== cwd) process.chdir(cwd);
-    octocodeBase = octocodeOutputBase();
-  } finally {
-    if (process.cwd() !== prevCwd) process.chdir(prevCwd);
+  const octocodeBase = resolve(cwd, OCTOCODE_DIR);
+  if (!existsSync(octocodeBase)) {
+    mkdirSync(octocodeBase, { recursive: true, mode: 0o700 });
   }
   const runsDir = packageTmpDir(octocodeBase);
   const helpersDir = join(runsDir, 'helpers');
@@ -121,7 +122,13 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
   stageHelpers(__dir, helpersDir, HELPERS);
   const readPaths = engineReadPaths(octocodeBase);
   const writePaths = [
-    ...new Set([runsDir, safePath(runsDir), scratchDir, safePath(scratchDir)]),
+    ...new Set([
+      runsDir,
+      safePath(runsDir),
+      scratchDir,
+      safePath(scratchDir),
+      ...actionCacheWritePaths(octocodeBase),
+    ]),
   ];
   const allowNet = Number(process.versions.node.split('.')[0]) >= 25;
   const warmEntry = safePath(resolve(__dir, 'warm-runner.mjs'));
@@ -137,83 +144,21 @@ export function warmSandboxSpawnConfig(cwd = process.cwd()) {
       TMPDIR: scratchDir,
       TMP: scratchDir,
       TEMP: scratchDir,
+      ...(process.env.OCTOCODE_HOME
+        ? { OCTOCODE_HOME: process.env.OCTOCODE_HOME }
+        : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
     } as NodeJS.ProcessEnv,
   };
 }
 
-// Keep the sandbox hermetic: pass only documented knobs used by examples,
-// never the parent env where tokens/cookies may live.
+// Keep the sandbox hermetic: pass only the recipe options declared by the contract
+// plus BROWSER_PLAN, never the parent env where tokens/cookies live.
 const SCRIPT_ENV_ALLOWLIST = [
-  // Every recipe option the contract declares: one source, so a new recipe's keys can never be dropped here.
-  ...new Set(Object.values(chromeRecipeOptionNames).flat()),
   'BROWSER_PLAN',
-  'MONITOR_MS',
-  'MONITOR_URL',
-  'SHOT_FULL',
-  'SHOT_SELECTOR',
-  'SHOT_FORMAT',
-  'SHOT_QUALITY',
-  'SHOT_SCALE',
-  'SHOT_ANNOTATE',
-  'BODY_URL',
-  'BODY_MATCH',
-  'BODY_WAIT_MS',
-  'SLOW_MS',
-  'MAX_STDOUT_ITEMS',
-  'DOM_SELECTOR',
-  'DOM_REF',
-  'DOM_ROLE',
-  'DOM_NAME',
-  'DOM_ACTION',
-  'DOM_VALUE',
-  'DOM_STABILITY_MS',
-  'DOM_INPUT',
-  'DOM_KEY',
-  'DOM_SETTLE_MS',
-  'DOM_DIALOG',
-  'DOM_STEPS',
-  'DOM_WAIT_TEXT',
-  'DOM_WAIT_MS',
-  'DOM_TO_REF',
-  'DOM_TO_SELECTOR',
-  'DOM_DIFF',
-  'DOM_TRACE_EVENTS',
-  'SNAPSHOT_DEPTH',
-  'SNAPSHOT_WAIT_SELECTOR',
-  'SNAPSHOT_WAIT_TEXT',
-  'SNAPSHOT_WAIT_MS',
-  'SNAPSHOT_MAX',
-  'SNAPSHOT_STDOUT',
-  'SNAPSHOT_TEXT',
-  'SNAPSHOT_PAGE',
-  'SNAPSHOT_ROOT',
-  'SNAPSHOT_VIEWPORT',
-  'SNAPSHOT_OUTLINE',
-  'SNAPSHOT_CONTEXT',
-  'SNAPSHOT_URLS',
-  'SNAPSHOT_CLICKABLE',
-  'WEBMCP_ACTION',
-  'WEBMCP_TOOL',
-  'WEBMCP_INPUT',
-  'WEBMCP_FRAME',
-  'WEBMCP_WAIT_MS',
-  // cdp-checks knobs: which page to measure and how long to observe it. None of these carry secrets.
-  'MEASURE_URL',
-  'MEASURE_EXISTING',
-  'PERF_WAIT_MS',
-  'PERF_SLOW_RESOURCE_MS',
-  'NET_WAIT_MS',
-  'NET_SLOW_MS',
-  'STORAGE_WAIT_MS',
-  'STEALTH_CHECK_URL',
-  'AFFILIATES_CHECK_URL',
-  // dev-check: the page, its wait condition and ceiling.
-  'DEV_URL',
-  'DEV_WAIT_UNTIL',
-  'DEV_IDLE_MS',
-  'DEV_TIMEOUT_MS',
+  'WEBMCP_ACKNOWLEDGE',
+  ...new Set(Object.values(chromeRecipeOptionNames).flat()),
 ];
 /** Launches `cdp-runner.mjs` directly under Node's `--permission` model without a middleman wrapper process. */
 export async function runSandboxed(
@@ -262,26 +207,16 @@ export async function runSandboxed(
   const mergedSourceEnv = { ...process.env, ...extraEnv };
 
   const OCTOCODE_OUTPUT_BASE = octocodeOutputBase();
-  const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   const RUNS_DIR = packageTmpDir(OCTOCODE_OUTPUT_BASE);
   mkdirSync(RUNS_DIR, { recursive: true, mode: 0o700 });
-  const OUTPUT_DIR = (() => {
-    for (let n = 1; ; n++) {
-      const dir = join(RUNS_DIR, n === 1 ? timestamp : `${timestamp}-${n}`);
-      try {
-        mkdirSync(dir, { mode: 0o700 });
-        return dir;
-      } catch (e) {
-        if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST'))
-          throw e;
-      }
-    }
-  })();
+  const SESSION_TMP_DIR = sessionTmpDir(OCTOCODE_OUTPUT_BASE, PORT);
+  mkdirSync(SESSION_TMP_DIR, { recursive: true, mode: 0o700 });
+  const OUTPUT_DIR = createRunDir(OCTOCODE_OUTPUT_BASE, PORT);
   const SESSION_META_DIR = join(RUNS_DIR, 'session-meta', `port-${PORT}`);
   mkdirSync(SESSION_META_DIR, { recursive: true, mode: 0o700 });
 
   const HELPERS_DIR = join(RUNS_DIR, 'helpers');
-  const SCRATCH_DIR = join(RUNS_DIR, 'tmp');
+  const SCRATCH_DIR = join(SESSION_TMP_DIR, 'scratch');
   mkdirSync(HELPERS_DIR, { recursive: true, mode: 0o700 });
   mkdirSync(SCRATCH_DIR, { recursive: true, mode: 0o700 });
   const SCRATCH_REAL = safePath(SCRATCH_DIR);
@@ -384,6 +319,7 @@ export async function runSandboxed(
       OUTPUT_REAL,
       SESSION_META_DIR,
       SESSION_META_REAL,
+      ...actionCacheWritePaths(OCTOCODE_OUTPUT_BASE),
     ]),
   ];
 

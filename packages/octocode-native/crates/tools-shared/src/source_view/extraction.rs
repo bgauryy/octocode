@@ -20,9 +20,10 @@ pub fn match_spans(
 
 /// The 1-based lines of `content` a match of `q`'s patterns touches, as a
 /// whole-file match read selects them, and whether a regex scan stopped at
-/// its match limit. The whole-file answer a streamed scan must equal.
-#[cfg(test)]
-pub(crate) fn match_lines(
+/// its match limit. The whole-file answer a streamed scan must equal
+/// (`octocode-tool-local`'s large-source tests).
+#[cfg(any(test, feature = "test-support"))]
+pub fn match_lines(
     q: &LocalFetchQuery,
     content: &str,
 ) -> Result<(Vec<usize>, bool), ExtractionError> {
@@ -71,8 +72,14 @@ pub struct Extraction {
 }
 
 /// The warning that names the entries of a list `matchString` that selected
-/// nothing while the others did: each as written, in order.
-pub(crate) fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Option<String> {
+/// nothing while the others did: each as written, in order. Over a source
+/// holding `masked` masked secret values it says those were not searched
+/// ([`super::no_match::masked_unsearched`]): an entry may sit inside one.
+pub fn unmatched_warning(
+    q: &LocalFetchQuery,
+    unmatched: &[String],
+    masked: usize,
+) -> Option<String> {
     if unmatched.is_empty() {
         return None;
     }
@@ -87,10 +94,29 @@ pub(crate) fn unmatched_warning(q: &LocalFetchQuery, unmatched: &[String]) -> Op
     } else {
         ""
     };
+    let unsearched = if masked > 0 {
+        format!("; {}", super::no_match::masked_unsearched(masked))
+    } else {
+        String::new()
+    };
     Some(format!(
-        "{} of {total} matchString entries matched nothing{scope}: {terms}.",
+        "{} of {total} matchString entries matched nothing{scope}: {terms}{unsearched}.",
         unmatched.len()
     ))
+}
+
+/// The 1-based lines of `content` one `pattern` of `q` touches, as its read
+/// selects them (`written`: the bytes its redactions wrote, which no
+/// pattern matches).
+pub(super) fn pattern_lines(
+    q: &LocalFetchQuery,
+    content: &str,
+    written: &[std::ops::Range<usize>],
+    lines: &LineOffsets,
+    pattern: &str,
+) -> Result<Vec<usize>, ExtractionError> {
+    let found = spans::match_spans(q, content, written, &[pattern])?;
+    Ok(spans::hit_lines(lines, &found.spans))
 }
 
 /// View-line sentinel for an omission marker (source lines are 1-based).
@@ -99,7 +125,7 @@ pub const OMISSION_LINE: usize = 0;
 /// Separates non-adjacent requested windows (ranges or match windows), so a
 /// gap never reads as lines cut from a span the read asked for: a requested
 /// span is never elided.
-pub(crate) fn omission_marker(start: usize, end: usize) -> String {
+pub fn omission_marker(start: usize, end: usize) -> String {
     octocode_runtime_base::response::numbered::omission_marker(
         start,
         end,
@@ -179,9 +205,11 @@ impl Extraction {
 }
 
 /// The warning of a requested range `first`-`last` cut at the last line of a
-/// file of `total` lines: the one text of every reader of a range.
-pub(crate) fn clip_warning(first: usize, last: usize, total: usize) -> String {
-    format!("Range {first}-{last} adjusted to end at {total} (file end).")
+/// file of `total` lines: the one text of every reader of a range. A range
+/// sent without `endLine` asked for the file's end: nothing was cut.
+pub fn clip_warning(first: usize, last: usize, total: usize) -> Option<String> {
+    (last != local_fetch_query::OPEN_END)
+        .then(|| format!("Range {first}-{last} adjusted to end at {total} (file end)."))
 }
 
 /// Line ranges joined into one view: sorted, overlapping or adjacent ranges
@@ -194,25 +222,31 @@ fn ranges_extract(
     requested: &[LineRange],
 ) -> Result<Extraction, ExtractionError> {
     let total = lines.len();
+    let block = local_fetch_query::block(q);
     let mut warnings = vec![];
     let mut clips = vec![];
     let mut kept: Vec<LineRange> = vec![];
     for range in requested {
         if range.start > total {
             warnings.push(format!(
-                "Range {}-{} starts past the file end ({}); skipped.",
-                range.start,
-                range.end,
+                "Range {} starts past the file end ({}); skipped.",
+                local_fetch_query::named_range(range),
                 octocode_engine::text::counted(total, "line", "lines")
             ));
             continue;
         }
         if range.end > total {
-            clips.push(clip_warning(range.start, range.end, total));
+            clips.extend(clip_warning(range.start, range.end, total));
         }
         kept.push(LineRange {
             start: range.start.max(1),
-            end: range.end.min(total),
+            // A block read widens a range sent without `endLine` to its
+            // declaration, not to the file's end ([`super::block`]).
+            end: if block && range.end == local_fetch_query::OPEN_END {
+                range.end
+            } else {
+                range.end.min(total)
+            },
         });
     }
     if kept.is_empty() {
@@ -226,7 +260,22 @@ fn ranges_extract(
     }
     let mut next = NextCalls::default();
     let mut blocks = vec![];
-    if local_fetch_query::block(q) {
+    // The lines the ranges themselves name: when block widens them, the
+    // gutter marks these `:` and the lines it added `-` (a raw view only;
+    // a compact view's rows are no source lines).
+    let requested_lines: Vec<usize> = if block
+        && !matches!(
+            local_fetch_query::view(q),
+            octocode_contract_types::ReadView::Compact
+        ) {
+        merge_ranges(kept.clone())
+            .iter()
+            .flat_map(|range| range.start..=range.end.min(total))
+            .collect()
+    } else {
+        vec![]
+    };
+    if block {
         kept = super::block::widen_ranges(
             content,
             local_fetch_query::path(q),
@@ -235,8 +284,16 @@ fn ranges_extract(
             &mut blocks,
             &mut next,
         );
+        for range in &mut kept {
+            range.end = range.end.min(total);
+        }
     }
     let windows = merge_ranges(kept);
+    let widened = windows
+        .iter()
+        .map(|range| range.end - range.start + 1)
+        .sum::<usize>()
+        > requested_lines.len();
     let (text, selected, _) = placed_windows_text(content, lines, &windows);
     Ok(Extraction {
         text,
@@ -244,7 +301,7 @@ fn ranges_extract(
         start: windows.first().map(|r| r.start),
         end: windows.last().map(|r| r.end),
         match_ranges: vec![],
-        matched_lines: vec![],
+        matched_lines: if widened { requested_lines } else { vec![] },
         count: None,
         warnings,
         clips,

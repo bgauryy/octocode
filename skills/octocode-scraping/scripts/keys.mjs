@@ -78,7 +78,7 @@ var CONFIG_FIELDS = [
     "type": "path",
     "resolved": true,
     "credential": false,
-    "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
+    "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
     "notes": "Home-only, so a repository cannot choose where Octocode writes.",
     "env": {
       "name": "OCTOCODE_GRAPH_HOME",
@@ -157,7 +157,7 @@ var CONFIG_FIELDS = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
+    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
     "notes": "Home-only, so a repository can turn it off for MCP but cannot turn it on.",
     "env": {
       "name": "OCTOCODE_ENABLE_SECURITY",
@@ -188,7 +188,7 @@ var CONFIG_FIELDS = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.",
+    "description": "Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto.",
     "env": {
       "name": "OCTOCODE_LSP_AUTO_INSTALL",
       "dotenv": "home",
@@ -208,7 +208,7 @@ var CONFIG_FIELDS = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries.",
+    "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries.",
     "env": {
       "name": "OCTOCODE_TRUST_PROJECT_LSP_CONFIG",
       "dotenv": "home"
@@ -238,7 +238,7 @@ var CONFIG_FIELDS = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+    "description": "Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold.",
     "env": {
       "name": "OCTOCODE_LSP_PREWARM",
       "normalize": "lower"
@@ -281,13 +281,26 @@ var CONFIG_FIELDS = [
     "defaultValue": false
   },
   {
+    "path": "output.minifyDefault",
+    "section": "output",
+    "key": "minifyDefault",
+    "type": "boolean",
+    "resolved": true,
+    "credential": false,
+    "description": "false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.",
+    "env": {
+      "name": "OCTOCODE_MINIFY_DEFAULT"
+    },
+    "defaultValue": false
+  },
+  {
     "path": "output.mcpResult",
     "section": "output",
     "key": "mcpResult",
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": 'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON.',
+    "description": 'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON; yaml sends the JSON result\'s same tree as YAML, multi-line text as literal blocks without escapes.',
     "env": {
       "name": "OCTOCODE_MCP_RESULT",
       "normalize": "lower",
@@ -296,29 +309,24 @@ var CONFIG_FIELDS = [
     "defaultValue": "json",
     "values": [
       "json",
-      "text"
+      "text",
+      "yaml"
     ]
   },
   {
-    "path": "security.credentialFiles",
-    "section": "security",
-    "key": "credentialFiles",
-    "type": "enum",
+    "path": "storage.cache",
+    "section": "storage",
+    "key": "cache",
+    "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Whether local read and search tools may read the known credential files (.env and .env.*, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace and allowed paths so results match ripgrep. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved local results in memory, so a cursor ends with its process.",
-    "notes": "Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.",
+    "description": "Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.",
     "env": {
-      "name": "OCTOCODE_CREDENTIAL_FILES",
+      "name": "OCTOCODE_CACHE",
       "dotenv": "home",
-      "normalize": "lower",
-      "workspaceNarrowsTo": "withhold"
+      "workspaceNarrowsTo": "false"
     },
-    "defaultValue": "withhold",
-    "values": [
-      "withhold",
-      "allow"
-    ]
+    "defaultValue": true
   },
   {
     "path": "storage.mode",
@@ -347,7 +355,7 @@ var CONFIG_FIELDS = [
     "type": "string",
     "resolved": true,
     "credential": false,
-    "description": 'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the one just published stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
+    "description": 'Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.',
     "notes": "Home-only, so a repository cannot make Octocode discard your checkouts.",
     "env": {
       "name": "OCTOCODE_CLONE_CACHE_LIMIT",
@@ -405,6 +413,7 @@ var CONFIG_FIELDS = [
     "defaultValue": null
   }
 ];
+var ENV_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN"];
 var API_KEYS = [
   {
     "name": "TAVILY_API_KEY",
@@ -461,29 +470,70 @@ var API_KEYS = [
     "docsUrl": "https://docs.typesafe.ai/introduction"
   }
 ];
-var PROTECTED_KEY_NAMES = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "NODE_OPTIONS", "PYTHON", "TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_HOME", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CREDENTIAL_FILES", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
-var HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CREDENTIAL_FILES", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
-var DEFAULT_CONFIG_VALUE = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": void 0, "graphHome": void 0 }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": void 0, "model": void 0 } };
+var PROTECTED_KEY_NAMES = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "NODE_OPTIONS", "PYTHON", "TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_HOME", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
+var HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
+var WORKSPACE_NARROW_ONLY_ENV = { "OCTOCODE_ENABLE_LOCAL": "false", "OCTOCODE_ENABLE_CLONE": "false", "OCTOCODE_ENABLE_SECURITY": "false", "OCTOCODE_LSP_TRUST_FETCHED_CODE": "false", "OCTOCODE_REDACT_EMAILS": "true", "OCTOCODE_REDACT_UUID": "true", "OCTOCODE_CACHE": "false", "OCTOCODE_STORAGE_MODE": "memory" };
+var DEFAULT_CONFIG_VALUE = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": void 0, "graphHome": void 0 }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false, "mcpResult": "json" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": void 0, "model": void 0 } };
+function osHome(env) {
+  const fromHome = env["HOME"]?.trim();
+  if (fromHome) return fromHome;
+  const fromProfile = env["USERPROFILE"]?.trim();
+  if (fromProfile) return fromProfile;
+  return homedir();
+}
 function getOctocodeHome(env = process.env) {
-  const override = env["OCTOCODE_HOME"];
-  if (override && override.trim()) return path.resolve(override.trim());
-  return path.join(homedir(), ".octocode");
+  const base = osHome(env);
+  const override = env["OCTOCODE_HOME"]?.trim();
+  if (override) {
+    if (override === "~") return path.resolve(base);
+    if (override.startsWith("~/") || override.startsWith("~\\")) {
+      return path.resolve(path.join(base, override.slice(2)));
+    }
+    return path.resolve(override);
+  }
+  return path.join(base, ".octocode");
 }
 var API_KEY_NAMES = new Set(
   API_KEYS.map((key) => key.name)
+);
+var API_KEY_NAMES_CI = new Set(
+  API_KEYS.map((key) => key.name.toUpperCase())
 );
 var PROTECTED_KEYS = new Set(PROTECTED_KEY_NAMES);
 var PROTECTED_KEYS_CI = new Set(
   PROTECTED_KEY_NAMES.map((name) => name.toUpperCase())
 );
-function isProtectedKey(key) {
+var ALWAYS_CI_PROTECTED_KEYS = /* @__PURE__ */ new Set([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR"
+]);
+var HOME_TRUSTED_ENV_KEY_SET = new Set(
+  HOME_TRUSTED_ENV_KEYS
+);
+var HOME_TRUSTED_ENV_KEY_SET_CI = new Set(
+  HOME_TRUSTED_ENV_KEYS.map((name) => name.toUpperCase())
+);
+var WORKSPACE_NARROW_ONLY_ENV_CI = Object.fromEntries(
+  Object.entries(WORKSPACE_NARROW_ONLY_ENV).map(([k, v]) => [
+    k.toUpperCase(),
+    v
+  ])
+);
+function isProtectedKey(key, caseInsensitive = process.platform === "win32") {
   if (PROTECTED_KEYS.has(key)) return true;
-  return process.platform === "win32" && PROTECTED_KEYS_CI.has(key.toUpperCase());
+  const upper = key.toUpperCase();
+  if (ALWAYS_CI_PROTECTED_KEYS.has(upper)) return true;
+  return caseInsensitive && PROTECTED_KEYS_CI.has(upper);
 }
 function parseEnv(text) {
   const out = {};
   if (!text) return out;
-  for (const rawLine of text.split("\n")) {
+  const cleaned = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  for (const rawLine of cleaned.split("\n")) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const normalized = trimmed.startsWith("export ") ? trimmed.slice("export ".length).trim() : trimmed;
@@ -491,7 +541,11 @@ function parseEnv(text) {
     if (eq === -1) continue;
     const key = normalized.slice(0, eq).trim();
     if (!key) continue;
-    out[key] = normalized.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    let value = normalized.slice(eq + 1).trim();
+    if (value.length >= 2 && (value.startsWith('"') && value.endsWith('"') || value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    out[key] = value;
   }
   return out;
 }
@@ -519,7 +573,35 @@ function fileEnv(filePath) {
 var CLASSIFICATION_KILL_SWITCH = CONFIG_FIELDS.find(
   (field) => field.path === "classification.api"
 )?.env?.name;
+var CLASSIFICATION_KILL_SWITCH_CI = CLASSIFICATION_KILL_SWITCH?.toUpperCase();
+var TOKEN_NAMES = ENV_TOKEN_VARS;
+var TOKEN_NAME_SET = new Set(TOKEN_NAMES);
+var TOKEN_NAME_SET_CI = new Set(
+  TOKEN_NAMES.map((name) => name.toUpperCase())
+);
 var HOME_TRUSTED = new Set(HOME_TRUSTED_ENV_KEYS);
+var TOKEN_VARS = new Set(ENV_TOKEN_VARS);
+function rejectSymlink(target, label) {
+  try {
+    if (fs2.lstatSync(target).isSymbolicLink()) {
+      throw new Error(
+        `refusing to write through symlinked ${label}: ${target}`
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+}
+function formatEnvValue(value) {
+  if (!/^['"\s]|['"\s]$/.test(value)) return value;
+  if (!value.includes("'") && (value.startsWith('"') || value.endsWith('"'))) {
+    return `'${value}'`;
+  }
+  return `"${value}"`;
+}
 function context(options) {
   const env = options.env ?? process.env;
   const home = options.home ?? getOctocodeHome(env);
@@ -540,11 +622,18 @@ function getKey(name, options = {}) {
   const fromProcess = env[name]?.trim() ? env[name] : void 0;
   if (fromProcess)
     return { name, value: fromProcess.trim(), source: "process", files };
+  if (TOKEN_VARS.has(name) && ENV_TOKEN_VARS.some((tokenVar) => Boolean(env[tokenVar]?.trim()))) {
+    return { name, files };
+  }
   if (name === CLASSIFICATION_KILL_SWITCH && env[name] !== void 0)
     return { name, files };
   if (isProtectedKey(name) && !HOME_TRUSTED.has(name)) return { name, files };
-  const fromHome = fileEnv(files.home)[name];
+  const homeMap = fileEnv(files.home);
+  const fromHome = homeMap[name];
   if (fromHome) return { name, value: fromHome, source: "home", files };
+  if (TOKEN_VARS.has(name) && ENV_TOKEN_VARS.some((tokenVar) => Boolean(homeMap[tokenVar]?.trim()))) {
+    return { name, files };
+  }
   if (isProtectedKey(name) || sameFile(files.workspace, files.home))
     return { name, files };
   const fromWorkspace = fileEnv(files.workspace)[name];
@@ -576,14 +665,18 @@ function setKey(name, value, { scope = "home", ...options } = {}) {
     throw new Error(
       `${name} is not a declared Octocode API key (${API_KEYS.map((key) => key.name).join(", ")})`
     );
-  if (scope === "workspace" && spec.dotenv === "home")
+  if (scope === "workspace" && spec.dotenv !== "all")
     throw new Error(`${name} is home-only: a workspace .env cannot set it`);
   const clean = value.trim();
   if (!clean) throw new Error(`no value for ${name}`);
   if (/[\r\n]/.test(clean)) throw new Error(`${name} must be one line`);
   const files = keyFiles(options);
   const file = files[scope];
-  fs2.mkdirSync(path3.dirname(file), { recursive: true, mode: 448 });
+  const dir = path3.dirname(file);
+  rejectSymlink(dir, "directory");
+  fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+  rejectSymlink(dir, "directory");
+  rejectSymlink(file, ".env file");
   const names = /* @__PURE__ */ new Set([name]);
   let existing = "";
   try {
@@ -596,11 +689,29 @@ function setKey(name, value, { scope = "home", ...options } = {}) {
     return eq === -1 || !names.has(entry.slice(0, eq).trim());
   });
   while (kept.length && !kept.at(-1)?.trim()) kept.pop();
-  fs2.writeFileSync(file, `${[...kept, `${name}=${clean}`].join("\n")}
-`, {
-    mode: 384
-  });
-  fs2.chmodSync(file, 384);
+  const formatted = formatEnvValue(clean);
+  const tmpFile = path3.join(
+    dir,
+    `.env.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
+  );
+  try {
+    fs2.writeFileSync(
+      tmpFile,
+      `${[...kept, `${name}=${formatted}`].join("\n")}
+`,
+      {
+        mode: 384,
+        flag: "wx"
+      }
+    );
+    fs2.chmodSync(tmpFile, 384);
+    fs2.renameSync(tmpFile, file);
+  } finally {
+    try {
+      fs2.unlinkSync(tmpFile);
+    } catch {
+    }
+  }
   const { source } = getKey(name, options);
   return { name, scope, file, ...source ? { source } : {} };
 }

@@ -116,7 +116,7 @@ fn warns(known: Option<&str>, read: Option<&SourceTypes>) -> bool {
 
 impl SourceTypes {
     /// The types of the names `selector`'s grammars parse
-    /// ([`octocode_engine::signatures::languages::family_extensions`]); of
+    /// ([`octocode_syntax::signatures::languages::family_extensions`]); of
     /// every grammar's names without one.
     pub fn read_by(selector: Option<&str>) -> Self {
         Self(std::sync::OnceLock::new(), selector.map(str::to_owned))
@@ -125,7 +125,7 @@ impl SourceTypes {
     /// The types themselves, worked out on first use: a page that passed no
     /// file over never asks, so it never builds the file-type table.
     fn types(&self) -> &std::collections::BTreeSet<&'static str> {
-        use octocode_engine::signatures::languages;
+        use octocode_syntax::signatures::languages;
         self.0.get_or_init(|| {
             #[cfg(any(test, feature = "test-support"))]
             TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
@@ -362,13 +362,34 @@ pub fn file_types_of(file_name: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Why ripgrep's type table rejected a `fileType` name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTypeSelectError(String);
+
+impl std::fmt::Display for FileTypeSelectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FileTypeSelectError {}
+
+impl From<FileTypeSelectError> for String {
+    fn from(error: FileTypeSelectError) -> Self {
+        error.0
+    }
+}
+
 /// Selects `name` from ripgrep's default type table as a walk does: the
 /// table's own refusal when it names no type.
-pub fn select_file_type(name: &str) -> Result<(), String> {
+pub fn select_file_type(name: &str) -> Result<(), FileTypeSelectError> {
     let mut table = ignore::types::TypesBuilder::new();
     table.add_defaults();
     table.select(name);
-    table.build().map(drop).map_err(|error| error.to_string())
+    table
+        .build()
+        .map(drop)
+        .map_err(|error| FileTypeSelectError(error.to_string()))
 }
 
 /// The type `path`'s name is of in [`type_table`], if any; of several

@@ -51,6 +51,7 @@ async fn answer(http: &RouteHttp, query: Value) -> Result<Value, ArtifactError> 
             config: &default_config(),
             github: None,
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -2124,18 +2125,17 @@ fn a_lead_another_lead_already_holds_is_dropped() {
         "GHSA-r5fr-rjxr-66jc",
         "GHSA-xxjr-mmjv-4gpg",
     ];
-    let brief = serde_json::Map::new();
     for narrower_first in [false, true] {
         let mut data = json_fixture(r#"{"answer": "lodash@4.17.15 is affected."}"#);
         if narrower_first {
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
         } else {
-            super::answer::advisory_calls(&mut data, "readWhole", &ids, &brief, false);
-            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], &brief, false);
+            super::answer::advisory_calls(&mut data, "readWhole", &ids, false);
+            super::answer::advisory_calls(&mut data, "globalAdvisories", &ids[3..], false);
         }
         // A lead asking an id no other lead asks stays.
-        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], &brief, false);
+        super::answer::advisory_calls(&mut data, "other", &["GHSA-8p5q-j9m2-g8wr"], false);
         octocode_runtime_base::response::result::finish_calls(&mut data);
         let asked = data["related"]
             .as_array()
@@ -2273,4 +2273,171 @@ async fn a_withdrawn_malicious_packages_record_fires_no_malware_caution() {
         .await
         .expect("row");
     assert!(!data["cautions"].to_string().contains("malware"), "{data}");
+}
+
+/// Resolving an advisory with 24 aliases caps concurrent in-flight OSV GETs at
+/// `osv::CONCURRENT_READS` (`8`) while preserving exact alias order and
+/// deduplicating repeated aliases.
+#[tokio::test]
+async fn follow_aliases_caps_in_flight_osv_gets_at_eight_and_preserves_order() {
+    use crate::artifact::{ArtifactHttp, ArtifactHttpFuture, ArtifactHttpRequest};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct PeakTrackingHttp {
+        inner: SystemArtifactHttp,
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+        entered: AtomicUsize,
+        first_wave: Arc<tokio::sync::Barrier>,
+    }
+
+    impl PeakTrackingHttp {
+        fn new() -> Self {
+            Self {
+                inner: SystemArtifactHttp::shared().with_retries(0),
+                in_flight: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+                entered: AtomicUsize::new(0),
+                first_wave: Arc::new(tokio::sync::Barrier::new(super::osv::CONCURRENT_READS)),
+            }
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ArtifactHttp for PeakTrackingHttp {
+        fn get<'a>(
+            &'a self,
+            request: ArtifactHttpRequest,
+            budget: &'a RequestBudget,
+        ) -> ArtifactHttpFuture<'a> {
+            let is_alias = request.url.path().contains("GHSA-");
+            let first_wave = Arc::clone(&self.first_wave);
+            Box::pin(async move {
+                if !is_alias {
+                    return self.inner.get(request, budget).await;
+                }
+                let order = self.entered.fetch_add(1, Ordering::SeqCst);
+                let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(active, Ordering::SeqCst);
+                if order < super::osv::CONCURRENT_READS {
+                    first_wave.wait().await;
+                }
+                // Yield more on even slots so completions finish out of order
+                // within each wave while `.buffered(CONCURRENT_READS)` preserves
+                // deterministic stream output order.
+                let yields = if order.is_multiple_of(2) { 4 } else { 1 };
+                for _ in 0..yields {
+                    tokio::task::yield_now().await;
+                }
+                let result = self.inner.get(request, budget).await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                result
+            })
+        }
+
+        fn post<'a>(
+            &'a self,
+            request: ArtifactHttpRequest,
+            body: Vec<u8>,
+            budget: &'a RequestBudget,
+        ) -> ArtifactHttpFuture<'a> {
+            self.inner.post(request, body, budget)
+        }
+    }
+
+    const ALIAS_COUNT: usize = 24;
+    let cve = "CVE-2024-0024";
+    let aliases = (0..ALIAS_COUNT)
+        .map(|index| format!("GHSA-0000-0000-{index:04}"))
+        .collect::<Vec<_>>();
+    let mut listed_aliases = aliases.clone();
+    // Include a duplicate alias to ensure deduplication still holds.
+    listed_aliases.push(aliases[0].clone());
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/vulns/{cve}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": cve,
+            "aliases": listed_aliases,
+            "affected": [],
+        })))
+        .mount(&server)
+        .await;
+    for (index, alias) in aliases.iter().enumerate() {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vulns/{alias}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": alias,
+                "aliases": [cve],
+                "summary": format!("Alias {index}"),
+                "affected": [{
+                    "package": {"ecosystem": "npm", "name": format!("pkg-{index:02}")},
+                    "ranges": [{
+                        "type": "SEMVER",
+                        "events": [{"introduced": "0"}, {"fixed": format!("1.0.{index}")}],
+                    }],
+                }],
+            })))
+            .mount(&server)
+            .await;
+    }
+
+    let http = PeakTrackingHttp::new();
+    let budget = test_budget();
+    let reused = ReusedSince::default();
+    let config = default_config();
+    let share = crate::artifact::CallShare::new();
+    // Seed `CallShare`'s semaphore wider than `CONCURRENT_READS` so this test
+    // directly proves `follow_aliases`'s own `.buffered(CONCURRENT_READS)` cap.
+    drop(share.advisory_permit(ALIAS_COUNT * 2).await);
+
+    let osv_api = format!("{}/v1", server.uri());
+    let data = run(
+        &row(json!({"operation": "advisory", "id": cve})),
+        &Net {
+            http: &http,
+            budget: &budget,
+            answers: None,
+            reused: &reused,
+            config: &config,
+            github: None,
+            osv_api: &osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
+            share: &share,
+        },
+    )
+    .await
+    .expect("24-alias advisory row");
+
+    assert_eq!(
+        http.peak(),
+        super::osv::CONCURRENT_READS,
+        "peak concurrent alias GETs must be capped at CONCURRENT_READS (8)"
+    );
+    assert!(http.peak() <= 8);
+
+    let received = server.received_requests().await.expect("wiremock requests");
+    assert_eq!(
+        received.len(),
+        1 + ALIAS_COUNT,
+        "1 root CVE GET + 24 unique alias GETs"
+    );
+
+    let returned_ids = data["advisories"]
+        .as_array()
+        .expect("advisories")
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("advisory id").to_owned())
+        .collect::<Vec<_>>();
+    let mut expected_ids = vec![cve.to_owned()];
+    expected_ids.extend(aliases);
+    assert_eq!(returned_ids, expected_ids);
+    octocode_runtime_base::test_support::assert_row_contract(ToolId::SecurityCheck, &data);
 }

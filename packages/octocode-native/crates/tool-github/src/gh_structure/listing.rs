@@ -28,63 +28,155 @@ pub(super) async fn resolve_listing_ref(
     }
 }
 
-/// One page of a sorted listing.
+/// One page of a sorted listing: the entries from the query's row offset
+/// that fit the row's share of the response page ([`fit_rows`]), at most
+/// `limit` of them. A streamed walk's window ([`Walked::Window`]) is paged
+/// so too: `before` rows came on earlier windows, and an open window
+/// (`next_walk`, the reads made) is followed by the walk's next one.
 pub(super) struct ListingPage<'a> {
-    pub(super) current: usize,
-    pub(super) per_page: usize,
+    /// The listing's row the page starts at, in its window.
+    pub(super) start: usize,
     pub(super) total_entries: usize,
-    pub(super) total_pages: usize,
     pub(super) entries: &'a [TreeEntry],
+    /// Rows the windows before this one listed.
+    pub(super) before: usize,
+    /// The walk goes on past this window: the reads the next one replays.
+    pub(super) next_walk: Option<usize>,
 }
 
 impl<'a> ListingPage<'a> {
-    pub(super) fn of(query: &GhStructureQueryTree, all: &'a [TreeEntry]) -> Self {
-        let current = query
-            .page
-            .map_or(1, |page| octocode_engine::num::saturating_usize(page.get()));
-        // Entries per page: the query's `limit` (its contract default when
-        // omitted); each page reads the tree afresh at the pinned commit, so
-        // any size pages it losslessly.
-        let per_page = octocode_engine::num::saturating_usize(query.limit.get());
-        let total_entries = all.len();
-        let total_pages =
-            octocode_runtime_base::response::page_windows::count_pages(total_entries, per_page);
-        let start = current
-            .saturating_sub(1)
-            .saturating_mul(per_page)
-            .min(total_entries);
-        let end = start.saturating_add(per_page).min(total_entries);
+    /// The `shown` entries of `all` from the query's row offset.
+    pub(super) fn of(query: &GhStructureQueryTree, all: &'a [TreeEntry], shown: usize) -> Self {
+        let start = row_offset(query).min(all.len());
+        let end = start.saturating_add(shown).min(all.len());
         Self {
-            current,
-            per_page,
-            total_entries,
-            total_pages,
+            start,
+            total_entries: all.len(),
             entries: &all[start..end],
+            before: 0,
+            next_walk: None,
         }
+    }
+
+    /// The same page of a streamed walk's window.
+    pub(super) fn in_window(self, before: usize, next_walk: Option<usize>) -> Self {
+        Self {
+            before,
+            next_walk,
+            ..self
+        }
+    }
+
+    /// Rows of this window follow the page.
+    pub(super) fn window_has_more(&self) -> bool {
+        self.start + self.entries.len() < self.total_entries
     }
 
     pub(super) fn has_more(&self) -> bool {
-        self.current < self.total_pages
+        self.window_has_more() || self.next_walk.is_some()
     }
 
-    /// The requested page lies past the last page of the listing.
+    /// The listing's first page: it states the facts of the whole listing.
+    pub(super) fn first(&self) -> bool {
+        self.before == 0 && self.start == 0
+    }
+
+    /// The first page of the listing's whole selection: what a summary of
+    /// it is stated on (the first page of a streamed walk's last window).
+    pub(super) fn states_listing(&self) -> bool {
+        self.start == 0 && self.next_walk.is_none()
+    }
+
+    /// The requested row lies past the end of the listing.
     pub(super) fn past_end(&self) -> bool {
-        self.current > self.total_pages
+        self.start > 0 && self.start >= self.total_entries
     }
 
-    /// The `pagination` block: shown when the listing has more than one page,
-    /// and on a page past the end of any listing (the response layer words
-    /// the page count and leads back to page 1).
+    /// The `pagination` block: shown when the listing has another page or
+    /// this one is not its first (the response layer words a page past the
+    /// end and leads back to the first). An open window states no total.
     pub(super) fn paginate(&self, value: &mut Value) {
-        if self.total_pages > 1 || self.past_end() {
-            value["pagination"] = octocode_runtime_base::response::pages::PageFacts::nth(
-                self.current,
-                self.per_page,
-                self.total_entries,
-            )
-            .to_value();
+        if self.has_more() || !self.first() {
+            let offset = self.before + self.start;
+            let facts = if self.next_walk.is_some() {
+                octocode_runtime_base::response::pages::PageFacts::open(
+                    offset,
+                    self.entries.len(),
+                    true,
+                )
+            } else {
+                octocode_runtime_base::response::pages::PageFacts::counted(
+                    offset,
+                    self.entries.len(),
+                    self.before + self.total_entries,
+                )
+            };
+            value["pagination"] = facts.out_of_range(self.past_end()).to_value();
         }
     }
+}
+
+/// Where the query's page starts: its `rowOffset`, the first row without
+/// one.
+pub(super) fn row_offset(query: &GhStructureQueryTree) -> usize {
+    query.row_offset.map_or(0, |offset| {
+        octocode_engine::num::saturating_usize(offset.get())
+    })
+}
+
+/// How many of `rest` (the rows from the page's start, `rest` of them in
+/// all, the first `candidates` of which may fit) the page lists: the most
+/// whose page, as `measure` publishes it, fits `window`, at least one so
+/// every page moves (an indivisible wider page is split by the response
+/// pager). The page that lists every row left names no next page, so it is
+/// tried first: a listing its window holds is one page. Pages fill: none but
+/// the last is short by more than its next row.
+pub(super) fn fit_rows(
+    candidates: usize,
+    rest: usize,
+    window: usize,
+    mut measure: impl FnMut(usize) -> usize,
+) -> usize {
+    let candidates = candidates.min(rest);
+    if candidates == 0 {
+        return 0;
+    }
+    if candidates == rest && measure(rest) <= window {
+        return rest;
+    }
+    // Below every row left, the page names its next one.
+    let most = if candidates == rest {
+        rest - 1
+    } else {
+        candidates
+    };
+    if most <= 1 || measure(1) > window {
+        return 1;
+    }
+    let (mut low, mut high) = (1, most);
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        if measure(middle) <= window {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
+}
+
+/// Rows from the start of `rest` that may fit `window`: through the first
+/// one past it when each is priced at the least its entry can cost (its name
+/// as one JSON string); the page lists fewer.
+pub(super) fn fit_candidates(rest: &[TreeEntry], window: usize) -> usize {
+    let mut used = 0usize;
+    for (at, entry) in rest.iter().enumerate() {
+        used = used.saturating_add(entry_cost(entry));
+        if used > window {
+            return at + 1;
+        }
+    }
+    rest.len()
 }
 
 /// File and folder counts of the whole listing (never one page's share), and
@@ -121,7 +213,7 @@ pub(super) fn disclose_limits(traversal: &Traversal, page: &ListingPage<'_>, val
         // The limit's value: `partialReasons` already names the reason.
         value["providerLimit"] = json!({"maxEntriesPerDirectory": CONTENTS_LIMIT});
     }
-    if !traversal.omitted.is_empty() && page.current == 1 {
+    if !traversal.omitted.is_empty() && page.start == 0 {
         // A submodule has no listable content: name it instead of silently
         // dropping it, once per listing.
         value["omitted"] = json!(traversal.omitted);
@@ -157,7 +249,7 @@ pub(super) fn disclose_limits(traversal: &Traversal, page: &ListingPage<'_>, val
 /// A directory past GitHub's Contents listing limit is complete only in a
 /// checkout: the clone of the listed path at the listed commit.
 pub(super) fn clone_lead(query: &GhStructureQueryTree, scope: &Scope, commit_sha: &str) -> Value {
-    octocode_tools_shared::gh_shared::RepoPath {
+    crate::gh_shared::RepoPath {
         owner: query.owner.as_str(),
         repo: query.repo.as_str(),
         path: &scope.path,
@@ -192,25 +284,31 @@ pub(super) fn sort_key(
     }
 }
 
-/// Listing rows by directory, built in one pass: a directory with several
-/// entries on the page is a `{dir, files}` group, a directory with one is
-/// that entry's repo-relative path ([`lone_entry`]). `dir` is
-/// repo-relative (the same base as `path`), `"."` only for
-/// the repository root, which leads. Each listed entry carries its facts in
-/// the structureSearch entry form, `"<name> (<fields>)"` (the last `" ("`
-/// opens them): a file its size in bytes; a folder is named `"<name>/"`.
-/// Names sort within each row.
-pub(super) fn build_structure(entries: &[TreeEntry], targets: &LinkTargets) -> Vec<Value> {
+/// Listing rows by directory, built in one pass in the folder-group form
+/// every listing publishes (structureSearch's `named_rows`): each entry is
+/// named by its repository path, never from the row's `path`. An entry at
+/// the repository root is its name; a directory with several entries on the
+/// page is a `{dir, files}` group whose `dir` is its repository path (the
+/// response states it as `{"<dir>/": [names]}`, entry path = folder +
+/// name), and a directory with one is that entry's repository path
+/// ([`lone_entry`]). The root's entries lead; the other directories follow
+/// in path order, and names sort within each. Each
+/// listed entry carries its facts in the structureSearch entry form,
+/// `"<name> (<fields>)"` (the last `" ("` opens them): a file its size in
+/// bytes; a folder is named `"<name>/"`, with its count when it has one
+/// ([`folder_counts`]).
+pub(super) fn build_structure(
+    entries: &[TreeEntry],
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> Vec<Value> {
     let mut named = entries
         .iter()
         .map(|entry| {
-            let path = entry.path.as_str();
-            let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
-            (parent, name, entry_line(entry, name, targets))
+            let (dir, name) = named(&entry.path);
+            (dir, name, entry_line(entry, name, targets, counts))
         })
         .collect::<Vec<_>>();
-    // The root leads; the other directories follow in path order, and names
-    // sort within each.
     named.sort_by(|left, right| {
         (left.0 != ".")
             .cmp(&(right.0 != "."))
@@ -223,14 +321,22 @@ pub(super) fn build_structure(entries: &[TreeEntry], targets: &LinkTargets) -> V
     )
 }
 
+/// A repository path's directory (`"."` at the repository root) and its
+/// name.
+fn named(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or((".", path))
+}
+
 /// The `files` rows of `(dir, entry text)` pairs in `order`: the shared
-/// `{dir, files}` grouping every listing view uses, with each group of one
-/// entry as that entry's repo-relative path instead ([`lone_entry`]).
+/// `{dir, files}` grouping every listing view uses, with the repository
+/// root's own group (`"."`) as its entries and each other group of one
+/// entry as that entry's repository path ([`lone_entry`]).
 fn response_groups<'a>(
     entries: impl IntoIterator<Item = (&'a str, String)>,
     order: octocode_runtime_base::response::groups::Order,
 ) -> Vec<Value> {
-    octocode_runtime_base::response::groups::groups(
+    let mut rows = Vec::new();
+    for group in octocode_runtime_base::response::groups::groups(
         entries.into_iter().map(
             |(dir, text)| octocode_runtime_base::response::groups::Entry {
                 dir: dir.to_owned(),
@@ -238,17 +344,24 @@ fn response_groups<'a>(
             },
         ),
         order,
-    )
-    .into_iter()
-    .map(|group| lone_entry(&group).unwrap_or(group))
-    .collect()
+    ) {
+        match group {
+            Value::Object(mut fields) if fields.get("dir").and_then(Value::as_str) == Some(".") => {
+                if let Some(Value::Array(own)) = fields.remove("files") {
+                    rows.extend(own);
+                }
+            }
+            group => rows.push(lone_entry(&group).unwrap_or(group)),
+        }
+    }
+    rows
 }
 
 /// The flat row of a group that lists one entry: the entry text under its
-/// repo-relative path (`dir + "/" + name`, a root entry its name), so the
-/// row states what the group stated without the group around it. A group's
-/// header is longer than the `dir/` it saves only when it is shared, so a
-/// group of one is always the longer form; `None` for any other group.
+/// repository path (`dir + "/" + name`), so the row states
+/// what the group stated without the group around it. A group's header is
+/// longer than the `dir/` it saves only when it is shared, so a group of one
+/// is always the longer form; `None` for any other group.
 fn lone_entry(group: &Value) -> Option<Value> {
     let [Value::String(entry)] = group["files"].as_array()?.as_slice() else {
         return None;
@@ -261,17 +374,111 @@ fn lone_entry(group: &Value) -> Option<Value> {
 /// The target path of each listed symlink, by the link's repository path.
 pub(super) type LinkTargets = std::collections::BTreeMap<String, String>;
 
+/// The entries each listed folder holds, by its repository path: stated
+/// for a folder the page does not open ([`folder_counts`]).
+pub(super) type FolderCounts = std::collections::BTreeMap<String, usize>;
+
+/// What each folder of `page` the page does not open holds: every entry
+/// below it at every depth, whatever the listing's filters keep
+/// ([`Traversal::real_counts`]), for a folder whose whole subtree the walk
+/// read ([`Traversal::whole`]) and none of whose entries this page lists,
+/// whether the depth or the page cut them. A folder whose subtree no read
+/// covered states nothing: no read is made for a count.
+pub(super) fn folder_counts(page: &[TreeEntry], traversal: &Traversal) -> FolderCounts {
+    let covered = |dir: &str| {
+        traversal.whole.iter().any(|whole| {
+            whole.is_empty()
+                || dir == whole
+                || dir
+                    .strip_prefix(whole.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut counts = page
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Dir && covered(&entry.path))
+        .map(|entry| (entry.path.clone(), 0))
+        .collect::<FolderCounts>();
+    for entry in page {
+        for folder in folders_above(&entry.path) {
+            counts.remove(folder);
+        }
+    }
+    if counts.is_empty() {
+        return counts;
+    }
+    if let Some(real) = &traversal.real_counts {
+        for (folder, count) in &mut counts {
+            *count = real.get(folder).copied().unwrap_or(0);
+        }
+        return counts;
+    }
+    for entry in traversal.entries.iter().chain(&traversal.deeper) {
+        for folder in folders_above(&entry.path) {
+            if let Some(count) = counts.get_mut(folder) {
+                *count += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// Every folder's entry count in `traversal` as read: each entry (listed
+/// or past the depth) counts under every folder above it.
+pub(super) fn real_counts(traversal: &Traversal) -> std::collections::HashMap<String, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for entry in traversal.entries.iter().chain(&traversal.deeper) {
+        for folder in folders_above(&entry.path) {
+            *counts.entry(folder.to_owned()).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+/// Folders `page` lists without opening (none of their entries on it) whose
+/// count no read covered: GitHub truncated or did not answer their whole
+/// tree, so what they hold is unknown, not none.
+pub(super) fn uncounted_folders(page: &[TreeEntry], counts: &FolderCounts) -> usize {
+    let opened = page
+        .iter()
+        .flat_map(|entry| folders_above(&entry.path))
+        .collect::<HashSet<_>>();
+    page.iter()
+        .filter(|entry| {
+            entry.kind == EntryKind::Dir
+                && !counts.contains_key(&entry.path)
+                && !opened.contains(entry.path.as_str())
+        })
+        .count()
+}
+
+/// The folders above a repository path, deepest last: `a/b/c` → `a`, `a/b`.
+fn folders_above(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .filter_map(move |(at, _)| path.get(..at))
+}
+
 /// One entry in the structureSearch form: a file its size, a folder a
-/// trailing `/`, a symlink `link -> <target>` (`link` alone when its target
-/// could not be read).
-fn entry_line(entry: &TreeEntry, name: &str, targets: &LinkTargets) -> String {
+/// trailing `/` and the entries it holds when it states them
+/// ([`folder_counts`]), a symlink `link -> <target>` (`link` alone when its
+/// target could not be read).
+fn entry_line(
+    entry: &TreeEntry,
+    name: &str,
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> String {
     let fields = match entry.kind {
         EntryKind::File => entry
             .size
             .map(|size| size.to_string())
             .into_iter()
             .collect(),
-        EntryKind::Dir => Vec::new(),
+        EntryKind::Dir => counts
+            .get(&entry.path)
+            .map(usize::to_string)
+            .into_iter()
+            .collect(),
         EntryKind::Link => vec![match targets.get(&entry.path) {
             Some(target) => format!("link -> {target}"),
             None => "link".to_owned(),
@@ -388,17 +595,20 @@ pub(super) fn rank(
     true
 }
 
-/// Rows of a ranked listing ([`rank`]), in rank order: each run of adjacent
-/// entries of one directory is a `{dir, files}` group (a run of one its
-/// repo-relative path, [`lone_entry`]), and a directory the rank returns to
-/// opens a new row, as structureSearch lists a metric rank.
-/// Entries keep the [`build_structure`] text.
-pub(super) fn ranked_structure(entries: &[TreeEntry], targets: &LinkTargets) -> Vec<Value> {
+/// Rows of a ranked listing ([`rank`]), in rank order, named by repository
+/// path as [`build_structure`] names them: each run of adjacent entries of
+/// one directory is a `{dir, files}` group (a run of one its path,
+/// [`lone_entry`]), and a directory the rank returns to opens a new row, as
+/// structureSearch lists a metric rank.
+pub(super) fn ranked_structure(
+    entries: &[TreeEntry],
+    targets: &LinkTargets,
+    counts: &FolderCounts,
+) -> Vec<Value> {
     response_groups(
         entries.iter().map(|entry| {
-            let path = entry.path.as_str();
-            let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
-            (parent, entry_line(entry, name, targets))
+            let (dir, name) = named(&entry.path);
+            (dir, entry_line(entry, name, targets, counts))
         }),
         octocode_runtime_base::response::groups::Order::Runs,
     )
@@ -423,16 +633,31 @@ pub(super) fn attach_continuations(
     retry_tree: bool,
     materialize_resume: Option<MaterializeResume>,
 ) -> Result<(), ProviderError> {
-    let (current, has_more) = (page.current, page.has_more());
     if let Some(resume) = materialize_resume {
-        let mut next_query = query_row(query, &["page"]);
+        let mut next_query = query_row(query, &["rowOffset"]);
         next_query["materialize"] = json!(true);
         next_query["materializeOffset"] = json!(resume.offset);
         value["calls"]["continueMaterialize"] = continuation(next_query);
         mark_materialize_partial(value);
     }
-    // The rest of the listing itself: reading it writes nothing more.
-    if has_more {
+    // A streamed walk's next window, once this one is listed: the reads so
+    // far replayed, the walk going on.
+    if let Some(reads) = page.next_walk.filter(|_| !page.window_has_more()) {
+        if let Some(call) = octocode_runtime_base::response::collection::continued_page(
+            ToolId::GhStructure,
+            query_row(query, &["rowOffset"]),
+            "walkOffset",
+            reads,
+            &[],
+        ) {
+            octocode_runtime_base::response::collection::insert_row_walk(
+                value,
+                ToolId::GhStructure,
+                call,
+            );
+        }
+    } else if page.has_more() {
+        // The rest of the listing itself: reading it writes nothing more.
         let mut next_query = query_row(query, &[]);
         if query.materialize == Some(true)
             && let Some(row) = next_query.as_object_mut()
@@ -446,8 +671,8 @@ pub(super) fn attach_continuations(
         if let Some(call) = octocode_runtime_base::response::collection::continued_page(
             ToolId::GhStructure,
             next_query,
-            "page",
-            current + 1,
+            "rowOffset",
+            page.start + page.entries.len(),
             &[],
         ) {
             octocode_runtime_base::response::collection::insert_row_walk(
@@ -457,16 +682,27 @@ pub(super) fn attach_continuations(
             );
         }
     }
-    if retry_tree
-        && let Some(call) = octocode_runtime_base::response::collection::continued_page(
-            ToolId::GhStructure,
-            query_row(query, &[]),
-            "page",
-            current,
-            &[],
-        )
-    {
-        value["calls"]["retry"] = call.build();
+    // The same page again: from its own row, the first page without one.
+    if retry_tree {
+        let call = if page.first() {
+            Some(
+                octocode_runtime_base::response::result::Continuation::continued(
+                    ToolId::GhStructure,
+                    query_row(query, &["rowOffset"]),
+                ),
+            )
+        } else {
+            octocode_runtime_base::response::collection::continued_page(
+                ToolId::GhStructure,
+                query_row(query, &[]),
+                "rowOffset",
+                page.start,
+                &[],
+            )
+        };
+        if let Some(call) = call {
+            value["calls"]["retry"] = call.build();
+        }
     }
     Ok(())
 }

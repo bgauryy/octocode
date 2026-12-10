@@ -75,21 +75,30 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-/// The lines of a numbered text (`<line>\t<text>`), by line.
+/// The lines of a numbered text (`<line>:<text>`), by line, with the empty
+/// lines a window leaves out between its records (`support::window_lines`).
 fn numbered(text: &str) -> BTreeMap<u64, String> {
-    text.lines()
-        .filter_map(|record| {
-            let (number, line) = record.split_once('\t')?;
-            Some((number.trim().parse().ok()?, line.to_owned()))
-        })
+    let records = text.lines().filter(|record| {
+        *record == "--"
+            || octocode_runtime_base::response::numbered::numbered_row(record.trim_start())
+                .is_some()
+    });
+    crate::support::window_lines(records, None)
+        .into_iter()
+        .map(|(number, line)| (u64::try_from(number).expect("line number"), line))
         .collect()
 }
 
 /// Every `(line, text)` a response holds under `key` in an object that
 /// states its `line`.
 fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
+    // A hit string states its row: read it back as the object it is.
+    row_objects(&crate::support::hit_objects(value), key, out);
+}
+
+fn row_objects(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
     match value {
-        Value::Array(items) => items.iter().for_each(|item| rows(item, key, out)),
+        Value::Array(items) => items.iter().for_each(|item| row_objects(item, key, out)),
         Value::Object(fields) => {
             if let (Some(line), Some(text)) = (
                 fields.get("line").and_then(Value::as_u64),
@@ -97,7 +106,9 @@ fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
             ) {
                 out.push((line, text.to_owned()));
             }
-            fields.values().for_each(|field| rows(field, key, out));
+            fields
+                .values()
+                .for_each(|field| row_objects(field, key, out));
         }
         _ => {}
     }
@@ -151,7 +162,11 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
     let mut read = BTreeMap::new();
     let mut responses = Vec::new();
     for name in ["s.ts", "s.py", "g.rs", "code.ts"] {
-        let (call, output) = run("localFetch", query_path(&file(name), json!({}))).await;
+        let (call, output) = run(
+            "localFetch",
+            query_path(&file(name), json!({"view": "content"})),
+        )
+        .await;
         let content = output["results"][0]["data"]["content"]
             .as_str()
             .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -284,7 +299,7 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
                 _ => {}
             }
         }
-        contents(&output, &mut quoted);
+        contents(&crate::support::hit_objects(&output), &mut quoted);
         assert!(!quoted.is_empty(), "{call}: {output}");
         for content in quoted {
             for (line, text) in numbered(&content) {
@@ -577,7 +592,8 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             layouts += 1;
 
             // The reference: the whole read.
-            let (call, output) = run("localFetch", query_path(&file, json!({}))).await;
+            let (call, output) =
+                run("localFetch", query_path(&file, json!({"view": "content"}))).await;
             let read = numbered(
                 output["results"][0]["data"]["content"]
                     .as_str()
@@ -618,8 +634,11 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 if ranges.is_empty() {
                     continue;
                 }
-                let (call, output) =
-                    run("localFetch", query_path(&file, json!({"ranges": ranges}))).await;
+                let (call, output) = run(
+                    "localFetch",
+                    query_path(&file, json!({"view": "content", "ranges": ranges})),
+                )
+                .await;
                 let content = output["results"][0]["data"]["content"]
                     .as_str()
                     .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -644,7 +663,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             if !hidden.is_empty() {
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json_fixture(r#"{"matchString": "REDACTED-"}"#)),
+                    query_path(
+                        &file,
+                        json_fixture(r#"{"view": "content", "matchString": "REDACTED-"}"#),
+                    ),
                 )
                 .await;
                 let mut hits = Vec::new();
@@ -655,7 +677,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 responses.push((call, output));
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json!({"matchString": ".+", "regexEngine": "rust"})),
+                    query_path(
+                        &file,
+                        json!({"view": "content", "matchString": ".+", "regexEngine": "rust"}),
+                    ),
                 )
                 .await;
                 let mut hits = Vec::new();
@@ -677,7 +702,7 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 let needle = &value[4..12];
                 let (call, output) = run(
                     "localSearch",
-                    query_path(&file, json!({"matchString": needle})),
+                    query_path(&file, json!({"view": "content", "matchString": needle})),
                 )
                 .await;
                 let mut hits = Vec::new();
@@ -1149,7 +1174,7 @@ fn over_ceiling_source(tail: &str) -> String {
             "const {name} = \"ghp_{tail}\";\nconst {name}Url = \"https://ci:ghp_{tail}@github.com/o/r\";\nconst {name}Tpl = `token ghp_{tail}`;\n"
         )
     };
-    let ceiling = octocode_engine::security::MAX_CONTENT_SIZE;
+    let ceiling = octocode_security::MAX_CONTENT_SIZE;
     let mut text = pieces("early");
     let mut line = 0;
     while text.len() < ceiling + ceiling / 64 {
@@ -1168,7 +1193,7 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
     const TAIL: &str = "H7Kq2Lm9Zp4Vw8Rt1Yb6Nc3Hd5Jf0GsAeUoI";
     let workspace = Workspace::new();
     let source = over_ceiling_source(TAIL);
-    assert!(source.len() > octocode_engine::security::MAX_CONTENT_SIZE);
+    assert!(source.len() > octocode_security::MAX_CONTENT_SIZE);
     let total = source.lines().count() as u64;
     let path = workspace.write("big/over.ts", &source);
     let runtime = workspace.runtime(&[]);
@@ -1363,7 +1388,7 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
         }
     }
     // The string node ends where the read's closing quote does.
-    let matched = &responses[0].1["files"][0]["matches"][0];
+    let matched = &crate::support::hit_object(&responses[0].1["files"][0]["matches"][0]);
     assert_eq!(matched["line"], 2, "{matched}");
     assert_eq!(
         matched["value"],
@@ -1401,7 +1426,8 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
     )
     .await;
     assert_eq!(
-        data["files"][0]["matches"][0]["value"], "print(os)",
+        crate::support::hit_object(&data["files"][0]["matches"][0])["value"],
+        "print(os)",
         "{data}"
     );
 }

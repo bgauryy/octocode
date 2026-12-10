@@ -121,12 +121,19 @@ fn a_row_field_beside_queries_is_refused_saying_where_it_goes() {
 }
 
 /// A request field sent in a row is never moved beside `queries`: the row
-/// is refused, and the refusal says where the field goes.
+/// is refused, and the refusal says where the field goes. The call's brief
+/// is the exception that has no effect on a row: it is dropped and said
+/// (`a_call_brief_stays_and_a_row_brief_is_dropped_naming_the_call`), but
+/// on clasify, whose judge reads it, a row's goal is refused.
 #[test]
 fn a_request_field_in_a_row_is_refused_saying_where_it_goes() {
     for (tool, row) in examples() {
         for field in envelope_fields(tool) {
-            if crate::contracts::query_declares(tool, &field) || field == "cursor" {
+            if crate::contracts::query_declares(tool, &field)
+                || field == "cursor"
+                || (crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+                    && !(tool == ToolId::Clasify && field == "mainGoal"))
+            {
                 continue;
             }
             let sent = request(&with(&row, &field, json!(2000)));

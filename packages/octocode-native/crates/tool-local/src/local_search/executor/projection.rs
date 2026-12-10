@@ -37,6 +37,7 @@ pub(super) fn annotate_rows<'q>(
         output_root,
         expected_digest,
         security,
+        outlines: saved,
         ..
     } = *scope;
     let (mut files, shown_redacted) = project_files(query, layout, (scanned, facts), redacted);
@@ -56,6 +57,7 @@ pub(super) fn annotate_rows<'q>(
             expected_digest,
             outlines,
             security,
+            saved,
         )
     };
     notes.extend(enclosing_note);
@@ -187,14 +189,19 @@ fn project_files(
             let span = (facts.start as usize, facts.end as usize);
             SearchFile {
                 sorted_at: sorted_at(query, f.sort_time),
+                ranked: None,
                 declarations: Vec::new(),
                 matches: (!layout.list).then_some(shown),
                 total_occurrences: (local_search_query::view(query) == View::CountMatches)
                     .then_some(f.match_count),
                 total_matched_lines: (local_search_query::view(query) == View::CountLines)
                     .then_some(f.match_count),
-                term_counts: (is_count_view(query) && !f.term_counts.is_empty())
-                    .then_some(f.term_counts),
+                // Under invertMatch a counted line holds no term, so no
+                // term has a count of its own.
+                term_counts: (is_count_view(query)
+                    && !f.term_counts.is_empty()
+                    && local_search_query::invert_match(query) != Some(true))
+                .then_some(f.term_counts),
                 pagination: file_pagination(layout, facts.total, span),
                 next: None,
                 path: f.path,

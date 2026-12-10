@@ -12,7 +12,7 @@
 //! declares, binds there; a name two imported namespaces declare is
 //! ambiguous: neither adds an edge.
 use super::*;
-use std::collections::{HashMap, HashSet};
+use crate::ast_graph::hashing::{FastMap as HashMap, FastSet as HashSet};
 
 /// The edge kind of a type a namespace import brings into scope.
 pub(super) const NAMESPACE_USE: &str = "namespace-use";

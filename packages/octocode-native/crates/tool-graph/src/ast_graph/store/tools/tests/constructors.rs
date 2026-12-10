@@ -122,7 +122,7 @@ fn named_constructions_only_link_type_candidates_and_oxc_keeps_callable_construc
             json!({"operation":"node","path":"app","target":row["to"]}),
         );
         assert_eq!(target["node"]["kind"], "struct", "{target}");
-        assert_eq!(row["detail"], "constructs:local");
+        assert_eq!(row["via"], "constructs:local");
     }
     let js = rows(&dir.0, "witnesses", "factory.js");
     assert_eq!(js["pagination"]["total"], 2, "{js}");
@@ -131,7 +131,7 @@ fn named_constructions_only_link_type_candidates_and_oxc_keeps_callable_construc
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| r["detail"].as_str().unwrap())
+            .map(|r| r["via"].as_str().unwrap())
             .collect::<BTreeSet<_>>(),
         BTreeSet::from(["constructs:local", "local"])
     );

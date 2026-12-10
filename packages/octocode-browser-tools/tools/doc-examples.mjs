@@ -2,8 +2,12 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { defineCommand, parseCommandInput } from '@octocodeai/mcp-to-cli';
 import { spec, runCli } from '../dist/runtime.js';
+
+const { defineCommand, parseCommandInput } =
+  await import('@octocodeai/mcp-to-cli').catch(
+    () => import('../../mcp-to-cli/dist/index.js')
+  );
 import { validatePlan } from '../dist/engine/cdp-checks/plan-validate.mjs';
 import { rawCommands } from '../dist/engine/cli-catalog.mjs';
 import { builtinFlows } from '../dist/engine/flows/index.mjs';
@@ -227,7 +231,7 @@ export async function validateExample(example) {
       if (words[0] === '-y') words = words.slice(1);
     }
     const executable = words.shift();
-    if (executable === 'octocode-mcp') {
+    if (['octocode-mcp', '@octocodeai/octocode-mcp'].includes(executable)) {
       const [name, input, ...rest] = words;
       if (rest.length || !input)
         throw Error('Native examples need a tool and one JSON input');

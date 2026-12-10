@@ -194,29 +194,22 @@ fn a_workspace_and_its_members_warm_one_server() {
     );
 }
 
-/// One row starts at most [`MAX_PREWARM_KEYS`] servers, however many
+/// One row starts at most [`prewarm_capacity`] servers, however many
 /// projects it names.
 #[test]
 fn one_row_starts_at_most_the_prewarm_bound() {
     let (_dir, root, execution) = fixture();
-    write(&root.join("rs/Cargo.toml"), "[package]\nname = \"a\"\n");
-    write(&root.join("rs/src/lib.rs"), "pub fn a() {}\n");
-    write(&root.join("ts/package.json"), "{}\n");
-    write(&root.join("ts/src/a.ts"), "export {};\n");
-    write(&root.join("py/pyproject.toml"), "[project]\nname = 'p'\n");
-    write(&root.join("py/main.py"), "x = 1\n");
-    write(&root.join("zig/build.zig.zon"), ".{ .name = .zig }\n");
-    write(&root.join("zig/main.zig"), "pub fn main() void {}\n");
-    let data = json_fixture(
-        r#"{"path": ".", "files": [
-            {"dir": "rs", "files": ["Cargo.toml"]},
-            {"dir": "ts", "files": ["package.json"]},
-            {"dir": "py", "files": ["pyproject.toml"]},
-            {"dir": "zig", "files": ["build.zig.zon"]}
-        ]}"#,
-    );
-    assert_eq!(
-        planned(&root, &execution, &json!({}), &data).len(),
-        MAX_PREWARM_KEYS
-    );
+    let cap = prewarm_capacity();
+    let mut files = Vec::new();
+    for index in 0..(cap + 3) {
+        let dir = format!("rs{index:02}");
+        write(
+            &root.join(format!("{dir}/Cargo.toml")),
+            &format!("[package]\nname = \"p{index}\"\n"),
+        );
+        write(&root.join(format!("{dir}/src/lib.rs")), "pub fn a() {}\n");
+        files.push(serde_json::json!({"dir": dir, "files": ["Cargo.toml"]}));
+    }
+    let data = json!({"path": ".", "files": files});
+    assert_eq!(planned(&root, &execution, &json!({}), &data).len(), cap);
 }

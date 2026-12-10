@@ -16,13 +16,13 @@ use super::recovery::get_locations;
 use super::scope::canonical;
 use super::source::{Source, SourceCache};
 use octocode_engine::graph::{GraphPosition, GraphRange};
-use octocode_engine::lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_engine::lsp::types::LspCodeSnippet;
-use octocode_engine::signatures::{EnclosingCallable, ReferenceSite};
 use octocode_engine::symbol_kind;
 use octocode_engine::text::LineIndex;
+use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::types::LspCodeSnippet;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_syntax::signatures::{EnclosingCallable, ReferenceSite};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -246,7 +246,7 @@ pub(super) async fn classify_sites(
 ) -> Result<Option<Vec<ReferenceSite>>, LspFailure> {
     let (source, path) = (Arc::clone(source), path.to_owned());
     Ok(super::blocking_cancellable(cancel, move |_| {
-        octocode_engine::signatures::reference_sites(&source.content, &path, &starts)
+        octocode_syntax::signatures::reference_sites(&source.content, &path, &starts)
     })
     .await?
     .flatten())

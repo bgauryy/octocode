@@ -236,7 +236,7 @@ impl Graph {
                     && (whole || self.key(*id).starts_with(&prefix))
             })
             .collect::<Vec<_>>();
-        files.sort_by(|a, b| self.key(*a).cmp(self.key(*b)));
+        files.sort_by(|a, b| self.key_order(*a, *b));
         files
     }
 

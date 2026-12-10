@@ -12,14 +12,15 @@ use super::route::{
     route_answer, route_key, route_target, routed,
 };
 use super::{
-    GitHubTransport, HttpMethod, RequestContext, RequestSpec, ResponsePage, Reuse, SavedAnswer,
-    worth_keeping,
+    AnswerBody, GitHubTransport, HttpMethod, ProviderAnswer, RequestContext, RequestSpec,
+    ResponsePage, Reuse, SavedAnswer, worth_keeping,
 };
 use crate::budget::{CircuitCause, GitHubResource, now_ms};
 use crate::{Partition, ProviderError, ProviderErrorKind};
 
-/// Disclosed reuse window for search answers without origin validators or cache policy.
-/// Hits remain leads; source reads verify them. See [`RequestContext::reused_since`].
+/// Disclosed reuse window for every search answer, whatever cache policy GitHub
+/// states ([`SavedAnswer::search_reuse`]). Hits remain leads; source reads verify
+/// them. See [`RequestContext::reused_since`].
 pub const SEARCH_REUSE_WINDOW: Duration = Duration::from_secs(300);
 
 /// Disclosed GraphQL PR reuse window (owner decision GHI-3).
@@ -109,6 +110,7 @@ pub(super) fn joined(
     context: &RequestContext,
 ) -> ResponsePage {
     context.journal.record_page(spec, &page);
+    context.journal.record_answered_now(&request_key(spec));
     context.record_proven(&spec.url);
     context.record_answered(&spec.url);
     page
@@ -154,7 +156,9 @@ impl GitHubTransport {
     /// request, with nothing its own continuation already answers.
     pub(super) fn fill_key(&self, spec: &RequestSpec, context: &RequestContext) -> Option<FillKey> {
         if self.answers.is_none()
-            || !(matches!(spec.method, HttpMethod::Get) || spec.reads_pull_request)
+            || !(matches!(spec.method, HttpMethod::Get)
+                || spec.reads_pull_request
+                || spec.reads_search)
             || spec.kept_by_caller
             || context.journal_answers(spec)
         {
@@ -168,10 +172,10 @@ impl GitHubTransport {
 
     /// Whether the answer GitHub just gave a fill's first asker answers the
     /// identical requests that waited on it, though it may not be kept for
-    /// later ones: a search GitHub marks `no-cache`, or a pull request read
-    /// by GraphQL. They were asked together, so it is their answer too, not
-    /// a reuse in time. An answer the origin forbids anyone to keep
-    /// (`no-store`, `Vary: *`) is asked again by each.
+    /// later ones: a search, or a pull request read by GraphQL. They were
+    /// asked together, so it is their answer too, not a reuse in time. An
+    /// answer the origin forbids anyone to keep (`no-store`, `Vary: *`) is
+    /// asked again by each.
     pub(super) fn shares_in_flight(&self, spec: &RequestSpec, page: &ResponsePage) -> bool {
         let headers = page
             .headers
@@ -183,11 +187,7 @@ impl GitHubTransport {
         page.status == 200
             && !page.redirected
             && !super::saved::forbids_reuse(&headers)
-            && (spec.reads_pull_request
-                || matches!(
-                    self.endpoint.resource(&spec.url),
-                    GitHubResource::Search | GitHubResource::CodeSearch
-                ))
+            && (spec.reads_pull_request || self.is_search(spec))
     }
 
     /// One request outside any fill, and whether GitHub answered it just
@@ -251,7 +251,7 @@ impl GitHubTransport {
         }
         self.keep_proved_missing(context);
         if let Some((_, _, Some(observed_ms))) = &route {
-            context.record_reused(*observed_ms);
+            context.record_reused(&request_key(&sent), *observed_ms);
         }
         if matches!(sent.method, HttpMethod::Get) {
             if from_origin {
@@ -496,7 +496,7 @@ impl GitHubTransport {
                     let page = page_of(&saved.saved.answer);
                     context.journal.record_page(&spec, &page);
                     if saved.reuse == Reuse::Window {
-                        context.record_reused(saved.saved.observed_ms);
+                        context.record_reused(&saved.request, saved.saved.observed_ms);
                     }
                     return Ok(Obtained {
                         page,
@@ -533,6 +533,7 @@ impl GitHubTransport {
         context.journal.record(&spec, &page);
         match &result {
             Ok(obtained) if obtained.asked => {
+                context.journal.record_answered_now(&request_key(&spec));
                 context.record_proven(&spec.url);
                 if !obtained.page.redirected {
                     context.record_answered(&spec.url);
@@ -594,7 +595,7 @@ impl GitHubTransport {
             (Err(error), Some(saved))
                 if error.kind == ProviderErrorKind::RateLimited && saved.saved.allows_stale() =>
             {
-                context.record_reused(saved.saved.observed_ms);
+                context.record_reused(&saved.request, saved.saved.observed_ms);
                 Ok(Obtained {
                     page: page_of(&saved.saved.answer),
                     from_origin: false,
@@ -623,6 +624,7 @@ impl GitHubTransport {
         let store = self.answers.as_ref()?;
         if !matches!(spec.method, HttpMethod::Get)
             && !spec.reads_pull_request
+            && !spec.reads_search
             && !spec.reads_objects
         {
             return None;
@@ -633,7 +635,7 @@ impl GitHubTransport {
         if saved.answer.body.len() > context.budget.max_body_bytes {
             return None;
         }
-        let reuse = saved.reuse(spec.is_pinned(), self.reuse_window(spec, context), now_ms());
+        let reuse = self.reuse_of(spec, &saved, context);
         Some(Saved {
             scope,
             request,
@@ -646,8 +648,20 @@ impl GitHubTransport {
     /// continuation's journal or a saved answer that needs no asking. The
     /// saved answer is probed, not loaded ([`super::SavedAnswers::probe`]): the
     /// question reads no body.
-    pub(crate) fn answers_unasked(&self, spec: &RequestSpec, context: &RequestContext) -> bool {
+    pub fn answers_unasked(&self, spec: &RequestSpec, context: &RequestContext) -> bool {
         context.journal_answers(spec) || self.saved_unasked(spec, context)
+    }
+
+    /// Whether any answer to `spec` is held, fresh or one to revalidate: a
+    /// resumed continuation's journal or a saved answer of any age. The
+    /// saved answer is probed, not loaded.
+    pub(crate) fn holds_answer(&self, spec: &RequestSpec, context: &RequestContext) -> bool {
+        context.journal_answers(spec)
+            || self
+                .answers
+                .as_ref()
+                .zip(self.answer_scope(context))
+                .is_some_and(|(store, scope)| store.probe(&scope, &request_key(spec)).is_some())
     }
 
     /// Whether [`Self::saved`] would find a saved answer that needs no
@@ -658,6 +672,7 @@ impl GitHubTransport {
         };
         if !matches!(spec.method, HttpMethod::Get)
             && !spec.reads_pull_request
+            && !spec.reads_search
             && !spec.reads_objects
         {
             return false;
@@ -672,7 +687,7 @@ impl GitHubTransport {
             return false;
         }
         matches!(
-            saved.reuse(spec.is_pinned(), self.reuse_window(spec, context), now_ms()),
+            self.reuse_of(spec, &saved, context),
             Reuse::Pinned | Reuse::Fresh | Reuse::Window
         )
     }
@@ -727,11 +742,14 @@ impl GitHubTransport {
         let Some(answer) = answer_of(&request, page) else {
             return;
         };
-        if worth_keeping(
-            &answer.headers,
-            spec.is_pinned(),
-            self.reuse_window(spec, context),
-        ) {
+        // A search answers again within its window whatever GitHub states.
+        if self.is_search(spec)
+            || worth_keeping(
+                &answer.headers,
+                spec.is_pinned(),
+                self.reuse_window(spec, context),
+            )
+        {
             store.save(
                 &scope,
                 &request,
@@ -744,6 +762,45 @@ impl GitHubTransport {
         } else {
             store.forget(&scope, &request);
         }
+    }
+
+    /// Keeps GitHub's not-found answer to `spec` for `lifetime`, as if
+    /// GitHub had stated it (`max-age`): a caller whose own answer stands
+    /// that long (a registry's answer naming a release) keeps a missing tag
+    /// so. A repeat inside it is answered with nothing sent and nothing
+    /// disclosed, as that caller's own answer is; past it GitHub is asked
+    /// again, so what was created since is found.
+    pub(crate) fn keep_absent(
+        &self,
+        spec: &RequestSpec,
+        error: &ProviderError,
+        lifetime: Duration,
+        context: &RequestContext,
+    ) {
+        let (Some(store), Some(scope)) = (&self.answers, self.answer_scope(context)) else {
+            return;
+        };
+        let seconds = lifetime.as_secs();
+        if seconds == 0 || !matches!(spec.method, HttpMethod::Get) {
+            return;
+        }
+        let request = request_key(spec);
+        store.save(
+            &scope,
+            &request,
+            SavedAnswer {
+                answer: ProviderAnswer {
+                    request: request.clone(),
+                    status: error.status.unwrap_or(404),
+                    headers: vec![("cache-control".to_owned(), format!("max-age={seconds}"))],
+                    body: AnswerBody::from(String::new()),
+                    next: None,
+                    not_found: Some(error.clone()),
+                },
+                observed_ms: now_ms(),
+                redirected: false,
+            },
+        );
     }
 
     /// Drop unreadable answers from the journal and cache, including renamed routes.
@@ -777,20 +834,34 @@ impl GitHubTransport {
         )
     }
 
-    /// How long an answer `spec` gets with no validator or lifetime may stand:
-    /// a search's chosen window; for a read of a pull request, what GitHub
-    /// states for that pull request over REST once this key has seen it, else
-    /// [`PULL_REQUEST_REUSE_WINDOW`].
-    fn reuse_window(&self, spec: &RequestSpec, context: &RequestContext) -> Option<Duration> {
-        match self.endpoint.resource(&spec.url) {
-            GitHubResource::Search | GitHubResource::CodeSearch => Some(SEARCH_REUSE_WINDOW),
-            _ if spec.reads_pull_request => Some(
-                self.key_state(context.resolved_credential())
-                    .pull_request_lifetime()
-                    .unwrap_or(PULL_REQUEST_REUSE_WINDOW),
-            ),
-            _ => None,
+    /// Whether `spec` is a search, which answers again within
+    /// [`SEARCH_REUSE_WINDOW`] whatever GitHub states ([`SavedAnswer::search_reuse`]).
+    fn is_search(&self, spec: &RequestSpec) -> bool {
+        spec.reads_search
+            || matches!(
+                self.endpoint.resource(&spec.url),
+                GitHubResource::Search | GitHubResource::CodeSearch
+            )
+    }
+
+    /// What `saved` can do for `spec` now: a search's answer by its window,
+    /// any other by what its origin stated and [`Self::reuse_window`].
+    fn reuse_of(&self, spec: &RequestSpec, saved: &SavedAnswer, context: &RequestContext) -> Reuse {
+        if self.is_search(spec) {
+            return saved.search_reuse(SEARCH_REUSE_WINDOW, now_ms());
         }
+        saved.reuse(spec.is_pinned(), self.reuse_window(spec, context), now_ms())
+    }
+
+    /// How long an answer `spec` gets with no validator or lifetime may stand:
+    /// for a read of a pull request, what GitHub states for that pull request
+    /// over REST once this key has seen it, else [`PULL_REQUEST_REUSE_WINDOW`].
+    fn reuse_window(&self, spec: &RequestSpec, context: &RequestContext) -> Option<Duration> {
+        spec.reads_pull_request.then(|| {
+            self.key_state(context.resolved_credential())
+                .pull_request_lifetime()
+                .unwrap_or(PULL_REQUEST_REUSE_WINDOW)
+        })
     }
 
     /// Note the `max-age` GitHub stated for this REST read of a pull request:

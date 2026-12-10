@@ -1,1 +1,5 @@
-export { delegateToNative, resolveNativeBin } from './cli/native-delegate.js';
+export {
+  delegateToNative,
+  resolveInstalledNativeBin,
+  resolveNativeBin,
+} from './cli/native-delegate.js';

@@ -83,16 +83,15 @@ fn same_size_rewrites_invalidate_content_and_count_continuations() {
         settle();
         let (policy, security) = policy_for(root.path());
         let q = ls_query(
-            serde_json::json!({"path":root.path(),"matchString":["needle"],"view":view,"sort":{"by":"path","order":"asc"}}),
+            serde_json::json!({"path":root.path(),"matchString":["needle"],"view":view,"sort":{"by":"path","order":"asc"},"limit":2}),
             None,
         );
-        let first = search_in(&q, &policy, &security, Some(1500)).expect("first page");
-        let snapshot = first.source_snapshot.expect("snapshot");
-        let continued = ls_query(serde_json::json!({"snapshot":snapshot,"page":2}), Some(&q));
+        let first = search_in(&q, &policy, &security, Some(1000)).expect("first page");
+        let continued = crate::test_support::next_page(&first).expect("a second page");
         let path = root.path().join("m00.ts");
         let source = fs::read_to_string(&path).expect("source");
         rewrite_keeping_stamp(&path, &source.replace("needle", "nEEdle"));
-        let error = search_in(&continued, &policy, &security, Some(1500))
+        let error = search_in(&continued, &policy, &security, Some(1000))
             .expect_err("a rewrite must not mix evidence");
         assert_eq!(error.code, ErrorCode::StaleSnapshot, "{view}: {error:?}");
     }
@@ -144,10 +143,7 @@ fn only_a_page_that_issues_a_cursor_deflates_its_scan() {
     assert!(continues(&first.next), "paged: {:?}", first.next);
     let deflated = super::super::packed::deflated_on_this_thread() - before;
     assert!(deflated > 0, "a page that issues a cursor keeps its scan");
-    let continued = ls_query(
-        serde_json::json!({"snapshot":first.source_snapshot.expect("snapshot"),"page":2}),
-        Some(&q),
-    );
+    let continued = crate::test_support::next_page(&first).expect("a second page");
     let scan =
         super::super::executor::scan_query(&continued, &policy, &NeverCancel, (Some(2500), None))
             .expect("scan");
@@ -160,7 +156,7 @@ fn only_a_page_that_issues_a_cursor_deflates_its_scan() {
 }
 
 #[test]
-fn stored_snapshot_is_bound_to_search_meaning_and_window() {
+fn stored_snapshot_is_bound_to_search_meaning_not_window() {
     let root = tempfile::tempdir().expect("fixture");
     paged_fixture(root.path());
     settle();
@@ -170,10 +166,7 @@ fn stored_snapshot_is_bound_to_search_meaning_and_window() {
         None,
     );
     let first = search_in(&q, &policy, &security, Some(2500)).expect("first");
-    let continued = ls_query(
-        serde_json::json!({"snapshot":first.source_snapshot.expect("snapshot"),"page":2}),
-        Some(&q),
-    );
+    let continued = crate::test_support::next_page(&first).expect("a second page");
     for change in [
         json_fixture(
             r#"{
@@ -192,13 +185,25 @@ fn stored_snapshot_is_bound_to_search_meaning_and_window() {
             ErrorCode::StaleSnapshot
         );
     }
-    assert_eq!(
-        search_in(&continued, &policy, &security, Some(6000))
-            .expect_err("different budget")
-            .code,
-        ErrorCode::StaleSnapshot
-    );
+    // Another window continues the same walk: the page starts at the same
+    // row and holds at least the rows the narrower one does.
+    let rows = |result: &LocalSearchResult| {
+        result
+            .files
+            .iter()
+            .flat_map(|file| {
+                file.matches
+                    .iter()
+                    .flatten()
+                    .map(|row| (file.path.clone(), row.line))
+            })
+            .collect::<Vec<_>>()
+    };
+    let wider = search_in(&continued, &policy, &security, Some(6000)).expect("another window");
     let before = search_in(&continued, &policy, &security, Some(2500)).expect("stable replay");
+    let (wider, narrower) = (rows(&wider), rows(&before));
+    assert!(wider.len() > narrower.len(), "{wider:?} vs {narrower:?}");
+    assert_eq!(wider[..narrower.len()], narrower[..]);
     let after = search_in(&continued, &policy, &security, Some(2500)).expect("repeat replay");
     assert_eq!(values(&before), values(&after));
 }

@@ -24,7 +24,7 @@ use clap::Parser;
 use commands::{AuthCommand, Command, ConfigCommand};
 use management::config_management;
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
 use output::exit_code;
 pub(super) use output::{write_json, write_text};
@@ -44,6 +44,24 @@ fn build_version() -> String {
         env!("CARGO_PKG_VERSION"),
         fingerprint.get(..8).unwrap_or(fingerprint)
     )
+}
+
+/// The build profile: a dev-profile build (`build:dev`) runs with debug
+/// assertions and unoptimized code, so its timings are not a release build's.
+const BUILD_PROFILE: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+/// What `--version --json` prints: the command, its version
+/// ([`build_version`]) and its build profile ([`BUILD_PROFILE`]).
+fn version_json(package: ToolPackage) -> serde_json::Value {
+    serde_json::json!({
+        "name": package.cli(),
+        "version": build_version(),
+        "profile": BUILD_PROFILE,
+    })
 }
 
 #[derive(Parser)]
@@ -97,10 +115,11 @@ const ROOT_HELP_HEAD: &str = r#"Route by where the evidence is: this checkout (l
 Which tool, how little to ask for: schema --view flow.
 
 Tools: one JSON envelope: {"queries":[…]}, optionally with "responseChars" (page
-size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. A clasify
-query takes mainGoal (the user's question), background optional. --input FILE|-
-reads the same JSON from a file or stdin; clasify --content - reads one row's text
-from stdin."#;
+size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. One subject
+per call, stated once beside queries or the cursor: "mainGoal" (the user's
+question; clasify's judge reads it) and "reasoning" (why this call). --input
+FILE|- reads the same JSON from a file or stdin; clasify --content - reads one
+row's text from stdin."#;
 
 /// The long root help after the required fields: discovery and output rules.
 const ROOT_HELP_TAIL: &str = r#"Discovery, smallest first: schema <tool> --view variants (operations, required
@@ -218,15 +237,40 @@ pub(crate) async fn run(args: Args) -> u8 {
         } if !json_out && interactive_session() => {
             return config_view::run(false, commands::VIEW_IDLE_SECONDS, false).await;
         }
-        Command::Serve { socket } => return serve::run(&socket).await,
+        Command::Serve { stdio: true, .. } => return serve::run_stdio().await,
+        Command::Serve {
+            socket: Some(socket),
+            ..
+        } => return serve::run(&socket).await,
+        Command::Serve {
+            socket: None,
+            stdio: false,
+        } => return 2,
         Command::Mcp => mcp_server::run().await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
+        Command::Install(args)
+            if args.list
+                || args.check
+                || args.remove
+                || args.dry_run
+                || args.rollback.is_some() =>
+        {
+            return mcp_install::run(mcp_install::InstallArgs {
+                json: mode.json,
+                github_token: true,
+                ..args
+            });
+        }
         command => command,
     };
-    let runtime = match ToolRuntime::from_host(cli_host()) {
+    let runtime = match ToolRuntime::from_host(HostOptions {
+        lifetime: HostLifetime::OneCall,
+        ..cli_host()
+    }) {
         Ok(runtime) => runtime,
         Err(error) => return start_failed(&error, mode),
     };
+    keep_facts_for(&runtime);
     let result = dispatch(command, &runtime, mode, package).await;
     runtime.close().await;
     result
@@ -240,11 +284,23 @@ fn cli_host() -> HostOptions {
     }
 }
 
+/// A runtime this process built saves local results for reuse: keep what the
+/// process learns about the machine (which binary a rustup proxy runs) under
+/// its home for the processes after this one, so the next MCP server lists
+/// its tools without starting rustup. The first such runtime names the home
+/// ([`octocode_engine::host::keep_facts_under`]).
+pub(in crate::cli) fn keep_facts_for(runtime: &ToolRuntime) {
+    let config = runtime.config();
+    if octocode_runtime_base::config::saves_cached_local_results(&config.resolved) {
+        octocode_engine::host::keep_facts_under(config.home.clone());
+    }
+}
+
 /// The exit code of a login or logout; one that succeeded stops the warm
-/// servers, which may still remember the credential it replaced.
-fn credential_changed(code: u8) -> u8 {
+/// servers and waits for them to drain so none remembers the old credential.
+async fn credential_changed(code: u8) -> u8 {
     if code == 0 {
-        serve::stop_all();
+        let _ = serve::stop_all_and_wait().await;
     }
     code
 }
@@ -334,10 +390,13 @@ async fn dispatch(
                 hostname,
                 force,
                 refresh,
-            } => credential_changed(
-                system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
-            ),
-            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)),
+            } => {
+                credential_changed(
+                    system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
+                )
+                .await
+            }
+            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)).await,
         },
         Command::Cache {
             command: commands::CacheCommand::Clear,

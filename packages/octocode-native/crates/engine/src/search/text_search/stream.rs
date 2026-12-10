@@ -184,9 +184,155 @@ pub enum Streaming {
     Stale,
 }
 
+/// Underlying candidate source of [`Feeder`]: either a live [`OrderedWalk`]
+/// or a zero-syscall replay of [`crate::search::walk::WalkSnapshot`].
+enum FeederWalk<'s> {
+    Live(OrderedWalk<Verdict>),
+    Snapshot {
+        snapshot: &'s crate::search::walk::WalkSnapshot,
+        cursor: usize,
+        max_depth: Option<usize>,
+        skip_deeper_than: Option<u32>,
+        ended: bool,
+    },
+}
+
+impl FeederWalk<'_> {
+    fn ended(&self) -> bool {
+        match self {
+            Self::Live(walk) => walk.ended(),
+            Self::Snapshot { ended, .. } => *ended,
+        }
+    }
+
+    fn seek_after(&mut self, after: &[Vec<u8>], judge: &mut StreamJudge<'_>) {
+        if let Self::Live(walk) = self {
+            walk.seek_after(after, judge);
+        }
+    }
+
+    fn next(&mut self, judge: &mut StreamJudge<'_>) -> Option<PathBuf> {
+        use crate::search::walk::{Judge as _, Probe, SkipReason, Skipped, SnapshotStep, Step};
+
+        match self {
+            Self::Live(walk) => walk.next(judge),
+            Self::Snapshot {
+                snapshot,
+                cursor,
+                max_depth,
+                skip_deeper_than,
+                ended,
+            } => {
+                let steps = snapshot.steps();
+                while *cursor < steps.len() {
+                    if judge.halted() {
+                        return None;
+                    }
+                    let step = &steps[*cursor];
+                    *cursor += 1;
+                    if let Some(cut) = *skip_deeper_than {
+                        if step.depth() > cut {
+                            continue;
+                        }
+                        *skip_deeper_than = None;
+                    }
+                    match step {
+                        SnapshotStep::Error { message, .. } => {
+                            judge.failed(message.to_string());
+                        }
+                        SnapshotStep::LeftOut {
+                            reason,
+                            rel_path,
+                            depth,
+                            is_dir,
+                            file_type,
+                            ..
+                        } => {
+                            if max_depth.is_some_and(|max| *depth as usize > max) {
+                                if *is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            let path = snapshot.resolve(rel_path);
+                            if judge.prunes(&path, *is_dir) {
+                                if *is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            match reason {
+                                SkipReason::Ignored => {
+                                    judge.note_left_rule(path, Skipped::Ignored, *is_dir);
+                                }
+                                SkipReason::Hidden => {
+                                    judge.note_left_rule(path, Skipped::Hidden, *is_dir);
+                                }
+                                SkipReason::Pruned => {
+                                    judge.note_left_pruned(path, *file_type);
+                                }
+                            }
+                            if *is_dir {
+                                *skip_deeper_than = Some(*depth);
+                            }
+                        }
+                        SnapshotStep::Entry {
+                            rel_path,
+                            depth,
+                            file_type,
+                        } => {
+                            let path = snapshot.resolve(rel_path);
+                            let is_dir = file_type.is_some_and(|ft| ft.is_dir());
+                            if *depth > 0 && max_depth.is_some_and(|max| *depth as usize > max) {
+                                if is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            if *depth > 0 && judge.prunes(&path, is_dir) {
+                                if is_dir {
+                                    *skip_deeper_than = Some(*depth);
+                                }
+                                continue;
+                            }
+                            let probe = Probe {
+                                path: &path,
+                                depth: *depth as usize,
+                                file_type: *file_type,
+                            };
+                            match judge.judge(probe, Verdict::Open) {
+                                Step::End => {
+                                    *ended = true;
+                                    return None;
+                                }
+                                Step::Skip => {
+                                    if is_dir && *depth > 0 {
+                                        *skip_deeper_than = Some(*depth);
+                                    }
+                                }
+                                Step::Enter => {
+                                    if max_depth == &Some(*depth as usize) {
+                                        *skip_deeper_than = Some(*depth);
+                                    }
+                                }
+                                Step::Emit => return Some(path),
+                            }
+                        }
+                    }
+                }
+                for msg in snapshot.unreadable_ignore_files() {
+                    judge.failed(msg.clone());
+                }
+                *ended = true;
+                None
+            }
+        }
+    }
+}
+
 /// The lazy walk, in walk order: it hands each candidate file its index.
 struct Feeder<'a> {
-    walk: OrderedWalk<Verdict>,
+    walk: FeederWalk<'a>,
     judge: StreamJudge<'a>,
     /// The index the next candidate gets.
     next: usize,
@@ -252,10 +398,46 @@ struct Commit {
     utf8_bom: Vec<String>,
     enough: Box<dyn FnMut(&TextSearchFile) -> bool + Send>,
     full: bool,
+    /// Times the lock over this commit was taken ([`lock`]).
+    #[cfg(test)]
+    locks: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lock acquisitions and committed candidates of this thread's last
+    /// stream.
+    static LAST_LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The lock acquisitions and committed candidates of this thread's last
+/// stream.
+#[cfg(test)]
+pub(super) fn last_locks() -> (usize, usize) {
+    LAST_LOCKS.with(std::cell::Cell::get)
+}
+
+/// Take the lock over `commit`, counted.
+fn lock(commit: &Mutex<Commit>) -> std::sync::MutexGuard<'_, Commit> {
+    let mut guard = commit
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    counted(&mut guard);
+    guard
+}
+
+/// Count one acquisition of the lock over `commit` (a test reads the count).
+fn counted(commit: &mut Commit) {
+    #[cfg(test)]
+    {
+        commit.locks += 1;
+    }
+    #[cfg(not(test))]
+    let _ = commit;
 }
 
 /// Run one traversal stream of the linear engine.
-pub(super) fn run<M: Matcher + Sync>(
+pub(super) fn run<M: Matcher + Clone + Sync>(
     opts: &TextSearchOptions,
     mode: Mode,
     matchers: (&M, &[M]),
@@ -287,13 +469,23 @@ pub(super) fn run<M: Matcher + Sync>(
     let (threads, reading, opening) = budget(room);
     scope.open_gate = (opening < threads).then(|| OpenGate::new(opening));
     let root = Path::new(&opts.path);
+    let max_depth_walk = opts.max_depth.map(|max_depth| max_depth as usize + 1);
     let mut feeder = Feeder {
         // The walker's depth counts the root as 0, the contract's as -1.
-        walk: OrderedWalk::new(
-            root,
-            opts.max_depth.map(|max_depth| max_depth as usize + 1),
-            reading,
-        ),
+        walk: match opts
+            .walk_snapshot
+            .as_deref()
+            .filter(|_| anchor.after.is_none() && first == 0)
+        {
+            Some(snapshot) => FeederWalk::Snapshot {
+                snapshot,
+                cursor: 0,
+                max_depth: max_depth_walk,
+                skip_deeper_than: None,
+                ended: false,
+            },
+            None => FeederWalk::Live(OrderedWalk::new(root, max_depth_walk, reading)),
+        },
         judge: StreamJudge::new(&scope, &path_filter, first),
         next: first,
         from,
@@ -359,6 +551,8 @@ pub(super) fn run<M: Matcher + Sync>(
         utf8_bom: Vec::new(),
         enough,
         full: false,
+        #[cfg(test)]
+        locks: 0,
     });
     let (scope_ref, commit_ref, held_ref, state_ref) = (&scope, &commit, &held, &state);
     let (committed_ref, work_ref) = (&committed, &work);
@@ -372,18 +566,17 @@ pub(super) fn run<M: Matcher + Sync>(
             threads_scope.spawn(move || {
                 let mut searcher =
                     file_searcher(scope_ref, mode, matchers, (&state_ref.stop, held_ref));
-                while let Some((index, path, stamp)) =
-                    take_candidate((commit_ref, committed_ref, work_ref), state_ref)
-                {
-                    let stamp = stamp.or_else(|| stamp_of(&path));
+                let mut next = take_candidate((commit_ref, committed_ref, work_ref), state_ref);
+                while let Some((index, path, stamp)) = next {
                     let one = CollectState::new();
-                    {
+                    let searched_stamp = {
                         let mut recs = WorkerRecs {
                             local: Vec::new(),
                             state: &one,
                         };
-                        scope_ref.search_entry(&one, &path, &mut searcher, &mut recs);
-                    }
+                        scope_ref.search_entry_stamped(&one, &path, stamp, &mut searcher, &mut recs)
+                    };
+                    let stamp = stamp.or(searched_stamp).or_else(|| stamp_of(&path));
                     let found = one.snapshot();
                     if let Some(prepare) = prepare.filter(|_| !state_ref.stopped()) {
                         for rec in &found.recs {
@@ -391,7 +584,8 @@ pub(super) fn run<M: Matcher + Sync>(
                         }
                     }
                     let finished = Finished::new(path, stamp, found);
-                    commit_files(
+                    // The commit and the next candidate under one lock.
+                    next = commit_and_take(
                         opts,
                         mode,
                         (state_ref, commit_ref, (committed_ref, work_ref)),
@@ -408,6 +602,8 @@ pub(super) fn run<M: Matcher + Sync>(
     let commit = commit
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(test)]
+    LAST_LOCKS.with(|last| last.set((commit.locks, commit.next - from)));
     let mut feeder = feeder;
     let ended = feeder.walk.ended() && commit.next == feeder.next && !state.stopped();
     // A walk that ran to its end reports every entry it left out. Otherwise
@@ -435,6 +631,9 @@ pub(super) fn run<M: Matcher + Sync>(
         after,
         released: saturating_u32(commit.next),
     };
+    if let Some(store) = opts.index_store.as_deref() {
+        store.flush();
+    }
     finish(
         &scope,
         &state,
@@ -607,29 +806,55 @@ fn walk_candidates<'a>(
     state: &CollectState,
 ) -> Feeder<'a> {
     let _end = WalkEnd(commit, committed, work);
+    // Candidates walked since the lock was last taken: handed out together
+    // at the next acquisition, which also waits for room for more.
+    let mut batch: Vec<Candidate> = Vec::new();
     loop {
-        let stopped = {
-            let ahead = commit
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ahead = committed
+        let room = {
+            let mut ahead = lock(commit);
+            hand_out(&mut ahead, &mut batch, work);
+            let ahead = committed
                 .wait_while(ahead, |commit| {
                     !state.stopped() && commit.handed >= commit.next + commit.window
                 })
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.stopped()
+            if state.stopped() {
+                return feeder;
+            }
+            // While workers wait for candidates, one goes out at once; while
+            // the queue holds some, a few walk before the next hand-out.
+            let room = ahead.next + ahead.window - ahead.handed;
+            if ahead.queue.is_empty() {
+                1
+            } else {
+                room.min(HAND_OUT)
+            }
         };
-        if stopped {
-            return feeder;
+        for _ in 0..room {
+            match feeder.candidate() {
+                Some((index, dent)) => batch.push((index, dent, None)),
+                None => {
+                    hand_out(&mut lock(commit), &mut batch, work);
+                    return feeder;
+                }
+            }
         }
-        let Some((index, dent)) = feeder.candidate() else {
-            return feeder;
-        };
-        commit
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_candidate((index, dent, None));
-        work.notify_one();
+    }
+}
+
+/// Candidates the walker hands out under one lock at most: sizes the lock's
+/// traffic, never what is walked.
+const HAND_OUT: usize = 8;
+
+/// Hand `batch` out to the workers waiting on `work`.
+fn hand_out(ahead: &mut Commit, batch: &mut Vec<Candidate>, work: &Condvar) {
+    match batch.len() {
+        0 => return,
+        1 => work.notify_one(),
+        _ => work.notify_all(),
+    }
+    for candidate in batch.drain(..) {
+        ahead.push_candidate(candidate);
     }
 }
 
@@ -653,6 +878,8 @@ impl Commit {
             utf8_bom: Vec::new(),
             enough: Box::new(|_| false),
             full: false,
+            #[cfg(test)]
+            locks: 0,
         }
     }
 
@@ -686,9 +913,15 @@ fn take_candidate(
     (commit, committed, work): (&Mutex<Commit>, &Condvar, &Condvar),
     state: &CollectState,
 ) -> Option<Candidate> {
-    let mut ahead = commit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    next_candidate(lock(commit), (committed, work), state)
+}
+
+/// [`take_candidate`] under the lock `ahead` holds.
+fn next_candidate(
+    mut ahead: std::sync::MutexGuard<'_, Commit>,
+    (committed, work): (&Condvar, &Condvar),
+    state: &CollectState,
+) -> Option<Candidate> {
     loop {
         if state.stopped() {
             return None;
@@ -711,19 +944,29 @@ fn take_candidate(
     }
 }
 
-/// Commit `finished`, the candidate at `index`, and every later candidate
-/// that waited on it; once a file overflows the page, nothing after it is.
-fn commit_files(
+/// Commit `finished` ([`commit_files`]) and take the worker's next candidate
+/// ([`take_candidate`]) under one acquisition of the lock.
+fn commit_and_take(
     opts: &TextSearchOptions,
     mode: Mode,
     (state, commit, wake): (&CollectState, &Mutex<Commit>, (&Condvar, &Condvar)),
     index: usize,
     finished: Finished,
+) -> Option<Candidate> {
+    let mut guard = lock(commit);
+    commit_files(opts, mode, (state, &mut guard, wake), index, finished);
+    next_candidate(guard, wake, state)
+}
+
+/// Commit `finished`, the candidate at `index`, and every later candidate
+/// that waited on it; once a file overflows the page, nothing after it is.
+fn commit_files(
+    opts: &TextSearchOptions,
+    mode: Mode,
+    (state, commit, wake): (&CollectState, &mut Commit, (&Condvar, &Condvar)),
+    index: usize,
+    finished: Finished,
 ) {
-    let mut guard = commit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let commit = &mut *guard;
     // The walker waiting for room wakes whatever this commit does; the
     // workers wait for candidates, which only the walker hands out.
     let _wake = Wake(wake.0);

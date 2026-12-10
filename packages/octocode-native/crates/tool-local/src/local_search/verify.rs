@@ -20,14 +20,19 @@ pub mod lines;
 mod redaction;
 mod settle;
 #[cfg(test)]
+mod tests;
+#[cfg(test)]
 mod torn_tests;
 #[cfg(test)]
 mod verification_tests;
 
 pub(super) use guard::{
     MAX_PROBE_LINE_BYTES, RowShape, VERIFY_CANCEL_EVERY, VERIFY_CHUNK_BYTES, ValueCheck,
-    Verification, guard_read, guard_source_secrets,
+    Verification,
 };
+use guard::{guard_bytes_noting, guard_source_secrets_noting};
+#[cfg(test)]
+pub(super) use guard::{guard_read, guard_source_secrets};
 #[cfg(test)]
 pub(super) use lines::materialize;
 use lines::visit_values;
@@ -57,6 +62,8 @@ pub(super) struct PageScope<'a, C> {
     pub(super) cancel: &'a C,
     /// The scan's judged row windows (see [`JudgedWindows`]).
     pub(super) judged: &'a JudgedWindows,
+    /// Where outlines outlive the process, when local results are saved.
+    pub(super) outlines: Option<&'a super::enclosing::SavedOutlines>,
 }
 
 /// (path, line, column) of every match whose value secret redaction
@@ -103,21 +110,6 @@ impl HiddenRows {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .into_iter()
             .map(move |(line, column)| (path.to_owned(), line, column))
-    }
-}
-
-/// Notes `source` as judged whole for the output gate, which then takes each
-/// row the page shows of it as a cut of that judgment: only when the check
-/// settled every row against it (`verification`, `hidden`) and the page
-/// withheld none of them (`withheld`), whose text no judgment of it cut.
-fn note_cut_whole(
-    security: &ContentSecurity,
-    source: &std::path::Path,
-    (verification, hidden): (&Verification, &HiddenRows),
-    withheld: bool,
-) {
-    if *verification == Verification::Verified && hidden.of_whole_source() && !withheld {
-        security.note_judged_whole(source);
     }
 }
 
@@ -268,60 +260,6 @@ fn leave_out(
     rows.start - before..rows.end - before - within
 }
 
-/// Whether every value of `file` was checked against its source, so the
-/// candidate's state can be judged; a withheld value never is.
-pub(super) fn verify_candidate(
-    scope: &PageScope<'_, impl CancellationCheck>,
-    file: &mut octocode_engine::types::TextSearchFile,
-    (redacted, withheld): (&mut Redacted, &Withheld),
-) -> Result<bool, ToolError> {
-    scope.cancel.check().map_err(ToolError::cancelled)?;
-    let source = scope.output_root.join(&file.path);
-    validate_matched(scope.paths, &source)?;
-    let materialized = materialize_noting(scope, file, 0..file.matches.len())?;
-    // A row withheld while its text was rebuilt shows what the redaction
-    // made of it: a replaced span is reported.
-    for &index in &materialized.replaced {
-        let matched = &file.matches[index];
-        redacted.insert((file.path.clone(), matched.line, matched.column));
-    }
-    let held = !materialized.is_empty() || shows_withheld(withheld, file, &file.matches);
-    let before = file
-        .matches
-        .iter()
-        .map(|matched| matched.value.clone())
-        .collect::<Vec<_>>();
-    let rows = 0..file.matches.len();
-    let hidden = HiddenRows::default();
-    let verification = guard_source_secrets(
-        file,
-        &source,
-        (scope.expected_digest)(&source),
-        rows,
-        &ValueCheck {
-            security: scope.security,
-            shape: RowShape::of(scope.query),
-            cancel: scope.cancel,
-            judged: Some(scope.judged),
-            hidden: &hidden,
-        },
-    )
-    .map_err(ToolError::cancelled)?;
-    for (matched, before) in file.matches.iter_mut().zip(before) {
-        if matched.value != before {
-            matched.deferred = None;
-            redacted.insert((file.path.clone(), matched.line, matched.column));
-        }
-    }
-    note_cut_whole(scope.security, &source, (&verification, &hidden), held);
-    redacted.extend(hidden.into_redacted(&file.path));
-    match verification {
-        Verification::Verified => Ok(!held),
-        Verification::Unverified => Ok(false),
-        Verification::Changed => Err(changed_since_scan(scope.query)),
-    }
-}
-
 /// Outlines of the page's first shown files, keyed by source path, parsed
 /// from the bytes their secret check read (`None`: no outline).
 pub(super) type Outlines =
@@ -352,137 +290,369 @@ pub(super) fn verify_shown(
         output_root,
         expected_digest,
         security,
-        cancel,
         ..
     } = *scope;
     if layout.list {
-        for (index, _) in &layout.shown {
+        let workers = octocode_tools_shared::workers::workers(layout.shown.len(), None);
+        octocode_tools_shared::workers::try_each_parallel(&layout.shown, workers, |(index, _)| {
             let source = output_root.join(&parsed.files[*index].path);
             if let super::sources::Expected::Stored(stored) = expected_digest(&source)
                 && (stored.is_none() || stored != super::sources::digest_file(&source).ok())
             {
                 return Err(changed_since_scan(query));
             }
-        }
+            Ok(())
+        })?;
         return Ok(false);
     }
+    if layout.shown.is_empty() {
+        return Ok(false);
+    }
+
+    let mut seen_indices = rustc_hash::FxHashSet::with_capacity_and_hasher(
+        layout.shown.len(),
+        rustc_hash::FxBuildHasher,
+    );
+    let all_distinct = layout
+        .shown
+        .iter()
+        .all(|(index, _)| seen_indices.insert(*index));
     let mut unverified = false;
-    // Outlines are parsed after the checks, in parallel: one tree-sitter
-    // parse per shown file was the page's slowest serial step.
-    let mut to_outline: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
-    for (index, rows) in &layout.shown {
-        let file = &mut parsed.files[*index];
-        let source = output_root.join(&file.path);
-        // Nothing is read of a file the policy does not admit now. One gone
-        // since the scan has nothing to read or show: a stored scan
-        // restarts, and a fresh one leaves its rows out.
-        if matched_gone(scope.paths, &source)? {
-            if let super::sources::Expected::Stored(_) = expected_digest(&source) {
-                return Err(changed_since_scan(query));
-            }
-            let end = rows.end.min(file.matches.len());
-            file.matches.drain(rows.start.min(end)..end);
-            note_left_out(&mut parsed.stats, &source, || {
+    if !all_distinct {
+        for (index, rows) in &layout.shown {
+            let cut_file = cut.remove(index);
+            let verified = verify_shown_one(
+                scope,
+                &mut parsed.files[*index],
+                rows.clone(),
+                cut_file,
+                withheld,
+            )?;
+            apply_shown_verified(
+                verified,
+                parsed,
+                security,
+                outlines,
+                redacted,
+                &mut unverified,
+            );
+        }
+        return Ok(unverified);
+    }
+
+    let empty_file = || octocode_engine::types::TextSearchFile {
+        path: String::new(),
+        match_count: 0,
+        counted: octocode_engine::types::FileCounts::default(),
+        matches: Vec::new(),
+        source: None,
+        term_counts: Vec::new(),
+        sort_time: None,
+    };
+    let jobs: Vec<ShownJob> = layout
+        .shown
+        .iter()
+        .enumerate()
+        .map(|(pos, (index, rows))| ShownJob {
+            pos,
+            index: *index,
+            rows: rows.clone(),
+            file: std::mem::replace(&mut parsed.files[*index], empty_file()),
+            cut_file: cut.remove(index),
+        })
+        .collect();
+    let workers = octocode_tools_shared::workers::workers(jobs.len(), None);
+    let first_err_pos = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    #[cfg(test)]
+    let caller_tid = std::thread::current().id();
+    let outcomes = octocode_tools_shared::workers::each_parallel(jobs, workers, |mut job| {
+        if job.pos > first_err_pos.load(std::sync::atomic::Ordering::Relaxed) {
+            return ShownSlotOutcome {
+                index: job.index,
+                file: job.file,
+                verified: None,
+                #[cfg(test)]
+                off_thread_stats: (0, 0),
+            };
+        }
+        #[cfg(test)]
+        let (j0, s0) = (
+            settle::judged_on_this_thread(),
+            octocode_runtime_base::security::scanned_on_this_thread(),
+        );
+        let res = verify_shown_one(scope, &mut job.file, job.rows, job.cut_file, withheld);
+        #[cfg(test)]
+        let off_thread_stats = if std::thread::current().id() == caller_tid {
+            (0, 0)
+        } else {
+            (
+                settle::judged_on_this_thread().saturating_sub(j0),
+                octocode_runtime_base::security::scanned_on_this_thread().saturating_sub(s0),
+            )
+        };
+        if res.is_err() {
+            first_err_pos.fetch_min(job.pos, std::sync::atomic::Ordering::Relaxed);
+        }
+        ShownSlotOutcome {
+            index: job.index,
+            file: job.file,
+            verified: Some(res),
+            #[cfg(test)]
+            off_thread_stats,
+        }
+    });
+    let mut verified_list = Vec::with_capacity(outcomes.len());
+    for slot in outcomes {
+        parsed.files[slot.index] = slot.file;
+        #[cfg(test)]
+        {
+            settle::add_judged_on_this_thread(slot.off_thread_stats.0);
+            octocode_runtime_base::security::add_scanned_on_this_thread(slot.off_thread_stats.1);
+        }
+        verified_list.push(slot.verified);
+    }
+    for item in verified_list.into_iter().flatten() {
+        let verified = item?;
+        apply_shown_verified(
+            verified,
+            parsed,
+            security,
+            outlines,
+            redacted,
+            &mut unverified,
+        );
+    }
+    Ok(unverified)
+}
+
+struct ShownSlotOutcome {
+    index: usize,
+    file: octocode_engine::types::TextSearchFile,
+    verified: Option<Result<ShownVerified, ToolError>>,
+    #[cfg(test)]
+    off_thread_stats: (usize, usize),
+}
+
+struct ShownJob {
+    pos: usize,
+    index: usize,
+    rows: std::ops::Range<usize>,
+    file: octocode_engine::types::TextSearchFile,
+    cut_file: Option<CutFile>,
+}
+
+enum LeftOutNote {
+    Gone(octocode_engine::types::FileCounts),
+    Unreached(usize),
+}
+
+enum VerifiedOutline {
+    Unchecked,
+    Checked(Option<super::enclosing::Outline>),
+}
+
+struct ShownVerified {
+    source: std::path::PathBuf,
+    left_out: Option<LeftOutNote>,
+    unverified: bool,
+    note_whole: bool,
+    outline: VerifiedOutline,
+    redacted: Vec<(String, u32, u32)>,
+}
+
+fn verify_shown_one(
+    scope: &PageScope<'_, impl CancellationCheck>,
+    file: &mut octocode_engine::types::TextSearchFile,
+    rows: std::ops::Range<usize>,
+    cut_file: Option<CutFile>,
+    withheld: &Withheld,
+) -> Result<ShownVerified, ToolError> {
+    let PageScope {
+        query,
+        output_root,
+        expected_digest,
+        security,
+        cancel,
+        ..
+    } = *scope;
+    let source = output_root.join(&file.path);
+    // Nothing is read of a file the policy does not admit now. One gone
+    // since the scan has nothing to read or show: a stored scan
+    // restarts, and a fresh one leaves its rows out.
+    if matched_gone(scope.paths, &source)? {
+        if let super::sources::Expected::Stored(_) = expected_digest(&source) {
+            return Err(changed_since_scan(query));
+        }
+        let end = rows.end.min(file.matches.len());
+        file.matches.drain(rows.start.min(end)..end);
+        return Ok(ShownVerified {
+            source,
+            left_out: Some(LeftOutNote::Gone(file.counted)),
+            unverified: true,
+            note_whole: false,
+            outline: VerifiedOutline::Unchecked,
+            redacted: Vec::new(),
+        });
+    }
+    let hidden = HiddenRows::default();
+    let check = ValueCheck {
+        security,
+        shape: RowShape::of(query),
+        cancel,
+        judged: Some(scope.judged),
+        hidden: &hidden,
+    };
+    let held = materialize_noting(scope, file, rows.clone())?;
+    let mut file_redacted = Vec::new();
+    for &index in &held.replaced {
+        let matched = &file.matches[index];
+        file_redacted.push((file.path.clone(), matched.line, matched.column));
+    }
+    cancel.check().map_err(ToolError::cancelled)?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_check(&source);
+    // The page's first files are outlined for enclosing names: read
+    // each once, for its secret check, its outline, and the rows no
+    // earlier read of a changed file reached.
+    let len = file.matches.len();
+    let shows_rows = rows.start.min(len) < rows.end.min(len);
+    let cut_file = cut_file.filter(|_| shows_rows);
+    let reusable_cut_bytes = cut_file.as_ref().and_then(|cf| {
+        if !held.unreached.is_empty() {
+            return None;
+        }
+        let expected_stamp = cf.stamp?;
+        let bytes = cf.bytes.as_ref()?;
+        if bytes.len() > security.limits().whole_source {
+            return None;
+        }
+        let post_stamp = std::fs::symlink_metadata(&source)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .and_then(|m| {
+                octocode_engine::stamp::SourceStamp::settled(
+                    &m,
+                    octocode_engine::stamp::settle_clock(),
+                )
+            })?;
+        (post_stamp == expected_stamp).then(|| (std::sync::Arc::clone(bytes), cf.digest))
+    });
+    let bytes = (shows_rows
+        && reusable_cut_bytes.is_none()
+        && (cut_file.is_none() || !held.unreached.is_empty()))
+    .then(|| {
+        super::sources::read_entry(
+            &source,
+            octocode_runtime_base::security::SourceLimits::REAL.whole_source,
+        )
+    })
+    .flatten();
+    // Bytes past what this scanner judges whole are judged as the file's
+    // read streams them, not from the buffer.
+    let whole = |bytes: &&Vec<u8>| bytes.len() <= security.limits().whole_source;
+    // A row no earlier read reached shows its line as the check's read
+    // holds it, which the check judges; a row that read does not reach
+    // either has no text to show and is left out.
+    let unreached = match bytes.as_ref().filter(whole) {
+        Some(bytes) => lines::rebuild_from_read(file, &held.unreached, bytes),
+        None => held.unreached.clone(),
+    };
+    let rows = &leave_out(file, rows, &unreached);
+    let left_out = (!unreached.is_empty()).then_some(LeftOutNote::Unreached(unreached.len()));
+    let end = rows.end.min(file.matches.len());
+    let start = rows.start.min(end);
+    let rows_withheld =
+        !held.is_empty() || shows_withheld(withheld, file, &file.matches[start..end]);
+    let mut unverified = rows_withheld;
+    let expected = expected_digest(&source);
+    let guarded = if let Some((cut_bytes, cut_digest)) = reusable_cut_bytes.as_ref() {
+        guard_bytes_noting(
+            file,
+            &source,
+            (cut_bytes.as_ref(), *cut_digest),
+            expected,
+            rows.clone(),
+            &check,
+        )
+    } else if let Some(bytes) = bytes.as_ref().filter(whole) {
+        guard_bytes_noting(
+            file,
+            &source,
+            (bytes.as_slice(), None),
+            expected,
+            rows.clone(),
+            &check,
+        )
+    } else {
+        guard_source_secrets_noting(file, &source, expected, rows.clone(), &check)
+    };
+    let (verification, rewritten) = guarded.map_err(ToolError::cancelled)?;
+    let note_whole =
+        verification == Verification::Verified && hidden.of_whole_source() && !rows_withheld;
+    match verification {
+        Verification::Verified => {}
+        Verification::Unverified => unverified = true,
+        Verification::Changed => return Err(changed_since_scan(query)),
+    }
+    let outline = match (cut_file, bytes) {
+        (Some(cf), _) => VerifiedOutline::Checked(cf.outline),
+        (None, Some(bytes)) if start < end => {
+            // A file whose parse panicked keeps its rows, without enclosing names.
+            let parsed_outline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::enclosing::outline_of(&bytes, &source, security, scope.outlines)
+            }))
+            .unwrap_or(None);
+            VerifiedOutline::Checked(parsed_outline)
+        }
+        (None, _) => VerifiedOutline::Unchecked,
+    };
+    for offset in rewritten {
+        let matched = &file.matches[start + offset];
+        file_redacted.push((file.path.clone(), matched.line, matched.column));
+    }
+    file_redacted.extend(hidden.into_redacted(&file.path));
+    Ok(ShownVerified {
+        source,
+        left_out,
+        unverified,
+        note_whole,
+        outline,
+        redacted: file_redacted,
+    })
+}
+
+fn apply_shown_verified(
+    verified: ShownVerified,
+    parsed: &mut octocode_engine::types::TextSearchResult,
+    security: &ContentSecurity,
+    outlines: &mut Outlines,
+    redacted: &mut Redacted,
+    unverified: &mut bool,
+) {
+    match verified.left_out {
+        Some(LeftOutNote::Gone(counted)) => {
+            note_left_out(&mut parsed.stats, &verified.source, || {
                 "gone since the search matched it".to_owned()
             });
-            uncount(&mut parsed.stats, file.counted);
-            unverified = true;
-            continue;
+            uncount(&mut parsed.stats, counted);
         }
-        let hidden = HiddenRows::default();
-        let check = ValueCheck {
-            security,
-            shape: RowShape::of(query),
-            cancel,
-            judged: Some(scope.judged),
-            hidden: &hidden,
-        };
-        let held = materialize_noting(scope, file, rows.clone())?;
-        for &index in &held.replaced {
-            let matched = &file.matches[index];
-            redacted.insert((file.path.clone(), matched.line, matched.column));
-        }
-        cancel.check().map_err(ToolError::cancelled)?;
-        #[cfg(any(test, feature = "test-support"))]
-        before_check(&source);
-        // The page's first files are outlined for enclosing names: read
-        // each once, for its secret check, its outline, and the rows no
-        // earlier read of a changed file reached.
-        let len = file.matches.len();
-        let shows_rows = rows.start.min(len) < rows.end.min(len);
-        let parsed_by_cut = shows_rows.then(|| cut.remove(index)).flatten();
-        let bytes = (shows_rows && (parsed_by_cut.is_none() || !held.unreached.is_empty()))
-            .then(|| {
-                super::sources::read_entry(
-                    &source,
-                    octocode_runtime_base::security::SourceLimits::REAL.whole_source,
-                )
-            })
-            .flatten();
-        // Bytes past what this scanner judges whole are judged as the file's
-        // read streams them, not from the buffer.
-        let whole = |bytes: &&Vec<u8>| bytes.len() <= security.limits().whole_source;
-        // A row no earlier read reached shows its line as the check's read
-        // holds it, which the check judges; a row that read does not reach
-        // either has no text to show and is left out.
-        let unreached = match bytes.as_ref().filter(whole) {
-            Some(bytes) => lines::rebuild_from_read(file, &held.unreached, bytes),
-            None => held.unreached.clone(),
-        };
-        let rows = &leave_out(file, rows.clone(), &unreached);
-        if !unreached.is_empty() {
-            let unreached = unreached.len();
-            note_left_out(&mut parsed.stats, &source, || {
+        Some(LeftOutNote::Unreached(count)) => {
+            note_left_out(&mut parsed.stats, &verified.source, || {
                 format!(
-                    "changed while the page read it; {unreached} matched line(s) no read reached were left out"
+                    "changed while the page read it; {count} matched line(s) no read reached were left out"
                 )
             });
         }
-        // The check rewrites only the shown rows, so only they are compared.
-        let end = rows.end.min(file.matches.len());
-        let start = rows.start.min(end);
-        let rows_withheld =
-            !held.is_empty() || shows_withheld(withheld, file, &file.matches[start..end]);
-        unverified |= rows_withheld;
-        let before = file.matches[start..end]
-            .iter()
-            .map(|matched| matched.value.clone())
-            .collect::<Vec<_>>();
-        let expected = expected_digest(&source);
-        let verification = match bytes.as_ref().filter(whole) {
-            Some(bytes) => guard_read(
-                file,
-                &source,
-                || Ok(bytes.as_slice()),
-                expected,
-                rows.clone(),
-                &check,
-            ),
-            None => guard_source_secrets(file, &source, expected, rows.clone(), &check),
-        };
-        let verification = verification.map_err(ToolError::cancelled)?;
-        note_cut_whole(security, &source, (&verification, &hidden), rows_withheld);
-        match verification {
-            Verification::Verified => {}
-            Verification::Unverified => unverified = true,
-            Verification::Changed => return Err(changed_since_scan(query)),
-        }
-        match (parsed_by_cut, bytes) {
-            (Some(outline), _) => {
-                outlines.insert(source, outline);
-            }
-            (None, Some(bytes)) if start < end => to_outline.push((source, bytes)),
-            (None, _) => {}
-        }
-        for (matched, before) in file.matches[start..end].iter().zip(before) {
-            if matched.value != before {
-                redacted.insert((file.path.clone(), matched.line, matched.column));
-            }
-        }
-        redacted.extend(hidden.into_redacted(&file.path));
+        None => {}
     }
-    outlines.extend(parallel_outlines(to_outline, scope));
-    Ok(unverified)
+    if verified.note_whole {
+        security.note_judged_whole(&verified.source);
+    }
+    if let VerifiedOutline::Checked(outline) = verified.outline {
+        outlines.insert(verified.source, outline);
+    }
+    *unverified |= verified.unverified;
+    redacted.extend(verified.redacted);
 }
 
 /// Tests: one write per registered source, made after a page rebuilt the
@@ -524,33 +694,6 @@ fn race(races: &std::sync::Mutex<Vec<CheckRace>>, source: &std::path::Path) {
     }
 }
 
-/// The outline of each read file, parsed on scoped threads; order-free.
-fn parallel_outlines(
-    files: Vec<(std::path::PathBuf, Vec<u8>)>,
-    scope: &PageScope<'_, impl CancellationCheck>,
-) -> Vec<(std::path::PathBuf, Option<super::enclosing::Outline>)> {
-    let security = scope.security;
-    if files.len() < 2 {
-        return files
-            .into_iter()
-            .map(|(source, bytes)| {
-                let outline = super::enclosing::outline_of(&bytes, &source, security);
-                (source, outline)
-            })
-            .collect();
-    }
-    let workers = octocode_tools_shared::workers::workers(files.len(), None);
-    let mut files = files;
-    octocode_tools_shared::workers::each_parallel(&mut files, workers, |(source, bytes)| {
-        // A file whose parse panicked keeps its rows, without enclosing names.
-        let outline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::enclosing::outline_of(bytes, source, security)
-        }))
-        .unwrap_or(None);
-        (std::mem::take(source), outline)
-    })
-}
-
 /// Outlines the files a page cut prices names by (see
 /// [`super::layout::NamePricing`]), each read within the parse cap once the
 /// read policy passes it and parsed in parallel; each parsed outline is
@@ -563,37 +706,115 @@ pub(super) fn outline_for_cut(
     files: &[(usize, &octocode_engine::types::TextSearchFile)],
     cut: &mut CutOutlines,
 ) -> Result<Vec<(usize, FilePrice)>, ToolError> {
-    let mut indexes = std::collections::HashMap::new();
-    let mut reads = Vec::new();
-    for &(index, file) in files {
-        scope.cancel.check().map_err(ToolError::cancelled)?;
-        let source = scope.output_root.join(&file.path);
-        if validate_matched(scope.paths, &source).is_err() {
-            continue;
-        }
-        let Some(bytes) = super::sources::read_entry(
-            &source,
-            octocode_runtime_base::security::SourceLimits::REAL.whole_source,
-        ) else {
-            continue;
-        };
-        if let super::sources::Expected::Stored(stored) = (scope.expected_digest)(&source)
-            && stored != Some(octocode_engine::digest::sha256_digest(&bytes))
-        {
-            return Err(changed_since_scan(scope.query));
-        }
-        indexes.insert(source.clone(), (index, file));
-        reads.push((source, bytes));
+    use octocode_engine::stamp::SourceStamp;
+    static STAMPED_OUTLINES: octocode_tools_shared::page_memo::PageMemo<(
+        SourceStamp,
+        super::sources::Digest,
+        Option<super::enclosing::Outline>,
+    )> = octocode_tools_shared::page_memo::PageMemo::reusable();
+
+    if files.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(parallel_outlines(reads, scope)
-        .into_iter()
-        .filter_map(|(source, outline)| {
-            let &(index, file) = indexes.get(&source)?;
-            let price = FilePrice::of(file, outline.as_ref());
-            cut.insert(index, outline);
-            Some((index, price))
-        })
-        .collect())
+    let declaring = super::enclosing::declaring_symbol(scope.query);
+    let settle_now = octocode_engine::stamp::settle_clock();
+    let whole_limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source;
+    let workers = octocode_tools_shared::workers::workers(files.len(), None);
+    let mut work: Vec<(usize, &octocode_engine::types::TextSearchFile)> = files.to_vec();
+
+    let resolved = octocode_tools_shared::workers::try_each_parallel(
+        &mut work,
+        workers,
+        |&mut (index, file)| -> Result<Option<(usize, CutFile, FilePrice)>, ToolError> {
+            scope.cancel.check().map_err(ToolError::cancelled)?;
+            let source = scope.output_root.join(&file.path);
+            if validate_matched(scope.paths, &source).is_err() {
+                return Ok(None);
+            }
+            let expected = (scope.expected_digest)(&source);
+            let source_key = source.to_string_lossy();
+            let settled_meta = std::fs::symlink_metadata(&source)
+                .ok()
+                .filter(|m| m.file_type().is_file())
+                .and_then(|m| SourceStamp::settled(&m, settle_now));
+
+            if let Some(stamp) = settled_meta
+                && let Some((cached_stamp, cached_digest, cached_outline)) =
+                    STAMPED_OUTLINES.get(source_key.as_ref(), "", Clone::clone)
+                && cached_stamp == stamp
+            {
+                if let super::sources::Expected::Stored(stored) = expected
+                    && stored != Some(cached_digest)
+                {
+                    return Err(changed_since_scan(scope.query));
+                }
+                let price = FilePrice::of(file, cached_outline.as_ref(), declaring);
+                let cut_file = CutFile {
+                    stamp: Some(stamp),
+                    digest: Some(cached_digest),
+                    outline: cached_outline,
+                    bytes: None,
+                };
+                return Ok(Some((index, cut_file, price)));
+            }
+
+            let Some(read_source) = read_regular_for_cut(&source, whole_limit) else {
+                return Ok(None);
+            };
+            let bytes = read_source.bytes;
+            let read_settled = settled_meta.filter(|&pre| {
+                SourceStamp::settled(&read_source.metadata, settle_now) == Some(pre)
+                    && pre.size == bytes.len() as u64
+            });
+            let digest = if matches!(expected, super::sources::Expected::Stored(_))
+                || read_settled.is_some()
+            {
+                Some(octocode_engine::digest::sha256_digest(&bytes))
+            } else {
+                None
+            };
+            if let super::sources::Expected::Stored(stored) = expected
+                && stored != digest
+            {
+                return Err(changed_since_scan(scope.query));
+            }
+            let outline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::enclosing::outline_of(&bytes, &source, scope.security, scope.outlines)
+            }))
+            .unwrap_or(None);
+
+            if let (Some(stamp), Some(digest)) = (read_settled, digest) {
+                let weight = std::mem::size_of::<(SourceStamp, super::sources::Digest)>()
+                    + outline
+                        .as_ref()
+                        .map_or(0, super::enclosing::Outline::weight);
+                STAMPED_OUTLINES.put(
+                    source_key.into_owned(),
+                    String::new(),
+                    weight,
+                    (stamp, digest, outline.clone()),
+                );
+            }
+            let price = FilePrice::of(file, outline.as_ref(), declaring);
+            let keep_bytes =
+                read_settled.is_some() && bytes.len() <= scope.security.limits().whole_source;
+            let cut_file = CutFile {
+                stamp: read_settled,
+                digest: read_settled.and(digest),
+                outline,
+                bytes: keep_bytes.then(|| std::sync::Arc::<[u8]>::from(bytes)),
+            };
+            Ok(Some((index, cut_file, price)))
+        },
+    )?;
+
+    let mut out = Vec::with_capacity(resolved.len());
+    for item in resolved.into_iter().flatten() {
+        let (index, cut_file, price) = item;
+        cut.insert(index, cut_file);
+        out.push((index, price));
+    }
+    Ok(out)
 }
 
 /// The price [`outline_for_cut`] gives the names of a fresh scan's `file`,
@@ -606,8 +827,9 @@ pub(super) fn stream_price(
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     output_root: &std::path::Path,
     security: &ContentSecurity,
+    saved: Option<&super::enclosing::SavedOutlines>,
     file: &octocode_engine::types::TextSearchFile,
-    prepared: &PreparedOutlines,
+    (prepared, declaring): (&PreparedOutlines, Option<&str>),
 ) -> FilePrice {
     // The search thread already read and outlined the file for this commit
     // ([`prepare_outline`]): price by that read. Reading it again would
@@ -618,9 +840,9 @@ pub(super) fn stream_price(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&file.path)
-        .unwrap_or_else(|| fresh_outline(paths, &output_root.join(&file.path), security));
+        .unwrap_or_else(|| fresh_outline(paths, &output_root.join(&file.path), security, saved));
     match read {
-        FreshRead::Read(outline) => FilePrice::of(file, outline.as_ref()),
+        FreshRead::Read(outline) => FilePrice::of(file, outline.as_ref(), declaring),
         FreshRead::Unread => FilePrice::Unread,
     }
 }
@@ -633,12 +855,13 @@ pub(super) fn prepare_outline(
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     output_root: &std::path::Path,
     security: &ContentSecurity,
+    saved: Option<&super::enclosing::SavedOutlines>,
     path: &str,
     prepared: &PreparedOutlines,
 ) {
     let source = output_root.join(path);
     if super::enclosing::outlined_language(&source) {
-        let read = fresh_outline(paths, &source, security);
+        let read = fresh_outline(paths, &source, security, saved);
         prepared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -669,6 +892,7 @@ fn fresh_outline(
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     source: &std::path::Path,
     security: &ContentSecurity,
+    saved: Option<&super::enclosing::SavedOutlines>,
 ) -> FreshRead {
     if validate_matched(paths, source).is_err() {
         return FreshRead::Unread;
@@ -681,11 +905,53 @@ fn fresh_outline(
     };
     FreshRead::Read(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::enclosing::outline_of(&bytes, source, security)
+            super::enclosing::outline_of(&bytes, source, security, saved)
         }))
         .unwrap_or(None),
     )
 }
 
-/// Outlines a page cut parsed, by file index (see [`outline_for_cut`]).
-pub(super) type CutOutlines = std::collections::HashMap<usize, Option<super::enclosing::Outline>>;
+/// What [`outline_for_cut`] read and parsed of a candidate page file, so
+/// [`verify_shown`] can reuse a settled read without reopening the file.
+#[derive(Clone)]
+pub(super) struct CutFile {
+    stamp: Option<octocode_engine::stamp::SourceStamp>,
+    digest: Option<super::sources::Digest>,
+    outline: Option<super::enclosing::Outline>,
+    bytes: Option<std::sync::Arc<[u8]>>,
+}
+
+/// Outlines and settled reads a page cut prepared, by file index (see
+/// [`outline_for_cut`]).
+pub(super) type CutOutlines = rustc_hash::FxHashMap<usize, CutFile>;
+
+#[cfg(test)]
+static CUT_READS_BY_PATH: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+fn cut_reads_of(source: &std::path::Path) -> usize {
+    CUT_READS_BY_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(source)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn read_regular_for_cut(
+    source: &std::path::Path,
+    whole_limit: usize,
+) -> Option<octocode_engine::text::Source> {
+    #[cfg(test)]
+    {
+        *CUT_READS_BY_PATH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(source.to_path_buf())
+            .or_default() += 1;
+    }
+    octocode_engine::text::read_regular(source, octocode_engine::num::saturating_u64(whole_limit))
+        .ok()
+}

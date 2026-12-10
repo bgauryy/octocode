@@ -38,6 +38,32 @@ fn redacted_chunk_and_range_reads_keep_their_source_anchor() {
     }
 }
 
+/// A page whose text holds a redaction names the source line it sits on, so
+/// the `redacted` mark is never a guess about which line changed.
+#[test]
+fn a_redacted_page_names_the_redacted_line() {
+    let t = Fixture::new();
+    let p = t.0.join("a.txt");
+    fs::write(&p, numbered(30).replace("l12\n", "l12 SECRET\n")).expect("fixture");
+    let paths = Paths(t.0.clone());
+    let mut range = q(&p);
+    local_fetch_query::set_line_span(&mut range, 11, 13).expect("range");
+    let r = fetch(&range, &paths);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("on line 12 ")),
+        "{:?}",
+        r.warnings
+    );
+    let mut clean = q(&p);
+    local_fetch_query::set_line_span(&mut clean, 1, 5).expect("range");
+    let r = fetch(&clean, &paths);
+    assert!(
+        r.warnings.iter().all(|w| !w.contains("Secret-shaped")),
+        "{:?}",
+        r.warnings
+    );
+}
+
 /// matchString runs on redacted text, so a match inside a redacted value is
 /// not selected; the row states no count of the lines it could not see.
 #[test]

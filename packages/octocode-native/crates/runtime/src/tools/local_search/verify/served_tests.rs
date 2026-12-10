@@ -228,6 +228,20 @@ fn armored(word: &str) -> String {
         .collect()
 }
 
+/// The first file's hits of `out`, each hit string read back as its row.
+fn hit_rows(out: &Value) -> Vec<Value> {
+    out["results"][0]["data"]["files"][0]["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|hit| {
+            hit.as_str()
+                .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                .unwrap_or_else(|| hit.clone())
+        })
+        .collect()
+}
+
 /// A file rewritten in place after the scan matched it and before a page
 /// rebuilt its values (single-line rows, whose values a page rebuilds from
 /// the file), searched as the file and in its directory: each row the
@@ -266,10 +280,7 @@ async fn a_row_withheld_while_its_values_are_rebuilt_keeps_its_text() {
             "the file was rewritten before its values were rebuilt"
         );
         assert_served_safely(&out);
-        let rows = out["results"][0]["data"]["files"][0]["matches"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let rows = hit_rows(&out);
         assert_eq!(rows.len(), 6, "{query}: {out}");
         for row in &rows {
             let value = row["value"].as_str().unwrap_or_default();
@@ -375,16 +386,14 @@ async fn windows_and_spans_over_an_in_place_rewrite_are_served_safely() {
         for (scanned, checked) in [(version_a(), version_b()), (version_b(), version_a())] {
             let out = raced(&scanned, &checked, fields.clone()).await;
             assert_served_safely(&out);
-            let rows = out["results"][0]["data"]["files"][0]["matches"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let rows = hit_rows(&out);
             assert!(!rows.is_empty(), "{fields}: {out}");
             for row in &rows {
                 let value = row["value"].as_str().unwrap_or_default();
-                let lines = value
-                    .split('\n')
-                    .map(|line| line.split_once('\t').map_or(line, |(_, text)| text));
+                let lines = value.split('\n').map(|line| {
+                    octocode_runtime_base::response::numbered::numbered_row(line)
+                        .map_or(line, |row| row.text)
+                });
                 for line in lines {
                     assert!(!line.is_empty(), "{fields}: a row lost its text: {out}");
                     assert!(

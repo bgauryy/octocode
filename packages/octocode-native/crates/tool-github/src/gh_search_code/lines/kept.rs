@@ -1,6 +1,6 @@
 //! Scans kept by what they read: a repeated search whose files a saved answer
 //! served lists them as scanned before ([`SCANNED`]).
-use super::{FileHits, Window, scan};
+use super::{FileHits, Terms, Window, scan_terms};
 use octocode_runtime_base::security::scan::ContentScan;
 
 /// Blobs as scanned, by everything the scan reads: the bytes (by digest),
@@ -9,7 +9,7 @@ use octocode_runtime_base::security::scan::ContentScan;
 /// as scanned before, not sealed and outlined again. Only the process's own
 /// scanner's work is kept.
 static SCANNED: octocode_tools_shared::page_memo::PageMemo<FileHits> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Where [`SCANNED`] keeps a scan: its key and the scanner limits it was
 /// made under. `None` when the scan is not the process scanner's own work,
@@ -24,7 +24,7 @@ impl KeptKey {
     pub(super) fn of(
         bytes: &[u8],
         path: &str,
-        keywords: &[String],
+        terms: Terms<'_>,
         goal: &str,
         window: Window,
         security: &impl ContentScan,
@@ -32,8 +32,10 @@ impl KeptKey {
         let scanner = security.kept()?;
         Some(Self {
             key: format!(
-                "{}\n{path}\n{keywords:?}\n{goal}\n{}:{}",
+                "{}\n{path}\n{:?}\n{:?}\n{goal}\n{}:{}",
                 octocode_engine::digest::sha256(bytes),
+                terms.all,
+                terms.any,
                 window.before,
                 window.after,
             ),
@@ -58,24 +60,28 @@ pub(super) fn scan_kept(
     window: Window,
     security: &impl ContentScan,
 ) -> FileHits {
-    let key = KeptKey::of(bytes, path, keywords, goal, window, security);
+    let terms = Terms {
+        all: keywords,
+        any: &[],
+    };
+    let key = KeptKey::of(bytes, path, terms, goal, window, security);
     if let Some(hits) = key.as_ref().and_then(KeptKey::kept) {
         return hits;
     }
-    scan_keeping(bytes, path, keywords, goal, window, security, key)
+    scan_keeping(bytes, path, terms, goal, window, security, key)
 }
 
-/// [`scan`], kept under `key` ([`KeptKey::of`]) when it has one.
+/// [`scan_terms`], kept under `key` ([`KeptKey::of`]) when it has one.
 pub(super) fn scan_keeping(
     bytes: &[u8],
     path: &str,
-    keywords: &[String],
+    terms: Terms<'_>,
     goal: &str,
     window: Window,
     security: &impl ContentScan,
     key: Option<KeptKey>,
 ) -> FileHits {
-    let hits = scan(bytes, path, keywords, goal, window, security);
+    let hits = scan_terms(bytes, path, terms, goal, window, security);
     let Some(KeptKey { key, policy }) = key else {
         return hits;
     };
@@ -87,9 +93,14 @@ pub(super) fn scan_keeping(
     }
     let weight = match &hits {
         FileHits::Lines {
-            lines, declared, ..
+            lines,
+            subsets,
+            declared,
+            ..
         } => {
             lines.iter().map(String::len).sum::<usize>()
+                + std::mem::size_of_val(subsets.partial.as_slice())
+                + std::mem::size_of_val(subsets.windowed.as_slice())
                 + declared
                     .iter()
                     .map(|declared| {

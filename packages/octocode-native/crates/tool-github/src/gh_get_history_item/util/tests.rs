@@ -17,9 +17,9 @@ fn comments_without_an_edit_time_carry_no_empty_updated_at() {
     assert_eq!(rows[0]["createdAt"], "2026-06-03T00:00:00Z");
 }
 
-/// A GitHub App or bot account's comment is marked `bot` (a `Bot` user,
-/// or a login ending in `[bot]`), and every comment keeps GitHub's
-/// order: the timeline is evidence.
+/// A GitHub App or bot account's comment is marked `bot` (a `Bot` user)
+/// where its login does not already end in `[bot]`, which says so; every
+/// comment keeps GitHub's order: the timeline is evidence.
 #[test]
 fn bot_comments_are_marked_in_github_order() {
     let comment = |id: u64, login: &str, kind: &str| {
@@ -37,15 +37,17 @@ fn bot_comments_are_marked_in_github_order() {
         .iter()
         .map(|row| (row["id"].as_str().unwrap_or(""), row.get("bot").is_some()))
         .collect::<Vec<_>>();
+    // The bot whose login says so (1, 5) carries no mark; the one it does
+    // not name (3) does; the people none.
     assert_eq!(
         order,
         [
-            ("1", true),
+            ("1", false),
             ("2", false),
             ("3", true),
             ("4", false),
-            ("5", true)
+            ("5", false)
         ]
     );
-    assert_eq!(rows[0]["bot"], true);
+    assert_eq!(rows[2]["bot"], true);
 }

@@ -9,9 +9,9 @@ use super::{HistoryItemRequest, fetch, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
+use crate::gh_shared::dates::{utc_date, utc_value};
 use octocode_github::{ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext};
 use octocode_runtime_base::response::result::ToolData;
-use octocode_tools_shared::gh_shared::dates::{utc_date, utc_value};
 use serde_json::{Map, Value, json};
 
 mod closing;
@@ -130,10 +130,14 @@ pub(super) async fn issue(
     let later_page = gh_get_history_item_query::page(query).unwrap_or(1) > 1;
     let slim = later_page || gh_get_history_item_query::has_sections(query);
     let header = issue_header(&raw);
+    // A first comment page counts every comment, across all its pages.
+    let counts_comments = want_comments && !later_page && !comment_hop;
     let header_for = || {
         let mut row = header.clone();
         if slim && let Some(fields) = row.as_object_mut() {
-            fields.retain(|key, _| key == "number" || key == "state");
+            fields.retain(|key, _| {
+                key == "number" || key == "state" || (counts_comments && key == "commentsCount")
+            });
         }
         row
     };
@@ -141,7 +145,7 @@ pub(super) async fn issue(
     let mut row = header_for();
     let mut pagination = Map::new();
     let mut remainder = Remainder::default();
-    let mut dropped = None;
+    let mut dropped = Vec::new();
     // A summary previews the body, as a pull request's does; the body read
     // (`sections:["body"]`) holds it whole.
     let summary = sections.is_empty();
@@ -150,14 +154,29 @@ pub(super) async fn issue(
         let preview = body_view.and_then(super::pr_finish::body_preview);
         row["bodyPreview"] = json!(preview);
     } else if let Some(body_view) = body_view.filter(|_| show_body) {
-        let (body, page) = paginate_text(
-            body_view,
-            gh_get_history_item_query::char_offset(query),
-            None,
-        );
-        row["body"] = json!(body);
-        if gh_get_history_item_query::char_offset(query).is_some() || page["hasMore"] == true {
-            pagination.insert(Axis::Body.key().into(), page);
+        if let Some(needle) = query.matcher.as_deref()
+            && !needle.matches(body_view)
+        {
+            dropped.push(super::filter::match_dropped_warning(
+                1,
+                1,
+                "body",
+                "body line",
+            ));
+        } else {
+            let (matched, full_chars) = super::body_match::matched_view(body_view, query);
+            let (body, page) = paginate_text(
+                &matched,
+                gh_get_history_item_query::char_offset(query),
+                None,
+            );
+            row["body"] = json!(body);
+            if let Some(full) = full_chars {
+                row["fullBodyChars"] = json!(full);
+            }
+            if gh_get_history_item_query::char_offset(query).is_some() || page["hasMore"] == true {
+                pagination.insert(Axis::Body.key().into(), page);
+            }
         }
     }
     if want_comments {
@@ -177,7 +196,7 @@ pub(super) async fn issue(
             total: raw.get("comments").and_then(Value::as_u64),
         };
         let mut page = issue_comments(source, query, context, &at, prefetched).await?;
-        dropped = page.dropped.take();
+        dropped.extend(page.dropped.take());
         page.attach(&mut row, &mut pagination, &mut remainder);
         // The discussion the caller asked for is always stated: an empty
         // list says zero. A body hop lists only the bodies it continues.

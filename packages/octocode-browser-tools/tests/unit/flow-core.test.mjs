@@ -352,3 +352,64 @@ test('save, list and show round trip; collisions, overwrites and traversal are r
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('a playbook envelope saves typed params merged with placeholders, validates strictly and runs with defaults', () => {
+  const cwd = workspace();
+  const plan = {
+    steps: [{ op: 'goto', url: 'https://{{env}}.example.com/{{path}}' }],
+  };
+  const saved = core.saveFlow(cwd, 'deploy-check', {
+    description: 'Check a deployment',
+    expects: ['page loads'],
+    params: {
+      env: { kind: 'string', enum: ['staging', 'prod'], default: 'staging' },
+    },
+    plan,
+  });
+  assert.equal(saved.def.description, 'Check a deployment');
+  assert.equal(saved.def.params.env.type, 'string');
+  assert.deepEqual(saved.def.params.env.enum, ['staging', 'prod']);
+  assert.equal(saved.def.params.path.required, true, 'placeholder inferred');
+  const { def } = core.getFlow(cwd, 'deploy-check');
+  const { values } = core.resolveParams(def, { path: 'a' });
+  assert.equal(values.env, 'staging');
+  assert.equal(
+    core.expandFlow(def, values).plan.steps[0].url,
+    'https://staging.example.com/a'
+  );
+  assert.throws(
+    () => core.resolveParams(def, { env: 'dev', path: 'a' }),
+    /one of/
+  );
+  // A plain plan still infers string params.
+  assert.equal(core.flowFromPlan('plain', plan).params.env.type, 'string');
+  rmSync(cwd, { recursive: true, force: true });
+});
+
+test('an invalid declared param spec fails before anything is written', () => {
+  const cwd = workspace();
+  const plan = { steps: [{ op: 'goto', url: 'https://{{env}}.example.com' }] };
+  const bad = [
+    [{ env: { kind: 'color' } }, /kind/],
+    [{ env: { kind: 'string', default: 3 } }, /default/],
+    [{ env: { kind: 'string', enum: [] } }, /enum/],
+    [{ env: { kind: 'number', min: 5, max: 1 } }, /min and max/],
+    [{ env: { kind: 'string', pattern: '(' } }, /pattern/],
+    [{ env: { kind: 'string', bogus: 1 } }, /unknown field/],
+    [{ env: { kind: 'string', secret: true, default: 'x' } }, /Secret/],
+  ];
+  for (const [params, message] of bad)
+    assert.throws(
+      () => core.saveFlow(cwd, 'bad-spec', { params, plan }),
+      message
+    );
+  assert.throws(
+    () => core.saveFlow(cwd, 'bad-spec', { nope: 1, plan }),
+    /unknown field nope/
+  );
+  assert.equal(
+    core.loadFlows(cwd).flows.some(f => f.def.name === 'bad-spec'),
+    false
+  );
+  rmSync(cwd, { recursive: true, force: true });
+});

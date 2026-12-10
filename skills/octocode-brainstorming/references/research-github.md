@@ -4,7 +4,7 @@ Load when a claim turns on a repository (mechanism, failures, adoption, changes,
 
 ## GitHub
 
-Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode-mcp` CLI (`octocode-mcp <tool> '{"queries":[…]}'`, fields in `octocode-mcp schema <tool> --view query`, or `npx -y octocode-mcp` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode-mcp auth status`, `gh auth status`. For a repository or package beyond one claim, the `octocode-research` skill owns the full tool routing.
+Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode-mcp` CLI (`octocode-mcp <tool> '{"queries":[…]}'`, fields in `octocode-mcp schema <tool> --view query`, or `npx -y @octocodeai/octocode-mcp` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode-mcp auth status`, `gh auth status`. For a repository or package beyond one claim, use `octocode-research` when installed for the full tool routing; otherwise follow the source routes below.
 
 | The claim turns on | Read on GitHub | Octocode tool | `gh` |
 |---|---|---|---|
@@ -31,4 +31,4 @@ The web and GitHub answer different halves of a claim: the web holds studies, be
 | A claim cited secondhand | The study or source it cites ([primary](verification.md#validated-sources)) |
 | Support only | The rival's best case and the failure query, on both surfaces |
 
-All rounds write to the same ledgers with the plan's claim ids, so `research-tree.mjs --verified` shows what each round changed. Stop a claim when a round changes neither its state nor its status, or it meets the [proof bar](proof-bar.md#contradict-and-prove); otherwise name the gap.
+All rounds use the plan's claim ids, so `research-tree.mjs --plan <run>/plan.jsonl --verified <run>/ledgers/<worker>.verified.jsonl` shows unresolved verdicts and next actions. A round changing neither state nor verdict calls for a different query, method or POC when useful, not automatic closure. Stop at the [evidence bar](proof-bar.md#challenge-and-corroborate) or a named boundary; blocked claims remain unresolved ([validation loop](poc-loop.md)).

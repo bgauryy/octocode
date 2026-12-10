@@ -21,7 +21,7 @@ use super::continuations::insert_expand_scan;
 use super::memo::scan_bytes;
 use super::query::MatchQuery;
 pub(super) use super::scan::ranks_whole_scope;
-use super::scan::scan_directory;
+use super::scan::scan_directory_with_index;
 use super::snapshot::{directory_source_digest, scan_fields};
 use super::types::{Scan, Scope};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
@@ -182,6 +182,9 @@ pub(super) fn advance(
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     (window, started): (Scan, SystemTime),
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<Ranked, ToolError> {
     let standing = match q.scan_offset() {
         0 => Standing {
@@ -189,7 +192,7 @@ pub(super) fn advance(
             started,
         },
         at => {
-            let Some(mut earlier) = earlier(q, scope, paths, cancel, at)? else {
+            let Some(mut earlier) = earlier(q, scope, paths, cancel, at, index_store)? else {
                 return Ok(Ranked::Moved);
             };
             earlier.absorb(window);
@@ -215,6 +218,9 @@ fn earlier(
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     at: u32,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<Option<Standing>, ToolError> {
     let pin = q.snapshot();
     let key = key(q, scope, paths, pin.as_deref(), at);
@@ -228,7 +234,7 @@ fn earlier(
         return Ok(Some(kept));
     }
     let started = octocode_engine::stamp::settle_clock();
-    let scan = scan_directory(q, scope, paths, cancel, Some(at))?;
+    let scan = scan_directory_with_index(q, scope, paths, cancel, Some(at), index_store)?;
     cancel.check().map_err(ToolError::cancelled)?;
     let holds = pin.is_none_or(|pin| scan.listed_through.as_deref() == Some(pin.as_str()));
     Ok(holds.then_some(Standing { scan, started }))
@@ -244,9 +250,12 @@ pub(super) fn rescan(
     scope: &Scope,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<(Scan, SystemTime), ToolError> {
     let started = octocode_engine::stamp::settle_clock();
-    let scan = scan_directory(q, scope, paths, cancel, Some(u32::MAX))?;
+    let scan = scan_directory_with_index(q, scope, paths, cancel, Some(u32::MAX), index_store)?;
     cancel.check().map_err(ToolError::cancelled)?;
     Ok((scan, started))
 }

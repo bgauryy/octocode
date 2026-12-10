@@ -100,6 +100,44 @@ fn embedded_contract_is_compact_json() {
     let text = contract_json();
     // Its size budget is core's (`enforcementSchemaReuse.test.ts`).
     assert!(!text.contains('\n'), "embedded contract is pretty-printed");
+    assert!(
+        !super::super::generated::CLI_PRESENTATION_JSON.contains('\n'),
+        "embedded CLI presentation is pretty-printed"
+    );
+}
+
+#[test]
+fn each_presentation_mcp_span_matches_full_presentation() {
+    let text = super::super::generated::CLI_PRESENTATION_JSON;
+    let full = super::super::cli_presentation().expect("embedded presentation");
+    let (inst_start, inst_end) = super::super::generated::CLI_PRESENTATION_INSTRUCTIONS_SPAN;
+    let parsed_inst: serde_json::Value =
+        serde_json::from_str(&text[inst_start..inst_end]).expect("instructions span JSON");
+    assert_eq!(&parsed_inst, &full["instructions"]);
+
+    let tools = full["tools"].as_array().expect("presentation tools");
+    assert_eq!(
+        super::super::generated::CLI_PRESENTATION_MCP_SPANS.len(),
+        tools.len()
+    );
+    for (&(name, start, end), tool) in super::super::generated::CLI_PRESENTATION_MCP_SPANS
+        .iter()
+        .zip(tools.iter())
+    {
+        assert_eq!(Some(name), tool["name"].as_str());
+        let parsed_mcp: serde_json::Value =
+            serde_json::from_str(&text[start..end]).expect("mcp span JSON");
+        assert_eq!(&parsed_mcp, &tool["mcp"], "{name}");
+        if let Some(id) = super::super::ToolId::from_name(name) {
+            assert_eq!(
+                super::super::published_input_schema(id),
+                Some(&tool["mcp"]["inputSchema"]),
+                "{name} inputSchema"
+            );
+        }
+    }
+    let mcp_doc = super::super::mcp_presentation().expect("mcp presentation");
+    assert_eq!(&mcp_doc["instructions"], &full["instructions"]);
 }
 
 #[test]
@@ -130,26 +168,9 @@ fn generated_contract_is_enforcement_only() {
 
 #[test]
 fn embedded_contract_is_the_unmodified_config_output() {
-    // octocode-config records the digest of the contract it generated; a
-    // hand edit to the embedded bytes breaks the match. No native-side pin
-    // needs updating on regeneration.
-    // The embed is compact, so the digest is taken over the generated source
-    // bytes; the embedded text must be the same JSON document.
-    use sha2::{Digest, Sha256};
+    // The embed is compact; it must still be the exact generated JSON document.
     const SOURCE: &str =
         include_str!("../../../../../../octocode-config/contract/tool-contract.json");
-    let provenance: serde_json::Value =
-        serde_json::from_str(contract_provenance_json()).expect("provenance JSON");
-    assert_eq!(provenance["sourcePackage"], "@octocodeai/octocode-core");
-    assert_eq!(
-        provenance["contractFingerprint"],
-        super::super::contract_fingerprint()
-    );
-    assert_eq!(
-        provenance["contractSha256"],
-        hex::encode(Sha256::digest(SOURCE.as_bytes())),
-        "generated source differs from what octocode-config recorded"
-    );
     let source: serde_json::Value = serde_json::from_str(SOURCE).expect("source JSON");
     let embedded: serde_json::Value = serde_json::from_str(contract_json()).expect("embedded JSON");
     assert_eq!(

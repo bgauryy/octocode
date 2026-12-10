@@ -35,28 +35,22 @@ fn a_missing_capture_preserves_the_readers_executable_recovery() {
     );
 }
 
-/// What a classifier sends to its provider comes through the egress policy, so
-/// `security.credentialFiles: allow` never opens a credential file to it.
+/// Both a local read and classifier capture deny credential files.
 #[test]
-fn a_classifier_capture_stays_withheld_when_credential_files_are_allowed() {
+fn a_classifier_capture_withholds_credential_files() {
     let root = tempfile::tempdir().expect("root");
     std::fs::write(root.path().join(".env"), "A=1\n").expect("write");
     let allowed = octocode_runtime_base::policy::path::PathPolicy::new(
         octocode_runtime_base::policy::path::PathPolicyConfig {
             workspace_root: Some(root.path().to_path_buf()),
-            allow_credential_files: true,
             ..Default::default()
         },
     )
     .expect("policy");
     let query = serde_json::from_value(json_fixture(r#"{"path": ".env"}"#)).expect("query");
     let cancel = octocode_runtime_base::execution::cancel::NeverCancel;
-    assert!(octocode_tool_local::local_fetch::capture_text(&query, &allowed, &cancel).is_ok());
-    let Err(failed) = octocode_tool_local::local_fetch::capture_text(
-        &query,
-        &allowed.withholding_credentials(),
-        &cancel,
-    ) else {
+    let Err(failed) = octocode_tool_local::local_fetch::capture_text(&query, &allowed, &cancel)
+    else {
         panic!("a classifier capture must not read a credential file");
     };
     assert_eq!(

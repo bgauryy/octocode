@@ -76,11 +76,23 @@ pub(super) fn attach_match_continuations(
     q: MatchQuery<'_>,
     out: &mut Value,
     cut: ScanCut<'_>,
-    more: bool,
+    next: Option<Move>,
     snapshot: &str,
 ) -> Result<(), ToolError> {
     let truncated = cut.truncated;
-    let page = u64::from(q.page().max(1));
+    let more = next.is_some();
+    // The next window after a page that listed rows is no longer the walk's
+    // first page: `limit` sized that one only.
+    let listed = out["files"]
+        .as_array()
+        .is_some_and(|files| !files.is_empty());
+    let window = |offset| {
+        if listed {
+            Move::NextWindow(offset)
+        } else {
+            Move::ScanWindow(offset)
+        }
+    };
     // The scan continues after the files this window evaluated
     // (`scanOffset`), so the lead is offered once the window's last page is
     // reached.
@@ -98,24 +110,23 @@ pub(super) fn attach_match_continuations(
             )
         })
     };
-    if more {
+    if let Some(next) = next {
         out["calls"] = octocode_runtime_base::response::collection::walk_calls(
             ToolId::AstSearch,
             None,
-            with(Move::Page(page + 1))?,
+            with(next)?,
         );
     }
     match expand_scan.filter(|_| !more) {
         // A window its page filled is the walk's next page: the same listing
         // goes on in the next window, counted as loaded until it ends.
         Some(offset) if cut.filled => {
-            let next =
-                continuation_with(q, Move::ScanWindow(offset), cut.pin).ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::OutputContractViolation,
-                        "astSearch could not build the next window's page",
-                    )
-                })?;
+            let next = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "astSearch could not build the next window's page",
+                )
+            })?;
             out["calls"] = octocode_runtime_base::response::collection::walk_calls(
                 ToolId::AstSearch,
                 None,
@@ -124,7 +135,13 @@ pub(super) fn attach_match_continuations(
             super::super::scan_window::mark_resumed(out);
         }
         Some(offset) => {
-            insert_expand_scan(q, out, Some(offset), cut.pin)?;
+            let call = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "astSearch could not build the scan window's continuation",
+                )
+            })?;
+            insert_next(&mut out["calls"], AstSearchChannel::ExpandScan, call);
             super::super::scan_window::mark_resumed(out);
         }
         None => {}
@@ -150,6 +167,27 @@ pub(super) fn insert_expand_scan(
         })?;
     insert_next(&mut out["calls"], AstSearchChannel::ExpandScan, call);
     Ok(())
+}
+
+/// The call that counts every match of `q`'s scope: the same rule and
+/// scope in the countMatches view, from its first page.
+pub(super) fn count_lead(q: MatchQuery<'_>) -> Option<Value> {
+    let mut row =
+        octocode_runtime_base::response::result::fresh_query_row(ToolId::AstSearch, &q.to_value());
+    let fields = row.as_object_mut()?;
+    for content_only in ["includeCaptures", "includeProvenance", "limit"] {
+        fields.remove(content_only);
+    }
+    fields.insert("view".to_owned(), json!("countMatches"));
+    Some(
+        octocode_runtime_base::response::result::Continuation::related_input(
+            ToolId::AstSearch,
+            json!({ "queries": [row] }),
+        )
+        // The total the row asked for and does not state yet.
+        .required()
+        .build(),
+    )
 }
 
 /// A query that does not compile against one file leads to that file's
@@ -182,7 +220,7 @@ pub(super) fn tree_lead(
         line: line.and_then(std::num::NonZeroU64::new),
         named_only: true,
         operation: SyntaxTreeOperation::SyntaxTree,
-        page: std::num::NonZeroU64::MIN,
+        row_offset: None,
         parser: match q.language().filter(|_| scope.is_file) {
             Some(language) => Some(language.parse().ok()?),
             None => None,
@@ -197,7 +235,7 @@ pub(super) fn tree_lead(
 /// as a whole word (`def` is not in `default`): where a parsed file's tree
 /// is compared with the query's shape.
 pub(super) fn anchor_line(q: MatchQuery<'_>, scope: &Scope, file: &std::path::Path) -> Option<u64> {
-    let anchors = octocode_engine::structural::query_anchors(None, q.rule().as_ref())?;
+    let anchors = octocode_syntax::structural::query_anchors(None, q.rule().as_ref())?;
     let source = scope.parse_source(file).ok().flatten()?;
     super::super::source::matched_text(file, &source)
         .ok()?

@@ -1,0 +1,90 @@
+[package]
+name = "octocode-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Octocode parse engines over the tree-sitter grammars and oxc: declaration signatures, graph facts, compact views (minify), structural search and fact scans"
+license.workspace = true
+repository.workspace = true
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+# These are source-text inputs read by minify::differential_tests, not Rust modules.
+[package.metadata.cargo-shear]
+ignored-paths = ["src/minify/fixtures/*.rs"]
+
+# No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
+[lib]
+doctest = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+octocode-engine = { path = "../engine" }
+octocode-io = { path = "../io" }
+octocode-security = { path = "../security" }
+aho-corasick = "1"
+foldhash = { workspace = true }
+ignore = { workspace = true }
+memchr = { workspace = true }
+simdutf8 = { workspace = true }
+oxc_allocator = "=0.154.0"
+oxc_ast = "=0.154.0"
+oxc_ast_visit = "=0.154.0"
+oxc_parser = "=0.154.0"
+oxc_semantic = "=0.154.0"
+oxc_span = "=0.154.0"
+rayon = "1"
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-asm = { version = "0.24", optional = true }
+tree-sitter-c = "0.24"
+tree-sitter-css = "0.25"
+tree-sitter-c-sharp = { version = "0.23", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-cuda = { version = "0.21.2", optional = true }
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24.2"
+tree-sitter-scala = { version = "0.26", optional = true }
+tree-sitter-scss = "1"
+tree-sitter-typescript = "0.23"
+
+[dev-dependencies]
+octocode-engine = { path = "../engine", features = ["test-hooks"] }
+octocode-test-support = { path = "../test-support" }
+criterion = { version = "0.8" }
+tempfile = { workspace = true }
+
+[[bench]]
+name = "structural"
+harness = false
+
+[[bench]]
+name = "minify"
+harness = false
+
+[features]
+default = ["portable-default"]
+portable-default = ["tree-sitter-asm", "tree-sitter-cuda", "tree-sitter-large-grammars", "tree-sitter-scala"]
+tree-sitter-asm = ["dep:tree-sitter-asm"]
+tree-sitter-cpp = ["dep:tree-sitter-cpp"]
+tree-sitter-c-sharp = ["dep:tree-sitter-c-sharp"]
+tree-sitter-cuda = ["dep:tree-sitter-cuda"]
+# CUDA ships in the default build; its parse tables are the largest grammar
+# (about 6.8 MiB per artifact, docs/DEPENDENCY_AUDIT.md#footprint-interpretation).
+tree-sitter-large-grammars = ["tree-sitter-cpp", "tree-sitter-c-sharp"]
+tree-sitter-scala = ["dep:tree-sitter-scala"]

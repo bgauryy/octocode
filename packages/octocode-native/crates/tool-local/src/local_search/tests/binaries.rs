@@ -149,3 +149,30 @@ fn binary_warning_never_names_a_capped_lead() {
         "hints.binarySkipped",
     );
 }
+
+/// An empty row over masked secrets says what else it did not search by
+/// the fields that state it: binaries it skipped are `binarySkipped`, never
+/// `skippedPaths` the row does not hold.
+#[test]
+fn an_empty_masked_row_names_only_the_fields_it_states() {
+    let files = [
+        (
+            "key.rs",
+            "const KEY: &str = \"ghp_H7Kq2Lm9Zp4Vw8Rt1Yb6Nc3Hd5Jf0GsAeUoI\"; // tokenType oauth\n",
+        ),
+        ("img.jpg", "\u{0}\u{1}alpha"),
+        ("photo.jpg", "\u{0}\u{2}beta"),
+    ];
+    let body = search_fixture(
+        &files,
+        ls_query(
+            serde_json::json!({"matchString": ["zzqqxx"], "caseMode": "sensitive"}),
+            None,
+        ),
+    );
+    assert_eq!(body["binarySkipped"], 2, "{body}");
+    assert!(body.get("skippedPaths").is_none(), "{body}");
+    let hint = body["hints"][0].as_str().expect("one hint");
+    assert!(hint.contains("binarySkipped"), "{hint}");
+    assert!(!hint.contains("skippedPaths"), "{hint}");
+}

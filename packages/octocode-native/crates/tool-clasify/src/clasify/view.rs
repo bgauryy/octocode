@@ -118,12 +118,13 @@ fn answer(answer: &mut Value, sectioned: bool) {
                     .count()
                     > 1
             });
-        // A sectioned no names its highest section only in `details`.
+        // A sectioned answer below a yes names its highest part only in
+        // `details`: no part decided it.
         if sectioned
             && fields
                 .get("noul")
                 .and_then(Value::as_f64)
-                .is_some_and(|noul| noul < 0.5)
+                .is_some_and(|noul| noul < super::combined::YES)
         {
             fields.shift_remove("lines");
         }
@@ -159,6 +160,7 @@ fn usage(fields: &mut Map<String, Value>) {
     let Some(usage) = fields.get_mut("usage").and_then(Value::as_object_mut) else {
         return;
     };
+    usage.shift_remove("requestIds");
     // The plan that came true is the request count itself.
     if usage.get("requestsPlanned").is_some() && usage.get("requestsPlanned") == usage.get("calls")
     {
@@ -213,7 +215,13 @@ fn short_source_leads(fields: &mut Map<String, Value>) {
     related.retain(|call| {
         let sections = call["tool"] == ToolId::Clasify.as_str()
             && call["input"]["queries"][0]["operation"] == "sections";
-        !sections || (call.to_string().chars().count() as u64) < read_chars
+        !sections
+            || (read_chars > 0
+                && octocode_engine::json_size::serialized_chars_at_most(
+                    call,
+                    usize::try_from(read_chars - 1).unwrap_or(usize::MAX),
+                )
+                .is_some())
     });
     if related.is_empty() {
         fields.shift_remove("related");

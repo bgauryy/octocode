@@ -56,6 +56,10 @@ import { flagArgs } from './cli-flags.mjs';
 import { applyStoredEmulation } from './emulation-state.mjs';
 import { octocodeOutputBase, packageTmpDir } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
+import {
+  installOctocodeTabUx,
+  resolveVisualGroupForTab,
+} from './octocode-tab-ux.mjs';
 import { pruneOldRunDirs } from './sandbox-staging.mjs';
 import { originViolation, readSessionMeta } from './session-meta.mjs';
 import {
@@ -91,17 +95,39 @@ const RUNNER_PATH = join(ENGINE_DIR, 'cdp-runner.mjs');
 
 restrictNetworkToLocalhost();
 
+const GRACEFUL_EXIT_TIMEOUT_MS = 1500;
+let shuttingDown = false;
+let activeJobAbort: AbortController | null = null;
+let jobChain = Promise.resolve();
+
 let idleTimer: NodeJS.Timeout | undefined;
 const resetIdle = () => {
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => process.exit(0), IDLE_EXIT_MS);
+  if (shuttingDown) return;
+  idleTimer = setTimeout(() => gracefulExit(0), IDLE_EXIT_MS);
   idleTimer.unref();
 };
 resetIdle();
 
-process.on('disconnect', () => process.exit(0));
-process.on('SIGINT', () => process.exit(130));
-process.on('SIGTERM', () => process.exit(143));
+function gracefulExit(code: number) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearTimeout(idleTimer);
+  activeJobAbort?.abort();
+  const forceTimer = setTimeout(
+    () => process.exit(code),
+    GRACEFUL_EXIT_TIMEOUT_MS
+  );
+  forceTimer.unref();
+  void jobChain.finally(() => {
+    clearTimeout(forceTimer);
+    process.exit(code);
+  });
+}
+
+process.on('disconnect', () => gracefulExit(0));
+process.on('SIGINT', () => gracefulExit(130));
+process.on('SIGTERM', () => gracefulExit(143));
 
 function writeAll(fd: number, buf: Buffer): number {
   let offset = 0;
@@ -132,7 +158,10 @@ const logErr = (line: string) => {
   process.stderr.write(`${line}\n`);
 };
 
-async function executeWarmCommand(job: WarmJobRequest): Promise<number> {
+async function executeWarmCommand(
+  job: WarmJobRequest,
+  signal: AbortSignal
+): Promise<number> {
   let opts: ReturnType<typeof parse>['opts'];
   let positional: string[];
   try {
@@ -252,6 +281,11 @@ async function executeWarmCommand(job: WarmJobRequest): Promise<number> {
   }
 
   const { getArg, hasFlag } = flagArgs(runnerArgv);
+  const timeout = Number(getArg('--timeout', '60000'));
+  if (!Number.isSafeInteger(timeout) || timeout < 1) {
+    logErr('[CDP_RUNNER] --timeout must be a positive integer');
+    return 2;
+  }
   const newTabUrl = getArg('--new-tab', '');
   const scheme = newTabUrl
     ? urlSchemeRefusal(newTabUrl, '--new-tab', null)
@@ -316,7 +350,6 @@ async function executeWarmCommand(job: WarmJobRequest): Promise<number> {
     return 0;
   }
 
-  const timeout = Number(getArg('--timeout', '60000'));
   const keepTab = hasFlag('--keep-tab');
   const selection = {
     browser: hasFlag('--browser'),
@@ -367,123 +400,146 @@ async function executeWarmCommand(job: WarmJobRequest): Promise<number> {
       return 1;
     }
 
+    if (signal.aborted) return 143;
     const createSession = (url: string, info: Payload) =>
       connectCDP(url, { targetInfo: info, timeoutMs: timeout });
-    const connected = await createSession(targetWsUrl, targetInfo);
-    const cdp = attachSessionStore(
-      attachSaveArtifact(
-        Object.assign(
-          attachForeground(connected, targetInfo, () =>
-            createSession(version.webSocketDebuggerUrl, { type: 'browser' })
-          ),
-          { protocol: chrome.protocol, skillScriptsDir: ENGINE_DIR }
-        ),
-        logOut
-      ),
-      { sessionMetaDir, sessionMetaFile, targetSnapshotFile }
-    );
-
-    const outputDir = createRunDir(octocodeBase);
-    pruneOldRunDirs(runsDir, Date.now(), outputDir);
-    const runLogFile = join(sessionMetaDir, 'run-history.json');
-    const nowIso = new Date().toISOString();
-    const scriptLabel =
-      job.command === 'snapshot'
-        ? 'cdp-checks/page-snapshot.mjs'
-        : job.command === 'screenshot'
-          ? 'cdp-checks/page-screenshot.mjs'
-          : 'cdp-checks/browser-execute.mjs';
-    const baseMeta = {
-      ...readJsonObject(sessionMetaFile),
-      port,
-      browser: version.Browser,
-      lastConnectedAt: nowIso,
-      outputDir,
-      lastScript: scriptLabel,
-      currentTarget: {
-        id: targetInfo.id ?? null,
-        type: targetInfo.type ?? null,
-        url: targetInfo.url ?? null,
-        title: targetInfo.title ?? null,
-        via: selectionVia(selection),
-      },
-      lastSelection: {
-        newTab: selection.newTab || null,
-        targetId: selection.targetId || null,
-        group: selection.group
-          ? { name: selection.group, index: selection.groupIndex }
-          : null,
-        targetUrl: selection.targetUrl || null,
-        targetType: selection.targetType || null,
-        keepTab,
-      },
-      updatedAt: nowIso,
-    };
-    writeJson(sessionMetaFile, baseMeta);
-
-    const currentTargets = await chrome.targets().catch(() => []);
-    writeTargetSnapshot(targetSnapshotFile, {
-      capturedAt: nowIso,
-      port,
-      targets: currentTargets,
-      attachedId: targetInfo.id,
-    });
-    const finalizeRun = startRunHistory(runLogFile, {
-      startedAt: nowIso,
-      script: scriptLabel,
-      outputDir,
-      target: baseMeta.currentTarget,
-    });
-
-    cdp.outputDir = outputDir;
-    process.argv = [process.execPath, RUNNER_PATH, '--port', port];
-    process.exitCode = undefined;
-
-    let exitCode = 0;
+    let closeCdp: (() => void) | undefined;
+    let onAbort: (() => void) | undefined;
     try {
-      await applyStoredEmulation(cdp, port, process.cwd());
-      if (openedTabId) await confirmTabLoaded(cdp, logErr);
-      const currentUrl = await stealthThenNavigate(cdp, pendingNavigate, {
-        log: logOut,
-        note: logErr,
+      const connected = await createSession(targetWsUrl, targetInfo);
+      const cdp = attachSessionStore(
+        attachSaveArtifact(
+          Object.assign(
+            attachForeground(connected, targetInfo, () =>
+              createSession(version.webSocketDebuggerUrl, { type: 'browser' })
+            ),
+            { protocol: chrome.protocol, skillScriptsDir: ENGINE_DIR }
+          ),
+          logOut
+        ),
+        { sessionMetaDir, sessionMetaFile, targetSnapshotFile }
+      );
+      closeCdp = () => cdp.close();
+      onAbort = () => {
+        cdp.close();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        cdp.close();
+        return 143;
+      }
+
+      const outputDir = createRunDir(octocodeBase, port);
+      pruneOldRunDirs(runsDir, Date.now(), outputDir);
+      const runLogFile = join(sessionMetaDir, 'run-history.json');
+      const nowIso = new Date().toISOString();
+      const scriptLabel =
+        job.command === 'snapshot'
+          ? 'cdp-checks/page-snapshot.mjs'
+          : job.command === 'screenshot'
+            ? 'cdp-checks/page-screenshot.mjs'
+            : 'cdp-checks/browser-execute.mjs';
+      const baseMeta = {
+        ...readJsonObject(sessionMetaFile),
+        port,
+        browser: version.Browser,
+        lastConnectedAt: nowIso,
+        outputDir,
+        lastScript: scriptLabel,
+        currentTarget: {
+          id: targetInfo.id ?? null,
+          type: targetInfo.type ?? null,
+          url: targetInfo.url ?? null,
+          title: targetInfo.title ?? null,
+          via: selectionVia(selection),
+        },
+        lastSelection: {
+          newTab: selection.newTab || null,
+          targetId: selection.targetId || null,
+          group: selection.group
+            ? { name: selection.group, index: selection.groupIndex }
+            : null,
+          targetUrl: selection.targetUrl || null,
+          targetType: selection.targetType || null,
+          keepTab,
+        },
+        updatedAt: nowIso,
+      };
+      writeJson(sessionMetaFile, baseMeta);
+
+      const currentTargets = await chrome.targets().catch(() => []);
+      writeTargetSnapshot(targetSnapshotFile, {
+        capturedAt: nowIso,
+        port,
+        targets: currentTargets,
+        attachedId: targetInfo.id,
       });
-      if (currentUrl) {
-        cdp.targetInfo = { ...cdp.targetInfo, url: currentUrl };
+      const finalizeRun = startRunHistory(runLogFile, {
+        startedAt: nowIso,
+        script: scriptLabel,
+        outputDir,
+        target: baseMeta.currentTarget,
+      });
+
+      cdp.outputDir = outputDir;
+      process.argv = [process.execPath, RUNNER_PATH, '--port', port];
+      process.exitCode = undefined;
+
+      let exitCode = 0;
+      try {
+        await applyStoredEmulation(cdp, port, process.cwd());
+        if (targetInfo.type === 'page') {
+          const visualGroup = resolveVisualGroupForTab(
+            port,
+            typeof targetInfo.id === 'string' ? targetInfo.id : undefined,
+            process.cwd()
+          );
+          if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
+        }
+        if (openedTabId) await confirmTabLoaded(cdp, logErr);
+        const currentUrl = await stealthThenNavigate(cdp, pendingNavigate, {
+          log: logOut,
+          note: logErr,
+        });
+        if (currentUrl) {
+          cdp.targetInfo = { ...cdp.targetInfo, url: currentUrl };
+          cdp.writeSessionMetadata({
+            currentTarget: { ...baseMeta.currentTarget, url: currentUrl },
+          });
+        }
+
+        if (job.command === 'snapshot') {
+          await runSnapshot(cdp, { ...process.env, ...recipeOptionsEnv });
+        } else if (job.command === 'screenshot') {
+          await runScreenshot(cdp, { ...process.env, ...recipeOptionsEnv });
+        } else {
+          await runBrowserPlan(cdp, plan);
+        }
+
+        exitCode = Number(process.exitCode) || 0;
+        const status = exitCode === 0 ? 'success' : 'error';
         cdp.writeSessionMetadata({
-          currentTarget: { ...baseMeta.currentTarget, url: currentUrl },
+          lastRunStatus: status,
+          lastExitCode: exitCode,
+        });
+        finalizeRun(status, { exitCode });
+      } catch (error) {
+        exitCode = reportRunError(cdp, finalizeRun, error, {
+          log: logOut,
+          error: logErr,
         });
       }
-
-      if (job.command === 'snapshot') {
-        await runSnapshot(cdp, { ...process.env, ...recipeOptionsEnv });
-      } else if (job.command === 'screenshot') {
-        await runScreenshot(cdp, { ...process.env, ...recipeOptionsEnv });
-      } else {
-        await runBrowserPlan(cdp, plan);
-      }
-
-      exitCode = Number(process.exitCode) || 0;
-      const status = exitCode === 0 ? 'success' : 'error';
-      cdp.writeSessionMetadata({
-        lastRunStatus: status,
-        lastExitCode: exitCode,
-      });
-      finalizeRun(status, { exitCode });
-    } catch (error) {
-      exitCode = reportRunError(cdp, finalizeRun, error, {
-        log: logOut,
-        error: logErr,
-      });
+      return exitCode;
     } finally {
-      cdp.close();
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      closeCdp?.();
       if (openedTabId && !keepTab) {
-        const closed = await chrome.close(openedTabId);
+        const closed = await chrome.close(openedTabId).catch(() => false);
         logErr(
           `[CDP_RUNNER] Tab ${openedTabId} ${closed ? 'closed' : 'already gone'}`
         );
       }
     }
-    return exitCode;
   } finally {
     process.argv = prevArgv;
     process.exitCode = undefined;
@@ -499,73 +555,92 @@ async function executeWarmCommand(job: WarmJobRequest): Promise<number> {
 const origStdoutWrite = process.stdout.write.bind(process.stdout);
 const origStderrWrite = process.stderr.write.bind(process.stderr);
 
-let jobChain = Promise.resolve();
-
 process.on('message', (raw: unknown) => {
+  if (shuttingDown) return;
   const job = raw as WarmJobRequest;
   if (!job || typeof job !== 'object' || typeof job.id !== 'number') return;
-  jobChain = jobChain.then(async () => {
-    resetIdle();
-    const runsDir = packageTmpDir(octocodeOutputBase());
-    const outPath = assertAllowedCaptureFile(job.stdoutFile, runsDir);
-    const errPath = assertAllowedCaptureFile(job.stderrFile, runsDir);
-    const outFd = openSync(outPath, 'a', 0o600);
-    const errFd = openSync(errPath, 'a', 0o600);
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
+  jobChain = jobChain
+    .catch(() => {})
+    .then(async () => {
+      if (shuttingDown) return;
+      resetIdle();
+      const runsDir = packageTmpDir(octocodeOutputBase());
+      const outPath = assertAllowedCaptureFile(job.stdoutFile, runsDir);
+      const errPath = assertAllowedCaptureFile(job.stderrFile, runsDir);
+      const outFd = openSync(outPath, 'a', 0o600);
+      const errFd = openSync(errPath, 'a', 0o600);
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
 
-    process.stdout.write = (
-      chunk: unknown,
-      encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
-      cb?: (err?: Error | null) => void
-    ) => {
-      const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-      const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
-      stdoutBytes += writeAll(outFd, toBuffer(chunk, enc));
-      done?.(null);
-      return true;
-    };
+      process.stdout.write = (
+        chunk: unknown,
+        encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+        cb?: (err?: Error | null) => void
+      ) => {
+        const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+        const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+        stdoutBytes += writeAll(outFd, toBuffer(chunk, enc));
+        done?.(null);
+        return true;
+      };
 
-    process.stderr.write = (
-      chunk: unknown,
-      encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
-      cb?: (err?: Error | null) => void
-    ) => {
-      const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-      const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
-      stderrBytes += writeAll(errFd, toBuffer(chunk, enc));
-      done?.(null);
-      return true;
-    };
+      process.stderr.write = (
+        chunk: unknown,
+        encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+        cb?: (err?: Error | null) => void
+      ) => {
+        const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+        const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+        stderrBytes += writeAll(errFd, toBuffer(chunk, enc));
+        done?.(null);
+        return true;
+      };
 
-    let exitCode = 1;
-    try {
-      exitCode = await executeWarmCommand(job);
-    } catch (error) {
-      stderrBytes += writeAll(
-        errFd,
-        Buffer.from(`[CDP_RUNNER_FATAL] ${errorMessage(error)}\n`)
-      );
-      exitCode = 1;
-    } finally {
-      process.stdout.write = origStdoutWrite;
-      process.stderr.write = origStderrWrite;
-      closeSync(outFd);
-      closeSync(errFd);
-    }
+      const jobAbort = new AbortController();
+      activeJobAbort = jobAbort;
+      let exitCode = 1;
+      try {
+        exitCode = await executeWarmCommand(job, jobAbort.signal);
+      } catch (error) {
+        stderrBytes += writeAll(
+          errFd,
+          Buffer.from(`[CDP_RUNNER_FATAL] ${errorMessage(error)}\n`)
+        );
+        exitCode = 1;
+      } finally {
+        if (activeJobAbort === jobAbort) activeJobAbort = null;
+        process.stdout.write = origStdoutWrite;
+        process.stderr.write = origStderrWrite;
+        closeSync(outFd);
+        closeSync(errFd);
+      }
 
-    const recycle = process.memoryUsage().rss > MAX_WARM_RSS_BYTES;
-    resetIdle();
-    const reply: WarmJobResponse = {
-      id: job.id,
-      exitCode,
-      stdoutBytes,
-      stderrBytes,
-      recycle,
-    };
-    process.send?.(reply);
-    if (recycle) {
-      setImmediate(() => process.exit(0));
-    }
-  });
+      const recycle =
+        shuttingDown || process.memoryUsage().rss > MAX_WARM_RSS_BYTES;
+      resetIdle();
+      const reply: WarmJobResponse = {
+        id: job.id,
+        exitCode,
+        stdoutBytes,
+        stderrBytes,
+        recycle,
+      };
+      if (process.connected) {
+        try {
+          process.send?.(reply);
+        } catch {
+          // Parent IPC channel closed while job was finishing.
+        }
+      }
+      if (recycle && !shuttingDown) {
+        setImmediate(() => process.exit(0));
+      }
+    })
+    .catch(error => {
+      try {
+        origStderrWrite(`[CDP_RUNNER_FATAL] ${errorMessage(error)}\n`);
+      } catch {
+        // Ignore broken stderr pipe during shutdown.
+      }
+    });
 });

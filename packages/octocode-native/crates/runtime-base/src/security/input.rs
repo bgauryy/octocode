@@ -40,6 +40,15 @@ struct Evidence {
     serialized: bool,
 }
 
+/// Scope carried down the recursive input walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkScope {
+    /// Ordinary query parameters (keys checked, arrays capped, strings checked for credentials).
+    Params { root_evidence: Option<Evidence> },
+    /// Inside an already serialized-bounded evidence subtree (`clasify.content`).
+    EvidenceSubtree { char_limit: usize },
+}
+
 /// A query row that passed [`ContentSecurity::check_input`]: its keys are
 /// safe, its strings are within bounds, and it holds no credential outside
 /// the evidence a policy may redact in place and the private progress a
@@ -107,15 +116,22 @@ pub struct Admitted(Vec<String>);
 
 impl Admitted {
     /// The strings of `rows`. A clasify row's `content` and an astSearch
-    /// row's `code` are evidence the gate redacts, not text it admits, and a
-    /// saved row's private progress is state the gate leaves unjudged: none
-    /// is any part of it.
+    /// row's `code` are evidence the gate redacts, not text it admits, a saved
+    /// row's private progress is state the gate leaves unjudged, and path
+    /// fields (which the input gate admits even when a filename holds a
+    /// credential) plus any credential-shaped leaf are never admitted: none is
+    /// any part of it.
     pub fn of<'a>(rows: impl IntoIterator<Item = &'a CheckedQuery>) -> Self {
         fn leaves(value: &Value, out: &mut Vec<String>) {
             match value {
-                Value::String(text) if !text.is_empty() => out.push(text.clone()),
+                Value::String(text) if !text.is_empty() && !holds_credential(text) => {
+                    out.push(text.clone());
+                }
                 Value::Array(items) => items.iter().for_each(|item| leaves(item, out)),
-                Value::Object(fields) => fields.values().for_each(|field| leaves(field, out)),
+                Value::Object(fields) => fields
+                    .iter()
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
+                    .for_each(|(_, field)| leaves(field, &mut *out)),
                 _ => {}
             }
         }
@@ -126,6 +142,7 @@ impl Admitted {
                     .iter()
                     .filter(|(key, _)| *evidence != Some(key.as_str()))
                     .filter(|(key, _)| !private.contains(key))
+                    .filter(|(key, _)| !PATH_FIELDS.contains(&key.as_str()))
                     .for_each(|(_, field)| leaves(field, &mut own)),
                 other => leaves(other, &mut own),
             }
@@ -165,7 +182,7 @@ impl Admitted {
         &self,
         text: &str,
         clean: &str,
-        edits: &octocode_engine::security::Edits,
+        edits: &octocode_security::Edits,
     ) -> Option<String> {
         restore_within(&self.spans(text), text, clean, edits)
     }
@@ -210,7 +227,7 @@ pub(super) fn restore_within(
     spans: &[std::ops::Range<usize>],
     text: &str,
     clean: &str,
-    edits: &octocode_engine::security::Edits,
+    edits: &octocode_security::Edits,
 ) -> Option<String> {
     let mut restored = String::with_capacity(clean.len());
     let mut from = 0;
@@ -394,6 +411,42 @@ impl ContentSecurity {
         }
     }
 
+    /// The gate for the call's brief ([`crate::contracts::BRIEF_FIELDS`]),
+    /// stated beside `queries` or a cursor: the caller's prose, judged as a
+    /// row's prose is ([`InputPolicy::Query`]). One that holds a credential,
+    /// or a string longer than a query string, is refused with the issues
+    /// (relative to the call) that refuse it. What is left may leave for a
+    /// provider (clasify's judge reads the goal), so it loses what a read of
+    /// some other file would redact, as a clasify row's own words do
+    /// ([`Self::hide_provider_text`]); a clean brief stays as sent.
+    pub fn check_call_brief(&self, input: &mut Value) -> Result<(), Vec<ValidationIssue>> {
+        let Some(call) = input.as_object_mut() else {
+            return Ok(());
+        };
+        let brief: serde_json::Map<String, Value> = crate::contracts::BRIEF_FIELDS
+            .into_iter()
+            .filter_map(|field| Some((field.to_owned(), call.get(field)?.clone())))
+            .collect();
+        if brief.is_empty() {
+            return Ok(());
+        }
+        let checked = self.check_input(Value::Object(brief), InputPolicy::Query)?;
+        let Value::Object(fields) = checked.0 else {
+            return Ok(());
+        };
+        for (field, mut value) in fields {
+            if let Value::String(text) = &value
+                && let Some(hidden) = self.sanitize_request_words(text)
+            {
+                value = Value::String(hidden);
+            }
+            if let Some(slot) = call.get_mut(&field) {
+                *slot = value;
+            }
+        }
+        Ok(())
+    }
+
     /// The gate for a row of `tool` restored from the issued-cursor store,
     /// as a cursor opens it. Its private progress (the fields `tool`'s
     /// contract marks `x-cursor`, [`crate::contracts::state_fields`]: a
@@ -466,7 +519,11 @@ impl ContentSecurity {
             && let Some(state) = object.get(field)
         {
             let refusal = match state {
-                _ if serialized => (state.to_string().chars().count() > limit).then(|| {
+                _ if serialized => octocode_engine::json_size::serialized_chars_at_most(
+                    state, limit,
+                )
+                .is_none()
+                .then(|| {
                     format!(
                         "Parameter {field} exceeds maximum serialized length ({limit} characters)"
                     )
@@ -481,7 +538,15 @@ impl ContentSecurity {
                 };
             }
         }
-        let mut verdict = self.walk_object(&mut object, 0, MAX_STRING_LENGTH, evidence, paths);
+        let mut verdict = self.walk_object(
+            &mut object,
+            0,
+            MAX_STRING_LENGTH,
+            WalkScope::Params {
+                root_evidence: evidence,
+            },
+            paths,
+        );
         // The evidence is judged as text of no known file, in place. Text
         // only some other file's rules would hide (a manifest quoted in a
         // question) is no credential the caller is known to have written:
@@ -502,14 +567,14 @@ impl ContentSecurity {
         object: &mut Map<String, Value>,
         depth: usize,
         limit: usize,
-        evidence: Option<Evidence>,
+        scope: WalkScope,
         paths: bool,
     ) -> Verdict {
-        let evidence_limit = |key: &str| {
-            evidence
-                .filter(|evidence| evidence.field == key)
-                .map(|evidence| evidence.limit)
+        let (in_evidence_subtree, root_evidence) = match scope {
+            WalkScope::Params { root_evidence } => (false, root_evidence),
+            WalkScope::EvidenceSubtree { .. } => (true, None),
         };
+        let field_evidence = |key: &str| root_evidence.filter(|evidence| evidence.field == key);
         if depth > MAX_DEPTH {
             object.clear();
             return Verdict::invalid("Maximum nesting depth exceeded");
@@ -526,28 +591,37 @@ impl ContentSecurity {
             // Ordinary parameter limits count UTF-16 units. The complete state
             // was bounded in Unicode scalar values; allow both UTF-16 units of
             // an astral character without rejecting valid evidence.
-            let limit = evidence_limit(key).map_or(limit, |bound| bound.saturating_mul(2));
-            if key.trim().is_empty() {
-                out.refused(format!("Invalid parameter key: {key}"));
-                return false;
+            let field_limit = match scope {
+                WalkScope::EvidenceSubtree { char_limit } => char_limit,
+                WalkScope::Params { .. } => {
+                    field_evidence(key).map_or(limit, |ev| ev.limit.saturating_mul(2))
+                }
+            };
+            if !in_evidence_subtree {
+                if key.trim().is_empty() {
+                    out.refused(format!("Invalid parameter key: {key}"));
+                    return false;
+                }
+                if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
+                    out.refused(format!("Dangerous parameter key blocked: {key}"));
+                    return false;
+                }
             }
-            if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
-                out.refused(format!("Dangerous parameter key blocked: {key}"));
-                return false;
-            }
+            let is_evidence_field = in_evidence_subtree || field_evidence(key).is_some();
+            let is_serialized_evidence =
+                in_evidence_subtree || field_evidence(key).is_some_and(|ev| ev.serialized);
             match value {
                 Value::String(text) => {
-                    if text.encode_utf16().count() > limit {
+                    if text.encode_utf16().count() > field_limit {
                         out.refused(format!(
-                            "Parameter {key} exceeds maximum length ({limit} characters)"
+                            "Parameter {key} exceeds maximum length ({field_limit} characters)"
                         ));
                         return false;
                     }
                     // The evidence under judgment is no request text: it is
                     // judged as text of no known file is, in place
                     // ([`ContentSecurity::hide_provider_text`]).
-                    let evidence = evidence_limit(key).is_some();
-                    if !evidence
+                    if !is_evidence_field
                         && !(paths && PATH_FIELDS.contains(&key.as_str()))
                         && holds_credential(text)
                     {
@@ -566,11 +640,28 @@ impl ContentSecurity {
                     // The evidence under judgment is bounded whole, by its
                     // serialized length (checked before this walk): its
                     // items are data, however many, never a parameter list.
-                    let evidence = evidence_limit(key).is_some();
-                    self.walk_array(key, values, depth, limit, !evidence, paths, &mut out)
+                    self.walk_array(
+                        key,
+                        values,
+                        depth,
+                        field_limit,
+                        !is_serialized_evidence,
+                        is_serialized_evidence,
+                        paths,
+                        &mut out,
+                    )
                 }
                 Value::Object(nested) => {
-                    let result = self.walk_object(nested, depth + 1, limit, None, paths);
+                    let child_scope = if is_serialized_evidence {
+                        WalkScope::EvidenceSubtree {
+                            char_limit: field_limit,
+                        }
+                    } else {
+                        WalkScope::Params {
+                            root_evidence: None,
+                        }
+                    };
+                    let result = self.walk_object(nested, depth + 1, limit, child_scope, paths);
                     out.absorb(
                         result,
                         |field| format!("{key}.{field}"),
@@ -590,6 +681,10 @@ impl ContentSecurity {
 
     /// Sanitizes parameter `key`'s items in place; `false` (with a warning in
     /// `out`) when the array must go whole: too deep or too many items.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive array walk threads depth, bounds, evidence flags and verdict accumulator without intermediate allocation"
+    )]
     fn walk_array(
         &self,
         key: &str,
@@ -597,6 +692,7 @@ impl ContentSecurity {
         depth: usize,
         limit: usize,
         counted: bool,
+        in_serialized_evidence: bool,
         paths: bool,
         out: &mut Verdict,
     ) -> bool {
@@ -628,7 +724,15 @@ impl ContentSecurity {
                 true
             }
             Value::Object(nested) => {
-                let result = self.walk_object(nested, depth + 1, limit, None, paths);
+                let child_scope = if in_serialized_evidence {
+                    WalkScope::EvidenceSubtree { char_limit: limit }
+                } else {
+                    WalkScope::Params {
+                        root_evidence: None,
+                    }
+                };
+                let result =
+                    self.walk_object(nested, depth + 1, MAX_STRING_LENGTH, child_scope, paths);
                 out.absorb(
                     result,
                     |field| format!("{key}[].{field}"),
@@ -638,9 +742,16 @@ impl ContentSecurity {
             }
             // Nested arrays recurse, so string leaves at any array depth are
             // sanitized.
-            Value::Array(inner) => {
-                self.walk_array(key, inner, depth + 1, limit, counted, paths, out)
-            }
+            Value::Array(inner) => self.walk_array(
+                key,
+                inner,
+                depth + 1,
+                limit,
+                counted,
+                in_serialized_evidence,
+                paths,
+                out,
+            ),
             _ => true,
         });
         if item_secrets {
@@ -660,8 +771,8 @@ impl ContentSecurity {
 /// (`-----BEGIN RSA PRIVATE KEY-----`) is the same text in every key and no
 /// part of any: a search for it runs. A scan that fails counts as a
 /// credential.
-fn holds_credential(text: &str) -> bool {
-    use octocode_engine::security::sanitizer::{request_holds_credential, request_literal_form};
+pub fn holds_credential(text: &str) -> bool {
+    use octocode_security::sanitizer::{request_holds_credential, request_literal_form};
     request_holds_credential(text).unwrap_or(true)
         || super::content::holds_private_key_body(text)
         || request_literal_form(text)
@@ -677,7 +788,7 @@ fn hidden(redacted: std::borrow::Cow<'_, str>) -> String {
     match redacted {
         std::borrow::Cow::Owned(content) => content,
         std::borrow::Cow::Borrowed(_) => {
-            octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
+            octocode_security::SANITIZER_FAILURE_PLACEHOLDER.to_owned()
         }
     }
 }
@@ -778,6 +889,8 @@ fn credential_repair(field: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod call_brief_tests;
 #[cfg(test)]
 mod credential_repair_tests;
 #[cfg(test)]

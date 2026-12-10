@@ -11,15 +11,20 @@ use std::path::Path;
 
 mod json;
 mod toml;
+mod yaml;
 
 /// Extensions read as JSON documents.
 const JSON_EXTENSIONS: [&str; 3] = ["json", "jsonc", "json5"];
+
+/// Extensions read as YAML documents.
+const YAML_EXTENSIONS: [&str; 2] = ["yaml", "yml"];
 
 /// The document kind of `path`, by extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Json,
     Toml,
+    Yaml,
 }
 
 fn kind(path: &Path) -> Option<Kind> {
@@ -31,6 +36,11 @@ fn kind(path: &Path) -> Option<Kind> {
         Some(Kind::Json)
     } else if extension.eq_ignore_ascii_case("toml") {
         Some(Kind::Toml)
+    } else if YAML_EXTENSIONS
+        .iter()
+        .any(|yaml| extension.eq_ignore_ascii_case(yaml))
+    {
+        Some(Kind::Yaml)
     } else {
         None
     }
@@ -48,6 +58,7 @@ pub fn line_key_paths(path: &Path, text: &str, lines: &[usize]) -> Vec<(usize, S
     match kind(path) {
         Some(Kind::Json) => json::line_key_paths(text, lines),
         Some(Kind::Toml) => toml::line_key_paths(text, lines),
+        Some(Kind::Yaml) => yaml::line_key_paths(text, lines),
         None => Vec::new(),
     }
 }
@@ -69,6 +80,7 @@ pub fn visit_lines(path: &Path, text: &str, lines: &[usize], visitor: &mut dyn L
     match kind(path) {
         Some(Kind::Json) => json::visit_lines(text, lines, visitor),
         Some(Kind::Toml) => toml::visit_lines(text, lines, visitor),
+        Some(Kind::Yaml) => yaml::visit_lines(text, lines, visitor),
         None => {}
     }
 }
@@ -143,36 +155,12 @@ impl Serialize for MatchKeys<'_> {
     }
 }
 
-/// localSearch's `matchKeys` on the wire: `[{"line": <line>, "keyPath": "<key path>"}]` in line order.
-pub(crate) struct MatchKeyRows<'a>(pub(crate) &'a [(usize, String)]);
-
-impl Serialize for MatchKeyRows<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut rows = serializer.serialize_seq(Some(self.0.len()))?;
-        for (line, key) in self.0 {
-            rows.serialize_element(&MatchKeyRow {
-                line: *line,
-                key_path: key,
-            })?;
-        }
-        rows.end()
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MatchKeyRow<'a> {
-    line: usize,
-    key_path: &'a str,
-}
-
-/// `serialize_with` form of [`MatchKeyRows`].
-pub fn serialize_rows<S: serde::Serializer>(
+/// `serialize_with` form of [`MatchKeys`].
+pub fn serialize_map<S: serde::Serializer>(
     keys: &[(usize, String)],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    MatchKeyRows(keys).serialize(serializer)
+    MatchKeys(keys).serialize(serializer)
 }
 
 #[cfg(test)]

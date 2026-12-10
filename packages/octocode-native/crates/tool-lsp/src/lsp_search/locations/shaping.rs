@@ -20,35 +20,6 @@ pub(super) fn location_payload(
     row
 }
 
-/// Characters each location costs a page in the form it prints: a compact
-/// `line:col text` row (its file's path once per run of rows), a file
-/// summary, or the full row, plus the lines `contextLines` adds around it.
-pub(super) fn location_sizes(
-    entries: &[Value],
-    grouped: bool,
-    context_lines: Option<octocode_engine::types::SearchContext>,
-) -> Vec<usize> {
-    use octocode_engine::json_size::string_body_units;
-    entries
-        .iter()
-        .map(|entry| {
-            if grouped {
-                return octocode_engine::json_size::utf16_units(entry).unwrap_or(0) + 1;
-            }
-            let line = entry
-                .get("value")
-                .and_then(Value::as_str)
-                .map_or(0, string_body_units);
-            let context = context_lines.map_or(0, |lines| {
-                (lines.before.saturating_add(lines.after)) as usize * line
-            });
-            octocode_engine::json_size::utf16_units(&public_location(entry.clone())).unwrap_or(0)
-                + context
-                + 1
-        })
-        .collect()
-}
-
 pub(super) fn reference_totals(row: &mut Value, locations: &[Value]) {
     let total_files = locations
         .iter()
@@ -107,9 +78,13 @@ pub(in super::super) async fn apply_context_lines(
         .saturating_add(1)
         .min(source.line_count());
     location["value"] = json!(source.lines(start, end));
+    // The lines of the location's own range are its selected rows; the rest
+    // of the window is its context ([`number_content`]).
     location["displayRange"] = json!({
         "startLine": start + 1,
         "endLine": end,
+        HIT_START: start_line + 1,
+        HIT_END: selected_end + 1,
     });
 }
 
@@ -147,14 +122,30 @@ pub(in super::super) async fn judge_content(
             judged.push(None);
             continue;
         };
-        let text = files.judge(&source.content, std::path::Path::new(&path), |digest| {
-            octocode_tools_shared::judged_rows::judged(
+        let file_path = std::path::Path::new(&path);
+        // The settled stamp the file had before the request read it: a file
+        // whose text is all its bytes is judged once per stamp, across tools.
+        let settled = source
+            .stamp
+            .filter(|stamp| u64::try_from(source.content.len()).ok() == Some(stamp.size));
+        let text = if settled.is_some() {
+            let judged_arc = octocode_tools_shared::judged_rows::judged_text_cached_at(
                 &source.content,
-                digest,
-                std::path::Path::new(&path),
+                file_path,
                 security,
-            )
-        });
+            );
+            files.judged_whole(file_path);
+            judged_arc
+        } else {
+            files.judge(&source.content, file_path, |digest| {
+                octocode_tools_shared::judged_rows::judged(
+                    &source.content,
+                    digest,
+                    file_path,
+                    security,
+                )
+            })
+        };
         let mut line = first;
         let mut out = String::with_capacity(content.len());
         for record in content.split_inclusive('\n') {
@@ -164,7 +155,7 @@ pub(in super::super) async fn judge_content(
             }
             let body = record.trim_end_matches(['\n', '\r']);
             // A window cut from the view a read serves is judged already.
-            if body.contains(octocode_engine::security::REDACTION_PREFIX) {
+            if body.contains(octocode_security::REDACTION_PREFIX) {
                 out.push_str(record);
             } else {
                 out.push_str(&text.fragment(line, None, body).0);
@@ -293,10 +284,21 @@ pub(in super::super) fn compact_location(value: Value) -> Value {
 /// reported by the language server.
 pub(in super::super) const RECOVERED_ALIAS: &str = "recoveredAlias";
 
-/// `content` with each source line prefixed by its one-based number and a
-/// tab (`<line>\t<text>`, as localFetch reads are numbered), from `start`.
-/// Byte-window markers ([`is_omission_marker`]) stay unnumbered.
-pub(super) fn number_content(content: &str, start: u64) -> String {
+/// The internal `displayRange` keys of a `contextLines` window: the first
+/// and last line of the location's own range, the window's selected rows.
+const HIT_START: &str = "hitStartLine";
+const HIT_END: &str = "hitEndLine";
+
+/// `content` as numbered rows from `start`, as localFetch reads are
+/// numbered ([`numbered::push_row`]): a line of `hits` (a `contextLines`
+/// window's own range, a declaration's own location) or every line when
+/// there are none is a selected row (`<line>:<text>`), any other line of
+/// the window a context row (`<line>-<text>`). Byte-window markers
+/// ([`is_omission_marker`]) stay unnumbered.
+///
+/// [`numbered::push_row`]: octocode_runtime_base::response::numbered::push_row
+pub(super) fn number_content(content: &str, start: u64, hits: Option<(u64, u64)>) -> String {
+    use octocode_runtime_base::response::numbered::{Mark, push_row};
     let mut out = String::with_capacity(content.len() + content.len() / 8);
     let mut line = start;
     // A row's content has no final line ending, whichever page carries it.
@@ -305,7 +307,11 @@ pub(super) fn number_content(content: &str, start: u64) -> String {
         if is_omission_marker(record) {
             out.push_str(record);
         } else {
-            octocode_runtime_base::response::numbered::push_numbered(&mut out, line, record);
+            let mark = match hits {
+                Some((first, last)) if !(first..=last).contains(&line) => Mark::Context,
+                _ => Mark::Selected,
+            };
+            push_row(&mut out, line, mark, record);
             line += 1;
         }
     }
@@ -343,6 +349,11 @@ pub(in super::super) fn public_location(internal: Value) -> Value {
         .as_ref()
         .and_then(|place| place.get("line"))
         .and_then(Value::as_u64);
+    let symbol_end = place
+        .as_ref()
+        .and_then(|place| place.get("endLine"))
+        .and_then(Value::as_u64)
+        .or(symbol_start);
     if let Some(place) = place {
         insert_place(&mut public, place);
     }
@@ -366,7 +377,20 @@ pub(in super::super) fn public_location(internal: Value) -> Value {
                 {
                     single.to_owned()
                 } else {
-                    number_content(text, start)
+                    // A contextLines window selects its range; a declaration
+                    // window selects the location's own lines and marks the
+                    // lines its declaration adds around them as context, as
+                    // a localFetch `ranges` + `block` read does.
+                    let hits = window
+                        .as_ref()
+                        .and_then(|window| {
+                            Some((
+                                window.get(HIT_START)?.as_u64()?,
+                                window.get(HIT_END)?.as_u64()?,
+                            ))
+                        })
+                        .or_else(|| symbol_start.zip(symbol_end));
+                    number_content(text, start, hits)
                 };
                 public.insert("value".into(), json!(shown));
             }
@@ -393,6 +417,11 @@ pub(super) fn normalize_display_range(value: &Value) -> Option<Value> {
     // long declaration line starts (`byte_window`).
     if let Some(character) = value.get("startCharacter").and_then(Value::as_u64) {
         window["startCharacter"] = json!(character);
+    }
+    for key in [HIT_START, HIT_END] {
+        if let Some(line) = value.get(key).and_then(Value::as_u64) {
+            window[key] = json!(line);
+        }
     }
     Some(window)
 }

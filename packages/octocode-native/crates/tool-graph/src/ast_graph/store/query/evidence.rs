@@ -151,8 +151,8 @@ impl Query<'_> {
                 )?;
             }
         }
+        // What the rows rest on is `coverage.basis`'s to state (below).
         let mut extra = Map::new();
-        extra.insert("evidence".into(), json!("syntax"));
         if replaced.get() {
             extra.insert(
                 "warnings".into(),
@@ -220,7 +220,7 @@ impl Query<'_> {
         let rule = derivation_rule(edge.kind, &detail);
         let mut row = json!({
             "from": self.g.key(edge.src), "to": self.g.key(edge.dst),
-            "edge": edge.kind.as_str(), "detail": detail,
+            "edge": edge.kind.as_str(), "via": detail,
             "path": file,
             "line": (edge.line != NONE).then_some(edge.line), "confidence": edge.confidence.as_str(),
         });

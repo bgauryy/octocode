@@ -3,17 +3,17 @@
 Which languages each native capability covers. Tool fields and behavior are in the [tools reference](../../../../docs/OCTOCODE_TOOLS.md); which evidence to choose is in [Text, AST, graph, and LSP](../../../../docs/OCTOCODE_TOOLS.md#text-ast-graph-and-lsp-choose-the-evidence-you-need). The shipped build prints its grammar inventory:
 
 ```bash
-npx octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
+npx @octocodeai/octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
 ```
 
 ## Language matrix
 
-The default build registers **13 graph/search grammar entries covering 30 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/engine/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/engine/src/lsp/config/catalog.rs`) covering **27 extensions**: Assembly has no route.
+The default build registers **13 graph/search grammar entries covering 35 extensions in 12 language families**; TypeScript and TSX are separate entries. It links **15 parser grammars** in total: CSS and SCSS serve compact file reads only. The graph/search registry lives in `crates/syntax/src/signatures/languages/registry.rs`, with membership checked in `signatures/languages/tests/registry.rs`. Structural match, syntax trees, symbols, signatures, graph facts, and LSP grammar adapters derive from it. Built-in language-server routes are a separate table (`crates/lsp/src/config/catalog.rs`) covering **32 extensions**: Assembly has no route.
 
 | Language | Extensions | Native AST search | Cross-file import linking | Built-in LSP route |
 |---|---|---|---|---|
 | C | `c` `h` | Yes; `.h` defaults to C (see [C++ headers](#c-headers)) | Quoted relative includes | `clangd` |
-| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` | Yes | Quoted relative includes | `clangd` |
+| C++ | `cc` `cpp` `cxx` `hh` `hpp` `hxx` `inl` `ipp` `tpp` `cppm` `ixx` | Yes | Quoted relative includes | `clangd` |
 | CUDA | `cu` `cuh` | Yes | Quoted relative includes | `clangd` |
 | Assembly | `asm` `assembly` `s` | Yes; symbols are labels and directives | None | Custom server only |
 | C# | `cs` | Yes | None | `csharp-ls` |
@@ -43,7 +43,7 @@ The inventory reports structural search, syntax trees, signature outlines, decla
 
 ## Structural matchers
 
-`astSearch match` uses Octocode's matcher (`crates/engine/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
+`astSearch match` uses Octocode's matcher (`crates/syntax/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
 
 A pattern must contain one complete node. Several top-level nodes (`a(); b()`) are rejected. C calls and Java method calls receive statement context; C# member patterns receive class context; C++ function patterns handle initializer-list ambiguity. Results identify syntax, not symbol identity.
 
@@ -57,21 +57,21 @@ Cross-file import links cover JS/TS ESM and binding-safe CommonJS, Rust modules,
 
 ## Minification — the compact view of file reads
 
-`view:"compact"` on a file read is the one consumer of `crates/engine/src/minify/`; search results are not minified. Compaction depends on a grammar: it parses the file with a Tree-sitter grammar for its extension (the registry's grammars, plus rows only the compact view uses, in `minify/grammars.rs`), removes comments and spare whitespace, and keeps strings and other literals, what the grammar could not read, and comments tools read byte for byte. Lines are never joined, and each kept line carries its source line number. Without a grammar for the extension, when no grammar reads most of the file, or when the request ends during the parse, compaction drops only blank lines and trailing whitespace and says so in `viewFallback.reason` (`whitespace-only-no-grammar`, `whitespace-only-syntax-errors`, `whitespace-only-interrupted`).
+`view:"compact"` on a file read is the one consumer of `crates/syntax/src/minify/`; search results are not minified. Compaction depends on a grammar: it parses the file with a Tree-sitter grammar for its extension (the registry's grammars, plus rows only the compact view uses, in `minify/grammars.rs`), removes comments and spare whitespace, and keeps strings and other literals, what the grammar could not read, and comments tools read byte for byte. Lines are never joined, and each kept line carries its source line number. Without a grammar for the extension, when no grammar reads most of the file, or when the request ends during the parse, compaction drops only blank lines and trailing whitespace and says so in `viewFallback.reason` (`whitespace-only-no-grammar`, `whitespace-only-syntax-errors`, `whitespace-only-interrupted`).
 
-Markdown, YAML, TOML and JSON (`md`, `markdown`, `mdx`, `yaml`, `yml`, `toml`, `json`, `jsonc`, `json5`: `STAYS_AS_IT_IS` in `minify/apply.rs`) are never compacted: their whitespace and `#` or `//` lines can be content, so a compact read serves the content view with `viewFallback.reason` `as-is-format`. Any other compact view that is no smaller than the content view of the same lines is also served as content, with reason `not-smaller`. Compaction has no input size limit of its own: a parse stops at the request's cancellation or deadline, or when its work passes the parser's linear bound, and the file sizes a read admits are the read's. `viewFallback` states the view served when it is not the one requested. `crates/engine/src/minify/compact_tests.rs` and `differential_tests.rs` cover the layouts, including multiline literal bytes and the formats that stay as they are. View semantics and defaults per tool: [tools reference](../../../../docs/OCTOCODE_TOOLS.md#localfetch).
+Markdown, YAML, TOML and JSON (`md`, `markdown`, `mdx`, `yaml`, `yml`, `toml`, `json`, `jsonc`, `json5`: `STAYS_AS_IT_IS` in `minify/apply.rs`) are never compacted: their whitespace and `#` or `//` lines can be content, so a compact read serves the content view with `viewFallback.reason` `as-is-format`. Any other compact view that is no smaller than the content view of the same lines is also served as content, with reason `not-smaller`. Compaction has no input size limit of its own: a parse stops at the request's cancellation or deadline, or when its work passes the parser's linear bound, and the file sizes a read admits are the read's. `viewFallback` states the view served when it is not the one requested. `crates/syntax/src/minify/compact_tests.rs` and `differential_tests.rs` cover the layouts, including multiline literal bytes and the formats that stay as they are. View semantics and defaults per tool: [tools reference](../../../../docs/OCTOCODE_TOOLS.md#localfetch).
 
 ## Language servers
 
-Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_LIFECYCLE.md](LSP_SERVER_LIFECYCLE.md). Managed installs (`npx octocode-mcp lsp-server install`) cover `rust-analyzer` and `clangd`; every other built-in route uses an installed executable. A custom `lsp-servers.json` entry adds or replaces a route for any extension. An IDE provider or language server supplies semantic results. If a server is unavailable, a supported file can return labeled syntax candidates. [Result levels](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) Use `localFetch view:"symbols"` for syntax outlines or Markdown headings without a server; Markdown LSP needs a custom server route.
+Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_LIFECYCLE.md](LSP_SERVER_LIFECYCLE.md). Managed installs (`npx @octocodeai/octocode-mcp lsp-server install`) cover `rust-analyzer` and `clangd`; every other built-in route uses an installed executable. A custom `lsp-servers.json` entry adds or replaces a route for any extension. An IDE provider or language server supplies semantic results. If a server is unavailable, a supported file can return labeled syntax candidates. [Result levels](../../../../docs/OCTOCODE_TOOLS.md#lspsearch) Use `localFetch view:"symbols"` for syntax outlines or Markdown headings without a server; Markdown LSP needs a custom server route.
 
 ## Verify a build
 
 Read the grammar inventory (above), then exercise the public path. Don't infer grammar support from an LSP route.
 
 ```bash
-npx octocode-mcp astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
-npx octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
+npx @octocodeai/octocode-mcp astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
+npx @octocodeai/octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
 yarn workspace @octocodeai/octocode-native test:rust
 yarn workspace @octocodeai/octocode-native test:node
 ```

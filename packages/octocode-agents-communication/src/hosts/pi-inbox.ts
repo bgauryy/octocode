@@ -41,8 +41,8 @@ export interface PiInboxOptions {
 const hosts = new WeakMap<object, { controller: PiInboxController; tools: string | undefined; requireLeases: boolean }>();
 const peerType = 'octocode-peer';
 const identityType = 'octocode-identity';
-/** A whole token count, as a provider reports it. */
-const isCount = (value: unknown): value is number => Number.isInteger(value);
+/** A nonnegative safe integer token count, as a provider reports it. */
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const pause = () => new Promise(resolve => setImmediate(resolve));
 /** A delivered message and the token of its offer: what a ledger receipt and a confirmation name. */
 type Receipt = { id: number; dispatchToken: string };
@@ -263,7 +263,7 @@ export function registerPiInbox(pi: PiHost, options: PiInboxOptions = {}): PiInb
         assertCurrent();
         const identity = { ...binding!, caller, leases: 'managed' };
         await persist({ customType: identityType,
-          content: `Communication session: ${binding.session}. Include caller: ${JSON.stringify(caller)} on each bound tool call to introduce yourself. The runtime supplies omitted caller metadata and rejects mismatches. Use bound tools to exchange messages and data. The host maintains presence and delivers peer context. Agents own planning and task completion. Action messages wake an idle agent and passive messages wait. Skip manual setup, renewal and inbox polling.${tools.some(tool => tool.name === 'leases') ? ` The host renews live owned leases; acquire before editing, unlock when done, and reacquire expired leases. Lease guard: ${requireLeases ? 'write/edit checked before execution' : 'not configured'}; shell/custom tools and OS writes are not fenced.` : ''}`,
+          content: `Communication session: ${binding.session}. Optional caller metadata: ${JSON.stringify(caller)}. The runtime supplies omitted caller metadata and rejects mismatches. Use bound tools to exchange messages and data. The host maintains presence and delivers peer context. Agents own planning and task completion. Action messages wake an idle agent and passive messages wait. Manual setup, renewal and inbox polling are unnecessary while this bridge is active.${tools.some(tool => tool.name === 'leases') ? ` The host renews live owned leases. ${requireLeases ? 'Acquire leases before guarded edits' : 'When coordinating edits with leases, acquire affected paths'}; unlock when done, and reacquire expired leases. Lease guard: ${requireLeases ? 'write/edit checked before execution' : 'not configured'}; shell/custom tools and OS writes are not fenced.` : ''}`,
           display: false, details: identity }, () => entries().some(e => matches(e, identityType, d => d.session === identity.session && d.database === identity.database && d.leases === 'managed')), generation);
         assertCurrent();
         await recover();
@@ -331,10 +331,10 @@ export function registerPiInbox(pi: PiHost, options: PiInboxOptions = {}): PiInb
     const { input, output, cacheRead, cacheWrite } = message.usage;
     // Usage is telemetry: a failed record must not fail the host's event.
     await call('record_usage', { key: `pi-${message.timestamp ?? randomUUID()}`, scope: 'request',
-      ...(Number.isInteger(input) ? { inputTokens: input } : {}),
-      ...(Number.isInteger(output) ? { outputTokens: output } : {}),
-      ...(Number.isInteger(cacheRead) ? { cachedInputTokens: cacheRead } : {}),
-      ...(Number.isInteger(cacheWrite) ? { cacheWriteTokens: cacheWrite } : {}),
+      ...(isCount(input) ? { inputTokens: input } : {}),
+      ...(isCount(output) ? { outputTokens: output } : {}),
+      ...(isCount(cacheRead) ? { cachedInputTokens: cacheRead } : {}),
+      ...(isCount(cacheWrite) ? { cacheWriteTokens: cacheWrite } : {}),
       ...(isCount(input) && isCount(cacheRead) && isCount(cacheWrite)
         ? { contextTokens: input + cacheRead + cacheWrite } : {}) })
       .catch(error => { console.error(`Communication usage: ${error.message}`); });

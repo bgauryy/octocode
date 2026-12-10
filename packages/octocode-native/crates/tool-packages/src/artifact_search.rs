@@ -16,7 +16,7 @@ use crate::artifact::{
 };
 use octocode_io::budget::{PROVIDER_BODY_BYTES, RequestBudget};
 use octocode_io::cancellation::Cancellation;
-use octocode_runtime_base::providers::saved_answers::{ReusedSince, disclose_reuse};
+use octocode_providers::saved_answers::{ReusedSince, disclose_reuse};
 use octocode_runtime_base::response::paging;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -221,6 +221,7 @@ fn respond(
     let view = artifact_search_query::view(query);
     for row in rows.as_array_mut().into_iter().flatten() {
         name_github_repository(row);
+        name_commit(row);
         if view == ArtifactSearchView::Summary {
             summary::row(row, query);
         } else if let Some(fields) = row.as_object_mut() {
@@ -239,6 +240,15 @@ fn respond(
             any_keyword_total,
         );
     }
+    let exact = artifact_search_query::package_name(query).is_some();
+    // A version no release ref names leads to the commits that may hold it.
+    for (index, lead) in artifacts
+        .iter()
+        .filter_map(leads::release_commit_lead)
+        .enumerate()
+    {
+        data["calls"][format!("releaseCommit{index}")] = lead;
+    }
     paging::push_warnings(
         &mut data,
         artifacts
@@ -247,8 +257,14 @@ fn respond(
             .chain(
                 artifacts
                     .iter()
-                    .filter(|_| artifact_search_query::package_name(query).is_some())
+                    .filter(|_| exact)
                     .filter_map(leads::unknown_source_warning),
+            )
+            .chain(
+                artifacts
+                    .iter()
+                    .filter(|_| exact)
+                    .filter_map(leads::off_github_warning),
             )
             .chain(artifacts.iter().filter_map(leads::property_warning))
             .chain(artifacts.iter().filter_map(leads::retraction_warning))
@@ -290,6 +306,30 @@ fn shape_rows(query: &ArtifactSearchQuery, artifacts: &mut [ArtifactItem]) {
 /// `repo` right after it: the coordinates every GitHub tool takes. A URL
 /// that is exactly `https://github.com/{owner}/{repo}` then says nothing
 /// more and is dropped (kept with `details`).
+/// A release read at a commit states it as `commitSha`, as every tool names
+/// a commit; `ref` stays for a tag or branch name.
+fn name_commit(row: &mut Value) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    let commit = fields
+        .get("ref")
+        .and_then(Value::as_str)
+        .is_some_and(|reference| {
+            matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    if !commit {
+        return;
+    }
+    let at = fields
+        .keys()
+        .position(|key| key == "ref")
+        .unwrap_or(fields.len());
+    if let Some(sha) = fields.shift_remove("ref") {
+        fields.shift_insert(at.min(fields.len()), "commitSha".to_owned(), sha);
+    }
+}
+
 fn name_github_repository(row: &mut Value) {
     let Some(fields) = row.as_object_mut() else {
         return;
@@ -421,3 +461,6 @@ mod tag_list_tests;
 
 #[cfg(test)]
 mod resolve_tests;
+
+#[cfg(test)]
+mod source_lead_tests;

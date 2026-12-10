@@ -167,7 +167,7 @@ comparisons use the same questions and the same per-question pairing.
      per-question numbers in [results/baselines](results/baselines/), and say the comparison is numeric
      only, with a different judge and date.
    - For speed, time both versions on the same machine, interleaved: the previous one through
-     `npx -y octocode-mcp@<previous>`, warm and cold, release builds only.
+     `npx -y @octocodeai/octocode-mcp@<previous>`, warm and cold, release builds only.
    - For a capability round, repeat the previous scorecard's tasks with the same targets and compare row by
      row: rating, characters, calls and time.
 3. **Against the stored baselines.** Use the per-question tables in [results/baselines](results/baselines/):

@@ -239,9 +239,9 @@ const LOCAL_ERROR_CPP: &str = "struct S {\n    JSON_HEDLEY_NON_NULL(2)\n    int 
 
 /// A match over files whose recovered parse could hide a match says so, as
 /// `symbols` does: partial with `parseRecovered`, and one warning with the
-/// count and a few names. Each scan window states the files it read, so the
-/// walk names every such file once; a file whose error is away from the
-/// query's anchor is not counted.
+/// count and a few names, each at its first syntax error's line. Each scan
+/// window states the files it read, so the walk names every such file
+/// once; a file whose error is away from the query's anchor is not counted.
 #[test]
 fn a_match_discloses_files_whose_recovered_parse_could_hide_a_match() {
     let root = Fixture::new();
@@ -358,7 +358,8 @@ fn recovered_syntax_away_from_the_match_is_not_disclosed() {
     assert!(out.get("warnings").is_none(), "{out}");
 }
 
-/// One file's disclosure names it once; a single-file scan carries it too.
+/// One file's disclosure names it once, at its first syntax error's line,
+/// and leads to that line's syntax tree; a single-file scan carries it too.
 #[test]
 fn a_single_file_match_discloses_its_recovered_parse() {
     let root = Fixture::new();
@@ -373,12 +374,35 @@ fn a_single_file_match_discloses_its_recovered_parse() {
         json_fixture(r#"["parseRecovered"]"#),
         "{out}"
     );
+    // Zero matches state their status beside the partial reason.
+    assert_eq!(out["status"], "empty", "{out}");
+    assert!(out.get("matchCount").is_none(), "{out}");
     let warning = out["notices"][0].as_str().expect("notice");
     assert!(
         warning.starts_with("1 file parsed with syntax errors"),
         "{warning}"
     );
-    assert!(warning.contains("(src/lexer.cpp)"), "{warning}");
+    let at = warning
+        .split("(src/lexer.cpp:")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|line| line.parse::<u64>().ok())
+        .expect("the file named at its first error line");
+    assert!(
+        GARBLED_CPP.lines().nth(at as usize - 1).is_some(),
+        "{warning}"
+    );
+    let lead =
+        &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |call| {
+            call["queries"][0]["operation"] == "syntaxTree" && call["queries"][0]["line"] == at
+        })["input"]["queries"][0];
+    assert_eq!(lead["line"], at, "{out}");
+    assert!(
+        lead["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("src/lexer.cpp")),
+        "{out}"
+    );
 }
 
 /// The source files a rule did not search (`skippedGrammars`: the grammars

@@ -10,8 +10,8 @@
 
 use super::failure::{empty, no_answer, offer_next_page};
 use super::render::{
-    Pages, document_symbol_rows, flatten_document_symbol, into_items, page_window, paginate,
-    plain_sizes, symbol_kind_name, uri_to_path,
+    Pages, document_symbol_rows, flatten_document_symbol, into_items, page_window, plain_sizes,
+    symbol_kind_name, uri_to_path,
 };
 use super::source::SourceCache;
 use crate::lsp_search::lsp_search_query;
@@ -20,24 +20,27 @@ use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
 pub mod byte_window;
+mod enclosing;
+mod kept;
+pub(super) use enclosing::state_end_lines;
+pub(super) use kept::{later_page, settle_walk};
 mod rows;
 mod shaping;
 mod snapshots;
 pub(super) use rows::group_by_file;
 use rows::location_sort_key;
-use shaping::{DECLARATION_CLIPPED, location_payload, location_sizes};
+use shaping::{DECLARATION_CLIPPED, location_payload};
 pub(super) use shaping::{
     RECOVERED_ALIAS, apply_context_lines, cap_declaration_content, compact_location, judge_content,
     public_location,
 };
-use snapshots::salted_snapshot;
 #[cfg(test)]
 pub(super) use snapshots::semantic_snapshot;
 #[cfg(test)]
+pub(super) use snapshots::snapshot_mismatch;
+#[cfg(test)]
 mod outline_tests;
-pub(super) use snapshots::{
-    items_payload, salted_items_payload, snapshot_changed, snapshot_mismatch,
-};
+pub(super) use snapshots::{items_payload, salted_items_payload, snapshot_changed};
 
 /// The one-based place (`line`, `column`, `endLine`) of a zero-based LSP
 /// range: where every public row sits.
@@ -106,7 +109,12 @@ pub(super) fn public_workspace_symbol(symbol: &Value) -> Value {
     if let Some(name) = symbol.get("name") {
         public.insert("symbolName".into(), name.clone());
     }
-    public.insert("kind".into(), json!(symbol_kind_name(symbol.get("kind"))));
+    let kind = symbol_kind_name(symbol.get("kind"));
+    let kind = match symbol.pointer("/location/uri").and_then(Value::as_str) {
+        Some(uri) => super::render::kind_in(kind, uri),
+        None => kind,
+    };
+    public.insert("kind".into(), json!(kind));
     if let Some(container) = symbol
         .get("containerName")
         .and_then(Value::as_str)
@@ -136,15 +144,20 @@ pub async fn locations(
     snippets: Vec<impl serde::Serialize>,
     budget: usize,
     security: &octocode_runtime_base::security::ContentSecurity,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Value {
     salted_locations(
-        query, sources, kind, provider, snippets, None, budget, security,
+        query, sources, kind, provider, snippets, None, budget, security, None, cancel,
     )
     .await
 }
 
 /// [`locations`] whose snapshot also covers `salt` (the importer candidate
 /// digest), so a later page goes stale when the salt changes.
+///
+/// With `dispatch`, each call or reference row of the page states the
+/// interface or abstract method it reaches the anchor through
+/// ([`super::through`]), resolved once the page is cut.
 pub(super) async fn salted_locations(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
@@ -154,6 +167,8 @@ pub(super) async fn salted_locations(
     salt: Option<&str>,
     budget: usize,
     security: &octocode_runtime_base::security::ContentSecurity,
+    dispatch: Option<&super::through::Dispatch<'_>>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Value {
     // Defense in depth: the engine already refused unauthorized snippet
     // reads; any location still naming an unauthorized path is dropped.
@@ -198,6 +213,8 @@ pub(super) async fn salted_locations(
             salt,
             budget,
             security,
+            dispatch,
+            cancel,
         };
         location_page(query, sources, &locations, shape).await
     };
@@ -213,46 +230,151 @@ struct LocationShape<'a> {
     budget: usize,
     /// The scanner that redacts the source a byte window is cut from.
     security: &'a octocode_runtime_base::security::ContentSecurity,
+    /// Resolves what each call or reference of the page targets.
+    dispatch: Option<&'a super::through::Dispatch<'a>>,
+    /// The call's cancellation, which the outline parses stop with.
+    cancel: &'a dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 }
 
-/// The page row of the kept, ordered `locations`.
+/// The page row of the kept, ordered `locations`: the answer computed once
+/// ([`kept::Walked`]), its page cut, and the answer kept for the next page.
 async fn location_page(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
     locations: &[Value],
-    LocationShape {
+    shape: LocationShape<'_>,
+) -> Value {
+    let walked = std::sync::Arc::new(walked(query, sources, locations, &shape).await);
+    let Some(start) = snapshots::rest_start(
+        query,
+        shape.kind,
+        &walked.entries,
+        shape.salt,
+        shape.budget,
+        &walked.sizes,
+    ) else {
+        return snapshot_changed(query);
+    };
+    let row = page_of(query, sources, shape.security, &walked, start).await;
+    kept::keep(&row, &walked, &sources.policy().identity());
+    row
+}
+
+/// The whole location answer, each row shown as its page serves it.
+async fn walked(
+    query: &LspSearchQuery,
+    sources: &mut SourceCache<'_>,
+    locations: &[Value],
+    &LocationShape {
         kind,
         provider,
         salt,
         budget,
         security,
-    }: LocationShape<'_>,
-) -> Value {
-    let snapshot = salted_snapshot(query, kind, locations, salt);
-    if snapshot_mismatch(query, &snapshot) {
-        return snapshot_changed(query);
-    }
+        dispatch,
+        cancel,
+    }: &LocationShape<'_>,
+) -> kept::Walked {
     // The files view summarizes per file, so
     // the page unit becomes a file summary.
     let grouped = lsp_search_query::view(query) == "files";
     let mut entries = if grouped {
         group_by_file(locations)
     } else {
-        locations.to_vec()
+        enclosing::annotate(locations.to_vec(), sources, cancel).await
     };
-    let context_lines = lsp_search_query::context_lines(query);
-    // A declaration too long for a page is windowed before the page is cut,
-    // so the cut counts the window.
-    let mut windows = if grouped || context_lines.is_some() {
+    // What each site targets, asked once for the whole answer: the marks
+    // change no row, order or page, and no later page asks the server.
+    let unresolved = match dispatch.filter(|_| !grouped) {
+        Some(dispatch) => super::through::mark_locations(&mut entries, dispatch, sources).await,
+        None => 0,
+    };
+    // The hits of one line, marked alike, are one row.
+    if !grouped {
+        entries = enclosing::merge_lines(entries);
+    }
+    let context_lines = lsp_search_query::context_lines(query).filter(|_| !grouped);
+    // Each row is shown as its page publishes it before the page is cut, so
+    // the cut counts what it serves: its context window (a folded `self`
+    // block states its sites, not their text), and a declaration or a
+    // context window too long for a page as a byte window from its start.
+    if let Some(context_lines) = context_lines {
+        for location in entries.iter_mut().filter(|row| !enclosing::is_folded(row)) {
+            apply_context_lines(location, context_lines, sources).await;
+        }
+    }
+    let windows = if grouped {
         Vec::new()
     } else {
-        byte_window::window_long_declarations(&mut entries, (budget, false), sources, security)
-            .await
+        byte_window::window_long_declarations(
+            &mut entries,
+            (budget, context_lines.is_some()),
+            sources,
+            security,
+        )
+        .await
     };
-    let sizes = location_sizes(&entries, grouped, context_lines);
-    let (range, pagination, next_page) = page_window(
-        lsp_search_query::page(query).unwrap_or(1),
-        &Pages::of(query, budget, &sizes, &snapshot),
+    let sizes = if grouped {
+        plain_sizes(&entries)
+    } else {
+        enclosing::published_sizes(&entries, sources.policy())
+    };
+    let digests = kept::Walked::file_digests(&entries, sources).await;
+    kept::Walked {
+        kind: kind.to_owned(),
+        provider: provider.to_owned(),
+        salt: salt.map(str::to_owned),
+        budget,
+        grouped,
+        context: context_lines.is_some(),
+        locations: locations.to_vec(),
+        entries,
+        windows,
+        sizes,
+        unresolved,
+        digests,
+        replay: std::sync::Mutex::new(None),
+    }
+}
+
+/// The page of `walked` from row `start`.
+async fn page_of(
+    query: &LspSearchQuery,
+    sources: &mut SourceCache<'_>,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    walked: &kept::Walked,
+    start: usize,
+) -> Value {
+    let kept::Walked {
+        kind,
+        provider,
+        salt,
+        budget,
+        grouped,
+        context,
+        locations,
+        entries,
+        windows,
+        sizes,
+        unresolved,
+        ..
+    } = walked;
+    let (grouped, context, budget) = (*grouped, *context, *budget);
+    // The page opens its first row's file group again: priced from there.
+    let mut sizes = sizes.clone();
+    if !grouped && start > 0 {
+        sizes.splice(
+            start..,
+            enclosing::published_sizes(&entries[start..], sources.policy()),
+        );
+    }
+    let (range, pagination, next_page) = snapshots::rest_window(
+        query,
+        (kind.as_str(), salt.as_deref()),
+        entries,
+        (budget, true),
+        &sizes,
+        start,
     );
     let mut page = entries[range.clone()].to_vec();
     // Which rows keep their column, read over every location of the answer
@@ -261,7 +383,7 @@ async fn location_page(
     let shares_line = if grouped {
         Vec::new()
     } else {
-        octocode_tools_shared::same_line::repeated(locations, range.clone(), |location| {
+        octocode_tools_shared::same_line::repeated(entries, range.clone(), |location| {
             (
                 (
                     location.get("uri").and_then(Value::as_str),
@@ -269,7 +391,12 @@ async fn location_page(
                         .pointer("/range/start/line")
                         .and_then(Value::as_u64),
                 ),
-                location.get("value").and_then(Value::as_str),
+                // A folded block shares no line: its sites carry columns.
+                if enclosing::is_folded(location) {
+                    Some(enclosing::FOLDED)
+                } else {
+                    location.get("value").and_then(Value::as_str)
+                },
             )
         })
     };
@@ -284,35 +411,18 @@ async fn location_page(
         // a page counts its file summaries.
         ("files", json!(page))
     } else {
-        // Context lines are read for this page only, not the whole set.
-        if let Some(context_lines) = context_lines {
-            for location in &mut page {
-                apply_context_lines(location, context_lines, sources).await;
-            }
-            // A context window too long for the page is a byte window from
-            // its anchor, as a long declaration is.
-            for window in
-                byte_window::window_long_declarations(&mut page, (budget, true), sources, security)
-                    .await
-                    .into_iter()
-                    .flatten()
-            {
-                line_reads.extend(window.related);
-                unsealed.extend(window.unsealed);
-                declaration_reads.extend(window.read);
-            }
-        } else {
-            for (location, index) in page.iter_mut().zip(range) {
-                let read = match windows.get_mut(index).and_then(Option::take) {
-                    Some(window) => {
-                        line_reads.extend(window.related);
-                        unsealed.extend(window.unsealed);
-                        window.read
-                    }
-                    None => cap_declaration_content(location, budget),
-                };
-                declaration_reads.extend(read);
-            }
+        for (location, index) in page.iter_mut().zip(range.clone()) {
+            let read = match windows.get(index).cloned().flatten() {
+                Some(window) => {
+                    line_reads.extend(window.related);
+                    unsealed.extend(window.unsealed);
+                    window.read
+                }
+                // An explicit context window is shown as asked.
+                None if context => None,
+                None => cap_declaration_content(location, budget),
+            };
+            declaration_reads.extend(read);
         }
         let (judged, added) = judge_content(&mut page, sources, security).await;
         redacted += added;
@@ -323,6 +433,7 @@ async fn location_page(
             .zip(shares_line)
             .map(|((location, judged), shares_line)| {
                 let mut location = public_location(location);
+                enclosing::finish_folded(&mut location);
                 // The numbered text is the judged lines with their numbers.
                 if let (Some(judged), Some(content)) = (judged, location["value"].as_str()) {
                     files.show(judged.path(), content);
@@ -334,7 +445,10 @@ async fn location_page(
             })
             .collect::<Vec<_>>();
         match rows::located_files(page.clone()) {
-            Some(files) => ("files", json!(files)),
+            Some(mut files) => {
+                enclosing::index_files(&mut files);
+                ("files", json!(files))
+            }
             // Rows that name no file are served as built: no step finishes
             // their columns, so none carries a mark.
             None => (
@@ -342,6 +456,7 @@ async fn location_page(
                 json!(
                     page.into_iter()
                         .map(|mut row| {
+                            enclosing::strip(std::slice::from_mut(&mut row));
                             if let Some(fields) = row.as_object_mut() {
                                 octocode_tools_shared::same_line::take_mark(fields);
                             }
@@ -353,6 +468,13 @@ async fn location_page(
         }
     };
     let mut row = location_payload(kind, provider, key, rows, locations, pagination);
+    // Sites the server could not resolve are the answer's: said on its first page.
+    if start == 0 {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut row,
+            super::through::unresolved_warning(*unresolved),
+        );
+    }
     if redacted > 0 {
         octocode_runtime_base::security::mark_redacted(&mut row);
     }

@@ -10,9 +10,9 @@ use super::tests::{FAKE_SERVER_CLIENT, fake_server_pool};
 use crate::lsp_search::lsp_search_query;
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
 use octocode_engine::error::ErrorKind;
-use octocode_engine::lsp::client::NativeLspClient;
-use octocode_engine::lsp::pool::{LspClientPool, LspPoolOptions};
-use octocode_engine::lsp::types::LspLanguageServerConfig;
+use octocode_lsp::client::NativeLspClient;
+use octocode_lsp::pool::{LspClientPool, LspPoolOptions};
+use octocode_lsp::types::LspLanguageServerConfig;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::test_support::checks::{
     Page, Walker, assert_absent, location_rows, paths_in,
@@ -32,11 +32,14 @@ mod fallback_graph;
 mod first_diagnostics;
 mod heritage_fallback;
 mod importers;
+mod kept_walks;
 mod legacy_text;
 mod lifecycle;
 mod receipts;
+mod rust_dispatch;
 mod saved_symbols;
 mod server_text;
+mod through;
 mod warm_repeat;
 mod workspace_symbols;
 

@@ -85,10 +85,7 @@ fn bounded_records_enforce_property_counts_and_values() {
 }
 
 fn pattern_cached(pattern: &str) -> bool {
-    super::super::pattern::pattern_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(pattern)
+    super::super::pattern::has_cached_pattern(pattern)
 }
 
 /// Contract patterns are a fixed set; compiling one per validated string
@@ -269,16 +266,20 @@ fn a_repository_path_states_its_rule_on_every_field() {
                 }"#,
             ),
         ),
-        (
-            "ghCloneRepo",
-            "queries.0.paths.0",
-            json_fixture(r#"{"owner": "o", "repo": "r", "paths": ["../x"]}"#),
-        ),
     ] {
         let shown = first_error(tool, row.clone());
         assert!(shown.starts_with(&format!("{field}: ")), "{row}: {shown}");
         assert!(shown.contains(RULE), "{row}: {shown}");
     }
+    // ghCloneRepo `paths` is judged per row by the tool (one bad path fails
+    // its row, never the batch; tool-github `gh_clone_repo/tests/sparse.rs`
+    // states its rule), so the batch contract admits it.
+    let rows = crate::contracts::prepare_rows(
+        "ghCloneRepo",
+        json!({"queries": [json_fixture(r#"{"owner": "o", "repo": "r", "paths": ["../x"]}"#)]}),
+    )
+    .expect("the row's own check judges a clone path");
+    assert!(rows.iter().all(Result::is_ok), "{rows:?}");
 }
 
 /// The rule is read from what the pattern does, so only a pattern that behaves
@@ -501,4 +502,32 @@ fn a_malformed_clasify_row_names_its_rule_and_fix() {
     );
     let shown = first_error("clasify", choice.clone());
     assert!(!shown.contains("A noul question"), "{choice}: {shown}");
+}
+
+/// A query field sent inside a nested object of the same row (`limit`
+/// inside `filters`) is refused with where it goes: beside that object, in
+/// the query, not as a field of the object.
+#[test]
+fn a_query_field_sent_inside_filters_is_said_to_go_beside_them() {
+    for (tool, row) in [
+        (
+            "ghSearchRepo",
+            json_fixture(
+                r#"{"operation": "search", "keywords": ["cache"], "filters": {"language": "Rust", "limit": 5}}"#,
+            ),
+        ),
+        (
+            "ghSearchHistory",
+            json_fixture(
+                r#"{"operation": "pullRequest", "owner": "o", "repo": "r", "filters": {"limit": 5}}"#,
+            ),
+        ),
+    ] {
+        let shown = first_error(tool, row.clone());
+        assert!(shown.contains("'limit'"), "{tool}: {shown}");
+        assert!(
+            shown.contains("query field") && shown.contains("beside filters"),
+            "{tool}: {shown}"
+        );
+    }
 }

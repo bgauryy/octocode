@@ -1,6 +1,7 @@
 //! An empty code search: the scope check, its leads and its default hints.
 use super::requested_ref;
 use crate::gh_search_code::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem};
+use crate::gh_shared::ensure_calls;
 use crate::qualifier_keywords::{Qualifier, qualifier, set_to};
 use octocode_github::ProviderError;
 use octocode_github::{
@@ -8,7 +9,6 @@ use octocode_github::{
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::Continuation;
-use octocode_tools_shared::gh_shared::ensure_calls;
 use serde_json::{Value, json};
 
 /// GitHub answers a code search of a login that does not exist with an empty,
@@ -152,7 +152,7 @@ fn add_owner_lead(
         "No indexed match across the owner is unproven absence: the index may not cover every repository; list them with the related[] ghSearchRepo request, then search or read one.",
     );
     ensure_calls(value);
-    value["calls"]["ownerRepositories"] = octocode_tools_shared::gh_shared::owner_listing(owner);
+    value["calls"]["ownerRepositories"] = crate::gh_shared::owner_listing(owner);
 }
 
 /// A `match:"path"` search whose keywords read as code (spaces or syntax

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use crate::page_memo::PageMemo;
 use crate::source_view::extraction::OMISSION_LINE;
-use octocode_engine::minify::apply::{AS_IS_REASON, Lexing, WhitespaceOnly, compact_view, lex};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::numbered::{GAP, push_numbered};
+use octocode_syntax::minify::apply::{AS_IS_REASON, Lexing, WhitespaceOnly, compact_view, lex};
 
 /// Where each source's comments and literals are, by its digest and path, so
 /// later pages lay out lines without parsing again. Only byte offsets are
 /// kept, never source text.
-static LEXINGS: PageMemo<Arc<Lexing>> = PageMemo::new();
+static LEXINGS: PageMemo<Arc<Lexing>> = PageMemo::reusable();
 
 /// `viewFallback.reason` of a compact read served as content: compact kept
 /// no fewer bytes than the content view of the same lines.
@@ -17,15 +17,15 @@ pub(super) const NOT_SMALLER: &str = "not-smaller";
 
 /// `viewFallback.reason` of a view not made because its source's parse is
 /// estimated to need more memory than the budget
-/// ([`octocode_engine::structural::parse_cost`]): no outline, and no compact
+/// ([`octocode_syntax::structural::parse_cost`]): no outline, and no compact
 /// layout, which lexes with the same grammar.
 pub(super) const TOO_LARGE: &str = "too-large";
 
 /// Whether a parse of `source` is estimated past the memory budget: a
 /// one-line minified file holds as many tokens as a far longer file.
 pub(super) fn too_large(source: &str) -> bool {
-    octocode_engine::structural::parse_cost(source.as_bytes())
-        > octocode_engine::structural::parse_budget()
+    octocode_syntax::structural::parse_cost(source.as_bytes())
+        > octocode_syntax::structural::parse_budget()
 }
 
 /// Why a rendered compact view holds what compaction removes elsewhere.
@@ -48,7 +48,7 @@ impl Unreduced {
 }
 
 /// The bytes the content view serves for `selected`: each line under its
-/// source number's gutter (`N\t`), an omission between windows as the gap
+/// source number's gutter (`N:`), an omission between windows as the gap
 /// line, as the response numbers them.
 pub(super) fn content_bytes(selected: &str, source_lines: Option<&[usize]>) -> usize {
     let gutter = |number: usize| {
@@ -83,6 +83,56 @@ pub(super) fn render(
     source_lines: Option<&[usize]>,
     cancel: &impl CancellationCheck,
 ) -> Option<(String, Option<Unreduced>)> {
+    rendered(full_source, selected, path, source_lines, cancel)
+        .map(|view| (view.text, view.unreduced))
+}
+
+/// A compact view as served, and where each kept line's text sits in it.
+pub(super) struct Rendered {
+    pub(super) text: String,
+    pub(super) unreduced: Option<Unreduced>,
+    /// Each kept line's source number and the bytes of `text` after its
+    /// gutter, its newline included, in order.
+    pub(super) rows: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+impl Rendered {
+    /// The text of each selected source line as this view shows it, one
+    /// line per selected line (an omission between windows skipped): a
+    /// line the view removed is empty. Lines a match comparison sets beside
+    /// the selection itself.
+    pub(super) fn lines_of(&self, source_lines: &[usize]) -> String {
+        let mut rows = self.rows.iter().peekable();
+        let mut lines = String::with_capacity(self.text.len());
+        for &number in source_lines
+            .iter()
+            .filter(|&&number| number != OMISSION_LINE)
+        {
+            while rows.peek().is_some_and(|(line, _)| *line < number) {
+                rows.next();
+            }
+            if let Some((_, bytes)) = rows.next_if(|(line, _)| *line == number) {
+                lines.push_str(
+                    self.text
+                        .get(bytes.clone())
+                        .unwrap_or_default()
+                        .trim_end_matches('\n'),
+                );
+            }
+            lines.push('\n');
+        }
+        lines
+    }
+}
+
+/// [`render`], keeping where each kept line sits.
+pub(super) fn rendered(
+    full_source: &str,
+    selected: &str,
+    path: &str,
+    source_lines: Option<&[usize]>,
+    cancel: &impl CancellationCheck,
+) -> Option<Rendered> {
     let source = if source_lines.is_some() {
         full_source
     } else {
@@ -98,26 +148,40 @@ pub(super) fn render(
         view.whitespace_only.map(Unreduced::WhitespaceOnly)
     };
     let mut output = String::with_capacity(source.len());
+    let mut rows = Vec::new();
+    let mut push = |output: &mut String, line: usize, text: &str| {
+        push_numbered(output, line, "");
+        rows.push((line, output.len()..output.len() + text.len()));
+        output.push_str(text);
+    };
     let Some(wanted) = source_lines else {
         for row in &view.lines {
-            push_numbered(&mut output, row.line, &row.text);
+            push(&mut output, row.line, &row.text);
         }
-        return Some((output, unreduced));
+        return Some(Rendered {
+            text: output,
+            unreduced,
+            rows,
+        });
     };
-    let mut rows = view.lines.iter().peekable();
+    let mut kept = view.lines.iter().peekable();
     for &number in wanted {
         if number == 0 {
             output.push_str(GAP);
             continue;
         }
-        while rows.peek().is_some_and(|row| row.line < number) {
-            rows.next();
+        while kept.peek().is_some_and(|row| row.line < number) {
+            kept.next();
         }
-        if let Some(row) = rows.next_if(|row| row.line == number) {
-            push_numbered(&mut output, row.line, &row.text);
+        if let Some(row) = kept.next_if(|row| row.line == number) {
+            push(&mut output, row.line, &row.text);
         }
     }
-    Some((output, unreduced))
+    Some(Rendered {
+        text: output,
+        unreduced,
+        rows,
+    })
 }
 
 /// `source`'s lexing, from the store when an earlier page made it. A parse

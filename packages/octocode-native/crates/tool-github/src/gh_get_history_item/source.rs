@@ -1,11 +1,14 @@
 //! The provider seam of one history-item read: the transport and the scanner
-//! that redacts every `body` GitHub returns, once, where it enters. Order is
-//! redact -> reduce (`matchString`) -> paginate: a filter, a preview or a
-//! character window sees only the redacted text, so a secret is never shown in
-//! part by a window edge and a match never lands inside one.
+//! that redacts every `body` GitHub returns, once, where it enters, then
+//! keeps of it what a reader sees ([`super::text::shown`]). Order is
+//! redact -> show -> reduce (`matchString`) -> paginate: a filter, a preview
+//! or a character window sees only the redacted, shown text, so a secret is
+//! never shown in part by a window edge, a match never lands inside one, and
+//! no view holds text a rendered body hides.
 use super::SCAN_PATH;
 use octocode_github::{GitHubTransport, ProviderError};
-use octocode_runtime_base::security::scan::{ContentScan, sanitize_provider_text};
+use octocode_providers::scan::sanitize_provider_text;
+use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,7 +45,7 @@ impl<'a> Source<'a> {
     }
 
     /// This source with the row's own decision on which files' patches it
-    /// shows: the path policy of the call, which a user's opt-in lifts.
+    /// shows: the call's unconditional credential denylist.
     pub(super) fn withholding(mut self, withholds: Withholds<'a>) -> Self {
         self.withholds = Some(withholds);
         self
@@ -72,7 +75,8 @@ impl<'a> Source<'a> {
     }
 
     /// Every `body` string under `value` (an item, or a list of them) redacted
-    /// whole, by the scanner that guards the response, and every changed
+    /// whole, by the scanner that guards the response, then cut to what a
+    /// reader sees of it ([`super::text::shown::body`]), and every changed
     /// file's raw `patch` redacted as that file's text (its `filename` is the
     /// path, so the file's own rules apply) before any view numbers its lines:
     /// redaction reads source text, never formatted text.
@@ -93,7 +97,12 @@ impl<'a> Source<'a> {
                     .map(str::to_owned);
                 for (key, child) in fields.iter_mut() {
                     match child {
-                        Value::String(text) if key == "body" => self.redact(text, SCAN_PATH)?,
+                        Value::String(text) if key == "body" => {
+                            self.redact(text, SCAN_PATH)?;
+                            if let std::borrow::Cow::Owned(shown) = super::text::shown::body(text) {
+                                *text = shown;
+                            }
+                        }
                         Value::String(text) if key == "patch" => {
                             self.redact(text, filename.as_deref().unwrap_or(SCAN_PATH))?;
                         }

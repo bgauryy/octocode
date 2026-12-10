@@ -113,7 +113,7 @@
       "tokenPriority": 0,
       "credential": true,
       "type": "key",
-      "displayDefault": "unset (npx -y octocode-mcp auth login also works)",
+      "displayDefault": "unset (npx -y @octocodeai/octocode-mcp auth login also works)",
       "group": "GitHub",
       "description": "GitHub CLI token"
     },
@@ -122,7 +122,7 @@
       "tokenPriority": 1,
       "credential": true,
       "type": "key",
-      "displayDefault": "unset (npx -y octocode-mcp auth login also works)",
+      "displayDefault": "unset (npx -y @octocodeai/octocode-mcp auth login also works)",
       "group": "GitHub",
       "description": "GitHub Actions token"
     },
@@ -312,7 +312,7 @@
           "type": "path",
           "default": null,
           "displayDefault": "<workspace>/.octocode/graph",
-          "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
+          "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
           "notes": "Home-only, so a repository cannot choose where Octocode writes.",
           "env": {
             "name": "OCTOCODE_GRAPH_HOME",
@@ -373,7 +373,7 @@
         "enableSecurity": {
           "type": "boolean",
           "default": false,
-          "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
+          "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
           "notes": "Home-only, so a repository can turn it off for MCP but cannot turn it on.",
           "env": {
             "name": "OCTOCODE_ENABLE_SECURITY",
@@ -408,7 +408,7 @@
             "off",
             "auto"
           ],
-          "description": "Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.",
+          "description": "Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto.",
           "env": {
             "name": "OCTOCODE_LSP_AUTO_INSTALL",
             "dotenv": "home",
@@ -418,7 +418,7 @@
         "trustProjectConfig": {
           "type": "boolean",
           "default": false,
-          "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries.",
+          "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries.",
           "env": {
             "name": "OCTOCODE_TRUST_PROJECT_LSP_CONFIG",
             "dotenv": "home"
@@ -442,7 +442,7 @@
             "all",
             "off"
           ],
-          "description": "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+          "description": "Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold.",
           "env": {
             "name": "OCTOCODE_LSP_PREWARM",
             "normalize": "lower"
@@ -473,13 +473,22 @@
             "workspaceNarrowsTo": "true"
           }
         },
+        "minifyDefault": {
+          "type": "boolean",
+          "default": false,
+          "description": "false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.",
+          "env": {
+            "name": "OCTOCODE_MINIFY_DEFAULT"
+          }
+        },
         "mcpResult": {
           "type": "enum",
           "values": [
             "json",
-            "text"
+            "text",
+            "yaml"
           ],
-          "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON.",
+          "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON; yaml sends the JSON result's same tree as YAML, multi-line text as literal blocks without escapes.",
           "env": {
             "name": "OCTOCODE_MCP_RESULT",
             "normalize": "lower",
@@ -488,30 +497,19 @@
         }
       }
     },
-    "security": {
-      "title": "Security",
-      "fields": {
-        "credentialFiles": {
-          "type": "enum",
-          "typeName": "CredentialFilesPolicy",
-          "values": [
-            "withhold",
-            "allow"
-          ],
-          "description": "Whether local read and search tools may read the known credential files (.env and .env.*, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace and allowed paths so results match ripgrep. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved local results in memory, so a cursor ends with its process.",
-          "notes": "Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.",
-          "env": {
-            "name": "OCTOCODE_CREDENTIAL_FILES",
-            "dotenv": "home",
-            "normalize": "lower",
-            "workspaceNarrowsTo": "withhold"
-          }
-        }
-      }
-    },
     "storage": {
       "title": "Runtime storage",
       "fields": {
+        "cache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.",
+          "env": {
+            "name": "OCTOCODE_CACHE",
+            "dotenv": "home",
+            "workspaceNarrowsTo": "false"
+          }
+        },
         "mode": {
           "type": "enum",
           "typeName": "StorageMode",
@@ -530,7 +528,7 @@
         "cloneCacheLimit": {
           "type": "string",
           "default": "5GiB",
-          "description": "Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): \"5GiB\", \"512MiB\", \"1073741824\". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the one just published stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.",
+          "description": "Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): \"5GiB\", \"512MiB\", \"1073741824\". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.",
           "env": {
             "name": "OCTOCODE_CLONE_CACHE_LIMIT",
             "dotenv": "home",

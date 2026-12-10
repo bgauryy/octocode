@@ -167,10 +167,27 @@ pub(super) fn get(snapshot: &str, policy: &str) -> Option<Arc<super::walked::Wal
     STORE.current(snapshot, policy)
 }
 
-/// Keep `walk` of `root` for the pages after the first.
+/// The store key of the first page of a query: its digest, apart from any
+/// snapshot (which a walk's rows name only once it is done).
+pub(super) fn query_key(digest: &str) -> String {
+    format!("query:{digest}")
+}
+
+/// The walk a repeated first page of the same query may reuse while its proof
+/// holds; none inside a cache-bypass scope.
+pub(super) fn get_query(key: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
+    if octocode_io::memo::is_cache_bypassed() {
+        return None;
+    }
+    STORE.current(key, policy)
+}
+
+/// Keep `walk` of `root` under `snapshot` for the pages after the first and,
+/// when `query` is given, under the first page's query key for a repeat of it.
+/// The walk is shared; the second entry is charged its proof alone.
 pub(super) fn put(
-    snapshot: String,
-    policy: String,
+    (snapshot, query): (Option<String>, Option<String>),
+    policy: &str,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     root: &std::path::Path,
     walk: &Arc<super::walked::Walked>,
@@ -178,13 +195,20 @@ pub(super) fn put(
     let Some(proof) = walk.proof(root, paths) else {
         return;
     };
-    let bytes = walk.weight()
-        + if walk.shares_proof() {
-            0
-        } else {
-            proof.weight()
-        };
-    STORE.put_proven(snapshot, policy, bytes, proof, Arc::clone(walk));
+    let proof_bytes = proof.weight();
+    let whole = walk.weight() + if walk.shares_proof() { 0 } else { proof_bytes };
+    let mut first = true;
+    for key in [query, snapshot].into_iter().flatten() {
+        let bytes = if first { whole } else { proof_bytes };
+        first = false;
+        STORE.put_proven(
+            key,
+            policy.to_owned(),
+            bytes,
+            proof.clone(),
+            Arc::clone(walk),
+        );
+    }
 }
 
 pub(super) fn evict(snapshot: &str) {

@@ -6,7 +6,7 @@ fn secondary_ms(waits: &ClientWaits) -> i64 {
     waits
         .summed()
         .iter()
-        .filter(|wait| wait.kind == octocode_contract_base::ClientWaitKind::SecondaryLimit)
+        .filter(|wait| wait.kind == ClientWaitKind::SecondaryLimit)
         .map(|wait| wait.ms)
         .sum()
 }
@@ -133,7 +133,6 @@ async fn oauth_admission_holds_permits_and_honors_cancellation_and_shared_cooldo
 /// queue is routine spacing.
 #[test]
 fn git_admission_waits_land_on_the_row_by_cause() {
-    use octocode_contract_base::ClientWaitKind;
     let ms = |context: &crate::RequestContext, kind: ClientWaitKind| {
         context
             .waits
@@ -218,7 +217,6 @@ fn git_gate_fails_fast_on_long_cooldown() {
 /// rate-limit facts, waiting nothing.
 #[test]
 fn git_admission_waits_out_a_long_cooldown_that_ends_before_the_deadline() {
-    use octocode_contract_base::ClientWaitKind;
     let secondary = |context: &crate::RequestContext| {
         context
             .waits

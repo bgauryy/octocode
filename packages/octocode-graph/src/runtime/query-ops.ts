@@ -313,6 +313,33 @@ export function fileRecords(I: QueryIndex, { args }: QueryArgs): OpResult {
   };
 }
 
+function impactConfirm(
+  I: QueryIndex,
+  seeds: string[],
+  weak: number
+): NextCalls['confirm'] {
+  const crossChunkUnconfirmed =
+    (I.D.chunks?.length ?? 0) > 1 && I.D.callStats?.lsp !== 'ok';
+  if (weak <= 0 && !crossChunkUnconfirmed) return undefined;
+  const seedSet = new Set(seeds);
+  const isExported = (s: { exported?: boolean }) => s.exported !== false;
+  const symbols = (I.D.symbols ?? [])
+    .filter(s => seedSet.has(fileOf(s.id)) && isExported(s) && s.line != null)
+    .slice(0, 5);
+  if (!symbols.length) return undefined;
+  return {
+    tool: 'lspSearch',
+    input: {
+      queries: symbols.map(s => ({
+        operation: 'references' as const,
+        path: sourcePath(I, fileOf(s.id)),
+        symbolName: s.name.split('.').pop() ?? s.name,
+        line: s.line!,
+      })),
+    },
+  };
+}
+
 export function impact(I: QueryIndex, { args, depth }: QueryArgs): OpResult {
   const seeds = seedFiles(I, args);
   const label = seeds.join(', ');
@@ -328,9 +355,11 @@ export function impact(I: QueryIndex, { args, depth }: QueryArgs): OpResult {
   const summary = r.rows.length
     ? `${plural(r.rows.length, 'file')} ${r.rows.length === 1 ? 'depends' : 'depend'} on ${label}${depth ? ` within depth ${depth}` : ' transitively'} (${depthText(stats.byDepth)}) across ${plural(chunks, 'chunk')}`
     : `nothing depends on ${label}`;
+  const confirm = impactConfirm(I, seeds, weak);
   return {
     ...r,
     stats,
+    ...(confirm && { next: { confirm } }),
     summary: `${summary}${weakNote(weak)}${typeNote(I, r.rows)}`,
   };
 }
@@ -1018,7 +1047,8 @@ function symbolCalls(
     .filter(([u, v]) => u !== v);
   const via = countBy(rows, 'via');
   const files = new Set(rows.map(r => r.id));
-  const coverage = dir === 'callers' ? callerCoverage(I, sym) : null;
+  const coverage =
+    dir === 'callers' ? callerCoverage(I, sym) : calleeCoverage(I, sym);
   // With --tests, callers count the ones in test files: 0 means no test calls the symbol directly.
   const fromTests =
     dir === 'callers' && I.tests ? rows.filter(r => r.test) : null;
@@ -1068,7 +1098,7 @@ export interface NextCalls {
     tool: 'lspSearch';
     input: {
       queries: {
-        operation: 'callers';
+        operation: 'callers' | 'callees' | 'references';
         path: string;
         symbolName: string;
         line: number;
@@ -1118,6 +1148,16 @@ interface CallerCoverage {
   partialReasons?: string[];
   next?: { confirm: NextCalls['confirm'] };
 }
+const NON_CALLABLE_KINDS = new Set([
+  'interface',
+  'type',
+  'typeAlias',
+  'enum',
+  'variable',
+  'const',
+  'property',
+]);
+
 function callerCoverage(I: QueryIndex, sym: string): CallerCoverage {
   const info = I.symbols().byId.get(sym);
   const file = I.file.get(fileOf(sym));
@@ -1136,6 +1176,9 @@ function callerCoverage(I: QueryIndex, sym: string): CallerCoverage {
     warnings.push(
       'calls inside Rust macros other than std forwarding macros (assert_eq!, format!), json! values and join!/try_join! arguments (a macro_rules! body, select!, a proc macro) are visible only to the language server'
     );
+  const operation = NON_CALLABLE_KINDS.has(info?.kind ?? '')
+    ? ('references' as const)
+    : ('callers' as const);
   const confirm: NextCalls['confirm'] =
     info?.line != null
       ? {
@@ -1143,7 +1186,7 @@ function callerCoverage(I: QueryIndex, sym: string): CallerCoverage {
           input: {
             queries: [
               {
-                operation: 'callers',
+                operation,
                 path: sourcePath(I, fileOf(sym)),
                 symbolName: info.name.split('.').pop() ?? info.name,
                 line: info.line,
@@ -1156,6 +1199,44 @@ function callerCoverage(I: QueryIndex, sym: string): CallerCoverage {
     warnings,
     partialReasons: ['callersNotProbed'],
     ...(confirm && { next: { confirm } }),
+  };
+}
+
+function calleeCoverage(I: QueryIndex, sym: string): CallerCoverage | null {
+  const info = I.symbols().byId.get(sym);
+  if (!info?.line || NON_CALLABLE_KINDS.has(info.kind ?? '')) return null;
+  const file = I.file.get(fileOf(sym));
+  const stats = I.D.callStats;
+  if (stats?.scope === 'all callable declarations' && stats.lsp === 'ok')
+    return null;
+  const isRust = file?.language === 'rust' || fileOf(sym).endsWith('.rs');
+  const unconfirmed =
+    isRust ||
+    (stats?.lsp !== undefined && stats.lsp !== 'ok') ||
+    (I.D.chunks?.length ?? 0) > 1;
+  if (!unconfirmed) return null;
+  const warnings: string[] = [];
+  if (isRust)
+    warnings.push(
+      'calls inside Rust macros other than std forwarding macros (assert_eq!, format!), json! values and join!/try_join! arguments (a macro_rules! body, select!, a proc macro) are visible only to the language server'
+    );
+  return {
+    warnings,
+    next: {
+      confirm: {
+        tool: 'lspSearch',
+        input: {
+          queries: [
+            {
+              operation: 'callees',
+              path: sourcePath(I, fileOf(sym)),
+              symbolName: info.name.split('.').pop() ?? info.name,
+              line: info.line,
+            },
+          ],
+        },
+      },
+    },
   };
 }
 export const callers: Op = (I, q) => symbolCalls(I, q, 'callers');

@@ -25,7 +25,7 @@ impl Operation<'_, '_> {
                 .get_hover(self.path.to_owned(), self.line, self.character),
         )
         .await?
-        .unwrap_or(Value::Null);
+        .unwrap_or_default();
         let named = !hover.is_null() && !hover.to_string().contains(UNRESOLVED_TYPE);
         let definition = match self.location_request(LocationRequest::Definition).await {
             Ok(found) => found,
@@ -63,7 +63,7 @@ impl Operation<'_, '_> {
 pub(super) struct EmptyType {
     pub(super) resolved: Option<AnchorResolved>,
     /// The anchor's own type declaration, when the anchor is one.
-    pub(super) declaration: Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+    pub(super) declaration: Vec<octocode_lsp::types::LspCodeSnippet>,
 }
 
 /// Rust item keywords that declare a type.

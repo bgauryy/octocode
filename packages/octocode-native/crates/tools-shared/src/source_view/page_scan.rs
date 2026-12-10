@@ -1,6 +1,6 @@
 //! The secret scan of one returned page and the warnings it raises.
 
-use super::pagination::{Edges, LongLines, SourceLines, page_within};
+use super::pagination::{Edges, Gaps, LongLines, SourceLines, page_within};
 use octocode_contract_types::LocalFetchQuery;
 
 /// One returned page after the secret scan.
@@ -30,6 +30,8 @@ pub(super) struct PageWindow<'a> {
     pub(super) long_lines: Option<LongLines<'a>>,
     /// Where the view sits in the view it was cut from.
     pub(super) edges: Edges,
+    /// Which view lines are separators between windows.
+    pub(super) gaps: Gaps<'a>,
 }
 
 /// Cut the page from its view. Every view is cut from a source redacted whole
@@ -44,9 +46,10 @@ pub(super) fn page_of(cut: &PageWindow<'_>) -> ScannedPage {
         source_lines,
         long_lines,
         edges,
+        gaps,
     } = *cut;
     ScannedPage {
-        page: page_within(view, query, budget, source_lines, long_lines, edges),
+        page: page_within(view, query, budget, source_lines, long_lines, edges, gaps),
         redacted: false,
         redactions: 0,
         empty: view.is_empty(),

@@ -128,13 +128,17 @@ impl ToolId {
         matches!(self, Self::LocalFetch | Self::GhGetFileContent)
     }
 
-    /// Query field that can supply this top-level output field as an echo.
-    /// Repository search retains the owner its provider returned as identity.
-    /// A file read pinned by ref can recover its matching commit from that ref.
+    /// Query field that can supply this top-level output field as an echo:
+    /// a row leaves out a field equal to its request's (the reading rule
+    /// takes it from the request), as every tool does for its owner, repo
+    /// and path. A file read pinned by ref can recover its matching commit
+    /// from that ref. A listing (local or a repository's) names every entry
+    /// from its `path`, so a reply states it: an entry copied with it opens
+    /// without the request.
     #[must_use]
     pub fn echo_query_field(self, output_field: &str) -> Option<&str> {
         match (self, output_field) {
-            (Self::GhSearchRepo, "owner") => None,
+            (Self::StructureSearch | Self::GhStructure, "path") => None,
             (Self::GhGetFileContent, "commitSha") => Some("ref"),
             _ => Some(output_field),
         }

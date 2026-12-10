@@ -149,7 +149,7 @@ fn kinds_that_leave_out_an_exact_name_say_so_instead_of_matching_substrings() {
         let warnings = out["warnings"].to_string();
         assert!(
             warnings.contains(
-                "kinds function leaves out every declaration named decide: 2 of kind method. Add method to kinds to list them."
+                "symbolKinds function leaves out every declaration named decide: 2 of kind method. Add method to symbolKinds to list them."
             ),
             "{out}"
         );

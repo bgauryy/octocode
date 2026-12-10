@@ -101,6 +101,7 @@ async fn search_walks_reach_every_hit_once_with_source_coordinates() {
                         }
                         let joined=declared.borrow().get(&path).cloned().unwrap_or(Value::Null);
                         for matched in file["matches"].as_array().expect("matches") {
+                            let matched=&crate::support::hit_object(matched);
                             let owner=matched.get("enclosing").and_then(serde_json::Value::as_u64).and_then(|owner|joined.get(usize::try_from(owner).ok()?)).unwrap_or_else(||panic!("each hit retains enclosing evidence: {matched}, {file}"));
                             // A declaration is a line-first outline string (Q5, formed by the hoist stage).
                             let owner=owner.as_str().and_then(octocode_runtime_base::response::symbol_outline::outline_row).map_or_else(||owner.clone(),|(_,row)|row);
@@ -138,14 +139,12 @@ async fn structure_walks_reach_every_file_once_in_listing_and_tree_views() {
             let rows=walk(&runtime,mcp,"structureSearch",json!({"operation":operation,"path":workspace.workspace,"include":["**/*.rs"],"maxDepth":4}),4000,|value| {
                 let mut paths=Vec::new();
                 for result in value["results"].as_array().expect("results") {
-                    for group in result["data"]["files"].as_array().into_iter().flatten() {
-                        for entry in group["files"].as_array().expect("entries") {
-                            let entry=entry.as_str().expect("entry");
-                            if entry.ends_with('/') { continue; }
-                            let name=entry.strip_suffix(')').and_then(|entry|entry.rsplit_once(" (")).map_or(entry,|(name,_)|name);
-                            paths.push(format!("{}/{name}",group["dir"].as_str().expect("dir")));
-                        }
-                    }
+                    // Each page names its entries as row paths.
+                    paths.extend(
+                        crate::support::listed_paths(&result["data"])
+                            .into_iter()
+                            .filter(|path| !path.ends_with('/')),
+                    );
                 }
                 paths
             }).await;

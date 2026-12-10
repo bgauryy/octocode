@@ -41,7 +41,7 @@ known-key lists.
 
 - `src/home.ts` owns `OCTOCODE_HOME` and the platform default.
 - `src/dotenv.ts` owns `.env` parsing, precedence, propagation, protected keys, and workspace override restrictions.
-- `.octocoderc` parsing and setting resolution are native (`npx octocode-mcp config` shows the result).
+- `.octocoderc` parsing and setting resolution are native (`npx @octocodeai/octocode-mcp config` shows the result).
 - The root export exposes generated `CONFIG_FIELDS` and `DEFAULT_CONFIG` for configuration editors.
 - Native management uses the same metadata to validate edits and redact secret values.
 - The CLI transports management requests without adding a second configuration model.
@@ -62,7 +62,6 @@ change for every consumer:
 ```text
 core Zod schemas ── buildEnforcementContractIr ──▶ contract/tool-contract.json ─┐
       ├── buildNativeParityFixtures ─────────────▶ contract/contract-fixtures.json├─ embedded by
-      ├── provenance (core version, fingerprint, sha) ▶ contract/provenance.json ─┤  octocode-native
       └── tool-contract/bundle.ts ──▶ contract/tool-types.schema.json             │  build.rs, in place
             └── tool-contract/rust.ts (typify) ▶ contract/tool_types.rs ──────────┤
                                                contract/tool_types_base.rs ─────┘
@@ -70,8 +69,9 @@ core Zod schemas ── buildEnforcementContractIr ──▶ contract/tool-contr
 
 Native keeps no copy, pin, or regeneration script: cargo reruns `build.rs`
 when `contract/` changes, and the build fails if the files disagree on the
-fingerprint. `check:core-contract-sync:published` compares `contract/` with the
-npm-published core pinned at the repo root and gates releases.
+fingerprint. The contract itself owns that fingerprint; package-version
+bookkeeping is not a build input. `check:core-contract-sync:published` compares
+it with the npm-published core dependency and gates releases.
 
 **Naming is owned by core.** Each tool yields `<Tool>Query` (one row),
 `<Tool>Input` (bulk envelope), and `<Tool>Output` (result envelope). A schema
@@ -103,8 +103,10 @@ encode-only (`rust-serde.ts`). The types native names through
 shared conversion error; `tool_types.rs` re-exports them, so each has one
 definition.
 
-Both Rust headers carry the core contract fingerprint; `tool_types.rs` also pins the bundle's SHA-256,
-and `--check` regenerates and compares the complete body as well as the header.
+Both Rust headers carry the core contract fingerprint; `tool_types.rs` also pins the bundle's SHA-256.
+Development builds use `--check=fast` to compare all generated JSON and both Rust headers without running typify.
+Release builds, `check:tool-contract` (`--check`), package verification and the repo gates regenerate and compare both
+complete Rust bodies too: matching headers alone cannot detect a hand-edited body or generator change.
 Both config and tool generation write only changed files through `scripts/generated-files.ts`,
 preserving Cargo's freshness checks when their contracts are unchanged.
 Regenerating needs `cargo install cargo-typify --version 0.8.0 --locked`. Where core's
@@ -114,7 +116,7 @@ tightening a payload shape is a core schema change, never a hand-written type.
 ## Invariants
 
 - Importing the library performs no environment mutation.
-- For each environment key: non-empty process value → workspace `.octocode/.env` → home `.env`. GitHub and classification credentials follow this order.
+- For each environment key: non-empty process value → workspace `.octocode/.env` → home `.env`. For API keys and GitHub credentials, the order is process → home `.env` → workspace `.octocode/.env` (home wins; a workspace file only fills a key the home file lacks). Classification credentials (`OCTOCODE_TYPESAFE_KEY`) are home-only: process → home `.env`.
 - Workspace dotenv loads by default. Node hosts may explicitly opt out with `trusted:false`; native `trustedProject` remains separate permission for executable LSP configuration.
 - Process bootstrap keys stay blocked in both files. Home-only keys are skipped in a workspace `.env`, except the narrowing values the contract allows. A present-but-blank process `OCTOCODE_TYPESAFE_KEY` stays an explicit opt-out.
 - Credential source priority applies across aliases before alias priority within the same source; token discovery, refresh, and storage remain native responsibilities.

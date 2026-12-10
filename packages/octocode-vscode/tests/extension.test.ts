@@ -143,7 +143,7 @@ describe('extension command integration', () => {
       );
       expect(config.servers.octocode.args).toEqual([
         '-y',
-        'octocode-mcp@latest',
+        '@octocodeai/octocode-mcp@latest',
       ]);
       expect(config).not.toHaveProperty('mcpServers');
       await expect(fs.stat(path.join(base, 'Claude'))).rejects.toMatchObject({
@@ -237,7 +237,7 @@ describe('extension command integration', () => {
         mcpServers: {
           octocode: {
             command: 'npx',
-            args: ['octocode-mcp@latest'],
+            args: ['@octocodeai/octocode-mcp@latest'],
             type: 'stdio',
             env: { OTHER: 'keep', GITHUB_TOKEN: 'old' },
             disabled: true,
@@ -251,7 +251,7 @@ describe('extension command integration', () => {
       .octocode;
     expect(server.env).toEqual({ OTHER: 'keep', OCTOCODE_ENABLE_LOCAL: 'true' });
     expect(server.disabled).toBe(true);
-    expect(server.args).toEqual(['-y', 'octocode-mcp@latest']);
+    expect(server.args).toEqual(['-y', '@octocodeai/octocode-mcp@latest']);
   });
 
   it('serializes starts while credentials are loading', async () => {

@@ -6,10 +6,7 @@
 #[cfg(test)]
 use super::format::GraphTables;
 use super::format::{Confidence, EdgeKind, EdgeRec, FLAG_EXPORTED, NONE, NodeKind, ProvenanceRec};
-use super::{
-    Channel, GRAPH_FILE, GraphOutput, LATEST_FILE, MANIFEST_FILE, Resume, graph_home,
-    list_snapshots,
-};
+use super::{Channel, GRAPH_FILE, GraphOutput, MANIFEST_FILE, Resume, graph_home, list_snapshots};
 use crate::ast_graph::types::DiagnosticCode;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -30,11 +27,14 @@ mod health;
 mod lean;
 mod load;
 mod lookup;
+mod map;
 mod options;
 pub(super) mod package_above;
 mod paging;
+mod place;
 mod references;
 pub mod saved;
+mod shape;
 mod shown;
 mod sites;
 mod snapshots;
@@ -53,6 +53,7 @@ use paging::*;
 pub(crate) use paging::{query_row, typed_row};
 pub use saved::SavedRows;
 pub use snapshots::SnapshotReads;
+pub(in crate::ast_graph::store) use snapshots::Tables;
 use walks::*;
 use window::*;
 
@@ -117,6 +118,7 @@ operations! {
     Walk => "walk",
     Cycles => "cycles",
     Hubs => "hubs",
+    Map => "map",
     Cochange => "cochange",
     Diagnostics => "diagnostics",
     Witnesses => "witnesses",
@@ -135,7 +137,7 @@ struct Graph {
     page_budget: Option<usize>,
     explicit_path: Option<PathBuf>,
     id: String,
-    manifest: Value,
+    manifest: std::sync::Arc<Value>,
     t: snapshots::Tables,
     selective: Option<std::cell::RefCell<super::format::SnapshotReader>>,
     /// The reads and integrity checks behind a query: test evidence of how
@@ -145,7 +147,7 @@ struct Graph {
     source_budget:
         std::cell::RefCell<octocode_runtime_base::response::source_evidence::ProjectionBudget>,
     /// Each edge's source occurrences, counted on first use ([`Graph::sites`]).
-    sites: std::cell::OnceCell<sites::Sites>,
+    sites: std::cell::OnceCell<std::sync::Arc<sites::Sites>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,6 +277,7 @@ fn run_with(
             Ok(run_page(options, g, extra, page))
         }
         Op::Hubs => query.hubs(),
+        Op::Map => query.map(),
         Op::Cochange => query.cochange(),
         Op::Diagnostics => Ok(run_page(
             options,
@@ -299,6 +302,9 @@ fn run_with(
         Err(output) => (output, true),
     };
     if graph.compact_provenance {
+        // A site row is placed by column while its span still names its
+        // file's text; the lean view then drops the span.
+        graph.place_sites(&mut output.value, paths);
         lean::project(&mut output.value);
     }
     if !failed
@@ -310,6 +316,22 @@ fn run_with(
         query.widen_scope(&mut output.value);
     }
     graph.rebase_paths(&mut output.value);
+    if !failed {
+        shape::state_once(
+            &mut output.value,
+            matches!(
+                op,
+                Op::Find
+                    | Op::Symbols
+                    | Op::Deps
+                    | Op::Dependents
+                    | Op::Callers
+                    | Op::Callees
+                    | Op::Walk
+                    | Op::Impact
+            ),
+        );
+    }
     graph.close_sources(&mut output, cancel)?;
     #[cfg(test)]
     if let Some(reader) = &graph.selective {
@@ -386,7 +408,7 @@ fn edges_extra(filter: &EdgeFilter, requested: bool) -> Map<String, Value> {
             json!(filter.kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>()),
         );
     }
-    if filter.kinds.contains(&EdgeKind::Calls) {
+    if filter.binds() {
         extra.insert("confidence".into(), json!(filter.weakest.as_str()));
     }
     if !filter.tests {

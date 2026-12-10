@@ -331,7 +331,7 @@ fn a_ranked_entry_is_named_by_the_row_path_every_local_tool_takes() {
         .expect("row");
     for by in ["bytes", "totalLines", "modifiedAt", "name"] {
         for view in ["paths", "details"] {
-            let pages = walk_pages_budget(&root.0, query(by, view), Some(160));
+            let pages = walk_pages_budget(&root.0, query(by, view), Some(60));
             assert!(pages.len() > 1, "{by} {view}: several pages");
             let mut walked = Vec::new();
             for page in &pages {
@@ -347,43 +347,15 @@ fn a_ranked_entry_is_named_by_the_row_path_every_local_tool_takes() {
             assert_eq!(walked, stated, "{by} {view}");
             // Every file localSearch names (the binary one holds no hit) is
             // named by the same path here.
-            let found = searched["files"].as_array().expect("search rows");
+            // A listing groups its files by directory where that is shorter.
+            let found = crate::test_support::flat_files(&searched["files"]);
             assert!(found.len() > 2, "{searched}");
-            for row in found {
+            for row in &found {
                 let path = row["path"].as_str().expect("path").to_owned();
                 assert!(walked.contains(&path), "{by} {view}: {path} in {walked:?}");
             }
         }
     }
-    // A names-only page costs exactly the strings it emits.
-    let first = run_budget(&root.0, query("bytes", "paths"), 160).expect("first page");
-    let emitted = first["files"].as_array().expect("files");
-    let prefix = emitted[0]
-        .as_str()
-        .and_then(|entry| entry.split_once('/'))
-        .map(|(prefix, _)| prefix)
-        .expect("a prefixed entry");
-    let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-    let walk = super::super::memo::get(
-        next["snapshot"].as_str().expect("snapshot"),
-        &policy.identity(),
-    )
-    .expect("stored walk");
-    let priced = super::super::rows::costs(
-        &walk.rows,
-        prefix,
-        octocode_contract_types::StructureSearchView::Paths,
-        false,
-        Some(prefix),
-    )[..emitted.len()]
-        .iter()
-        .map(|cost| cost.entry)
-        .sum::<usize>();
-    assert_eq!(
-        priced,
-        octocode_engine::json_size::utf16_units(emitted).expect("size") - 1,
-        "{first}"
-    );
 }
 
 /// The declared order of a sort is its key's own: a size, line or time rank

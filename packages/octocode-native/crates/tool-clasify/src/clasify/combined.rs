@@ -1,97 +1,127 @@
-//! A source too large for one provider window, answered in one row: it is
-//! judged in sections ([`sections::whole`]), each question on every section,
-//! and the sections' answers combine into one answer per question that names
-//! the lines of its deciding section. The rule per question type:
+//! A source judged part by part, answered in one row: every part (a unit
+//! of the text, [`super::scout`]) is asked every question, and the parts'
+//! answers combine into one answer per question that names the lines of its
+//! deciding part. The rule per question type:
 //!
-//! - `noul`: the highest section (a fact stated anywhere in the source holds
-//!   for the source); a no below 0.5 names its highest section's lines in
-//!   `details` only, since no section decided it, and never narrows a read;
+//! - `noul`: the highest part (a fact stated anywhere in the source holds
+//!   for the source); a no below a yes ([`YES`]) names its highest part's
+//!   lines in `details` only, since no part decided it;
 //! - `score`: the highest level, for the same reason;
-//! - `choice`: the label of the most confident section that did not abstain.
-//!   A section abstains when it chose `unknown`, the label the question
-//!   offers for "this text does not say": a section that lacks the evidence
-//!   says nothing about the source, so many of them never outvote the one
-//!   that holds it. Only when every section abstained is the answer
-//!   `unknown`. Each label's share of the sections is its probability, so a
-//!   disagreement stays visible.
+//! - `choice`: the label of the most confident part that did not abstain.
+//!   A part abstains when it chose `unknown`, a label a caller may offer for
+//!   "this text does not say": a part that lacks the evidence says nothing
+//!   about the source, so many of them never outvote the one that holds it.
+//!   Only when every part abstained is the answer `unknown`. Each label's
+//!   share of the parts is its probability, so a disagreement stays visible.
 //!
-//! Every section's own verdict stays one call away: the row offers the same
-//! questions as a `sections` call over the source.
-use super::sections::{self, JudgedSection};
-use super::{Row, recovery, reply};
+//! Every part's own answers stay in the row (`sections`), ranked by their
+//! highest `noul`, and the row's read opens the parts judged yes
+//! ([`bands`]).
+use super::reply;
+use super::units::UnitSpend;
 use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::execution::ExecutionContext;
-use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::providers::classification::gate::GateLease;
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
-use octocode_tools_shared::source_capture::{self, SourceReader};
 use serde_json::{Map, Value, json};
 
-/// A `noul` answer at or above this is a yes: its section is worth reading.
-pub(super) const YES: f64 = 0.5;
+/// A `noul` answer at or above this is a yes: its part is worth reading.
+/// The provider documents 0.7 and 0.3 as the starting thresholds: at or
+/// above 0.7 yes, below 0.3 no ([`NO`]), between them the evidence does not
+/// settle the question (docs.typesafe.ai, noul thresholds). 0.5 is unsure,
+/// not a yes.
+pub(super) const YES: f64 = 0.7;
 
-/// A combined row: its output, and its typed answers in question order.
+/// Below this a `noul` answer is a no; from it up to [`YES`] it is
+/// unsettled.
+pub(super) const NO: f64 = 0.3;
+
+/// A row answered whole: its output, and, while its usage is still to be
+/// stated ([`Self::finish`]), what its requests spent.
 pub struct Combined {
     pub output: Value,
+    pub spent: Option<Spent>,
 }
 
-/// A source no section could answer: what its requests cost, the one
-/// non-window reason every question failed for, when there is one (the row
-/// then fails as its sections did, with that message), and the count of its
-/// sections when they were not admitted (none was sent).
-pub(super) struct Failed {
-    pub usage: ClassificationUsage,
-    pub cause: Option<(ErrorCode, String)>,
-    pub unadmitted: Option<u64>,
+/// What a combined row's requests spent: each request with its identity,
+/// so an identical request of a sibling row is billed once, how many the
+/// window refused, and the price the row was admitted at.
+pub struct Spent {
+    pub spends: Vec<UnitSpend>,
+    pub refused: u64,
+    pub price: Option<reply::Price>,
 }
 
-/// Judge `source` in sections and combine them. `refused` is the provider
-/// spend of the whole-source attempt that the window refused. A question no
-/// section answered becomes an error cell carrying its sections' code, next
-/// to the answered ones. Only when no question was answered is the row an
-/// error: the refusal stays the row's error, counting the sections'
-/// requests, unless every question failed for one other reason. The
-/// sections are judged only when `admits` takes their count, each send
-/// counted against `cap` ([`sections::whole`]).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one source's sections: its runtime, its spend so far and its bound"
-)]
-pub(super) fn judge(
-    row: &Row,
-    source: &Value,
-    refused: u64,
-    cap: Option<&octocode_tools_shared::judgment::RequestCap>,
-    admits: &dyn Fn(u64) -> bool,
-    gate: &GateLease,
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-    can_resume: bool,
-) -> Result<Combined, Box<Failed>> {
-    let whole =
-        sections::whole(row, source, dispatcher, context, gate, cap, admits).map_err(|failed| {
-            Box::new(Failed {
-                usage: failed.usage,
-                cause: None,
-                unadmitted: failed.unadmitted,
-            })
-        })?;
-    if whole.metadata["status"] != "ready" || whole.sections.is_empty() {
-        return Err(Box::new(Failed {
-            usage: whole.usage,
-            cause: None,
-            unadmitted: None,
-        }));
+impl Combined {
+    /// The row's data with its usage: the spend that stayed with its
+    /// requests, summed once, and its price.
+    pub(super) fn finish(self) -> Value {
+        let mut output = self.output;
+        let Some(spent) = self.spent else {
+            return output;
+        };
+        let sum = |count: fn(&UnitSpend) -> u64| {
+            spent
+                .spends
+                .iter()
+                .fold(0_u64, |sum, spend| sum.saturating_add(count(spend)))
+        };
+        let calls = sum(|spend| spend.calls);
+        let mut request_ids = Vec::new();
+        for id in spent
+            .spends
+            .iter()
+            .filter(|spend| spend.calls > 0)
+            .flat_map(|spend| spend.request_ids.iter())
+        {
+            if !request_ids.contains(id) {
+                request_ids.push(id.clone());
+            }
+        }
+        output["usage"] = reply::evaluation_usage(
+            sum(|spend| spend.input_tokens),
+            sum(|spend| spend.output_tokens),
+            calls,
+            spent.refused.min(calls),
+            &request_ids,
+        );
+        reply::priced(&mut output, spent.price);
+        output
     }
+}
+
+/// One judged part of a source: its target lines, its kind when it is a
+/// fragment of a cut block, and each question's outcome, in question order
+/// (`None`: not assessed).
+pub(super) struct JudgedSection {
+    /// Where the part sits in the source: its lines.
+    pub target: Value,
+    pub kind: Option<String>,
+    pub cells: Vec<Option<Value>>,
+}
+
+impl JudgedSection {
+    /// The part's target lines.
+    pub(super) fn lines(&self) -> &Value {
+        &self.target["lines"]
+    }
+}
+
+/// The row over `sections`: one answer per question ([`combine`]), the
+/// parts ranked ([`parts`]) and the coverage. A question no part answered
+/// becomes an error cell carrying its parts' code, next to the answered
+/// ones; when no question was answered, the one reason they failed for
+/// (`Err`), their code when they agree.
+pub(super) fn answered(
+    row: &super::Row,
+    sections: Vec<JudgedSection>,
+) -> Result<Value, (ErrorCode, String)> {
     let mut answers = Map::new();
     let mut failures = Vec::new();
     for (index, (key, question)) in row.keys.iter().zip(&row.questions).enumerate() {
-        match combine(question, &whole.sections, index) {
+        match combine(question, &sections, index) {
             Some(answer) => {
                 answers.insert(key.clone(), answer);
             }
             None => {
-                let (code, message) = unanswered(&whole.sections, index);
+                let (code, message) = unanswered(&sections, index);
                 answers.insert(
                     key.clone(),
                     json!({"status":"error","error":{"errorCode":code,"error":message}}),
@@ -101,25 +131,19 @@ pub(super) fn judge(
         }
     }
     if failures.len() == row.keys.len() {
-        // A spent cap only stops the splits of what the window refused: it is
-        // no reason of its own, so the refusal stays the row's.
-        let same = failures
+        let code = failures
             .first()
-            .filter(|(code, _)| {
-                !matches!(
-                    code,
-                    ErrorCode::ClassificationStateTooLarge | ErrorCode::ClassificationOverBudget
-                ) && failures.iter().all(|(other, _)| other == code)
-            })
-            .cloned();
-        return Err(Box::new(Failed {
-            usage: whole.usage,
-            cause: same,
-            unadmitted: None,
-        }));
+            .map(|(code, _)| *code)
+            .filter(|code| failures.iter().all(|(other, _)| other == code))
+            .unwrap_or(ErrorCode::ClassificationContextFailed);
+        let message = failures
+            .first()
+            .map(|(_, message)| message.clone())
+            .unwrap_or_default();
+        return Err((code, message));
     }
-    let parts = parts(row, &whole.sections);
-    let mut coverage = coverage(&whole.sections);
+    let mut coverage = coverage(&sections);
+    let parts = parts(row, sections);
     // The parts a summary holds back, counted as a `sections` row counts them.
     let quiet = parts
         .as_array()
@@ -130,48 +154,20 @@ pub(super) fn judge(
     if quiet > 0 {
         coverage["quiet"] = json!(quiet);
     }
-    let mut output = json!({
+    Ok(json!({
         "answers": answers,
         "coverage": coverage,
         "sections": parts,
-        "usage": reply::evaluation_usage(
-            whole.usage.input_tokens,
-            whole.usage.output_tokens,
-            whole.usage.calls.saturating_add(refused),
-            refused,
-        ),
-    });
-    if let Some(model) = whole.model {
-        output["model"] = json!(model);
-    }
-    let lines = read_lines(
-        output["answers"]
-            .as_object()
-            .into_iter()
-            .flat_map(Map::values),
-    );
-    if let Some(read) = lines_read(
-        source,
-        whole.pin.as_deref(),
-        &lines,
-        can_resume,
-        &whole.metadata["read"],
-    ) {
-        octocode_runtime_base::response::result::attach_calls(&mut output, json!({"read":read}));
-    }
-    if let Some(call) = recovery::sections_call(row, source, can_resume) {
-        octocode_runtime_base::response::result::attach_related(&mut output, call);
-    }
-    Ok(Combined { output })
+    }))
 }
 
-/// Every section as the part of the source it is, in source order: where it
-/// sits and its own outcome for every question, as a `sections` row states
-/// one. The row's `answers` combine them; the parts keep what each said, so
-/// no second, billed `sections` call is needed to learn every place.
-fn parts(row: &Row, sections: &[JudgedSection]) -> Value {
-    sections
-        .iter()
+/// Every part as the part of the source it is, ranked: highest `noul`
+/// first, parts without one after them in source order. Each states where
+/// it sits and its own outcome for every question, so no second, billed
+/// call is needed to learn every place.
+fn parts(row: &super::Row, sections: Vec<JudgedSection>) -> Value {
+    let mut parts: Vec<Value> = sections
+        .into_iter()
         .map(|section| {
             let answers = row
                 .keys
@@ -183,18 +179,35 @@ fn parts(row: &Row, sections: &[JudgedSection]) -> Value {
                         .get(index)
                         .and_then(Option::as_ref)
                         .cloned()
-                        .unwrap_or_else(|| json!({"status":"unassessed"}));
+                        .unwrap_or_else(|| json!({"status":"unassessed","reason":"Not assessed."}));
                     (key.clone(), cell)
                 })
                 .collect::<Map<_, _>>();
-            json!({"target": section.target, "answers": answers})
+            let mut part = json!({"target": section.target, "answers": answers});
+            if let Some(kind) = section.kind {
+                part["kind"] = json!(kind);
+            }
+            part
         })
-        .collect()
+        .collect();
+    parts.sort_by(|a, b| top_noul(b).total_cmp(&top_noul(a)));
+    Value::Array(parts)
+}
+
+/// A part's highest `noul` answer, else below every probability.
+fn top_noul(part: &Value) -> f64 {
+    part["answers"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(|cell| cell["answer"]["noul"].as_f64().or(cell["noul"].as_f64()))
+        .fold(-1.0, f64::max)
 }
 
 /// Why question `index` has no answer: the code and message of the first
-/// section error that was not the window's refusal, else the window's, else
-/// that no section was assessed.
+/// part error that was neither the window's refusal nor a cap that stopped
+/// its splits, else the window's refusal, else the first error, else that no
+/// part was assessed.
 fn unanswered(sections: &[JudgedSection], index: usize) -> (ErrorCode, String) {
     let errors = sections
         .iter()
@@ -210,9 +223,22 @@ fn unanswered(sections: &[JudgedSection], index: usize) -> (ErrorCode, String) {
             Some((code, message))
         })
         .collect::<Vec<_>>();
+    // A spent cap only stops the splits of what the window refused: it is no
+    // reason of its own, so the refusal stays the question's.
+    let window = |code: ErrorCode| {
+        matches!(
+            code,
+            ErrorCode::ClassificationStateTooLarge | ErrorCode::ClassificationOverBudget
+        )
+    };
     errors
         .iter()
-        .find(|(code, _)| *code != ErrorCode::ClassificationStateTooLarge)
+        .find(|(code, _)| !window(*code))
+        .or_else(|| {
+            errors
+                .iter()
+                .find(|(code, _)| *code == ErrorCode::ClassificationStateTooLarge)
+        })
         .or_else(|| errors.first())
         .cloned()
         .unwrap_or_else(|| {
@@ -223,8 +249,8 @@ fn unanswered(sections: &[JudgedSection], index: usize) -> (ErrorCode, String) {
         })
 }
 
-/// Question `index`'s answered sections: each one's lines and answer.
-fn answered(sections: &[JudgedSection], index: usize) -> Vec<(&Value, &Value)> {
+/// Question `index`'s answered parts: each one's lines and answer.
+fn answered_in(sections: &[JudgedSection], index: usize) -> Vec<(&Value, &Value)> {
     sections
         .iter()
         .filter_map(|section| {
@@ -248,7 +274,7 @@ fn highest<'a>(answers: &[(&'a Value, &'a Value)], field: &str) -> Option<(&'a V
 /// One answer for `question` from every section's answer to it; `None` when
 /// no section answered.
 fn combine(question: &Value, sections: &[JudgedSection], index: usize) -> Option<Value> {
-    let answers = answered(sections, index);
+    let answers = answered_in(sections, index);
     let kind = question["type"].as_str()?;
     let combined = match kind {
         "noul" => {
@@ -279,9 +305,11 @@ fn combine(question: &Value, sections: &[JudgedSection], index: usize) -> Option
     Some(combined)
 }
 
-/// Whether a choice of `label` abstains: `unknown` is the label a choice
-/// question offers for evidence the text does not hold (the request schema
-/// tells the agent to add it), so a section that chose it has no answer.
+/// Whether a choice of `label` abstains: `unknown` is a label a caller may
+/// offer for evidence the text does not hold, so a part that chose it has no
+/// answer. No label is ever added for it: the provider documents a companion
+/// `noul` ("does any option fit?") for absence, since a choice always picks
+/// one of its labels.
 pub(super) fn abstains(label: &str) -> bool {
     label.eq_ignore_ascii_case("unknown")
 }
@@ -365,14 +393,16 @@ fn coverage(sections: &[JudgedSection]) -> Value {
     coverage
 }
 
+/// Whether `answer` decides what a read opens: any answer but a `noul`
+/// below a yes, which decides nothing to read.
+pub(super) fn decides_read(answer: &Value) -> bool {
+    answer["noul"].as_f64().is_none_or(|noul| noul >= YES)
+}
+
 /// The deciding lines of `answers`, adjacent spans merged: every answer that
-/// names lines but a `noul` no, which decides nothing to read.
+/// names lines and decides a read ([`decides_read`]).
 fn deciding_lines<'a>(answers: impl IntoIterator<Item = &'a Value>) -> Vec<(u64, u64)> {
-    named_lines(
-        answers
-            .into_iter()
-            .filter(|answer| answer["noul"].as_f64().is_none_or(|noul| noul >= YES)),
-    )
+    named_lines(answers.into_iter().filter(|answer| decides_read(answer)))
 }
 
 /// The lines a read of `answers` cites: their deciding lines
@@ -410,37 +440,62 @@ fn named_lines<'a>(answers: impl IntoIterator<Item = &'a Value>) -> Vec<(u64, u6
     merged
 }
 
-/// One read of `lines` of `source`, pinned to `pin`, the snapshot or commit
-/// the source was judged at. A URL capture's lines are its saved file's:
-/// `capture`, the read of that whole file, narrowed to them
-/// ([`source_capture::narrowed_read`]). No lines has no line read.
-pub(super) fn lines_read(
-    source: &Value,
-    pin: Option<&str>,
-    lines: &[(u64, u64)],
-    can_resume: bool,
-    capture: &Value,
-) -> Option<Value> {
-    if source.get("url").is_some() {
-        return source_capture::narrowed_read(capture, lines);
+/// A combined row's parts by the band their highest `noul` falls in
+/// ([`YES`], [`NO`]), as line ranges (adjacent parts merged, each range its
+/// own), and the parts its answers name.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Bands {
+    /// Parts judged yes: what a read opens first.
+    pub yes: Vec<(u64, u64)>,
+    /// Parts the evidence does not settle: read apart.
+    pub unsettled: Vec<(u64, u64)>,
+    /// How many parts are a no.
+    pub no: usize,
+    /// The part each answer names: on a row that asks no `noul` the parts
+    /// that decide, else each question's highest part, the nearest miss.
+    pub named: Vec<(u64, u64)>,
+}
+
+/// The bands of `output`'s parts ([`Bands`]). A row that asks no `noul`
+/// has its named parts as its yes.
+pub(super) fn bands(output: &Value) -> Bands {
+    let parts = output["sections"].as_array().map_or(&[][..], Vec::as_slice);
+    let top = |part: &Value| -> Option<f64> {
+        part["answers"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::values)
+            .filter_map(|cell| cell["answer"]["noul"].as_f64().or(cell["noul"].as_f64()))
+            .reduce(f64::max)
+    };
+    let named = named_lines(
+        output["answers"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::values),
+    );
+    if parts.iter().all(|part| top(part).is_none()) {
+        return Bands {
+            yes: named.clone(),
+            named,
+            ..Bands::default()
+        };
     }
-    let tool = source["tool"]
-        .as_str()
-        .and_then(ToolId::from_name)
-        .filter(|tool| matches!(tool, ToolId::LocalFetch | ToolId::GhGetFileContent))?;
-    if lines.is_empty() {
-        return None;
+    let (mut yes, mut unsettled, mut no) = (Vec::new(), Vec::new(), 0);
+    for part in parts {
+        let lines = json!({"lines": part["target"]["lines"]});
+        match top(part) {
+            Some(noul) if noul >= YES => yes.push(lines),
+            Some(noul) if noul >= NO => unsettled.push(lines),
+            _ => no += 1,
+        }
     }
-    let mut query = source["query"].clone();
-    query["ranges"] = lines
-        .iter()
-        .map(|(start, end)| json!({"startLine":start,"endLine":end}))
-        .collect();
-    Some(if can_resume {
-        source_capture::read_lead(tool, &query, pin)
-    } else {
-        source_capture::fresh_read(tool, &query, pin)
-    })
+    Bands {
+        yes: named_lines(&yes),
+        unsettled: named_lines(&unsettled),
+        no,
+        named,
+    }
 }
 
 #[cfg(test)]

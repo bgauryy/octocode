@@ -9,10 +9,10 @@ use super::cancellable;
 use super::failure::{LspFailure, RequestFailures};
 use super::render::uri_to_path;
 use super::source::SourceCache;
-use octocode_engine::lsp::client::{
+use octocode_lsp::client::{
     LocationRequest, NativeLspClient, SNIPPET_CONTENT_WITHHELD, SnippetReadPolicy,
 };
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::types::LspCodeSnippet;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -67,6 +67,11 @@ impl Withheld {
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The withheld locations' URIs, in answer order.
+    pub(super) fn uris(&self) -> &[String] {
+        &self.0
     }
 
     /// The withheld files as a message may name them, each once in answer
@@ -194,7 +199,7 @@ pub(super) fn one_spelling(snippets: Vec<LspCodeSnippet>) -> (Vec<LspCodeSnippet
             let spelled = uri_to_path(&snippet.uri);
             let real = super::scope::canonical(&spelled);
             if real != spelled
-                && let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(&real)
+                && let Ok(uri) = octocode_lsp::uri::path_to_uri(&real)
             {
                 snippet.uri = uri;
                 respelled = true;
@@ -379,7 +384,7 @@ pub(super) async fn resolve_definition_chain(
 }
 
 /// Whether `range` holds the zero-based position `(line, character)`.
-fn holds(range: &octocode_engine::lsp::types::LspRange, line: u32, character: u32) -> bool {
+fn holds(range: &octocode_lsp::types::LspRange, line: u32, character: u32) -> bool {
     spans(
         (range.start.line, range.start.character),
         (range.end.line, range.end.character),

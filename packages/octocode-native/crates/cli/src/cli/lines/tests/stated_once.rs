@@ -657,10 +657,9 @@ fn a_reads_numbered_lines_print_unindented() {
         let Some(content) = call.result["results"][0]["data"]["content"].as_str() else {
             continue;
         };
-        let numbered = content.lines().all(|line| {
-            line.split_once('\t')
-                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        });
+        let numbered = content
+            .lines()
+            .all(|line| octocode_runtime_base::response::numbered::numbered_row(line).is_some());
         if !numbered || !content.contains('\n') {
             continue;
         }

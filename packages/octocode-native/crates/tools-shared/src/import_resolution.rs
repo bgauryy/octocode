@@ -6,6 +6,7 @@
 //! by ([`Linker`]). The code graph links imports by it, and lspSearch places
 //! an importer candidate's bare specifiers by it.
 pub mod aliases;
+pub mod build_output;
 pub mod js_paths;
 pub mod linker;
 pub mod paths;

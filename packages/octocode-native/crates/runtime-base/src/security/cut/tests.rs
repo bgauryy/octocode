@@ -72,7 +72,7 @@ fn a_run_past_the_rows_lines_keeps_its_kind() {
         render(&two, "\"4567\"", &lines[1]),
         format!("{kind}[REDACTED-B]\"")
     );
-    let failed = octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER;
+    let failed = octocode_security::SANITIZER_FAILURE_PLACEHOLDER;
     assert_eq!(
         render(&format!("{failed}\n{failed}"), "\"4567\"", &lines[1]),
         format!("{failed}\"")
@@ -86,8 +86,7 @@ fn a_run_past_the_rows_lines_keeps_its_kind() {
 const SECRET: &str = "ghp_Zq7Zq7Zq7Zq7Zq7Zq7Zq7Zq7Zq7Zq7Zq7Zq7";
 
 fn redacted(source: &str) -> Edits {
-    let sanitized =
-        octocode_engine::security::sanitizer::sanitize_content(source).expect("sanitized");
+    let sanitized = octocode_security::sanitizer::sanitize_content(source).expect("sanitized");
     assert!(sanitized.has_secrets, "{source}");
     sanitized.edits
 }

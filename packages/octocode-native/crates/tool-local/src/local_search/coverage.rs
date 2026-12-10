@@ -235,8 +235,9 @@ impl Coverage {
         // unreadable-path explanation as a warning.
         if self.pattern_error_count > 0 {
             warnings.push(format!(
-                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or use regex:\"rust\".",
-                octocode_runtime_base::response::pages::counted(u64::from(self.pattern_error_count), "file", "files")
+                "patternLimit: the regex hit the engine's matching limit in {}, which went unsearched; simplify nested repetition, or use {}.",
+                octocode_runtime_base::response::pages::counted(u64::from(self.pattern_error_count), "file", "files"),
+                octocode_engine::types::PatternSyntax::Regex.as_query()
             ));
         }
         warnings
@@ -283,15 +284,20 @@ impl Coverage {
 /// What an empty page over files holding `masked` masked spans says: text
 /// a read masks as a secret is matched by no search. With nothing else left
 /// out everything else was searched, so the absence is exact outside those
-/// values; when the walk also left paths out (`left_out`: withheld, ignored,
-/// hidden, excluded, unreadable or binary) the sentence leaves them out too
-/// and proves no absence beyond the text searched.
-pub(super) fn masked_hint(masked: u32, left_out: bool) -> String {
+/// values; when the walk also left paths out (`left_out`: the row fields
+/// that state them, such as `skippedPaths`, `binarySkipped` or
+/// `fileErrors`) the sentence names those fields and proves no absence
+/// beyond the text searched.
+pub(super) fn masked_hint(masked: u32, left_out: &[&str]) -> String {
     let masked = masked_unsearched(masked);
-    if left_out {
-        format!("No match in the searched text; {masked}, and skippedPaths were not searched.")
-    } else {
+    if left_out.is_empty() {
         format!("No match in the searched text; {masked}, so absence is proven everywhere else.")
+    } else {
+        format!(
+            "No match in the searched text; {masked}, and what {} name{} was not searched.",
+            left_out.join(" and "),
+            if left_out.len() == 1 { "s" } else { "" }
+        )
     }
 }
 
@@ -312,7 +318,7 @@ const NOTHING_WALKED_HINT: &str = "Nothing searched: no file under path; check t
 /// call is the same search without the key path.
 fn key_path_miss_hint(left_out: u32) -> String {
     format!(
-        "Nothing searched: keyPath reads only .json, .jsonc, .json5 and .toml files, and left out the {} in scope; the related[] call searches without keyPath.",
+        "Nothing searched: keyPath reads only .json, .jsonc, .json5, .toml, .yaml and .yml files, and left out the {} in scope; the related[] call searches without keyPath.",
         octocode_engine::text::counted(left_out, "file", "files")
     )
 }

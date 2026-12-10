@@ -31,7 +31,7 @@ pub(crate) use schema_facts::{
 pub use schema_facts::{
     query_declares, query_schema_max, query_schema_number, query_schema_value, schema_keyword,
 };
-pub(crate) use validate::validate_output_in_place;
+pub use validate::validate_output_in_place;
 #[cfg(any(test, feature = "test-support"))]
 pub use validate::validate_saved;
 
@@ -115,15 +115,49 @@ pub fn batch_limit(tool: ToolId) -> Option<usize> {
         .and_then(|maximum| usize::try_from(maximum).ok())
 }
 
+fn row_schema_declares_id(tool_name: &str) -> bool {
+    let Ok(id) = ToolId::from_name(tool_name).ok_or(()) else {
+        return false;
+    };
+    let Ok(contract) = tool_contract(id) else {
+        return false;
+    };
+    let output = &contract["outputSchema"];
+    let branches = output
+        .get("anyOf")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(output));
+    branches.iter().any(|branch| {
+        branch
+            .get("properties")
+            .and_then(|p| p.get("results"))
+            .and_then(|r| r.get("items"))
+            .and_then(|i| i.get("properties"))
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|props| props.contains_key("id"))
+    })
+}
+
 /// Replace contract-violating result rows with row-level
 /// `outputContractViolation` errors so one drifting emitter cannot discard a
 /// batch's healthy rows. Returns the patched envelope only when every issue
 /// maps to a result row and the patched envelope itself validates; envelope-
 /// level violations return `None` and the caller keeps the whole-call failure.
+#[cfg(test)]
 pub(crate) fn isolate_row_violations(
     tool_name: &str,
     output: &serde_json::Value,
     error: &ContractValidationError,
+) -> Option<serde_json::Value> {
+    isolate_row_violations_with(tool_name, output, error, |_| {})
+}
+
+pub(crate) fn isolate_row_violations_with(
+    tool_name: &str,
+    output: &serde_json::Value,
+    error: &ContractValidationError,
+    mut prepare_error_data: impl FnMut(&mut serde_json::Value),
 ) -> Option<serde_json::Value> {
     let mut row_issues: std::collections::BTreeMap<usize, Vec<String>> =
         std::collections::BTreeMap::new();
@@ -141,20 +175,40 @@ pub(crate) fn isolate_row_violations(
     if row_issues.is_empty() {
         return None;
     }
+    let keep_id = row_schema_declares_id(tool_name);
     let mut patched = output.clone();
     let rows = patched.get_mut("results")?.as_array_mut()?;
     for (index, issues) in &row_issues {
         let row = rows.get_mut(*index)?;
-        row["status"] = serde_json::Value::String("error".into());
-        row["data"] = serde_json::json!({
+        let row_index = row
+            .get("index")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(*index as u64);
+        let row_id = keep_id
+            .then(|| {
+                row.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let mut data = serde_json::json!({
             "error": format!(
                 "Row output violated the {tool_name} contract and was withheld: {}",
                 issues.join("; ")
             ),
             "errorCode": ErrorCode::OutputContractViolation,
         });
+        prepare_error_data(&mut data);
+        let mut rebuilt = serde_json::Map::new();
+        rebuilt.insert("index".into(), serde_json::Value::from(row_index));
+        if let Some(id) = row_id {
+            rebuilt.insert("id".into(), serde_json::Value::String(id));
+        }
+        rebuilt.insert("status".into(), serde_json::Value::String("error".into()));
+        rebuilt.insert("data".into(), data);
+        *row = serde_json::Value::Object(rebuilt);
     }
-    validate_output(tool_name, &patched).ok()?;
+    validate_output_in_place(tool_name, &mut patched).ok()?;
     Some(patched)
 }
 
@@ -248,23 +302,20 @@ pub fn validate_built_query(
     validate::validate_saved_query(tool_name, row)
 }
 
-/// Fingerprint of the tool contract `@octocodeai/config` generated from core.
-#[cfg(test)]
-const fn contract_fingerprint() -> &'static str {
-    generated::CONTRACT_FINGERPRINT
-}
-
 /// Canonical generated contract JSON used by adapters for registration.
 #[must_use]
 pub const fn contract_json() -> &'static str {
     generated::CONTRACT_JSON
 }
 
+static PRESENTATION: std::sync::OnceLock<Result<serde_json::Value, String>> =
+    std::sync::OnceLock::new();
+static MCP_PRESENTATION: std::sync::OnceLock<Result<serde_json::Value, String>> =
+    std::sync::OnceLock::new();
+
 /// CLI discovery content (`schema` views, `<tool> --help` sections), parsed
 /// on first use. Built from the same contract; the build checks the fingerprint.
 pub fn cli_presentation() -> Result<&'static serde_json::Value, &'static str> {
-    static PRESENTATION: std::sync::OnceLock<Result<serde_json::Value, String>> =
-        std::sync::OnceLock::new();
     PRESENTATION
         .get_or_init(|| {
             serde_json::from_str(generated::CLI_PRESENTATION_JSON)
@@ -274,14 +325,75 @@ pub fn cli_presentation() -> Result<&'static serde_json::Value, &'static str> {
         .map_err(String::as_str)
 }
 
+/// The MCP server's slice of [`cli_presentation`] (`instructions` plus each
+/// tool's `name` and `mcp` definition), parsed from build-verified byte spans
+/// (~50 KB) so cold MCP `initialize` + `tools/list` never parses the 900 KB
+/// CLI schema views. Reuses [`cli_presentation`] if already initialized.
+pub fn mcp_presentation() -> Result<&'static serde_json::Value, &'static str> {
+    if let Some(Ok(full)) = PRESENTATION.get() {
+        return Ok(full);
+    }
+    MCP_PRESENTATION
+        .get_or_init(|| {
+            let text = generated::CLI_PRESENTATION_JSON;
+            let (inst_start, inst_end) = generated::CLI_PRESENTATION_INSTRUCTIONS_SPAN;
+            let instructions: serde_json::Value = text
+                .get(inst_start..inst_end)
+                .ok_or_else(|| "instructions span is outside CLI_PRESENTATION_JSON".to_owned())
+                .and_then(|slice| serde_json::from_str(slice).map_err(|error| error.to_string()))?;
+            let mut tools = Vec::with_capacity(generated::CLI_PRESENTATION_MCP_SPANS.len());
+            for &(name, start, end) in generated::CLI_PRESENTATION_MCP_SPANS {
+                let mcp: serde_json::Value = text
+                    .get(start..end)
+                    .ok_or_else(|| format!("{name} mcp span is outside CLI_PRESENTATION_JSON"))
+                    .and_then(|slice| {
+                        serde_json::from_str(slice).map_err(|error| error.to_string())
+                    })?;
+                let mut entry = serde_json::Map::with_capacity(2);
+                entry.insert("name".into(), serde_json::Value::String(name.into()));
+                entry.insert("mcp".into(), mcp);
+                tools.push(serde_json::Value::Object(entry));
+            }
+            let mut root = serde_json::Map::with_capacity(2);
+            root.insert("instructions".into(), instructions);
+            root.insert("tools".into(), serde_json::Value::Array(tools));
+            Ok(serde_json::Value::Object(root))
+        })
+        .as_ref()
+        .map_err(String::as_str)
+}
+
 /// The input schema `tool` publishes: its properties keep the order core
 /// declares them in, which the tool contract's own schemas list by name.
+/// Parsed per tool from its build-verified `mcp` span (~3 KB) so single-tool
+/// CLI calls never parse the full CLI presentation.
 pub(crate) fn published_input_schema(tool: ToolId) -> Option<&'static serde_json::Value> {
-    let entry = cli_presentation().ok()?["tools"]
-        .as_array()?
-        .iter()
-        .find(|entry| entry["name"] == tool.as_str())?;
-    Some(&entry["mcp"]["inputSchema"])
+    static INPUT_SCHEMAS: [std::sync::OnceLock<Option<serde_json::Value>>; ToolId::ALL.len()] =
+        [const { std::sync::OnceLock::new() }; ToolId::ALL.len()];
+    if let Some(Ok(full)) = PRESENTATION.get() {
+        let entry = full["tools"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["name"] == tool.as_str())?;
+        return Some(&entry["mcp"]["inputSchema"]);
+    }
+    if let Some(Ok(mcp)) = MCP_PRESENTATION.get() {
+        let entry = mcp["tools"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["name"] == tool.as_str())?;
+        return Some(&entry["mcp"]["inputSchema"]);
+    }
+    INPUT_SCHEMAS[tool.index()]
+        .get_or_init(|| {
+            let &(_, start, end) = generated::CLI_PRESENTATION_MCP_SPANS
+                .iter()
+                .find(|&&(name, _, _)| name == tool.as_str())?;
+            let slice = generated::CLI_PRESENTATION_JSON.get(start..end)?;
+            let mut mcp: serde_json::Value = serde_json::from_str(slice).ok()?;
+            mcp.get_mut("inputSchema").map(serde_json::Value::take)
+        })
+        .as_ref()
 }
 
 /// `input` as the runtime runs it: the lenient readings its schema gives
@@ -309,13 +421,6 @@ pub fn cli_tool_trigger(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(tool, _)| *tool == name)
         .map(|(_, when)| *when)
-}
-
-/// Provenance written by `@octocodeai/config`: core package version, contract
-/// fingerprint, and the digest of the embedded contract bytes.
-#[cfg(test)]
-const fn contract_provenance_json() -> &'static str {
-    generated::CONTRACT_PROVENANCE_JSON
 }
 
 #[cfg(test)]

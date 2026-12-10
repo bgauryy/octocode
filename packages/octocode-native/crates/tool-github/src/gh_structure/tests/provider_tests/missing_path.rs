@@ -36,6 +36,7 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -45,7 +46,8 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
     assert_eq!(failure.message, "Path not found in a/b: docs/nope/missing");
     let calls = failure.calls.expect("recovery lead");
     assert_eq!(calls["viewTree"]["input"]["queries"][0]["path"], "docs");
-    // Cost: the repository and its head, the path's own tree read, the
+    // Cost: the repository and its head, the path's own tree read (its
+    // recursive tree, then the one level a folder walk reads), the
     // trees of its folders up to the deepest that answers (a Contents read
     // of a link to a file answers the target's bytes, so a tree types the
     // path first), the Contents read, then the folder trees from the missing
@@ -158,6 +160,7 @@ async fn a_missing_path_at_a_ref_names_the_ref() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -205,11 +208,9 @@ async fn a_missing_path_in_a_truncated_tree_says_it_may_be_past_the_cut() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
-    assert_eq!(
-        failure.hints,
-        [octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT]
-    );
+    assert_eq!(failure.hints, [crate::gh_shared::LISTING_MAY_BE_CUT_HINT]);
 }

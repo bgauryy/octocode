@@ -1,8 +1,8 @@
 # AGENTS.md — Octocode monorepo
 
 Octocode gives AI agents evidence-first code research over local code, GitHub and package registries. One
-Rust engine runs every tool; one command, `octocode-mcp`, exposes it as the MCP server (bare) and the CLI
-(`octocode-mcp <command>`); editor and agent plugins install it.
+Rust engine runs every tool; one command, `octocode-mcp` (npm package `@octocodeai/octocode-mcp`), exposes it as
+the MCP server (bare) and the CLI (`octocode-mcp <command>`); editor and agent plugins install it.
 
 Before development work, load the [octocode-dev skill](skills-dev/octocode-dev/SKILL.md): it owns the task
 runner and the developer docs ([development](skills-dev/octocode-dev/docs/DEVELOPMENT.md),
@@ -23,7 +23,7 @@ flowchart LR
   config["@octocodeai/config: generates the tool contract"]
   native["octocode-native: embeds the contract; validates, runs, secures, shapes every tool"]
   core --> config --> native
-  launcher["octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
+  launcher["@octocodeai/octocode-mcp (npm launcher)"] -- "argv unchanged" --> native
   native -- "bare, stdin a pipe" --> mcp["MCP server"]
   native -- "<command>" --> cli["CLI"]
 ```
@@ -35,8 +35,8 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 | Path | npm name | What it is |
 |---|---|---|
 | `packages/octocode-native` | `@octocodeai/octocode-native` (private) | Rust engine and the `octocode-mcp` binary (CLI + stdio MCP server); platform binaries ship under `npm/<platform>` |
-| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `octocode-mcp/native`. |
-| `packages/octocode-mcp` | `octocode-mcp` | The one launcher: forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); its postinstall makes the bin the binary; bundles the public skills and docs |
+| `packages/octocode-graph` | `@octocodeai/octocode-graph` | Graph MCP, CLI, tool functions and graph skill to build, query and serve stitched repository graphs. Runs the shared engine through `@octocodeai/octocode-mcp/native`. |
+| `packages/octocode-mcp` | `@octocodeai/octocode-mcp` | The one launcher (installs the `octocode-mcp` command): forwards arguments and stdio to the native binary (bare on a pipe: the MCP server; `octocode-mcp <command>`: the CLI); no install script; bundles the public skills and docs |
 | `packages/octocode-config` | `@octocodeai/config` (private) | The only tool-contract generator; config loading (home, `.env`, `.octocoderc`) |
 | `../octocode-mcp-host/packages/octocode-core` | `@octocodeai/octocode-core` | Sibling repo: owns every agent-facing sentence and schema (tools, instructions, limits) |
 | `packages/octocode-vscode` | `octocode-mcp-vscode` | VS Code extension: GitHub sign-in, token sync, MCP install; runs no tools |
@@ -57,28 +57,29 @@ Prerequisites: Node `>=24.15.0`, Yarn 4.9.1 (`corepack enable`), Rust 1.99.1 (`p
 Contract changes also need `../octocode-mcp-host` and `cargo install cargo-typify --version 0.8.0 --locked`.
 
 ```bash
-DEV='node skills-dev/octocode-dev/scripts/dev.mjs'   # repo tasks: $DEV --help
-OCTO='node packages/octocode-mcp/dist/index.js'      # local CLI (bare on a pipe: the MCP server)
+dev() { node skills-dev/octocode-dev/scripts/dev.mjs "$@"; }  # repo tasks: dev --help
+octo() { node packages/octocode-mcp/dist/index.js "$@"; }     # local CLI (bare on a pipe: the MCP server)
 corepack enable && yarn install        # workspace packages + configured core
-$DEV build:dev                                       # this machine's native target only
-$OCTO auth status                                    # GitHub tools need `npx -y octocode-mcp auth login`
-$OCTO schema [<tool> --view query]; $OCTO <tool> '{"queries":[…]}'
-$DEV test:dev --crate <crate> [-- <filter>]          # focused Rust tests
-$DEV lint:rust; $DEV verify                          # clippy ratchet; full verify
-$DEV gates                                           # every release gate in one run, one summary table
+dev build:dev                                        # this machine's native target only
+octo auth status                                     # GitHub tools need `npx -y @octocodeai/octocode-mcp auth login`
+octo schema [<tool> --view query]; octo <tool> '{"queries":[…]}'
+dev test:dev --crate <crate> [-- <filter>]           # focused Rust tests
+dev lint:rust; dev verify                            # clippy ratchet; full verify
+dev gates                                            # every release gate in one run, one summary table
 ```
 
 - Build only the host target (`build:dev`); `--all`, `build:all`, `build:publish` are for requested release work.
-- Local MCP server: `$OCTO mcp` (stdio; an MCP client can run `$OCTO` bare). Restart it after a native rebuild: it
-  serves the contract it started with.
-- For local core development, `$DEV setup --install` resolves the sibling package via a relative `file:` override. `$DEV setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
-- Full checks without native: `$DEV lint:ci`, `$DEV typecheck:ci`, `$DEV test:ci`; run `$DEV skills:check` after
-  editing `skills/`.
-- End-to-end checks are agent prompts: [tool checks](packages/octocode-benchmark/CHECKS.md).
+- Local MCP server: `octo mcp` (stdio; an MCP client can run `octo` bare). Restart it after a native rebuild: it
+ serves the contract it started with.
+- For local core development, `dev setup --install` resolves the sibling package via a relative `file:` override. `dev setup --reset --install` restores the published pin in `packages/octocode-config/package.json`.
+- Full checks without native: `dev lint:ci`, `dev typecheck:ci`, `dev test:ci`; run `dev skills:check` after
+ editing `skills/`.
+- End-to-end checks: `dev e2e --tier local|github|all [--bin <pin>]` runs every tool's cases on one binary, CLI and
+  MCP; what it cannot judge stays in [tool checks](packages/octocode-benchmark/CHECKS.md).
 
-**Change flow:** core change → build core → `$DEV contracts:regen` → rebuild native → rebuild consumers.
-Native change → rebuild native and the affected interface → restart MCP → exercise `$OCTO config --json`,
-`$OCTO schema` and real tool calls. Details: [contract pipeline](skills-dev/octocode-dev/docs/DEVELOPMENT.md#contract-pipeline).
+**Change flow:** core change → build core → `dev contracts:regen` → rebuild native → rebuild consumers.
+Native change → rebuild native and the affected interface → restart MCP → exercise `octo config --json`,
+`octo schema` and real tool calls. Details: [contract pipeline](skills-dev/octocode-dev/docs/DEVELOPMENT.md#contract-pipeline).
 
 - Never hand-edit `packages/octocode-config/contract/` or hand-write wire types (Zod/TS copies, serde structs).
 - After `contracts:regen`, confirm new text arrived in `packages/octocode-config/contract/cli-presentation.json`:
@@ -104,22 +105,24 @@ Native change → rebuild native and the affected interface → restart MCP → 
 **Shared tree, builds and processes**
 - Several sessions share this tree and one cargo lock. Apply a change with all its callers in one step, compile
   right after, and fix a break in your files first.
-- Build, test and lint Rust only through `$DEV build:dev`, `yarn test:rust`, `$DEV test:dev`, `$DEV lint:rust`
+- Build, test and lint Rust only through `dev build:dev`, `yarn test:rust`, `dev test:dev`, `dev lint:rust`
   in the repo's `target/`; any other cargo run goes through `node packages/octocode-native/scripts/build-slot.cjs
   -- cargo …`. No bare cargo, private `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=1`, `cargo clean` or
   `cargo fmt --all` (format only the files you changed: `rustfmt --edition 2024 <file>`).
 - The build queue: two build slots machine-wide, first come first served; a wrapper waits for one by itself,
-  so never poll or retry for a slot. `$DEV slots` shows who holds them; set `OCTOCODE_LANE=<name>` on every command so it names you. A
+  so never poll or retry for a slot. `dev slots` shows who holds them; set `OCTOCODE_LANE=<name>` on every command so it names you. A
   compile error outside your files is another agent's unfinished edit: wait 3 minutes and retry; report after 20.
 
 **Many agents, one tree** (detail: [orchestration](skills-dev/octocode-dev/references/orchestration.md))
 - One owner at a time holds the gates, contract regeneration and the report; the others own disjoint directories,
-  run focused tests (`$DEV test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
+  run focused tests (`dev test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
   that lists the files still held.
-- Gates are one command, run by the owner while nobody edits: `$DEV gates` (build, then lint, contract check,
-  config tests, docs, skills and the Rust suite side by side, then core tests; one summary table). Then
-  `$DEV prune:rust` and `df -h .`.
-- `$DEV contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
+- Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev`, then `check`, `deny`, `shear`,
+  `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`, `docs:verify`, `skills:check` and `test:rust`
+  side by side, then `core tests` and `core typecheck`, then `e2e local` (`dev e2e --tier local` on that build); one
+  summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
+  (`skills-dev/octocode-dev/scripts/e2e/`) in the same step; run `dev e2e --tier all` before a release.
+- `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
   "regenerating now" and "regenerate done", so the others hold core edits meanwhile. A change that removes or
   renames a contract field lands as one step: core edit, regeneration, and the native change that satisfies it.
 - A retest uses a frozen copy of the binary and gets the claims, never the fixer's explanation. Count evidence
@@ -175,6 +178,7 @@ guess as a fact. For handoffs and delegation use the
 ## Release and environment
 
 Publishing is owner-triggered, never from CI or an agent. One release line ships the native platform packages
-and `octocode-mcp` at one version; core publishes first; plugins, Homebrew and the VS Code extension
+and `@octocodeai/octocode-mcp` at one version (the launcher pins every platform package exactly, so all
+platform packages publish before it); core publishes first; plugins, Homebrew and the VS Code extension
 follow; agents-communication and Chrome DevTools have their own cadence. Use `npx -y`; bound slow calls (`gtimeout`, or
 `perl -e 'alarm N; exec @ARGV' -- cmd` on macOS).

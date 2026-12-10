@@ -5,10 +5,12 @@
 //! origin's own statement of how long an answer stands. Past that, a validator
 //! (`ETag`, `Last-Modified`) asks whether it still stands: GitHub answers 304
 //! without charging its rate limit. Only an answer with none of these and no
-//! `no-cache` (a GraphQL read, a code search) falls back to a short window the
-//! caller names ([`super::SEARCH_REUSE_WINDOW`] for searches); repository
-//! search states `no-cache` and no validator, so it is always asked again.
-//! That reuse, and any
+//! `no-cache` (a GraphQL read of a pull request) falls back to a short window
+//! the caller names. A search is the one exception the caller decides whole
+//! ([`SavedAnswer::search_reuse`]): GitHub states no validator for any search,
+//! and `no-cache` on repository, issue and commit searches, so no origin rule
+//! would ever answer a repeat; every search answers again within
+//! [`super::SEARCH_REUSE_WINDOW`] instead. That reuse, and any
 //! answer served because the origin rate-limited the asking, are each disclosed
 //! by the time the answer was observed; reuse within the origin's own `max-age`
 //! is not, since the origin stands behind it.
@@ -107,6 +109,48 @@ impl SavedAnswer {
             return Reuse::Window;
         }
         Reuse::Spent
+    }
+
+    /// How long ago, at `now_ms`, the origin last stood behind this answer.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts the recorded receipt timestamp in Unix milliseconds, not a work limit"
+        )
+    )]
+    fn age(&self, now_ms: u64) -> Duration {
+        Duration::from_millis(now_ms.saturating_sub(self.observed_ms))
+    }
+
+    /// How much longer this answer stands, at `now_ms`, on the lifetime its
+    /// origin stated (`max-age`) and nothing else; `None` when it must be
+    /// asked again now ([`Reuse::Fresh`] answers it only while this is some).
+    pub fn fresh_for(&self, now_ms: u64) -> Option<Duration> {
+        if self.reuse(false, None, now_ms) != Reuse::Fresh {
+            return None;
+        }
+        let age = self.age(now_ms);
+        stated_lifetime(&self.answer.headers, self.observed_ms)?
+            .checked_sub(age)
+            .filter(|left| !left.is_zero())
+    }
+
+    /// What this search answer can do for a repeat at `now_ms`: answer as it
+    /// is within `window` of being observed, whatever freshness it states
+    /// (GitHub marks repository, issue and commit searches `no-cache` with no
+    /// validator), disclosed as a reuse ([`Reuse::Window`]); past it, its
+    /// validator asks, if it has one. An answer the origin forbids keeping
+    /// (`no-store`, `Vary: *`) or that came through a redirect never answers.
+    pub fn search_reuse(&self, window: Duration, now_ms: u64) -> Reuse {
+        if forbids_reuse(&self.answer.headers) {
+            return Reuse::Spent;
+        }
+        if !self.redirected && self.age(now_ms) < window {
+            return Reuse::Window;
+        }
+        validator(&self.answer.headers)
+            .map_or(Reuse::Spent, |(name, value)| Reuse::Ask(name, value))
     }
 
     /// The conditional header that asks the origin to confirm this answer,

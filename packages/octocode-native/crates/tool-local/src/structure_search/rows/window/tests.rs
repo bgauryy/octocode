@@ -83,9 +83,9 @@ fn fields(rows: &[Row]) -> Vec<String> {
             format!(
                 "{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 row.dir,
-                row.entry,
-                row.ranked,
-                row.display_name,
+                row.entry(),
+                row.ranked(),
+                row.display_name(),
                 row.path,
                 row.name,
                 row.size,
@@ -117,7 +117,7 @@ fn ranked_as_rows(rows: &mut [(Row, Option<Lines>)], sort: &StructureSearchSort)
         Key::Bytes => (a.kind != EntryKind::File)
             .cmp(&(b.kind != EntryKind::File))
             .then_with(|| directed(a.size.cmp(&b.size))),
-        Key::Name => directed(a.display_name.cmp(&b.display_name)),
+        Key::Name => directed(a.display_name().cmp(b.display_name())),
         Key::Path => directed(a.path.cmp(&b.path)),
         Key::ModifiedAt => directed(a.modified.total_cmp(&b.modified)),
     });
@@ -262,10 +262,7 @@ fn name_order_ranks_by_the_delivered_name() {
             &by_name(order),
             0..names.len(),
         );
-        let shown = rows
-            .iter()
-            .map(|row| row.display_name.as_str())
-            .collect::<Vec<_>>();
+        let shown = rows.iter().map(Row::display_name).collect::<Vec<_>>();
         assert!(shown.iter().all(|name| !name.contains(TOKEN)), "{shown:?}");
         let mut sorted = shown.clone();
         sorted.sort_unstable();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import {
-  binPath, fallbackVerdict, findTarballs, graphResultIds, graphVerdict, isolatedEnv, parseArgs, parseDaemons, parseFrom,
+  binPath, fallbackVerdict, findTarballs, graphResultIds, graphVerdict, isolatedEnv, launcherPackage, parseArgs, parseDaemons, parseFrom,
   quoteWin,
 } from '../scripts/upgrade-path-lib.mjs';
 
@@ -28,7 +28,9 @@ test('parseFrom accepts the one package and rejects other names', () => {
   assert.deepEqual(parseFrom('octocode-mcp@19.1.0'), { 'octocode-mcp': '19.1.0' });
   assert.deepEqual(parseFrom(' octocode-mcp@1.0.0-rc.1 , '), { 'octocode-mcp': '1.0.0-rc.1' });
   assert.throws(() => parseFrom('octocode-mcp'), /must be/);
-  assert.throws(() => parseFrom('octocode-graph@1.0.0'), /must be <octocode-mcp>@<version>/);
+  assert.deepEqual(parseFrom('@octocodeai/octocode-mcp@20.3.2'), { 'octocode-mcp': '20.3.2' });
+  assert.throws(() => parseFrom('@octocodeai/octocode-mcp'), /must be/);
+  assert.throws(() => parseFrom('octocode-graph@1.0.0'), /must be <@octocodeai\/octocode-mcp\|octocode-mcp>@<version>/);
   assert.throws(() => parseFrom('left-pad@1.0.0'), /must be/);
 });
 
@@ -44,6 +46,22 @@ test('findTarballs picks the package and the host platform at one version', () =
   assert.throws(() => findTarballs(['octocode-mcp-20.2.1.tgz', NAMES[1]], 'darwin-arm64'), /versions differ/);
   assert.throws(() => findTarballs([...NAMES, 'octocode-mcp-20.1.0.tgz'], 'darwin-arm64'), /one octocode-mcp tarball, found octocode-mcp-20.2.0.tgz, octocode-mcp-20.1.0.tgz/);
   assert.throws(() => findTarballs(NAMES.slice(1), 'darwin-arm64'), /one octocode-mcp tarball, found none/);
+});
+
+test('findTarballs matches the scoped pack name and the legacy one', () => {
+  const scoped = ['octocodeai-octocode-mcp-20.3.2.tgz', 'octocodeai-octocode-native-darwin-arm64-20.3.2.tgz'];
+  assert.deepEqual(findTarballs(scoped, 'darwin-arm64'), {
+    version: '20.3.2',
+    mcp: 'octocodeai-octocode-mcp-20.3.2.tgz',
+    platform: 'octocodeai-octocode-native-darwin-arm64-20.3.2.tgz',
+  });
+  assert.equal(findTarballs(['octocode-mcp-19.1.0.tgz', 'octocodeai-octocode-native-darwin-arm64-19.1.0.tgz'], 'darwin-arm64').mcp,
+    'octocode-mcp-19.1.0.tgz');
+});
+
+test('launcherPackage names the scoped package from v20 and the legacy one before', () => {
+  assert.equal(launcherPackage('20.3.2'), '@octocodeai/octocode-mcp');
+  assert.equal(launcherPackage('19.1.0'), 'octocode-mcp');
 });
 
 test('isolatedEnv replaces homes, caches, prefix and temp, and drops tokens and Octocode settings', () => {

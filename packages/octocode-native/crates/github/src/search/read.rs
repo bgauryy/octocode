@@ -1,7 +1,9 @@
 //! Search response decoding, preserving partial-organization evidence, and
-//! a caller's page of a search: a first page asks for what it needs, and a walk
-//! reads provider pages that double in size up to GitHub's largest.
+//! a caller's page of a search: a code search reads GitHub's largest pages
+//! whatever its `limit`; any other search asks for what its page needs, and a
+//! walk reads provider pages that double in size up to GitHub's largest.
 use super::decode;
+use crate::budget::GitHubResource;
 use crate::{GitHubTransport, ProviderError, ProviderErrorKind, RequestContext, RequestSpec};
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,10 +33,11 @@ fn provider_pages(page: usize, per_page: usize) -> Option<(usize, usize)> {
 /// `per_page` times the largest power of two no greater than `page - 1`, so
 /// caller page 2 asks for exactly itself, pages 3-4 share one answer, 5-8 the
 /// next, and each answer is as large as everything the walk read before it.
-/// GitHub's time and bytes grow with the page size asked for (100 issues with
-/// their bodies run past a megabyte), so a second page costs what a first one
-/// does, and a walk of `n` pages still sends about `log2(n)` requests. `None`
-/// for a first page and once that size passes GitHub's largest page: from there
+/// GitHub's time and bytes grow with the page size asked for (measured live:
+/// 10 repositories 0.8 s, 50 1.7-2.2 s, 100 3.2-3.8 s; 100 issues with their
+/// bodies run past 700 KB), so a second page costs what a first one does,
+/// and a walk of `n` pages still sends about `log2(n)` requests. `None` for a
+/// first page and once that size passes GitHub's largest page: from there
 /// the walk reads whole provider pages ([`provider_pages`]).
 fn grown_page(page: usize, per_page: usize) -> Option<(usize, usize)> {
     let before = page.checked_sub(1).filter(|before| *before > 0)?;
@@ -44,9 +47,14 @@ fn grown_page(page: usize, per_page: usize) -> Option<(usize, usize)> {
 
 impl GitHubTransport {
     /// Whether caller page `page` of `per_page` results asks GitHub for exactly
-    /// that page: a first page does, since GitHub's time and bytes grow with the
-    /// page it is asked for and most searches stop there, unless a whole provider
-    /// page already held answers it with nothing sent.
+    /// that page: a first page of a repository, issue or commit search does,
+    /// since GitHub's time and bytes grow with the page it is asked for and
+    /// most searches stop there, unless a whole provider page already held
+    /// answers it with nothing sent. A code search never does: its time
+    /// hardly grows with the page (measured live: 10 results 0.7 s, 100
+    /// 0.8 s) while each request spends one of the ten code searches a minute
+    /// allows, so it reads whole provider pages, one request for every
+    /// `limit` and page they hold.
     fn asks_exact_first_page(
         &self,
         spec: &impl Fn(usize, usize) -> Result<RequestSpec, ProviderError>,
@@ -54,17 +62,22 @@ impl GitHubTransport {
         per_page: usize,
         context: &RequestContext,
     ) -> Result<bool, ProviderError> {
+        let first = spec(1, SEARCH_PAGE)?;
         Ok(page == 1
             && per_page < SEARCH_PAGE
-            && !self.answers_unasked(&spec(1, SEARCH_PAGE)?, context))
+            && !matches!(
+                self.endpoint().resource(&first.url),
+                GitHubResource::CodeSearch
+            )
+            && !self.answers_unasked(&first, context))
     }
 
     /// The provider pages (number, size) a read of caller page `page` of
     /// `per_page` results asks for, in order: the first page as asked; whole
-    /// provider pages when answers already held cover it with nothing sent;
-    /// else the walk's grown page ([`grown_page`]), or whole provider pages
-    /// past it. A page that runs past the result cap is GitHub's own answer,
-    /// read as asked ([`provider_pages`]).
+    /// provider pages for a code search, or when answers already held cover
+    /// it with nothing sent; else the walk's grown page ([`grown_page`]), or
+    /// whole provider pages past it. A page that runs past the result cap is
+    /// GitHub's own answer, read as asked ([`provider_pages`]).
     fn provider_reads(
         &self,
         spec: &impl Fn(usize, usize) -> Result<RequestSpec, ProviderError>,
@@ -81,7 +94,11 @@ impl GitHubTransport {
         let whole = (first..=last)
             .map(|provider_page| (provider_page, SEARCH_PAGE))
             .collect::<Vec<_>>();
-        let Some(grown) = grown_page(page, per_page) else {
+        let code = matches!(
+            self.endpoint().resource(&spec(1, SEARCH_PAGE)?.url),
+            GitHubResource::CodeSearch
+        );
+        let Some(grown) = grown_page(page, per_page).filter(|_| !code) else {
             return Ok(whole);
         };
         let mut held = true;
@@ -110,13 +127,15 @@ impl GitHubTransport {
 
     /// Page `page` of `per_page` results of one search: the results GitHub's own
     /// `page`/`per_page` would answer, in the same order, with the first read
-    /// page's totals. A first page asks for itself ([`Self::asks_exact_first_page`]).
-    /// A later one reads the provider page that holds it ([`Self::provider_reads`])
-    /// and slices it. `spec` builds the request for one provider page (`page`,
-    /// `per_page`). Every caller page inside one provider page asks for it in
-    /// the same words, so a continuation whose cursor owns that answer (the
-    /// request journal) reads nothing: a walk at any page size sends a request
-    /// each time it doubles, then one per 100 results.
+    /// page's totals. A first page of a repository, issue or commit search asks
+    /// for itself ([`Self::asks_exact_first_page`]). Any other page reads the
+    /// provider pages that hold it ([`Self::provider_reads`]) and slices them.
+    /// `spec` builds the request for one provider page (`page`, `per_page`).
+    /// Every caller page inside one provider page asks for it in the same
+    /// words, so a continuation whose cursor owns that answer (the request
+    /// journal) reads nothing: a walk at any page size sends a request each
+    /// time it doubles, then one per 100 results; a code search sends one per
+    /// 100 results at any `limit`.
     pub(crate) async fn read_search_page<T: for<'de> Deserialize<'de>>(
         &self,
         spec: impl Fn(usize, usize) -> Result<RequestSpec, ProviderError>,

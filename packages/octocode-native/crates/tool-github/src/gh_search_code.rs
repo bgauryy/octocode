@@ -2,6 +2,7 @@
 mod code_output;
 mod cut;
 mod empty;
+mod filters;
 mod fragments;
 mod leads;
 mod lines;
@@ -15,15 +16,15 @@ mod ranking;
 mod repo_commits;
 mod search_page;
 
+use crate::gh_shared::{
+    GhFailure, Rerun, SearchWindow, add_next, field_names, pick_rows, rerun_renamed,
+    search_failure, search_may_be_renamed, with_ref_recovery, with_search_repair,
+};
 use octocode_engine::num::saturating_usize;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::{
-    GhFailure, Rerun, SearchWindow, add_next, field_names, pick_rows, rerun_renamed,
-    search_failure, search_may_be_renamed, with_ref_recovery, with_search_repair,
-};
 use serde_json::json;
 
 use octocode_contract_types::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem};
@@ -40,6 +41,47 @@ use search_page::search_page;
 /// settings ([`octocode_runtime_base::policy::path::PathPolicy::withholds_repository_file`]):
 /// such a row lists its path only, with no line read or fragment.
 pub(crate) type Withholds<'a> = &'a (dyn Fn(&str) -> bool + Sync);
+
+/// Refs `query` resolves unconditionally before scanning its hits: a
+/// repo-scoped search pinned to a `ref` resolves both that ref (`line_commit`)
+/// and the default-branch head (`index_head`).
+pub fn warm_targets(query: &serde_json::Value) -> Vec<crate::gh_shared::WarmTarget> {
+    let Ok(query) = serde_json::from_value::<GhSearchCodeQuery>(query.clone()) else {
+        return Vec::new();
+    };
+    let (Some(repo), Some(reference)) = (query.repo.as_ref(), code_output::requested_ref(&query))
+    else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    let pinned = crate::gh_shared::WarmTarget {
+        owner: query.owner.to_string(),
+        repo: repo.to_string(),
+        reference: Some(reference.to_owned()),
+        path: String::new(),
+    };
+    if pinned.resolves() {
+        targets.push(pinned);
+    }
+    if query.index_head.is_none() {
+        targets.push(crate::gh_shared::WarmTarget {
+            owner: query.owner.to_string(),
+            repo: repo.to_string(),
+            reference: None,
+            path: String::new(),
+        });
+    }
+    targets
+}
+
+/// Repository metadata `query` reads unconditionally (`default_branch` and
+/// `archived` when pinned to a `ref`).
+pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
+    let query = serde_json::from_value::<GhSearchCodeQuery>(query.clone()).ok()?;
+    let repo = query.repo.as_ref()?;
+    code_output::requested_ref(&query)?;
+    Some((query.owner.to_string(), repo.to_string()))
+}
 
 /// Run one ghSearchCode row. `window` is the row's share of the response
 /// page: a page reads the files of the rows it holds ([`part`]); `None`
@@ -70,7 +112,7 @@ pub async fn run(
             if error.reason == Some(octocode_github::ProviderErrorReason::SearchWindowExceeded) =>
         {
             let window_last = SearchWindow::PageEnd.last_page(per_search(query, limit(query)));
-            let first = search_page(provider, query, 1, limit(query), context, withholds)
+            let first = search_page(provider, query, 1, limit(query), context, withholds, None)
                 .await
                 .ok();
             let last = first
@@ -116,7 +158,7 @@ pub async fn run(
             // A scoped search of a repository that did not resolve names
             // the owner when no such login exists, as every read does.
             (Some(repo), Some(context)) => {
-                octocode_tools_shared::gh_shared::failed_read::name_missing_owner(
+                crate::gh_shared::failed_read::name_missing_owner(
                     provider,
                     with_ref_recovery(failure, &query.owner, repo),
                     &query.owner,
@@ -132,12 +174,10 @@ pub async fn run(
                     == Some(octocode_github::ProviderErrorReason::UserNotFound) =>
             {
                 GhFailure {
-                    message: octocode_tools_shared::gh_shared::owner_not_found_message(
-                        &query.owner,
-                    ),
+                    message: crate::gh_shared::owner_not_found_message(&query.owner),
                     ..failure
                 }
-                .hint(octocode_tools_shared::gh_shared::OWNER_SPELLING_HINT)
+                .hint(crate::gh_shared::OWNER_SPELLING_HINT)
             }
             (None, _) => failure,
         }
@@ -186,6 +226,19 @@ fn with_file_read(
     failure
 }
 
+/// A `ref` that did not resolve, named as what it was looked up as (GitHub
+/// answers "No commit found for SHA" for a branch name too), as
+/// ghGetFileContent and ghStructure name it.
+fn missing_ref(error: &ProviderError, owner: &str, repo: &str, reference: &str) -> ProviderError {
+    let mut missing = ProviderError::new(
+        octocode_github::ProviderErrorKind::NotFound,
+        format!("Branch, tag, or SHA not found for {owner}/{repo}: \"{reference}\""),
+    )
+    .with_reason(octocode_github::ProviderErrorReason::RefNotFound);
+    missing.status = error.status;
+    missing
+}
+
 /// Files per merged page: the query's `limit`, its contract default when
 /// omitted.
 fn limit(query: &GhSearchCodeQuery) -> usize {
@@ -193,13 +246,14 @@ fn limit(query: &GhSearchCodeQuery) -> usize {
 }
 
 /// Files each merged search lists per page: GitHub ANDs repeated
-/// `extension:` qualifiers, so each of `k` extensions is its own search of
+/// `extension:` qualifiers and has no OR, so each of `k` extension ×
+/// `matchString` searches ([`query::scopes`]) is its own search of
 /// `floor(per / k)` files on the same page number, and the merged page
-/// holds at most `per`. A search lists at least one file, so more
-/// extensions than `per` merge into more than `per` files: the page then
-/// shows `per` of them a part ([`execute_within`]).
+/// holds at most `per`. A search lists at least one file, so more searches
+/// than `per` merge into more than `per` files: the page then shows `per`
+/// of them a part ([`execute_within`]).
 fn per_search(query: &GhSearchCodeQuery, per: usize) -> usize {
-    (per / query.extensions.len().max(1)).max(1)
+    (per / query::scopes(query).len().max(1)).max(1)
 }
 
 /// [`execute_within`] with no response window: every row of the page.
@@ -246,13 +300,28 @@ async fn execute_within(
     let current = saturating_usize(query.page.get());
     let per = limit(query);
     SearchWindow::PageEnd.reject(current, per_search(query, per))?;
-    // A ref search's lines are read at the ref's commit, which does not
-    // depend on the hits: resolve it during the index search, not after.
-    let (data, commit) = futures_util::future::join(
-        search_page(provider, query, current, per, context, withholds),
+    // A ref search's lines are read at the ref's commit. It resolves before
+    // the index search is sent: a ref that names no branch, tag or commit
+    // fails the row with no code search spent or waited for. The
+    // default-branch head its index warning names resolves beside it.
+    let (commit, index_head) = futures_util::future::join(
         code_output::line_commit(provider, query, context),
+        code_output::index_head(provider, query, context),
     )
     .await;
+    if let (Some(Err(error)), Some(repo), Some(reference)) = (
+        commit.as_ref(),
+        query.repo.as_deref(),
+        code_output::requested_ref(query),
+    ) && error.reason == Some(octocode_github::ProviderErrorReason::RefNotFound)
+    {
+        return Err(missing_ref(error, &query.owner, repo, reference));
+    }
+    let pinned = match &commit {
+        Some(Ok(sha)) => Some(sha.as_str()),
+        _ => None,
+    };
+    let data = search_page(provider, query, current, per, context, withholds, pinned).await;
     // GitHub code search does not follow renames: a scoped search a rename
     // could explain reruns once against the canonical name. The metadata
     // that check read also answers the empty page's scope check.
@@ -340,7 +409,9 @@ async fn execute_within(
     });
     // The rest of a page is this response's own continuation
     // (`continues_page`); `pagination` counts it as files left.
-    let more_pages = current < data.pages;
+    // A page the path filters thinned may have read later pages: the walk
+    // resumes after the last one read.
+    let more_pages = data.last < data.pages;
     let continues_page = within.is_some();
     let more = more_pages || continues_page;
     if resolution.is_none() {
@@ -361,15 +432,16 @@ async fn execute_within(
     code_output::merge_identical(&mut items);
     value["files"] = json!(items);
     let fields = field_names(&query.fields);
-    pick_rows(&mut value, "files", CODE_ROW_ID, &fields);
+    pick_rows(&mut value, "files", &row_id(&fields), &fields);
     repo_commits::state(&mut value);
     let part = (continues_page || data.listed.continues_page()).then_some(page_facts::Part {
         shown: shown_files,
         continues: continues_page,
     });
-    if let Some(pagination) = pagination(&data, current, past_end, part) {
+    if let Some(pagination) = pagination(&data, past_end, part) {
         value["pagination"] = pagination;
     }
+    page_facts::disclose_filters(&mut value, &data, current);
     // Every page of a ref search states the index scope (a page can be read
     // on its own); the head the first page read rides the continuation.
     // A page read from the file its path names matched and listed lines at
@@ -377,11 +449,15 @@ async fn execute_within(
     let head = if items.is_empty() || data.read.is_some() {
         None
     } else {
-        code_output::index_head(provider, query, context).await?
+        index_head?
     };
     // The rest of a part's page is the same page again (`add_next` names
     // the page after the one it is given), carrying what its parts showed.
-    let continued = if continues_page { current - 1 } else { current };
+    let continued = if continues_page {
+        current - 1
+    } else {
+        data.last
+    };
     add_next(
         &mut value,
         ToolId::GhSearchCode,
@@ -391,7 +467,7 @@ async fn execute_within(
     );
     // A file not read, or listing a run of its hit lines, has a `readHits`
     // read of the rest.
-    let hits_unlisted = !reads.hits.is_empty();
+    let hits_unlisted = reads.holds_back_hits();
     add_reads(&mut value, reads);
     if !items.is_empty() && data.read.is_none() {
         code_output::disclose_index_ref(provider, &mut value, query, resolved_sha, head, context)
@@ -401,7 +477,13 @@ async fn execute_within(
     let mut output = ToolData::from(value);
     output.diagnostics.continues_page = continues_page;
     disclose_incomplete(&mut output, &data);
-    if data.fetched == 0 {
+    // No file GitHub returned, or none the path filters kept on a last page.
+    // A file too large to scan is no absence: nothing of it was checked.
+    let unscanned = data
+        .read
+        .as_ref()
+        .is_some_and(|read| read.unscanned.is_some());
+    if (data.fetched == 0 || (shown_files == 0 && !more && !past_end)) && !unscanned {
         output.status = Some("empty");
     }
     if data.fetched == 0 && data.incomplete && query.repo.is_none() {
@@ -423,9 +505,10 @@ async fn execute_within(
 
 /// What a `fields` pick always keeps of a code row: its identity (path, and
 /// repository) and the facts that qualify its lines
-/// (where else the same evidence sits, how many hits exist, whether the
-/// lines were read at the ref, the commit they were read at, and the
-/// declarations its listed lines declare, stated only beside `matches`). No
+/// (where else the same evidence sits, a file at the ref with no hit line,
+/// whether the lines were read at the ref, the commit they were read at, the
+/// declarations its listed lines declare, stated only beside `matches`, and
+/// the `readHits` call holding its read). No
 /// `fields` value names one but `path`: naming it would change nothing.
 const CODE_ROW_ID: &[&str] = &[
     "owner",
@@ -437,7 +520,23 @@ const CODE_ROW_ID: &[&str] = &[
     "lineResolved",
     "commitSha",
     "declarations",
+    "readHits",
 ];
+
+/// The keys a pick keeps of a code row ([`CODE_ROW_ID`]): beside listed
+/// `matches`, also `matchedLines`, the hits no listed row carries. Those
+/// rows and that list are a row's hit lines together, so the list rides
+/// every row that lists lines and states hits they leave out; a pick of it
+/// beside `matches` is then never a field "no row has" when every hit is
+/// listed.
+pub(crate) fn row_id(fields: &[String]) -> Vec<&'static str> {
+    let lists_rows = fields.is_empty() || fields.iter().any(|field| field == "matches");
+    CODE_ROW_ID
+        .iter()
+        .copied()
+        .chain(lists_rows.then_some("matchedLines"))
+        .collect()
+}
 
 /// This tool's output for the shared response stages.
 pub struct Output;

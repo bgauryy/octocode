@@ -24,7 +24,7 @@ To delete unused instructions or config, use `octocode-clean-agentic-code`. To w
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-agentic --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-agentic --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

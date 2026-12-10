@@ -31,6 +31,46 @@ octocode-mcp clasify '{
 
 A fresh evaluation sends your questions and selected evidence to the configured provider. A `noul` answer estimates the probability of yes. Use `next.read` when offered to open the source lines behind the answer. For an image, the provider receives its pixels. [Privacy and provider settings](SECURITY.md#classification-egress)
 
+### When scouting pays
+
+`clasify` is a scout: it judges text you have not read yet so that you open only the parts that matter. It pays when there is a lot to read and the question is narrow:
+
+- a long file and one specific question (where is the retry policy? which function parses the header?);
+- many search hits or listing rows;
+- a patch, a discussion thread, a log, a web page, an image.
+
+Read directly instead when the evidence is small: a few short hits, or a file under about 150 lines. Exact tools own spelling, counts, symbols and identity.
+
+Measured on 10 public files that agents had already chosen to read (2026-12-05 review): the parts judged 0.7 or more held 70% of the lines the agents went on to cite, in 56% of the characters, for one extra provider request per file. The scout saves the most on long files with a narrow question and the least on files the agent would have read whole anyway.
+
+### How a file is judged
+
+A text source (a local or GitHub file, a range selection or a web page) is cut into parts at its own edges: declarations with their doc comments, Markdown sections, diff hunks, paragraphs. Every part is asked every question, and the parts share requests: a file that fits the provider's windows (64k tokens a request, 32k a question, unless `longContext: true`) is one request. A part the window still refuses is split in two and judged again; the reply names every part split so.
+
+The row answers each question once (its highest part names `lines`), lists the parts ranked by their answers under `sections`, and counts them under `coverage`. A summary leaves out the parts whose every answer is below 0.3 and counts them in `coverage.quiet`; `view: "details"` lists them all.
+
+### Write a question
+
+- One condition per question, stated as what a matching part shows: "This code retries a failed request.", not "Is this about retries and timeouts?". Ask two conditions as two questions and combine the answers yourself.
+- Phrase it so that high means yes. Avoid negations ("does not", "is free of") and exclusions ("not test code"): narrow the source instead.
+- Put the boundary in `criteria.true` and `criteria.false`: what counts, and the nearest case that does not.
+- To pick one of several candidates, ask a `choice` with one label per candidate and a `noul` asking whether any of them fits. A choice always picks a label, so a "none" or "unknown" label competes with the real ones; act on the choice only when the `noul` is high.
+- For graded relevance, ask a `score` whose levels describe situations ("cited for one detail", "defines the behavior asked about"), lowest first.
+
+### Read the answers
+
+A `noul` is a probability of yes. The provider documents 0.7 and 0.3 as the starting thresholds:
+
+| Band | `noul` | What the row does |
+|---|---|---|
+| yes | 0.7 or more | `next.read` opens these parts, each its own range |
+| unsettled | 0.3 to 0.7 | `next.readUnsettled` opens them apart, pinned as `next.read`; with no yes, `next.read` opens them |
+| no | below 0.3 | left out of a summary and counted in `coverage.quiet` |
+
+A hint names the lines of each band. With no part above 0.3, `next.read` opens each answer's highest part, the nearest miss, so a negative can be checked where it came closest. A 0.5 means the evidence does not settle the question, not "medium": for degree, ask a `score`. Raise the yes threshold when a false yes is costly, lower it when a missed one is.
+
+Answers are calibrated across many predictions, not proof for one: read `next.read` before citing a part.
+
 ## Filter search hits
 
 ```bash
@@ -62,13 +102,13 @@ These follow the provider's documented patterns ([TypeSafe patterns](https://doc
 | Check a claim before you state it | The claim and its cited lines as `content`, a `noul`: the lines state it | Catches a citation that does not support the claim. |
 | Re-rank search results | The search as `source`, a `score` or `noul` about relevance to your goal | Ranks by meaning instead of by match. |
 
-Read a `noul` above 0.7 as yes and below 0.3 as no; between them the evidence does not settle the question. A summary `choice` keeps the chosen label's probability; `view: "details"` shows every label's. Counting, dates and arithmetic belong to exact tools and code, not to `clasify`. Image questions and `box` are a provider beta.
+A summary `choice` keeps the chosen label's probability; `view: "details"` shows every label's. Counting, dates and arithmetic belong to exact tools and code, not to `clasify`. Image questions and `box` are a provider beta.
 
 <a id="clasify-sections-map-questions-across-many-files"></a>
 
 ## Map questions across files
 
-Use `sections` when you need to see where an answer occurs across a set of files. Each section has source lines. Check `coverage` for sections still unread and use the returned continuation to reach them.
+Use `sections` when you need to see where an answer occurs across a set of files. Each section has source lines. A page's sections share provider requests, as a file's parts do. Check `coverage` for sections still unread and use the returned continuation to reach them.
 
 ```bash
 octocode-mcp clasify '{
@@ -82,8 +122,6 @@ octocode-mcp clasify '{
   }]
 }'
 ```
-
-<a id="from-a-pipe-cli"></a>
 
 ## From a pipe (CLI)
 
@@ -99,10 +137,28 @@ The provider bills input tokens (`usage.inputTokens`); output tokens are free. E
 
 Every fresh evaluation can bill, including a repeat of an earlier question. Reading saved answers with `next.details` or `next.quiet` sends no provider request. A continuation that reaches unread source material can bill. A replay marked `replayed: true` shows the usage of the original call; nothing is billed again.
 
+### Models
+
+A row without `model` is judged by the configured `classification.model`, else the provider's `jev-latest` alias. To keep answers comparable while you tune thresholds, pin a version: `"model": "jev-1.14.0"` on the row, or `classification.model` in the configuration. `view: "details"` shows the `model` that answered. `clasify '{"queries":[{"operation":"models"}]}'` lists the provider's models.
+
+### Errors
+
+| Code | Cause | What to do |
+|---|---|---|
+| `invalidClassificationRequest` | The provider refused the request (HTTP 400, 422, 415). | Fix the request: questions, criteria, model name. Retrying it unchanged fails the same way. |
+| `classificationStateTooLarge` | The evidence is past the provider's window. | Narrow the source or ranges; a part is split for you when it can be. |
+| `classificationContextTooLarge` | The request body is past the provider's byte limit (HTTP 413). | Shrink the request: fewer parts or questions per row. |
+| `invalidClassificationConfiguration` | The key was refused (HTTP 401, 403) or the host has no such endpoint. | Check `OCTOCODE_TYPESAFE_KEY` or `OCTOCODE_TYPESAFE_HOST`. |
+| `classificationRateLimited`, `classificationProviderUnavailable` | HTTP 429, 529 or a server error. | Retried with backoff and the provider's `Retry-After`; retry later if it persists. |
+
+Error messages name the provider's request id when it sends one. Request bodies of 14,600 bytes or more go gzip-compressed to a remote provider.
+
 ### Budget (`maxRequests`)
 
 Set `maxRequests` on a query to cap its provider requests. A search or listing carries the remaining allowance across the cursors it issues; for a `sections` plan the cap applies per page. Separate fresh calls have separate allowances. `usage.calls` counts the requests of one page and `usage.walkCalls` the running total for the walk.
 
-When a page's first round needs more requests than remain, the row returns a `classificationOverBudget` error and sends nothing. Narrow the source, or run `next.confirm` to pay for the larger request. [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
+A row runs when its first round fits `maxRequests`: `maxRequests: 1` judges a file that fits one request. When a page's first round needs more requests than remain, the row returns a `classificationOverBudget` error and sends nothing. When the first round ran but a refusal needs more requests than the cap holds (a long-window retry or a split), the row stops there and offers `next.confirm` at the whole price. Narrow the source, or run `next.confirm` to pay for the larger request. [Read paged results](TOOL_DATA_CONTRACT.md#executable-continuations)
 
 Without `maxRequests`, a row sends one request per source, resource or item it names, or more while their input tokens fit what those requests can cost (one provider window each). Before this process has sent its first request to a model, the size of the provider's own prompt is unknown. In that case such a row first spends one of its requests, with no evidence, to measure the prompt; `usage` counts that request and a warning says so.
+
+[All user guides](README.md) · [Tool reference](OCTOCODE_TOOLS.md) · [Read tool results](TOOL_DATA_CONTRACT.md) · [Configuration](CONFIGURATION.md) · [Autonomous research](OCTOCODE_ORCHESTRATION.md)

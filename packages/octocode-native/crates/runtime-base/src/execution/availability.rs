@@ -90,6 +90,10 @@ fn needed_text(setting: &&'static ConfigFieldSpec) -> String {
     setting.display_name()
 }
 
+/// The tool that reads a tree ghStructure materializes: materialize is
+/// listed on MCP and admitted only where it is available.
+pub const MATERIALIZE_READER: ToolId = ToolId::LocalFetch;
+
 /// Every tool's [`Availability`] on one runtime, in contract order.
 #[derive(Clone, Debug)]
 pub struct ToolAvailability {

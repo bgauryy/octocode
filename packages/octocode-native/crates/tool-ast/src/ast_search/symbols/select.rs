@@ -75,7 +75,22 @@ pub(super) fn select(
             &candidates.off_kind,
         )
     });
-    place_notes(per_row_path, &candidates.notes, &mut diagnostics);
+    // A term that matched no declaration while others did says so: the
+    // listing alone reads as if every term found some.
+    let unmatched_terms = filter
+        .as_ref()
+        .map(|filter| {
+            filter.unmatched(
+                candidates
+                    .rows
+                    .iter()
+                    .zip(&kept_rows)
+                    .filter_map(|(row, kept)| kept.then_some(row)),
+            )
+        })
+        .filter(|unmatched| unmatched.len() < filter.as_ref().map_or(0, |f| f.entries.len()))
+        .unwrap_or_default();
+    place_notes(per_row_path, &candidates.notes, row_paths, &mut diagnostics);
     let recovered = candidates.recovered;
     let mut name_columns = Vec::new();
     let mut declarations = candidates
@@ -98,6 +113,11 @@ pub(super) fn select(
             fields.remove("typeName");
         }
     }
+    let below = super::depth::bound(
+        ast_search_query_symbols::max_depth(q),
+        &mut declarations,
+        &mut name_columns,
+    );
     // Hashed as it serializes: built into one `Value` first, it would copy every
     // row of the outline to hash it.
     let snapshot = octocode_runtime_base::digest::json_sha256(&(
@@ -121,8 +141,7 @@ pub(super) fn select(
     let text_search = (recovered || skipped > 0 || truncated || declarations.is_empty())
         .then(|| text_search_lead(q, canonical))
         .flatten();
-    let spans = octocode_runtime_base::response::symbol_outline::top_level_spans(&declarations);
-    let sizes = row_sizes(&declarations, &spans, per_row_path.then_some(row_paths));
+    let (spans, sizes) = paged_spans(&declarations, below, per_row_path.then_some(row_paths));
     Ok(SymbolSet {
         text_search,
         path: canonical.to_string_lossy().into_owned(),
@@ -131,6 +150,7 @@ pub(super) fn select(
         name_columns,
         spans,
         sizes,
+        below,
         source_descriptors,
         diagnostics,
         files_scanned: scanned,
@@ -147,11 +167,36 @@ pub(super) fn select(
         )?,
         suppressed,
         kinds_left_out,
+        unmatched_terms,
         directory: per_row_path,
         test_code_excluded,
         test_code_unread,
         walk_errors,
     })
+}
+
+/// One span per top-level row of `declarations` and what each adds to its
+/// page ([`row_sizes`]). With rows `below` a depth bound, the rows within it
+/// and the rows below it are spanned apart: a row below it never nests
+/// under a row within it, whose page it never shares.
+fn paged_spans(
+    declarations: &[Value],
+    below: Option<super::depth::Below>,
+    directory: Option<crate::ast_search::RowPaths<'_>>,
+) -> (Vec<std::ops::Range<usize>>, Vec<usize>) {
+    use octocode_runtime_base::response::symbol_outline::top_level_spans;
+    let start = below.map_or(declarations.len(), |below| below.start);
+    let (within, under) = declarations.split_at(start.min(declarations.len()));
+    let mut spans = top_level_spans(within);
+    let mut sizes = row_sizes(within, &spans, directory);
+    let under_spans = top_level_spans(under);
+    sizes.extend(row_sizes(under, &under_spans, directory));
+    spans.extend(
+        under_spans
+            .into_iter()
+            .map(|span| span.start + start..span.end + start),
+    );
+    (spans, sizes)
 }
 
 /// The declaration rows of every file, each with its file, plus each file's
@@ -213,14 +258,29 @@ fn settled_filter<'a>(
 /// One entry per distinct note: a note one file raised names that file; a
 /// note several files raised is counted once and lists every file (the
 /// repeated message is the only thing removed).
+/// A file whose parse recovered from syntax errors is named at its first
+/// error line (`line`, beside its `path`), where its declarations may be
+/// missing.
 fn place_notes(
     per_row_path: bool,
     file_notes: &[(String, Vec<GraphFactDiagnostic>)],
+    row_paths: crate::ast_search::RowPaths<'_>,
     diagnostics: &mut Vec<Value>,
 ) {
+    let mut lines = std::collections::HashMap::new();
+    for (path, notes) in file_notes {
+        if notes
+            .iter()
+            .any(|note| note.code == GraphFactCode::RecoveredParse)
+            && let Some(line) =
+                crate::ast_search::source::first_error_line_of(&row_paths.file(path))
+        {
+            lines.insert(path.clone(), line);
+        }
+    }
     let notes = file_notes.iter().flat_map(|(path, notes)| {
         notes.iter().map(move |note| {
-            let message = note.to_string();
+            let message = outline_note(note);
             if per_row_path {
                 json!({"path": path, "message": message})
             } else {
@@ -228,12 +288,61 @@ fn place_notes(
             }
         })
     });
-    if per_row_path {
-        diagnostics.extend(octocode_tools_shared::ast_rule::group_diagnostics(
-            notes.collect(),
-        ));
+    let recovered = outline_note(&GraphFactDiagnostic {
+        code: GraphFactCode::RecoveredParse,
+        message: String::new(),
+        line: None,
+    });
+    let place = |row: &mut Value| {
+        if let Some(line) = row["path"].as_str().and_then(|path| lines.get(path)) {
+            row["line"] = json!(line);
+        }
+    };
+    let mut placed = if per_row_path {
+        octocode_tools_shared::ast_rule::group_diagnostics(notes.collect())
     } else {
-        diagnostics.extend(notes);
+        notes.collect()
+    };
+    for row in &mut placed {
+        if !row["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(&recovered))
+        {
+            continue;
+        }
+        place(row);
+        for file in row["files"].as_array_mut().into_iter().flatten() {
+            place(file);
+        }
+    }
+    diagnostics.extend(placed);
+}
+
+/// A parse note in an outline's terms: what it leaves out of the listed
+/// declarations, not the graph facts the extractor shares with graph tools
+/// (module loads, linking); its line, when it has one.
+fn outline_note(note: &GraphFactDiagnostic) -> String {
+    let message = match note.code {
+        GraphFactCode::RecoveredParse => {
+            "parsed with syntax errors; declarations there may be missing".to_owned()
+        }
+        GraphFactCode::ParserFallback => {
+            // `oxc reported: <reason>. <the graph caveat>`: the reason stays.
+            let reason = note
+                .message
+                .strip_prefix("oxc reported: ")
+                .and_then(|rest| rest.split_once(". "))
+                .map(|(reason, _)| format!(" ({reason})"))
+                .unwrap_or_default();
+            format!(
+                "the JavaScript/TypeScript parser could not read it{reason}; its outline comes from tree-sitter and lists no class fields or interface members"
+            )
+        }
+        _ => return note.to_string(),
+    };
+    match note.line {
+        Some(line) => format!("{message} at line {line}"),
+        None => message,
     }
 }
 
@@ -273,6 +382,9 @@ pub(crate) struct SymbolSet {
     /// What each top-level row adds to its page ([`row_sizes`]): these depend
     /// only on the rows and the query's path scope, so pages share them.
     pub(super) sizes: Vec<usize>,
+    /// The rows below the query's `maxDepth`, after the rows within it
+    /// ([`super::depth`]); `None` when none lies below it.
+    pub(super) below: Option<super::depth::Below>,
     pub(super) source_descriptors: octocode_engine::text::analysis::SourceDescriptors,
     pub(super) diagnostics: Vec<Value>,
     pub(super) files_scanned: usize,
@@ -291,6 +403,9 @@ pub(crate) struct SymbolSet {
     pub(super) suppressed: Option<Suppressed>,
     /// Exact `symbolFilter.terms` entries `symbolKinds` left without a declaration.
     pub(super) kinds_left_out: Option<KindsLeftOut>,
+    /// `symbolFilter.terms` entries that matched no declaration while others
+    /// did.
+    pub(super) unmatched_terms: Vec<String>,
     /// A directory outline: rows group under their files, and the outlined
     /// directory (the query's own path) is not restated.
     pub(super) directory: bool,
@@ -315,6 +430,7 @@ impl SymbolSet {
             name_columns: Vec::new(),
             spans: Vec::new(),
             sizes: Vec::new(),
+            below: None,
             source_descriptors: Default::default(),
             diagnostics: Vec::new(),
             files_scanned: resume as usize,
@@ -326,6 +442,7 @@ impl SymbolSet {
             skipped_paths: None,
             suppressed: None,
             kinds_left_out: None,
+            unmatched_terms: Vec::new(),
             directory: true,
             test_code_excluded: Default::default(),
             test_code_unread: Vec::new(),

@@ -232,12 +232,81 @@ fn serves_the_2026_era_over_stdio() {
         "octocode-mcp"
     );
 
-    let list = server.request("tools/list", json!({"_meta": meta}));
+    let list = server.request("tools/list", json!({"_meta": meta.clone()}));
     assert!(tool_names(&list).contains(&"localSearch"));
     assert_eq!(list["result"]["resultType"], "complete");
     assert_eq!(
         list["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["title"],
         "Octocode MCP"
+    );
+
+    let resources = server.request("resources/list", json!({"_meta": meta.clone()}));
+    assert!(resources["result"]["resources"].is_array(), "{resources}");
+    assert!(
+        resources["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{resources}"
+    );
+
+    let templates = server.request("resources/templates/list", json!({"_meta": meta.clone()}));
+    assert!(
+        templates["result"]["resourceTemplates"].is_array(),
+        "{templates}"
+    );
+    assert!(
+        templates["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{templates}"
+    );
+
+    let read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://research/tool-flow", "_meta": meta.clone()}),
+    );
+    assert!(
+        read["result"]["contents"][0]["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{read}"
+    );
+    assert!(
+        read["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{read}"
+    );
+
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let invalid_cursor = server.request(
+            method,
+            json!({"cursor": "bogus-page", "_meta": meta.clone()}),
+        );
+        assert_eq!(
+            invalid_cursor["error"]["code"], -32602,
+            "{method}: {invalid_cursor}"
+        );
+        assert_eq!(
+            invalid_cursor["error"]["message"], "Unknown cursor",
+            "{method}: {invalid_cursor}"
+        );
+    }
+
+    let draft_meta = json_fixture(
+        r#"{
+            "io.modelcontextprotocol/protocolVersion": "draft-2026-08-01",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"}
+        }"#,
+    );
+    let draft_read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://research/tool-flow", "_meta": draft_meta}),
+    );
+    assert!(
+        draft_read["result"].get("_meta").is_none(),
+        "non-YYYY-MM-DD draft protocol string must not attach 2026-07-28 _meta: {draft_read}"
     );
 
     let mut params = local_search(".");

@@ -1,6 +1,7 @@
 //! Fixtures of the provider-backed GitHub search-tool tests (ghSearchCode,
 //! ghSearchRepo, ghStructure, and their shared paging table) against one
 //! mock server.
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use crate::{gh_search_code, gh_search_repo, gh_structure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octocode_github::ProviderError;
@@ -8,7 +9,6 @@ use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -47,7 +47,7 @@ pub(crate) fn listing(row: &Value) -> Value {
 pub(crate) async fn run_repo(server: &MockServer, query: Value) -> Result<ToolData, ProviderError> {
     let provider = one_shot_provider(server);
     let query = serde_json::from_value(query).expect("canonical repository query");
-    gh_search_repo::execute(&provider, &query, &default_context()).await
+    gh_search_repo::execute(&provider, &query, &default_context(), None).await
 }
 
 pub(crate) async fn run_tree(server: &MockServer, query: Value) -> Result<ToolData, ProviderError> {

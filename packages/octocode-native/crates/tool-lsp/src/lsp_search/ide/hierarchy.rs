@@ -6,7 +6,7 @@ use super::client::{Bridge, BridgeError};
 use super::ops::Question;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::{decode_uri_path, into_items};
-use crate::lsp_search::source::item_uri_is_authorized;
+use crate::lsp_search::source::PathGate;
 use crate::lsp_search::walk::{
     Expansion, HierarchySource, NodeKeys, Walk, call_items_payload, mark_partial_expansion,
     mark_truncation, public_edge, scope_callers,
@@ -131,9 +131,10 @@ pub(super) async fn run(question: &Question<'_, '_>) -> Result<Value, Fault> {
     .map_err(Fault::from)?;
     let mut keys = NodeKeys::new(paths);
     let mut seen = HashSet::new();
+    let mut gate = PathGate::new(paths);
     let roots = into_items(prepared)
         .into_iter()
-        .filter(|root| item_uri_is_authorized(root, paths))
+        .filter(|root| gate.item(root))
         .filter(|root| seen.insert(keys.key(root)))
         .collect::<Vec<_>>();
     let expander = Expander {
@@ -141,7 +142,8 @@ pub(super) async fn run(question: &Question<'_, '_>) -> Result<Value, Fault> {
         first_failure: Mutex::new(None),
     };
     let depth = lsp_search_query::depth(query).unwrap_or(1);
-    let walk = Walk::new(paths, &roots, expansion, depth)
+    let bounds = crate::lsp_search::walk::HierarchyBounds::for_window(question.budget);
+    let walk = Walk::with_bounds(paths, &roots, expansion, depth, bounds)
         .finish(&expander, question.cancel)
         .await?;
     // A failure with nothing found is not an absence: the rung did not answer.

@@ -7,6 +7,7 @@ use octocode_runtime_base::test_support::{Fixture, checks, simple_policy};
 use serde_json::json;
 
 mod continuation;
+mod depth;
 mod filters;
 mod leads;
 mod members;

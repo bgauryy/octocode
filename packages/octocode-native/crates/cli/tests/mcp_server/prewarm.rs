@@ -123,14 +123,28 @@ fn serves_lsp_lead(evidence: &serde_json::Value) -> bool {
         .any(|call| call["tool"] == "lspSearch")
 }
 
-/// Targeted prewarm warms the language of the file a search hit names, as an
-/// editor starts a server when a file of its language opens: the TypeScript
-/// server starts before any lspSearch call, even with no lspSearch lead in the
-/// response, and the Python server, which no row names, does not. A later hit
-/// in the Python file starts its server: both are configured.
+/// One lspSearch call over stdio: a path that does not exist answers at once.
+fn lsp_search(server: &mut Server, root: &std::path::Path) {
+    let missing = root.join("missing.ts");
+    let answered = server.request(
+        "tools/call",
+        json!({"name": "lspSearch", "arguments": {"queries": [
+            {"path": missing.to_string_lossy(), "operation": "documentSymbols"}
+        ]}}),
+    );
+    assert!(answered["result"].is_object(), "{answered}");
+}
+
+/// Targeted prewarm waits for the session's first lspSearch call: a session
+/// that only searches starts no language server (each start indexes a whole
+/// project). From that call on it warms the language of the file a search hit
+/// names, as an editor starts a server when a file of its language opens:
+/// the TypeScript server starts, even with no lspSearch lead in the response,
+/// and the Python server, which no row names, does not. A later hit in the
+/// Python file starts its server: both are configured.
 #[test]
-fn a_search_hit_starts_its_files_language_server_and_no_other() {
-    let (mut server, markers, root, _workspace) = marker_server("targeted", 4);
+fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_search() {
+    let (mut server, markers, root, _workspace) = marker_server("targeted", 0);
     let evidence = search(
         &mut server,
         &root,
@@ -141,6 +155,20 @@ fn a_search_hit_starts_its_files_language_server_and_no_other() {
         "{evidence}"
     );
     assert!(!serves_lsp_lead(&evidence), "{evidence}");
+    assert!(
+        !started_within(&markers.ts, Duration::from_secs(3)),
+        "a search-only session starts no server"
+    );
+    lsp_search(&mut server, &root);
+    let evidence = search(
+        &mut server,
+        &root,
+        json_fixture(r#"{"matchString": ["target"]}"#),
+    );
+    assert_eq!(
+        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
+        "{evidence}"
+    );
     started(&markers.ts);
     assert!(
         !started_within(&markers.py, Duration::from_secs(3)),
@@ -180,9 +208,9 @@ fn prewarm_off_starts_no_language_server_for_a_search_hit() {
 }
 
 /// `lsp.prewarm` all starts the workspace's language server in the background
-/// after `initialize`, before any call names a file. `targeted` waits for a
-/// result that names a file or offers an lspSearch call: a session that never
-/// reads source starts no whole-project index. `off` starts none.
+/// after `initialize`, before any call names a file. `targeted` waits for the
+/// session's first lspSearch call: a session that never asks starts no
+/// whole-project index. `off` starts none.
 #[test]
 fn only_prewarm_all_starts_the_workspace_language_server_at_initialize() {
     use std::os::unix::fs::PermissionsExt;

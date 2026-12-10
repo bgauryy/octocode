@@ -111,24 +111,32 @@ impl<'a> TagVersion<'a> {
         let Some(start) = start else {
             return Self(None);
         };
-        let rest = &name[start..];
+        let Some(rest) = name.get(start..) else {
+            return Self(None);
+        };
         let end = rest
             .char_indices()
             .find(|&(at, c)| {
                 !(c.is_ascii_digit()
-                    || c == '.' && rest[at + 1..].starts_with(|next: char| next.is_ascii_digit()))
+                    || c == '.'
+                        && rest.get(at + 1..).is_some_and(|after| {
+                            after.starts_with(|next: char| next.is_ascii_digit())
+                        }))
             })
             .map_or(rest.len(), |(at, _)| at);
-        let numbers = rest[..end]
+        let numbers = rest
+            .get(..end)
+            .unwrap_or_default()
             .split('.')
             .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
             .collect();
         // A suffix starting with a letter or `-` + letter/digit is a
         // pre-release (`-rc.1`, `-beta`, `a1`); build metadata (`+…`) and a
         // trailing separator are not.
-        let suffix = rest[end..].trim_start_matches(['-', '.', '_']);
-        let pre = (!suffix.is_empty() && !rest[end..].starts_with('+')).then_some(suffix);
-        let before = &name[..start];
+        let tail = rest.get(end..).unwrap_or_default();
+        let suffix = tail.trim_start_matches(['-', '.', '_']);
+        let pre = (!suffix.is_empty() && !tail.starts_with('+')).then_some(suffix);
+        let before = name.get(..start).unwrap_or_default();
         let prefix = before
             .strip_suffix(['v', 'V'])
             .filter(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric()))

@@ -1,5 +1,6 @@
 use super::leads::{hits_read, unlisted_read};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds};
+use octocode_contract_types::GhGetFileContentQuery;
 use octocode_github::{CodeSearchItem, ProviderError};
 use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Value, json};
@@ -22,7 +23,10 @@ pub(super) use line_plan::{LinePlan, Resolution};
 
 /// The page's required reads of unresolved source, and what its lines show.
 pub(super) struct PageReads {
-    pub(super) hits: Vec<Value>,
+    /// The reads of the hit lines rows leave unlisted or unresolved, in row
+    /// order: the page offers them in `readHits` calls
+    /// ([`super::page_facts::add_reads`]).
+    pub(super) hits: Vec<GhGetFileContentQuery>,
     /// Secret-shaped values the page's lines show as placeholders.
     pub(super) redacted: usize,
     /// Rows the path policy withholds ([`withheld_row`]): path only.
@@ -35,6 +39,17 @@ pub(super) struct PageReads {
     pub(super) unanchored: usize,
     /// Path-only candidates whose lookup could not confirm ref membership.
     pub(super) unverified_at_ref: usize,
+    /// Of `hits`, the reads of the rest of a long line whose every hit the
+    /// row lists in windows: they hold back no hit line.
+    pub(super) rest_of_lines: usize,
+}
+
+impl PageReads {
+    /// Whether a read holds hit lines the page does not list: the page is
+    /// then partial for them (`hitLinesNotListed`).
+    pub(super) fn holds_back_hits(&self) -> bool {
+        self.hits.len() > self.rest_of_lines
+    }
 }
 
 /// Whether source lines must be read before projecting the returned fields.
@@ -64,8 +79,9 @@ fn picks(query: &GhSearchCodeQuery, field: &str) -> bool {
         .any(|picked| picked.to_string() == field)
 }
 
-/// A resolved listing as the row's `matches`: each listed line in the
-/// numbered-line form `"<line>\t<text>"`, as the scan holds it.
+/// A resolved listing as the row's `matches`: each listed line a numbered
+/// row (`"<line>:<text>"`, `"<line>-<text>"` for a context line), as the
+/// scan holds it.
 fn numbered_matches(lines: &[String]) -> Vec<Value> {
     lines.iter().cloned().map(Value::String).collect()
 }
@@ -75,33 +91,56 @@ fn numbered_matches(lines: &[String]) -> Vec<Value> {
 /// Markdown section holding a hit, once, by line. They are objects the
 /// output gate judges field by field, which the response stage then states
 /// as line-first outline strings
-/// (`"<line>\t<kind> <symbolName> (end N)"`), the form localSearch lists
-/// its declarations in.
-pub(super) fn declared_rows(declared: &[super::lines::Declared]) -> Vec<Value> {
-    let mut listed = declared
-        .iter()
-        .map(|declared| {
-            (
-                declared.line,
-                declared.end_line,
-                &declared.kind,
-                &declared.name,
-            )
-        })
-        .collect::<Vec<_>>();
-    listed.sort_unstable();
-    listed.dedup();
-    listed
+/// (`"<line>:<kind> <symbolName> (end N)"`), the form localSearch lists
+/// its declarations in. One that starts on a line the row lists (`lines`,
+/// numbered and ascending) states only what that line does not: its kind,
+/// start and end (`"<line>:<kind> (end N)"`), since its name is on that
+/// line. Declarations that share a start line keep their names: which of the
+/// line's names each declares is not on the line.
+pub(super) fn declared_rows(declared: &[super::lines::Declared], lines: &[String]) -> Vec<Value> {
+    distinct_declarations(declared)
         .into_iter()
-        .map(|(line, end_line, kind, name)| {
-            json!({
-                "symbolName": name,
-                "kind": kind,
-                "line": line,
-                "endLine": end_line,
-            })
+        .map(|(own, shared)| declaration_row(own, shared || !lists_line(lines, own.line)))
+        .collect()
+}
+
+/// A row's declarations ([`declared_rows`]) once each, by line, and whether
+/// another starts on the same line.
+pub(super) fn distinct_declarations(
+    declared: &[super::lines::Declared],
+) -> Vec<(&super::lines::Declared, bool)> {
+    let key =
+        |own: &super::lines::Declared| (own.line, own.end_line, own.kind.clone(), own.name.clone());
+    let mut distinct = declared.iter().collect::<Vec<_>>();
+    distinct.sort_unstable_by_key(|own| key(own));
+    distinct.dedup_by_key(|own| key(own));
+    (0..distinct.len())
+        .map(|at| {
+            let line = distinct[at].line;
+            let shared = (at > 0 && distinct[at - 1].line == line)
+                || distinct.get(at + 1).is_some_and(|next| next.line == line);
+            (distinct[at], shared)
         })
         .collect()
+}
+
+/// One declaration as its row states it: with its name, or (`named` false)
+/// by its kind, start and end alone.
+pub(super) fn declaration_row(declared: &super::lines::Declared, named: bool) -> Value {
+    json!({
+        "symbolName": if named { declared.name.as_str() } else { "" },
+        "kind": declared.kind,
+        "line": declared.line,
+        "endLine": declared.end_line,
+    })
+}
+
+/// Whether `lines` (numbered rows, ascending) list source
+/// line `line`.
+pub(super) fn lists_line(lines: &[String], line: u32) -> bool {
+    lines
+        .binary_search_by_key(&line, |entry| super::cut::number(entry))
+        .is_ok()
 }
 
 pub(super) fn shape_files(
@@ -111,6 +150,9 @@ pub(super) fn shape_files(
     resolution: Option<Resolution>,
 ) -> PageReads {
     let mut hit_reads = Vec::new();
+    let mut rest_of_lines = 0;
+    // The row each read is of, in the same order.
+    let mut read_rows = Vec::new();
     let mut redacted = 0;
     // A withheld row lists its path only, whether or not lines were resolved:
     // no lines, no index fragment, no read lead.
@@ -125,7 +167,7 @@ pub(super) fn shape_files(
         .iter()
         .map(|row| withheld_row(withholds, row))
         .collect::<Vec<_>>();
-    for (row, &unread) in items.iter_mut().zip(&unread) {
+    for (at, (row, &unread)) in items.iter_mut().zip(&unread).enumerate() {
         let Some(row) = row.as_object_mut() else {
             continue;
         };
@@ -136,6 +178,7 @@ pub(super) fn shape_files(
             row.insert("lineResolved".into(), json!(false));
             if let Some(read) = hits_read(query, row, "") {
                 hit_reads.push(read);
+                read_rows.push(at);
                 unanchored += 1;
             }
         }
@@ -157,11 +200,12 @@ pub(super) fn shape_files(
                 super::lines::FileHits::Lines {
                     lines,
                     matched,
-                    total,
                     declared,
                     redacted: shown_redacted,
+                    subsets,
                     ..
                 } if reads_lines => {
+                    let windowed = &subsets.windowed;
                     redacted += shown_redacted;
                     // Before the hits that need them: a split row then
                     // delivers a declaration on its hit's part or an earlier
@@ -169,26 +213,57 @@ pub(super) fn shape_files(
                     // `matches` lists none.
                     if !declared.is_empty() && (query.fields.is_empty() || picks(query, "matches"))
                     {
-                        row.insert("declarations".into(), Value::Array(declared_rows(declared)));
+                        row.insert(
+                            "declarations".into(),
+                            Value::Array(declared_rows(declared, lines)),
+                        );
                     }
                     row.insert("matches".into(), Value::Array(numbered_matches(lines)));
-                    // Only a listing with context needs to say which lines are
-                    // hits; a `matchedLines` pick states them anyway.
-                    if lines.len() > matched.len() || picks(query, "matchedLines") {
-                        row.insert("matchedLines".into(), json!(matched));
-                    }
-                    // A cut row states how many hits its file holds, and its
-                    // read lists the rest; complete lines already carry the
-                    // count.
-                    let unlisted = resolution.unlisted.get(at).copied().flatten();
-                    if unlisted.is_some() {
-                        row.insert("matchCount".into(), json!(total));
+                    let unlisted = resolution.unlisted.get(at).cloned().flatten();
+                    // Every hit's line number is stated once, with no call
+                    // (stored sessions followed 0 of 314 reads): a listed
+                    // hit by its `N:` mark (`N-` is its context), each hit a
+                    // cut row leaves to its read in `matchedLines`, which so
+                    // holds only the hits no listed row carries. A
+                    // `matchedLines` pick without `matches` lists none, so
+                    // it states them all. Their count is the rows' and these.
+                    let lists_rows = query.fields.is_empty() || picks(query, "matches");
+                    let shown = |hit: &u32| lists_rows && matched.binary_search(hit).is_ok();
+                    let unshown = match &unlisted {
+                        Some(unlisted) => Some(
+                            unlisted
+                                .hits()
+                                .iter()
+                                .copied()
+                                .filter(|hit| !shown(hit))
+                                .collect::<Vec<_>>(),
+                        ),
+                        None if picks(query, "matchedLines") => Some(
+                            matched
+                                .iter()
+                                .copied()
+                                .filter(|hit| !shown(hit))
+                                .collect::<Vec<_>>(),
+                        ),
+                        None => None,
+                    };
+                    if let Some(unshown) = unshown.filter(|hits| !hits.is_empty()) {
+                        row.insert("matchedLines".into(), json!(unshown));
                     }
                     if let Some(read) = unlisted
                         .as_ref()
                         .and_then(|unlisted| unlisted_read(query, row, sha, unlisted))
                     {
                         hit_reads.push(read);
+                        read_rows.push(at);
+                    }
+                    // A long line it lists windows of is read on from its
+                    // first window, in the byte pages ghGetFileContent serves
+                    // it in; that read holds back no hit line.
+                    for read in super::leads::lines_read(query, row, sha, windowed) {
+                        hit_reads.push(read);
+                        read_rows.push(at);
+                        rest_of_lines += 1;
                     }
                 }
                 // A link to a withheld file: its path only, no read lead.
@@ -224,6 +299,7 @@ pub(super) fn shape_files(
                     row.insert("lineResolved".into(), json!(false));
                     if let Some(read) = hits_read(query, row, sha) {
                         hit_reads.push(read);
+                        read_rows.push(at);
                         unanchored += usize::from(sha.is_empty());
                     }
                 }
@@ -234,6 +310,7 @@ pub(super) fn shape_files(
             }
         }
     }
+    name_read_calls(items, &read_rows);
     PageReads {
         hits: hit_reads,
         redacted,
@@ -242,6 +319,30 @@ pub(super) fn shape_files(
         panicked,
         unanchored,
         unverified_at_ref,
+        rest_of_lines,
+    }
+}
+
+/// On a page whose reads ride several `readHits` calls, each row with a
+/// read names the call that holds it (`readHits`, that call's `next` key),
+/// so one file's read is found without counting rows; one call holds every
+/// read of a page that has only it. `read_rows` is each read's row, in the
+/// order [`super::page_facts::add_reads`] fills the calls.
+fn name_read_calls(items: &mut [Value], read_rows: &[usize]) {
+    let per_call = super::page_facts::reads_per_call();
+    if read_rows.len() <= per_call {
+        return;
+    }
+    for (position, &at) in read_rows.iter().enumerate() {
+        if let Some(row) = items.get_mut(at).and_then(Value::as_object_mut) {
+            row.insert(
+                "readHits".into(),
+                json!(octocode_runtime_base::id::numbered(
+                    "readHits",
+                    position / per_call
+                )),
+            );
+        }
     }
 }
 
@@ -331,8 +432,17 @@ pub(super) fn files(
         match_in, keywords, ..
     } = query;
     let path_only = !match_in.contains(&GhSearchCodeQueryMatchInItem::Content);
-    let terms =
-        super::ranking::terms(&keywords.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let terms = super::ranking::terms(
+        &keywords
+            .iter()
+            .map(ToString::to_string)
+            .chain(
+                super::query::alternatives(query)
+                    .into_iter()
+                    .map(str::to_owned),
+            )
+            .collect::<Vec<_>>(),
+    )?;
     let mut groups: Vec<super::ranking::Group> = Vec::new();
     let mut group_indices = HashMap::new();
     for item in items {

@@ -35,7 +35,6 @@ pub(super) fn annotate_diagnostics(
     } else {
         "errors"
     });
-    assessment["diagnosticsComplete"] = json!(true);
     assessment["errorCount"] = json!(errors.len());
     assessment["anchorErrorCount"] = json!(anchor_errors);
     if errors.is_empty() {
@@ -47,7 +46,7 @@ pub(super) fn annotate_diagnostics(
             row,
             octocode_runtime_base::response::paging::PartialReason::DocumentAnalysisErrors,
             &[format!(
-                "The language server reported {} in this document. Errors may affect analysis beyond their own lines; this result does not establish complete semantic coverage.",
+                "The language server reported {} in this document, which may hide uses beyond its lines: this result is not complete semantic coverage.",
                 octocode_engine::text::counted(
                     errors.len(),
                     "error diagnostic",

@@ -117,6 +117,28 @@ pub fn execute_ast(
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<Value, ToolError> {
+    execute_ast_with_index(
+        build,
+        query,
+        paths,
+        security,
+        cancellation,
+        response_window,
+        None,
+    )
+}
+
+pub fn execute_ast_with_index(
+    build: &'static str,
+    query: &AstSearchQuery,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
+) -> Result<Value, ToolError> {
     let requested = match query {
         AstSearchQuery::Symbols(query) => query.path.as_ref().map(|path| path.as_str()),
         AstSearchQuery::Match0(query) => query.path.as_ref().map(|path| path.as_str()),
@@ -141,30 +163,35 @@ pub fn execute_ast(
         AstSearchQuery::Symbols(query) => {
             shared_rows::symbols_page(query, paths, security, cancellation, response_window)
         }
-        _ => {
-            run_ast(build, query, paths, cancellation, response_window).map(|(mut data, places)| {
-                let sources =
-                    octocode_tools_shared::judged_rows::RowSources::as_shown(paths, security);
-                let known = match inline {
-                    Some(code) => judged_rows::Known::holding(
-                        source::INLINE_NAME,
-                        octocode_tools_shared::judged_rows::judged_text(
-                            code,
-                            std::path::Path::new(source::INLINE_NAME),
-                            security,
-                        )
-                        .as_shown(),
-                    ),
-                    None => judged_rows::Known::default(),
-                };
-                judged_rows::judge_rows_with(&mut data, &sources, places, &known);
-                judged_rows::drop_judging_positions(&mut data);
-                if inline.is_some() {
-                    source::drop_inline_name(&mut data);
-                }
-                data
-            })
-        }
+        _ => run_ast(
+            build,
+            query,
+            paths,
+            cancellation,
+            response_window,
+            index_store,
+        )
+        .map(|(mut data, places)| {
+            let sources = octocode_tools_shared::judged_rows::RowSources::as_shown(paths, security);
+            let known = match inline {
+                Some(code) => judged_rows::Known::holding(
+                    source::INLINE_NAME,
+                    octocode_tools_shared::judged_rows::judged_text(
+                        code,
+                        std::path::Path::new(source::INLINE_NAME),
+                        security,
+                    )
+                    .as_shown(),
+                ),
+                None => judged_rows::Known::default(),
+            };
+            judged_rows::judge_rows_with(&mut data, &sources, places, &known);
+            judged_rows::drop_judging_positions(&mut data);
+            if inline.is_some() {
+                source::drop_inline_name(&mut data);
+            }
+            data
+        }),
     };
     page.map_err(|mut error| {
         // Inline source names no path to read or to look for.
@@ -212,26 +239,31 @@ fn run_ast(
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
+    index_store: Option<
+        &std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>,
+    >,
 ) -> Result<(Value, judged_rows::NamePlaces), ToolError> {
     let unplaced = |data| (data, judged_rows::NamePlaces::default());
     match query {
         AstSearchQuery::Symbols(query) => {
             execute_symbols(query, paths, cancellation, response_window)
         }
-        AstSearchQuery::Match0(query) => execute_match(
+        AstSearchQuery::Match0(query) => matches::execute_match_with_index(
             build,
             MatchQuery::Content(query),
             paths,
             cancellation,
             response_window,
+            index_store,
         )
         .map(unplaced),
-        AstSearchQuery::MatchView(query) => execute_match(
+        AstSearchQuery::MatchView(query) => matches::execute_match_with_index(
             build,
             MatchQuery::Summary(query),
             paths,
             cancellation,
             response_window,
+            index_store,
         )
         .map(unplaced),
         AstSearchQuery::SyntaxTreePath(query) => execute_syntax(

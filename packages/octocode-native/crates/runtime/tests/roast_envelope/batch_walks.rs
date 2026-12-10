@@ -23,6 +23,16 @@ async fn run(runtime: &ToolRuntime, input: Value) -> Value {
     output
 }
 
+/// Each file a `view: "files"` row lists: a flat entry, or each name of a
+/// folder group joined below its folder.
+fn listed(files: &Value) -> Vec<String> {
+    let listed = files.as_array().map_or(&[][..], Vec::as_slice);
+    octocode_runtime_base::response::groups::rows_of_summaries(listed)
+        .iter()
+        .map(|row| row["path"].as_str().expect("a listed path").to_owned())
+        .collect()
+}
+
 fn row(output: &Value, index: u64) -> Option<&Value> {
     output["results"]
         .as_array()?
@@ -81,13 +91,7 @@ async fn one_loop_through_next_reads_a_split_row_and_a_whole_rows_later_pages() 
             );
         }
         if let Some(row) = row(&page, 1) {
-            small.extend(
-                row["data"]["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|file| file["path"].as_str().map(str::to_owned)),
-            );
+            small.extend(listed(&row["data"]["files"]));
         }
         if let Some(row) = row(&page, 0) {
             big += row["data"]["files"]

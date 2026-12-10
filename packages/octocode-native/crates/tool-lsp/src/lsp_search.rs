@@ -18,13 +18,13 @@
 //! UTF-16 columns (see [`locations`]); requests anchor by `symbolName` and
 //! `line`.
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
-use octocode_engine::lsp::client::Readiness;
-use octocode_engine::lsp::config::{
+use octocode_engine::num::saturating_u32;
+use octocode_lsp::client::Readiness;
+use octocode_lsp::config::{
     LspDiscoveryOptions, default_server_for_directory, default_server_for_file,
     directory_representative, typescript_server_fallback, typescript_server_fallback_for_directory,
 };
-use octocode_engine::lsp::pool::LspClientPool;
-use octocode_engine::num::saturating_u32;
+use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::num::u32_of_signed;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -70,6 +70,7 @@ mod symbol_cache;
 pub use symbol_cache::SavedSymbols;
 mod syntax;
 mod test_scope;
+mod through;
 mod unanswered;
 pub mod walk;
 pub mod wire;
@@ -324,8 +325,8 @@ pub async fn execute_judged(
 ) -> Result<Value, LspFailure> {
     // A background build of spelling entries yields while a request runs.
     let _in_flight = scope::in_flight();
-    let (query, scope) = answers.open(query)?;
-    let work = octocode_engine::lsp::client::RESPONSE_SCOPE.scope(
+    let (query, scope, opened) = answers.open(query)?;
+    let work = octocode_lsp::client::RESPONSE_SCOPE.scope(
         std::cell::RefCell::new(scope),
         scope::with_judged_files(
             judged,
@@ -339,11 +340,12 @@ pub async fn execute_judged(
                     response_window,
                 )
                 .await?;
-                let selected = octocode_engine::lsp::client::RESPONSE_SCOPE
-                    .with(|scope| scope.borrow().clone());
+                let selected =
+                    octocode_lsp::client::RESPONSE_SCOPE.with(|scope| scope.borrow().clone());
                 answers.retain(
                     &mut row,
                     &selected,
+                    opened.as_ref(),
                     octocode_runtime_base::execution::cancel::deadline_of(cancel),
                 )?;
                 Ok(row)

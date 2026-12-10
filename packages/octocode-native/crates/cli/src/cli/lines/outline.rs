@@ -8,7 +8,7 @@
 //! each; asked with provenance they are `{node, sourceRange}` objects.) A
 //! field every object of a list holds with one single-word value is stated
 //! once after the list's key in `[ … ]` ([`once::item_constants`]). A
-//! top-level block of numbered source lines (`N<TAB>text`, a read's
+//! top-level block of numbered source lines (`N:text`, `N-text`, a read's
 //! `content`, with `--` between its windows) prints them unindented: their
 //! numbers set them apart. A piece of a text split over pages (`rowPart.text`
 //! points at it, or the page states `continuesLine`: it opens inside a
@@ -74,11 +74,93 @@ fn piece(key: &str, text: &str, out: &mut Vec<String>) {
     out.extend(text.split('\n').map(|line| format!("  {line}")));
 }
 
-/// Each field of `fields` at `indent`.
-pub(super) fn object(fields: &Map<String, Value>, indent: &str, out: &mut Vec<String>) {
-    for (key, value) in fields {
-        entry(&format!("{indent}{key}:"), value, indent, out);
+/// A field that fits unambiguously on one line without nested blocks, used to
+/// pack consecutive fields at deep indentation (`indent.len() >= 6`).
+fn inline_deep_field(key: &str, value: &Value) -> Option<String> {
+    match value {
+        v if is_word(v) => {
+            let text = match v {
+                Value::String(text) => super::one_line(text).into_owned(),
+                other => other.to_string(),
+            };
+            Some(format!("{key}: {text}"))
+        }
+        Value::Object(fields) if fields.is_empty() => Some(format!("{key}: {{}}")),
+        Value::Object(fields) if fields.values().all(is_word) => {
+            Some(format!("{key}: ({})", words(fields)))
+        }
+        Value::Array(items)
+            if !items.is_empty()
+                && items.iter().all(|item| {
+                    is_word(item) && !item.as_str().is_some_and(|s| s.contains(','))
+                }) =>
+        {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| match item {
+                    Value::String(text) => super::one_line(text).into_owned(),
+                    other => other.to_string(),
+                })
+                .collect();
+            Some(format!("{key}: {}", items.join(",")))
+        }
+        Value::Array(items) => {
+            if let Some((field, values)) = only_field(items)
+                && let [only] = values.as_slice()
+                && is_word(only)
+            {
+                let text = match only {
+                    Value::String(text) => super::one_line(text).into_owned(),
+                    other => other.to_string(),
+                };
+                return Some(format!("{key}[].{field}: {text}"));
+            }
+            let pairs = single_field_pairs(items)?;
+            Some(format!("{key}: ({})", pairs.join(", ")))
+        }
+        _ => None,
     }
+}
+
+/// Each field of `fields` at `indent`; at nested depth (`indent.len() >= 4`),
+/// consecutive single-word scalar fields share one line (and at `>= 6`, flat
+/// inline metadata fields too) so deep records do not spend more bytes on
+/// indentation than JSON spends on punctuation.
+pub(super) fn object(fields: &Map<String, Value>, indent: &str, out: &mut Vec<String>) {
+    if indent.len() < 4 {
+        for (key, value) in fields {
+            entry(&format!("{indent}{key}:"), value, indent, out);
+        }
+        return;
+    }
+    let deep = indent.len() >= 6;
+    let mut run: Vec<String> = Vec::new();
+    let flush = |run: &mut Vec<String>, out: &mut Vec<String>| {
+        if !run.is_empty() {
+            out.push(format!("{indent}{}", run.join("  ")));
+            run.clear();
+        }
+    };
+    for (key, value) in fields {
+        let inline = if deep {
+            inline_deep_field(key, value)
+        } else if is_word(value) {
+            let text = match value {
+                Value::String(text) => super::one_line(text).into_owned(),
+                other => other.to_string(),
+            };
+            Some(format!("{key}: {text}"))
+        } else {
+            None
+        };
+        if let Some(piece) = inline {
+            run.push(piece);
+        } else {
+            flush(&mut run, out);
+            entry(&format!("{indent}{key}:"), value, indent, out);
+        }
+    }
+    flush(&mut run, out);
 }
 
 /// `head` (`key:` or `-`) and `value`, nested `indent` deep.
@@ -100,10 +182,26 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
         );
     }
     if let Value::Array(items) = value
+        && head.ends_with(':')
+        && let Some(pairs) = single_field_pairs(items)
+    {
+        return out.push(format!("{head} {}", pairs.join(", ")));
+    }
+    if let Value::Array(items) = value
         && let Some(key) = head.strip_suffix(':')
         && let Some(mut lines) = table(key.trim_start(), items, indent)
     {
         return out.append(&mut lines);
+    }
+    if !indent.is_empty()
+        && let Value::Array(items) = value
+        && let [only] = items.as_slice()
+        && let Some(key) = head.strip_suffix(':')
+        && needs_block(only)
+        && let Some(fields) = only.as_object()
+    {
+        out.push(format!("{key}[]:"));
+        return object(fields, &inner, out);
     }
     match value {
         Value::String(text) if text.contains('\n') => {
@@ -117,7 +215,9 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
         Value::String(text) => out.push(format!("{head} {text}")),
         Value::Object(fields) if fields.is_empty() => out.push(format!("{head} {{}}")),
         // A flat object of single words reads as words: `unit lines offset 0 hasMore`.
-        Value::Object(fields) if fields.values().all(is_word) => {
+        Value::Object(fields)
+            if fields.values().all(is_word) || (!indent.is_empty() && is_flat_words(fields)) =>
+        {
             out.push(format!("{head} {}", words(fields)));
         }
         Value::Object(fields) => {
@@ -125,8 +225,18 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
             object(fields, &inner, out);
         }
         Value::Array(items) if items.is_empty() => out.push(format!("{head} []")),
-        Value::Array(items) if items.iter().all(|item| is_word(item) && !item.is_string()) => {
-            let items: Vec<String> = items.iter().map(Value::to_string).collect();
+        Value::Array(items)
+            if items
+                .iter()
+                .all(|item| is_word(item) && !item.as_str().is_some_and(|s| s.contains(','))) =>
+        {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| match item {
+                    Value::String(text) => super::one_line(text).into_owned(),
+                    other => other.to_string(),
+                })
+                .collect();
             out.push(format!("{head} {}", items.join(", ")));
         }
         Value::Array(items) => {
@@ -136,9 +246,17 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
             } else {
                 out.push(format!("{head}  [{}]", words(&constants)));
             }
+            let mixed_strings = items.iter().any(Value::is_string);
             let items: Vec<Value> = items
                 .iter()
-                .map(|item| once::without_constants(item, &constants))
+                .map(|item| {
+                    let stripped = once::without_constants(item, &constants);
+                    if mixed_strings {
+                        commit_item(&stripped).unwrap_or(stripped)
+                    } else {
+                        stripped
+                    }
+                })
                 .collect();
             // One layout per array: a row of single words stays inline only
             // when every row of its array does.
@@ -161,16 +279,13 @@ fn body_lines(text: &str) -> std::str::Split<'_, char> {
 /// between groups.
 const WINDOW_SEPARATOR: &str = "--";
 
-/// The lines of a value that is numbered source lines (`N<TAB>text`, the
-/// value's final line break ending its last line), one window or several
-/// with [`WINDOW_SEPARATOR`] between them; `None` for any other.
+/// The lines of a value that is numbered source lines (`N:text`, `N-text`,
+/// the value's final line break ending its last line), one window or
+/// several with [`WINDOW_SEPARATOR`] between them; `None` for any other.
 fn numbered_lines(text: &str) -> Option<Vec<&str>> {
     let lines: Vec<&str> = body_lines(text).collect();
-    let numbered = |line: &str| {
-        line.split_once('\t').is_some_and(|(number, _)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    };
+    let numbered =
+        |line: &str| octocode_runtime_base::response::numbered::numbered_row(line).is_some();
     // A separator stands between two source lines, never first or last.
     let between = |at: usize| {
         at > 0
@@ -202,6 +317,80 @@ fn only_field(items: &[Value]) -> Option<(String, Vec<Value>)> {
     Some((field, values))
 }
 
+/// Heterogeneous single-field word objects (`[{"introduced": "0"}, {"fixed": "1.2"}]`)
+/// as inline `key value, key value` pairs without table filler cells.
+fn single_field_pairs(items: &[Value]) -> Option<Vec<String>> {
+    if items.len() < 2 {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| {
+            let fields = item.as_object().filter(|fields| fields.len() == 1)?;
+            let (key, value) = fields.iter().next()?;
+            if !is_word(value) || value.as_str().is_some_and(|s| s.contains(',')) {
+                return None;
+            }
+            let text = match value {
+                Value::String(text) => super::one_line(text).into_owned(),
+                other => other.to_string(),
+            };
+            Some(format!("{key} {text}"))
+        })
+        .collect()
+}
+
+fn is_flat_words(fields: &Map<String, Value>) -> bool {
+    fields.values().all(|value| match value {
+        Value::Array(items) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| is_word(item) && !item.as_str().is_some_and(|s| s.contains(',')))
+        }
+        other => is_word(other),
+    })
+}
+
+/// A commit object beside commit strings (`commit::line`), formatted as that
+/// same one-line commit with its extra scalar fields (`merge`, `committer`, …)
+/// in `[ … ]` so a mixed commit list keeps one layout per commit.
+fn commit_item(item: &Value) -> Option<Value> {
+    let fields = item.as_object()?;
+    let sha = fields.get("commitSha")?.as_str()?;
+    let date = fields.get("committedAt")?.as_str()?;
+    let author = fields.get("author")?.as_str()?;
+    let headline = fields.get("messageHeadline")?.as_str()?;
+    if sha.is_empty()
+        || sha.contains(char::is_whitespace)
+        || date.is_empty()
+        || date.contains(char::is_whitespace)
+        || author.is_empty()
+        || author.contains('\n')
+        || author.contains(": ")
+        || headline.contains('\n')
+    {
+        return None;
+    }
+    let mut extra = fields.clone();
+    for key in ["commitSha", "committedAt", "author", "messageHeadline"] {
+        extra.shift_remove(key);
+    }
+    if extra.values().any(|v| {
+        v.is_object()
+            || v.as_array()
+                .is_some_and(|arr| arr.iter().any(|elem| elem.is_object() || elem.is_array()))
+    }) {
+        return None;
+    }
+    let base = format!("{sha} {date} {author}: {headline}");
+    Some(Value::String(if extra.is_empty() {
+        base
+    } else {
+        format!("{base}  [{}]", words(&extra))
+    }))
+}
+
 /// An object row that cannot read as one line of words.
 fn needs_block(item: &Value) -> bool {
     matches!(item, Value::Object(fields) if !fields.is_empty() && !fields.values().all(is_word))
@@ -217,7 +406,8 @@ fn list_item(item: &Value, indent: &str, block: bool, out: &mut Vec<String>) {
             let nested = format!("{indent}  ");
             object(fields, &nested, out);
             if let Some(first) = out.get_mut(start) {
-                *first = format!("{indent}- {}", &first[nested.len()..]);
+                let tail = first.strip_prefix(&nested).unwrap_or(first.as_str());
+                *first = format!("{indent}- {tail}");
             }
         }
         _ => entry(&format!("{indent}-"), item, indent, out),

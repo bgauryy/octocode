@@ -33,7 +33,7 @@ fn join(root: &str, path: &str) -> String {
 /// Answer fields whose values name nodes, directories or findings (a key,
 /// a list of keys, or rows): the ones that name a snapshot file or directory
 /// are restated from the workspace ([`Graph::rebase_paths`]).
-const REFERENCE_FIELDS: [&str; 16] = [
+const REFERENCE_FIELDS: [&str; 17] = [
     "id",
     "parent",
     "suggestions",
@@ -50,6 +50,7 @@ const REFERENCE_FIELDS: [&str; 16] = [
     "reachedFrom",
     "affectedEntrypoints",
     "testsToRun",
+    "around",
 ];
 
 /// Answer fields whose values are `path:line` mentions (a list, or lists
@@ -122,8 +123,31 @@ impl Graph {
         }
     }
 
+    /// A declaration's parameter list and return type as written, when its
+    /// declaration states them: its signature without its body.
+    pub(super) fn signature(
+        &self,
+        id: u32,
+        cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    ) -> Result<(Option<String>, Option<String>), GraphOutput> {
+        let Some(decl) = self.declaration(id, cancel)? else {
+            return Ok((None, None));
+        };
+        let text = |field: u32| (field != NONE).then(|| self.t.str(field).to_owned());
+        Ok((text(decl.params), text(decl.returns)))
+    }
+
     pub(super) fn key(&self, id: u32) -> &str {
         self.t.str(self.t.nodes[id as usize].key)
+    }
+
+    /// `a`'s key against `b`'s, as the key strings order: a snapshot's
+    /// string ids order its record keys as the strings do (the reader
+    /// refuses a dictionary out of order), so the ids compare, not the text.
+    pub(super) fn key_order(&self, a: u32, b: u32) -> std::cmp::Ordering {
+        self.t.nodes[a as usize]
+            .key
+            .cmp(&self.t.nodes[b as usize].key)
     }
 
     /// The file a node lies in: a symbol's file; a file or package itself.
@@ -255,7 +279,7 @@ impl Graph {
         if edge.line != NONE {
             out.insert("edgeLine".into(), json!(edge.line));
         }
-        if edge.kind == EdgeKind::Calls {
+        if edge.kind.is_binding() {
             out.insert("confidence".into(), json!(edge.confidence.as_str()));
         }
         if edge.test {
@@ -426,12 +450,11 @@ impl Graph {
         if Path::new(&root).is_absolute() {
             out["root"] = json!(root);
         }
+        // The reason states the cut; no boolean repeats it.
         if self.manifest["scan"]["filesSkipped"].as_u64().unwrap_or(0) > 0 {
-            octocode_runtime_base::response::paging::mark_partial(
-                &mut out,
-                octocode_runtime_base::response::paging::PartialReason::FilesSkipped,
-                &[],
-            );
+            out["partialReasons"] = json!([
+                octocode_runtime_base::response::paging::PartialReason::FilesSkipped.to_string()
+            ]);
         }
         out
     }
@@ -484,15 +507,21 @@ impl Graph {
     }
 
     /// The edge that states the connection `edge` belongs to: the strongest
-    /// of its parallel edges ([`crate::ast_graph::edges::strength`]), so the
-    /// order the edges are stored or walked in never decides the kind an
-    /// answer names. `edge` itself when none is stronger.
+    /// of its parallel edges ([`crate::ast_graph::edges::strength`]), then
+    /// the surest binding, so the order the edges are stored or walked in
+    /// never decides the kind or the confidence an answer names. `edge`
+    /// itself when none is stronger.
     pub(super) fn strongest<'a>(
         &'a self,
         edge: &'a EdgeRec,
         filter: &'a EdgeFilter,
     ) -> &'a EdgeRec {
-        let strength = |e: &EdgeRec| crate::ast_graph::edges::strength(self.t.str(e.detail));
+        let strength = |e: &EdgeRec| {
+            (
+                crate::ast_graph::edges::strength(self.t.str(e.detail)),
+                e.confidence,
+            )
+        };
         self.parallel(edge, filter)
             .filter(|other| strength(other) < strength(edge))
             .min_by_key(|other| strength(other))
@@ -562,9 +591,16 @@ impl EdgeFilter {
         self.kinds.contains(&edge.kind) && (self.tests || !edge.test)
     }
 
-    /// A call edge weaker than the filter's confidence.
+    /// A name-bound edge ([`EdgeKind::is_binding`]) weaker than the
+    /// filter's confidence.
     pub(super) fn below_confidence(&self, edge: &EdgeRec) -> bool {
-        edge.kind == EdgeKind::Calls && edge.confidence > self.weakest
+        edge.kind.is_binding() && edge.confidence > self.weakest
+    }
+
+    /// Whether the filter follows a name-bound edge kind, whose answers
+    /// state the confidence they applied.
+    pub(super) fn binds(&self) -> bool {
+        self.kinds.iter().any(|kind| kind.is_binding())
     }
 
     /// The same filter over production edges only.

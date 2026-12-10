@@ -62,7 +62,7 @@ function manifestTools() {
 }
 
 const packageRoot = resolve(import.meta.dirname, '..');
-const { version } = JSON.parse(
+const { name: packageName, version } = JSON.parse(
   readFileSync(resolve(packageRoot, 'package.json'), 'utf8')
 );
 const derived = {
@@ -75,7 +75,7 @@ const derived = {
     ...server,
     version,
     packages: server.packages.map(entry =>
-      entry.identifier === 'octocode-mcp' ? { ...entry, version } : entry
+      entry.identifier === packageName ? { ...entry, version } : entry
     ),
   }),
 };

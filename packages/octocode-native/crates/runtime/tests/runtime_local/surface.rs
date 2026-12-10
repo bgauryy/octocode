@@ -32,8 +32,14 @@ async fn bulk_queries_preserve_indexes_and_isolate_domain_failures() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["index"], 0);
     assert_eq!(rows[1]["index"], 1);
-    assert_eq!(rows[0]["data"]["content"], "1\tfirst\n");
-    assert_eq!(rows[1]["data"]["content"], "1\tsecond\n");
+    assert_eq!(
+        rows[0]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tfirst\n")
+    );
+    assert_eq!(
+        rows[1]["data"]["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\tsecond\n")
+    );
     assert!(!successful.all_failed);
 
     let mixed = runtime

@@ -64,7 +64,9 @@ impl GraphqlWants {
         let everyone = gh_get_history_item_query::bots(query);
         Self {
             body: wants.has(Section::Body),
+            // GraphQL file nodes carry no patch, which hunk headers are read from.
             files: wants.lists_files()
+                && !wants.has(Section::Hunks)
                 && unmatched
                 && !gh_get_history_item_query::has_file_filter(&query.query),
             discussion: wants.has(Section::Comments) && unmatched && everyone,
@@ -130,7 +132,8 @@ pub(super) fn summary_read(query: &HistoryItemRequest) -> Option<(String, Value)
 
 /// What bots and apps wrote in each discussion section of the pull request
 /// `pr` (a summary read's GraphQL answer), as the summary row's `botEntries`:
-/// per section with any, `count` entries and the `chars` of their bodies. A
+/// per section with any, `count` entries and the `chars` of their bodies as
+/// a section read shows them ([`super::text::shown::body`]). A
 /// section GraphQL listed in part (past its first page) also states the
 /// entries `counted`, so the count never reads as the whole section's.
 /// `None` when no bot wrote an entry among those counted.
@@ -176,7 +179,10 @@ pub(super) fn bot_entries(pr: &Value) -> Option<Value> {
         }
         let chars = bots
             .iter()
-            .map(|entry| super::util::str_at(entry, "/body").map_or(0, |body| body.chars().count()))
+            .map(|entry| {
+                super::util::str_at(entry, "/body")
+                    .map_or(0, |body| super::text::shown::body(body).chars().count())
+            })
             .sum::<usize>();
         let mut counts = json!({"count": bots.len(), "chars": chars});
         // Listed in part: the counts cover only the entries examined.

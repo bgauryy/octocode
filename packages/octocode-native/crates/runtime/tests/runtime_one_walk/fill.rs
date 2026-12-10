@@ -85,9 +85,10 @@ async fn a_line_page_fills_its_window_up_to_the_line_that_does_not_fit() {
             assert_eq!(row["data"]["path"], "source.txt", "{page}");
         }
         for numbered in content.split_inclusive('\n') {
-            let (number, text) = numbered.split_once('\t').expect("numbered");
-            counted_chars += total.to_string().len() - number.len();
-            read.push(text.to_owned());
+            let row = octocode_runtime_base::response::numbered::numbered_row(numbered)
+                .expect("numbered");
+            counted_chars += total.to_string().len() - row.line.to_string().len();
+            read.push(row.text.to_owned());
             shown += 1;
         }
         if at + 1 < pages.len() {
@@ -111,5 +112,135 @@ async fn a_line_page_fills_its_window_up_to_the_line_that_does_not_fit() {
         "fill: {} pages, inner pages {least}..={most} chars of {WINDOW}",
         pages.len()
     );
+    runtime.close().await;
+}
+
+/// A reply that fits its window as a fresh request publishes it, the fields
+/// that repeat its queries dropped (each row's `path` here), arrives whole:
+/// the echoes its first page drops never split it.
+#[tokio::test]
+async fn a_reply_that_fits_its_window_as_published_arrives_whole() {
+    let workspace = Workspace::new();
+    let paths = (0..4)
+        .map(|n| format!("the_source_file_with_a_long_descriptive_name_{n}.txt"))
+        .collect::<Vec<_>>();
+    for path in &paths {
+        workspace.write(path, "evidence line of the source\n".repeat(20));
+    }
+    let queries = paths
+        .iter()
+        .map(|path| json!({"path": path}))
+        .collect::<Vec<_>>();
+    let runtime = workspace.runtime(&super::persistent());
+    let whole = walk(
+        &runtime,
+        "localFetch",
+        json!({"queries": queries, "responseChars": 100_000}),
+    )
+    .await;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    let published = utf16(&whole[0]);
+    let pages = walk(
+        &runtime,
+        "localFetch",
+        json!({"queries": queries, "responseChars": published}),
+    )
+    .await;
+    assert_eq!(
+        pages.len(),
+        1,
+        "a reply of {published} chars splits at a {published}-char window: {pages:?}"
+    );
+    assert_eq!(pages[0]["results"], whole[0]["results"]);
+    runtime.close().await;
+}
+
+/// Rows that fill a fresh request's page together and read on all stay on
+/// that page: the room they take for the fields its first page drops (each
+/// row's `path`) never pushes one of them to the next page.
+#[tokio::test]
+async fn rows_that_read_on_all_stay_on_the_first_page() {
+    let workspace = Workspace::new();
+    // Each path is longer than the one page walk the rows share, so the
+    // room the rows take for their dropped paths exceeds every other slack.
+    let directory = "a_directory_with_a_long_descriptive_name/".repeat(5);
+    let paths = (0..3)
+        .map(|n| format!("{directory}the_source_file_{n}.txt"))
+        .collect::<Vec<_>>();
+    for path in &paths {
+        workspace.write(path, "evidence line of the source\n".repeat(200));
+    }
+    let queries = paths
+        .iter()
+        .map(|path| json!({"path": path}))
+        .collect::<Vec<_>>();
+    let runtime = workspace.runtime(&super::persistent());
+    let window = 3_000;
+    let pages = walk(
+        &runtime,
+        "localFetch",
+        json!({"queries": queries, "responseChars": window}),
+    )
+    .await;
+    let first = &pages[0];
+    assert!(utf16(first) <= window, "{} chars", utf16(first));
+    let rows = first["results"].as_array().expect("rows");
+    assert_eq!(
+        rows.len(),
+        paths.len(),
+        "every row is on the first page: {first}"
+    );
+    for row in rows {
+        assert!(row.get("rowPart").is_none(), "{row}");
+        assert!(
+            row["data"]["content"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{row}"
+        );
+    }
+    runtime.close().await;
+}
+
+/// A localSearch page fills the caller's `responseChars`, walked or ranked:
+/// a five times wider window takes fewer calls for the same hits, each
+/// page fits its window, and either walk reads every hit once.
+#[tokio::test]
+async fn a_search_page_follows_the_callers_response_chars() {
+    let workspace = Workspace::new();
+    let (files, lines) = (8, 30);
+    for file in 0..files {
+        workspace.write(
+            &format!("src/f{file}.txt"),
+            (1..=lines)
+                .map(|line| format!("needle file {file} line {line} evidence\n"))
+                .collect::<String>(),
+        );
+    }
+    let runtime = workspace.runtime(&super::persistent());
+    for sort in ["traversal", "path"] {
+        let mut calls = Vec::new();
+        for window in [6_000usize, 30_000] {
+            let pages = walk(
+                &runtime,
+                "localSearch",
+                json!({"queries": [{"path": "src", "matchString": ["needle"],
+                    "sort": {"by": sort, "order": "asc"}}],
+                    "responseChars": window}),
+            )
+            .await;
+            let mut seen = std::collections::BTreeSet::new();
+            for (at, page) in pages.iter().enumerate() {
+                assert!(utf16(page) <= window, "{sort} {window} page {at}: {page}");
+                super::collect_hits(page, &mut seen);
+            }
+            assert_eq!(seen.len(), files * lines, "{sort} {window}");
+            calls.push(pages.len());
+        }
+        assert!(
+            calls[1] < calls[0],
+            "{sort}: calls at 6,000 and 30,000: {calls:?}"
+        );
+    }
     runtime.close().await;
 }

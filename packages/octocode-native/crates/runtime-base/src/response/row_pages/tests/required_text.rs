@@ -76,12 +76,16 @@ fn pull_request() -> Value {
 /// A pull request whose comments split across parts: its required free
 /// text (`title`, `author`, `createdAt`) arrives on the first part and as
 /// `""` on every later one; its `state` (an enum, no empty form) repeats
-/// whole and agrees; every comment arrives once.
+/// whole and agrees where the contract makes it required page context, and
+/// otherwise (a fact a batch states once) arrives on the first part only;
+/// every comment arrives once.
 #[test]
 fn a_split_row_delivers_its_required_free_text_once() {
     let tool = ToolId::GhGetHistoryItem;
     let data = pull_request();
     assert_row_contract(tool, &data);
+    let state_repeats = crate::contracts::output_fields::page_context_fields(tool)
+        .requires("/data/pullRequests/0/state");
     let mut strings = Vec::new();
     leaves(&data, "", &mut strings);
     let mut split = false;
@@ -98,10 +102,17 @@ fn a_split_row_delivers_its_required_free_text_once() {
             );
             let pr = &part["data"]["pullRequests"][0];
             assert_eq!(pr["number"], 42, "budget {budget}: part {at} names the row");
-            assert_eq!(
-                pr["state"], "open",
-                "budget {budget}: part {at} repeats the enum"
-            );
+            if at == 0 || state_repeats {
+                assert_eq!(
+                    pr["state"], "open",
+                    "budget {budget}: part {at} states the enum"
+                );
+            } else {
+                assert!(
+                    pr.get("state").is_none(),
+                    "budget {budget}: part {at} restates the enum: {pr}"
+                );
+            }
             if at > 0 {
                 for field in ["title", "author", "createdAt"] {
                     assert_eq!(pr[field], "", "budget {budget}: part {at} {field}");
@@ -110,7 +121,7 @@ fn a_split_row_delivers_its_required_free_text_once() {
         }
         assert_joins_to(&joined, &data, &format!("budget {budget}"));
         for (pointer, value) in &strings {
-            if pointer.ends_with("/state") || !value.is_string() {
+            if (state_repeats && pointer.ends_with("/state")) || !value.is_string() {
                 continue;
             }
             let carried = parts

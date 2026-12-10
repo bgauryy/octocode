@@ -285,7 +285,7 @@ impl Recorder {
             .iter()
             .flat_map(|shard| shard.dirs.iter().map(|&at| shard.entries[at].as_path()))
             .collect::<Vec<_>>();
-        let threads = octocode_engine::cpu::host().share().min(dirs.len());
+        let threads = input_threads(dirs.len());
         let mut inputs = if threads <= 1 {
             dirs.iter()
                 .map(|dir| self.directory_inputs(dir))
@@ -343,12 +343,19 @@ impl Recorder {
         )
     }
 
+    /// Stop recording further entries once a streamed search already knows
+    /// its `Walked` record will not be taken (e.g. a resumed page or a page
+    /// that has already matched a file).
+    pub(super) fn abandon(&self) {
+        self.weight.oversize.store(true, Ordering::Relaxed);
+    }
+
     /// Record `path` when the walk admitted it, as a file it goes on to
     /// search when `file`. A directory's ignore inputs are not read here
     /// ([`Self::walked`] reads them), so the walk makes no file-system call
     /// for a record.
     fn admitted(&self, path: &Path, is_dir: bool, file: bool, allowed: bool) -> bool {
-        if allowed {
+        if allowed && !self.weight.oversize.load(Ordering::Relaxed) {
             let entry = path.to_path_buf();
             let mut seen = self.shard();
             if file {
@@ -392,6 +399,25 @@ impl TextSearchPathFilter for Recorder {
     fn skipped_symlink(&self, path: &Path) {
         self.walk.skipped_symlink(path);
     }
+}
+
+/// Path lookups one directory's ignore inputs take: its `.git` and each
+/// ignore file it may hold ([`octocode_tools_shared::page_memo::directory_ignore_inputs_with`]).
+const STATS_PER_DIRECTORY: usize = 1 + octocode_engine::search::walk::IGNORE_FILES.len();
+
+/// The least lookups worth a thread of their own: a scoped thread costs tens
+/// of microseconds, about what a few hundred warm stats take, the rule the
+/// engine's stamp proofs split their checks by (`octocode_engine::stamp`).
+const STATS_PER_THREAD: usize = 256;
+
+/// Threads reading the ignore inputs of `dirs` directories: this call's
+/// share of the cores, one per [`STATS_PER_THREAD`] lookups, at least one
+/// (the calling thread alone for a small walk).
+fn input_threads(dirs: usize) -> usize {
+    octocode_engine::cpu::host()
+        .share()
+        .min(dirs.saturating_mul(STATS_PER_DIRECTORY) / STATS_PER_THREAD)
+        .max(1)
 }
 
 #[cfg(test)]

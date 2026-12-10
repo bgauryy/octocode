@@ -28,6 +28,7 @@ fn parallel_scans_keep_page_order() {
             &files,
             &Listing {
                 keywords: &keywords,
+                alternatives: &[],
                 goal: "",
                 window: Window::default()
             },
@@ -265,6 +266,7 @@ fn stopped_scan_all_propagates_errors_instead_of_unavailable_hits() {
         &[(b"needle", "a.rs")],
         &Listing {
             keywords: &["needle".into()],
+            alternatives: &[],
             goal: "",
             window: Window::default(),
         },
@@ -278,6 +280,7 @@ fn stopped_scan_all_propagates_errors_instead_of_unavailable_hits() {
         &[],
         &Listing {
             keywords: &[],
+            alternatives: &[],
             goal: "",
             window: Window::default(),
         },
@@ -312,6 +315,7 @@ fn a_panicking_scan_is_disclosed_as_a_panic_not_an_unreadable_file() {
         &files,
         &Listing {
             keywords: &keywords,
+            alternatives: &[],
             goal: "",
             window: Window::default(),
         },

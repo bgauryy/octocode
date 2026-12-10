@@ -1,20 +1,18 @@
 # Output
 
-Lead with the supported finding, source URL or capture path, observed post-action state and gaps. Keep screenshots beside the claim, with alt text and viewport context. Link full JSON, HAR and traces; never paste them.
+Lead with the verified finding, source URL or capture path, observed post-action state, and any unread scope or gaps. Place screenshots beside the claim with alt text and viewport context; link full JSON, HAR, and trace files instead of pasting them.
 
-## Saved result
+## Paths
 
-Captures keep their returned formats under `<workspace>/.octocode/octocode-browser-tools/tmp/`; durable `session` captures use `<workspace>/.octocode/browser/<id>/`. Reports use `<workspace>/.octocode/octocode-browser-tools/<YYYY-MM-DD>-<slug>.md`. Workspace is the repository root, else cwd, never an existing `.octocode/`. A user-named destination wins; subagent scratch does not.
+- Ephemeral captures (per browser session, returned as `sessionTmpDir` by `open`): `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/<run>/`
+- Durable `session` captures: `<workspace>/.octocode/octocode-browser-tools/sessions/<id>/`
+- Saved reports (when requested or needed for multi-step handoff): `<workspace>/.octocode/octocode-browser-tools/<YYYY-MM-DD>-<slug>.md` (a user-named path takes precedence).
 
-## Saved report
+## Saved report format
 
-Save when requested or when captures and steps need a reusable report; otherwise answer in chat.
-
-Start with YAML frontmatter `status` (`Pass`, `Fail` or `Partial`) and `question`, then a `#` title and a lead with the finding. Then `## Finding`, `## Steps` and `## Gaps` (`None.` when none). Steps is one table:
+Start with YAML frontmatter (`status`: `Pass` | `Fail` | `Partial`, `question`, optional `captures` folder and `next`), followed by `# <Title>`, `## Finding`, `## Steps`, and `## Gaps` (`None.` when complete):
 
 | # | Action | Observed state | Capture | Result |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 
-Result: `Pass`, `Fail`, or `Partial`. Capture files (screenshots, HAR, traces): add `captures: <workspace-relative capture folder>` to the frontmatter and a `## Captures` section linking each; inline-only captures get `inline only` in the Capture cell.
-
-For unfinished work, set `next` in the frontmatter and retain state, evidence, attempts, blockers, constraints and required target, frame and session IDs. When someone else's action is needed, lead with situation, background, assessment and recommendation (SBAR).
+For unfinished work or blockers requiring user action, summarize with SBAR (situation, background, assessment, recommendation) and retain target, frame, and session IDs.

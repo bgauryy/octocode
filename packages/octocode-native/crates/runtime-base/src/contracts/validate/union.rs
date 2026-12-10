@@ -62,7 +62,7 @@ pub(super) fn validate(
     root: &Value,
     branches: &[Value],
     exclusive: bool,
-    value: &mut Value,
+    mut value: super::schema::ValueSlot<'_>,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
@@ -70,7 +70,7 @@ pub(super) fn validate(
     if REFERENCE_ONLY.with(Cell::get) {
         return reference(root, branches, exclusive, value, path, mode);
     }
-    if accept(root, branches, exclusive, value, path, mode)? {
+    if accept(root, branches, exclusive, value.reborrow(), path, mode)? {
         return Ok(());
     }
     if speculative() {
@@ -94,17 +94,17 @@ fn accept(
     root: &Value,
     branches: &[Value],
     exclusive: bool,
-    value: &mut Value,
+    value: super::schema::ValueSlot<'_>,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<bool, ContractValidationError> {
     let _speculation = Speculation::enter();
     let mut accepted = None;
     for branch in branches {
-        if certainly_rejects(root, branch, value) {
+        if certainly_rejects(root, branch, value.as_ref()) {
             continue;
         }
-        let Some(result) = try_branch(root, branch, value, path, mode)? else {
+        let Some(result) = try_branch(root, branch, value.as_ref(), path, mode)? else {
             continue;
         };
         if accepted.is_some() {
@@ -139,7 +139,7 @@ enum Accepted {
 fn try_branch(
     root: &Value,
     branch: &Value,
-    value: &mut Value,
+    value: &Value,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<Option<Accepted>, ContractValidationError> {
@@ -147,7 +147,7 @@ fn try_branch(
         return super::schema::probe(validate_with_mode(
             root,
             branch,
-            value,
+            super::schema::ValueSlot::Ref(value),
             &mut path.to_vec(),
             mode,
         ))
@@ -157,7 +157,7 @@ fn try_branch(
     super::schema::probe(validate_with_mode(
         root,
         branch,
-        &mut candidate,
+        super::schema::ValueSlot::Mut(&mut candidate),
         &mut path.to_vec(),
         mode,
     ))
@@ -165,9 +165,9 @@ fn try_branch(
 }
 
 /// Take an accepting branch's result.
-fn keep(value: &mut Value, accepted: Accepted) {
-    if let Accepted::Normalized(normalized) = accepted {
-        *value = normalized;
+fn keep(mut value: super::schema::ValueSlot<'_>, accepted: Accepted) {
+    if let (Some(slot), Accepted::Normalized(normalized)) = (value.as_mut(), accepted) {
+        *slot = normalized;
     }
 }
 
@@ -233,7 +233,7 @@ fn reference(
     root: &Value,
     branches: &[Value],
     exclusive: bool,
-    value: &mut Value,
+    mut value: super::schema::ValueSlot<'_>,
     path: &[String],
     mode: ValidationMode,
 ) -> Result<(), ContractValidationError> {
@@ -242,9 +242,28 @@ fn reference(
     let mut failures = Vec::new();
     let mut undeclared = Vec::new();
     for branch in branches {
-        let mut candidate = value.clone();
-        match validate_with_mode(root, branch, &mut candidate, &mut path.to_vec(), mode) {
-            Ok(()) => {
+        let outcome = if mode == ValidationMode::ReadOnly {
+            validate_with_mode(
+                root,
+                branch,
+                super::schema::ValueSlot::Ref(value.as_ref()),
+                &mut path.to_vec(),
+                mode,
+            )
+            .map(|()| None)
+        } else {
+            let mut candidate = value.as_ref().clone();
+            validate_with_mode(
+                root,
+                branch,
+                super::schema::ValueSlot::Mut(&mut candidate),
+                &mut path.to_vec(),
+                mode,
+            )
+            .map(|()| Some(candidate))
+        };
+        match outcome {
+            Ok(candidate) => {
                 successes += 1;
                 if success.is_none() {
                     success = Some(candidate);
@@ -253,16 +272,19 @@ fn reference(
             Err(error) if error.is_contract_error() => return Err(error),
             Err(error) => {
                 failures.push(error.issues);
-                undeclared.push(branches::undeclared_fields(root, branch, value));
+                undeclared.push(branches::undeclared_fields(root, branch, value.as_ref()));
             }
         }
     }
     if let Some(candidate) = success
         && (!exclusive || successes == 1)
     {
-        *value = candidate;
+        if let (Some(slot), Some(normalized)) = (value.as_mut(), candidate) {
+            *slot = normalized;
+        }
         return Ok(());
     }
+    let value = value.as_ref();
     if exclusive && let Some(fields) = required_alternatives(branches) {
         return Err(issue(
             "schema.union",

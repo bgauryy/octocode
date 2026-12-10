@@ -6,7 +6,7 @@ pub mod long_lines;
 mod source_lines;
 #[cfg(any(test, feature = "test-support"))]
 pub use long_lines::placed_pieces;
-pub(crate) use long_lines::{LineWalk, gap_marker, join_window};
+pub use long_lines::{LineWalk, gap_marker, join_window};
 pub(super) use long_lines::{LongLines, Placement};
 use long_lines::{MatchFirst, filled_page, oversized_line_end};
 pub(super) use source_lines::SourceLines;
@@ -19,8 +19,8 @@ pub struct Page {
     /// positive offset into an empty one): the page is empty by construction,
     /// not because the view ended here.
     pub out_of_range: bool,
-    /// A byte page that shows every match window of a line too long for one
-    /// page ([`long_lines::MatchFirst`]): the rest of that line is an
+    /// A byte page that shows the last match window of a line too long for
+    /// one page ([`long_lines::MatchFirst`]): the rest of that line is an
     /// optional read of the whole line, not a page of this read, which goes
     /// on with the view's next line.
     pub rest_of_line: bool,
@@ -39,14 +39,30 @@ pub const LINE_PAGE_BYTES: usize = 16_384;
 /// How much a line page holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LineBudget {
-    /// Response characters the page's lines take at most as they render: each
-    /// line's JSON text (escapes, UTF-16) and its gutter.
+    /// Response characters the page's lines take at most as they publish
+    /// ([`LineBudget::rendered`]).
     pub(super) fill: usize,
     /// The room for a byte page of a long line.
     pub(super) line: usize,
-    /// Characters each line's gutter (`<line>\t`) adds when it renders; 0 for
-    /// a view that is not numbered.
-    pub(super) gutter: usize,
+    /// How the response numbers the page's lines.
+    pub(super) numbers: Numbers,
+}
+
+/// How the response publishes a page's lines
+/// ([`octocode_runtime_base::response::numbered`]), so a page is counted in
+/// the unit the response page is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Numbers {
+    /// A view that carries its own gutter, or none: each line publishes as
+    /// its text.
+    Verbatim,
+    /// Raw source lines the response numbers: each line behind its own
+    /// number's gutter, a window separator as one `--` line.
+    Source,
+    /// Raw lines of a window of a longer source, numbered with the source's
+    /// lines, which the window does not know: each behind the widest gutter
+    /// a source of this many lines has, a separator as one `--` line.
+    Widest(usize),
 }
 
 /// Where a view's text sits in the view it was cut from: a streamed window
@@ -68,16 +84,54 @@ impl Edges {
     };
 }
 
-/// The characters a line's gutter (`<line>\t`, the tab escaped) takes at most
-/// in a source of `total_lines` lines.
+/// The characters a line's gutter (`<line>:`, [`numbered::gutter_units`])
+/// takes at most in a source of `total_lines` lines.
+///
+/// [`numbered::gutter_units`]: octocode_runtime_base::response::numbered::gutter_units
 pub fn gutter_chars(total_lines: usize) -> usize {
-    total_lines.max(1).to_string().len() + 2
+    octocode_runtime_base::response::numbered::gutter_units(
+        u64::try_from(total_lines.max(1)).unwrap_or(u64::MAX),
+    )
 }
 
 impl LineBudget {
-    /// The characters one line of a page takes as it renders.
-    pub(super) fn rendered(self, line: &str) -> usize {
-        octocode_engine::json_size::string_body_units(line) + self.gutter
+    /// Response chars view line `index` (from 0), `line`, takes as the
+    /// response publishes it: its JSON text (escapes, UTF-16) behind the
+    /// gutter of its own source line ([`numbered::row_units`]), or one `--`
+    /// line for a window separator ([`numbered::gap_units`]).
+    ///
+    /// [`numbered::row_units`]: octocode_runtime_base::response::numbered::row_units
+    /// [`numbered::gap_units`]: octocode_runtime_base::response::numbered::gap_units
+    pub(super) fn rendered(self, gaps: Gaps<'_>, index: usize, line: &str) -> usize {
+        use octocode_runtime_base::response::numbered;
+        let text = || octocode_engine::json_size::string_body_units(line);
+        match self.numbers {
+            Numbers::Verbatim => text(),
+            _ if gaps.is(index, line) => numbered::gap_units(),
+            Numbers::Source => numbered::row_units(gaps.source_line(index), line),
+            Numbers::Widest(gutter) => text() + gutter,
+        }
+    }
+
+    /// Response chars the gutter of view line `index` (from 0) takes.
+    pub(super) fn gutter(self, gaps: Gaps<'_>, index: usize) -> usize {
+        match self.numbers {
+            Numbers::Verbatim => 0,
+            Numbers::Source => {
+                octocode_runtime_base::response::numbered::row_units(gaps.source_line(index), "")
+            }
+            Numbers::Widest(gutter) => gutter,
+        }
+    }
+
+    /// Response chars of `lines`, whole view lines starting at view line
+    /// `first` (from 0), as the response publishes them.
+    pub(super) fn rendered_lines(self, gaps: Gaps<'_>, first: usize, lines: &str) -> usize {
+        lines
+            .split_inclusive('\n')
+            .enumerate()
+            .map(|(at, line)| self.rendered(gaps, first + at, line))
+            .sum()
     }
 }
 
@@ -88,7 +142,7 @@ impl LineBudget {
         Self {
             fill: bytes,
             line: bytes,
-            gutter: 0,
+            numbers: Numbers::Verbatim,
         }
     }
 }
@@ -115,6 +169,42 @@ pub fn hit_page_room(window: Option<usize>) -> usize {
     line_page_bytes(window).max(MIN_BYTE_PAGE)
 }
 
+/// Which view lines are separators between windows, not source rows.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Gaps<'a> {
+    /// A view whose every row carries its gutter (`N:`: compact, an
+    /// outline): a line that reads as a separator is one.
+    ByText,
+    /// Raw source lines, one view line per entry (the content view): a
+    /// separator is where the read put one ([`OMISSION_LINE`] entries), so
+    /// a source line that reads like one (`--`) is a row. No entries: a
+    /// whole read, which holds no separator.
+    ///
+    /// [`OMISSION_LINE`]: super::extraction::OMISSION_LINE
+    At(&'a [usize]),
+}
+
+impl Gaps<'_> {
+    /// Whether view line `index` (from 0), `line`, is a separator.
+    pub(super) fn is(self, index: usize, line: &str) -> bool {
+        match self {
+            Self::ByText => octocode_runtime_base::response::numbered::is_separator(line),
+            Self::At(lines) => lines.get(index) == Some(&super::extraction::OMISSION_LINE),
+        }
+    }
+
+    /// The 1-based source line view line `index` (from 0) of raw source
+    /// lines shows: the read's entry for it, or, in a whole read (no
+    /// entries), the line at its own place.
+    pub(super) fn source_line(self, index: usize) -> u64 {
+        let line = match self {
+            Self::At(lines) => lines.get(index).copied(),
+            Self::ByText => None,
+        };
+        u64::try_from(line.unwrap_or(index + 1)).unwrap_or(u64::MAX)
+    }
+}
+
 /// The page of `content` that `q` asks for, with a line page of at most
 /// `budget`. With `source`, a
 /// line window counts raw source lines from private read progress.
@@ -128,16 +218,17 @@ pub(super) fn page_within(
     source: Option<&SourceLines>,
     long_lines: Option<LongLines<'_>>,
     edges: Edges,
+    gaps: Gaps<'_>,
 ) -> Page {
     let Some(source) = source else {
-        return view_page(content, q, budget, long_lines, edges);
+        return view_page(content, q, budget, long_lines, edges, gaps);
     };
     if local_fetch_query::unit(q) == ReadProgressUnit::Lines {
         return raw_line_page(content, q, budget, source);
     }
     // A byte page of an oversized view line resumes line paging after it, in
     // the raw lines a line page counts, never at the view line's own index.
-    let mut page = view_page(content, q, budget, None, edges);
+    let mut page = view_page(content, q, budget, None, edges, Gaps::ByText);
     page.pagination.resume_line = page
         .pagination
         .resume_line
@@ -174,7 +265,15 @@ fn raw_line_page(
             offset: wire_count(first),
         }),
     );
-    let mut page = view_page_limited(content, &view_q, budget, count.max(1), None, Edges::WHOLE);
+    let mut page = view_page_limited(
+        content,
+        &view_q,
+        budget,
+        count.max(1),
+        None,
+        Edges::WHOLE,
+        Gaps::ByText,
+    );
     page.out_of_range = offset > 0 && offset >= source.total;
     let pagination = &mut page.pagination;
     if pagination.unit == ReadProgressUnit::Bytes {
@@ -208,6 +307,7 @@ fn view_page(
     budget: LineBudget,
     long_lines: Option<LongLines<'_>>,
     edges: Edges,
+    gaps: Gaps<'_>,
 ) -> Page {
     view_page_limited(
         content,
@@ -216,6 +316,7 @@ fn view_page(
         local_fetch_query::line_limit(q),
         long_lines,
         edges,
+        gaps,
     )
 }
 
@@ -230,6 +331,7 @@ fn view_page_limited(
     limit: usize,
     long_lines: Option<LongLines<'_>>,
     edges: Edges,
+    gaps: Gaps<'_>,
 ) -> Page {
     let kind = local_fetch_query::unit(q);
     let offset = local_fetch_query::offset(q).unwrap_or(0);
@@ -276,7 +378,7 @@ fn view_page_limited(
             if let Some((line_end, _)) = resume {
                 end = line_end;
             }
-            let text = content[offset..end].to_owned();
+            let text = content.get(offset..end).unwrap_or("").to_owned();
             let last = first + line_count(&text).saturating_sub(1);
             let opens_inside = opens_inside && !text.is_empty();
             Page {
@@ -303,11 +405,10 @@ fn view_page_limited(
             // Window separators are no rows: offsets, lengths and the total
             // count source rows, a page never starts or ends on a separator,
             // and `view_start` is the first view line the page holds.
-            let separators =
-                |line: &str| octocode_runtime_base::response::numbered::is_separator(line);
             let total = content
                 .split_inclusive('\n')
-                .filter(|line| !separators(line))
+                .enumerate()
+                .filter(|&(at, line)| !gaps.is(at, line))
                 .count();
             let out_of_range = offset > 0 && offset >= total;
             let offset = offset.min(total);
@@ -316,11 +417,12 @@ fn view_page_limited(
             let mut byte_offset = 0;
             let mut view_start = 0;
             let mut skipped = 0;
-            for line in content.split_inclusive('\n') {
-                if skipped == offset && !separators(line) {
+            for (at, line) in content.split_inclusive('\n').enumerate() {
+                let separator = gaps.is(at, line);
+                if skipped == offset && !separator {
                     break;
                 }
-                skipped += usize::from(!separators(line));
+                skipped += usize::from(!separator);
                 byte_offset += line.len();
                 view_start += 1;
             }
@@ -337,12 +439,17 @@ fn view_page_limited(
             let mut page = 0;
             // The page stopped at a line too long for a line page.
             let mut long = false;
-            for (at, line) in content[byte_offset..].split_inclusive('\n').enumerate() {
-                let separator = separators(line);
+            for (at, line) in content
+                .get(byte_offset..)
+                .unwrap_or("")
+                .split_inclusive('\n')
+                .enumerate()
+            {
+                let separator = gaps.is(view_start + at, line);
                 if !separator && rows == requested_limit {
                     break;
                 }
-                rendered += budget.rendered(line);
+                rendered += budget.rendered(gaps, view_start + at, line);
                 long = line.len() > budget.line.max(MIN_BYTE_PAGE);
                 if (at != 0 && rendered > budget.fill) || long {
                     break;
@@ -370,13 +477,14 @@ fn view_page_limited(
                         offset: wire_count(matched.unwrap_or(byte_offset)),
                     }),
                 );
-                let page = view_page(content, &byte_query, budget, long_lines, edges);
+                let page = view_page(content, &byte_query, budget, long_lines, edges, gaps);
                 return in_rows(
                     match matched {
                         Some(_) => page,
                         None => whole_line_page(page, view_start),
                     },
                     content,
+                    gaps,
                 );
             }
             let end_byte = advance_lines(content, byte_offset, page).unwrap_or(content.len());
@@ -388,11 +496,12 @@ fn view_page_limited(
                     (view_start, page),
                     budget,
                     long_lines,
+                    gaps,
                 )
             {
-                return in_rows(filled, content);
+                return in_rows(filled, content, gaps);
             }
-            let text = content[byte_offset..end_byte].to_owned();
+            let text = content.get(byte_offset..end_byte).unwrap_or("").to_owned();
             Page {
                 text,
                 pagination: Pagination {
@@ -418,38 +527,40 @@ fn view_page_limited(
 
 /// Source rows among the first `view_lines` lines of `content` (separators
 /// between windows are no rows).
-fn rows_before(content: &str, view_lines: usize) -> usize {
+fn rows_before(content: &str, view_lines: usize, gaps: Gaps<'_>) -> usize {
     content
         .split_inclusive('\n')
         .take(view_lines)
-        .filter(|line| !octocode_runtime_base::response::numbered::is_separator(line))
+        .enumerate()
+        .filter(|&(at, line)| !gaps.is(at, line))
         .count()
 }
 
 /// A line page a view-line fallback produced, restated in source rows when
 /// the view holds window separators: offsets, lengths and the total count
 /// rows, as every other line page of the view does.
-fn in_rows(mut page: Page, content: &str) -> Page {
+fn in_rows(mut page: Page, content: &str, gaps: Gaps<'_>) -> Page {
     let pagination = &mut page.pagination;
     if pagination.unit != ReadProgressUnit::Lines
         || !content
             .split_inclusive('\n')
-            .any(octocode_runtime_base::response::numbered::is_separator)
+            .enumerate()
+            .any(|(at, line)| gaps.is(at, line))
     {
         return page;
     }
-    let start = rows_before(content, pagination.offset);
-    let end = rows_before(content, pagination.offset + pagination.length);
+    let start = rows_before(content, pagination.offset, gaps);
+    let end = rows_before(content, pagination.offset + pagination.length, gaps);
     pagination.offset = start;
     pagination.length = end - start;
     pagination.window = pagination.length;
-    pagination.total_lines = rows_before(content, usize::MAX);
+    pagination.total_lines = rows_before(content, usize::MAX, gaps);
     pagination.next_offset = pagination
         .next_offset
-        .map(|next| rows_before(content, next));
+        .map(|next| rows_before(content, next, gaps));
     pagination.resume_line = pagination
         .resume_line
-        .map(|line| rows_before(content, line));
+        .map(|line| rows_before(content, line, gaps));
     pagination.has_more = pagination
         .next_offset
         .is_some_and(|next| next < pagination.total_lines);
@@ -487,10 +598,11 @@ fn whole_line_page(mut page: Page, offset: usize) -> Page {
 /// starts (the view's length after its last line), or `None` past that.
 fn advance_lines(view: &str, mut at: usize, count: usize) -> Option<usize> {
     for _ in 0..count {
-        if at >= view.len() {
+        let rest = view.get(at..)?;
+        if rest.is_empty() {
             return None;
         }
-        at = view[at..].find('\n').map_or(view.len(), |end| at + end + 1);
+        at = rest.find('\n').map_or(view.len(), |end| at + end + 1);
     }
     Some(at)
 }
@@ -521,5 +633,7 @@ pub fn result_counts(s: &str) -> (usize, usize, usize) {
     (s.encode_utf16().count(), s.len(), line_count(s))
 }
 
+#[cfg(test)]
+mod source_gap_tests;
 #[cfg(test)]
 mod tests;

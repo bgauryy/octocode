@@ -124,7 +124,8 @@ fn first_window_reserves_patchless_rows_and_summary() {
         })
         .collect::<Vec<_>>();
     files.extend((0..4).map(|i| {
-        let patch = format!("@@ -1,900 +1,900 @@\n{}", "-old line of code here\n+new line of code here\n".repeat(450));
+        // Distinct patches: an identical one is delivered once.
+        let patch = format!("@@ -1,900 +1,900 @@\n{}", format!("-old line {i} of code here\n+new line {i} of code here\n").repeat(450));
         json!({"filename":format!("src/big{i}.ts"),"status":"modified","additions":450,"deletions":450,"sha":"2","patch":patch})
     }));
     let mut query = patch_request(json!({}));
@@ -142,22 +143,17 @@ fn first_window_reserves_patchless_rows_and_summary() {
     );
     assert!(row.get("fileSummary").is_some(), "{row}");
     assert!(pagination.contains_key("patches"), "the patches continue");
-    // The row may use the page's patch share; the rest of the page holds
-    // the envelope (identity, pagination, continuation, warnings).
-    // Patch text renders verbatim in the text channel: count its chars,
-    // not its JSON escapes.
-    let mut meta = row.clone();
-    let mut patch_chars = 0;
-    for file in meta["files"].as_array_mut().into_iter().flatten() {
-        if let Some(patch) = file.get("patch").and_then(Value::as_str) {
-            patch_chars += patch.chars().count();
-            file["patch"] = json!("");
-        }
-    }
-    let chars = octocode_engine::json_size::utf16_units(&meta).unwrap_or(0) + patch_chars;
-    // The envelope around the row (identity, pagination, continuation,
-    // warnings) takes well under 2k chars.
-    assert!(chars <= page - 2_000, "row {chars} chars on a {page} page");
+    // The section, as it publishes (escaped), fits the page; the rest of the
+    // row (identity, pagination, continuation, warnings) is measured where
+    // the row is built ([`super::super::window::fit_patches`]) and cuts the
+    // window again when the row outgrows its share.
+    let chars = octocode_engine::json_size::utf16_units(&row).unwrap_or(0);
+    assert!(
+        chars <= page,
+        "row {chars} chars on a {page} page: summary {}, files {}",
+        octocode_engine::json_size::utf16_units(&row["fileSummary"]).unwrap_or(0),
+        octocode_engine::json_size::utf16_units(&row["files"]).unwrap_or(0)
+    );
 }
 
 /// A page whose patches all fit lists them alone, even when more file

@@ -166,14 +166,30 @@ pub fn page_budget(response_window: Option<usize>) -> usize {
 /// of the source) instead of one default-sized page per read. A reader counts
 /// a page's lines as they render, so each character is charged its widest
 /// escape (`\u0000`) and each line, which holds one character at least, the
-/// widest gutter (`<line>\t`) a line number has: the selection may sit at any
+/// widest gutter (`<line>:`) a line number has: the selection may sit at any
 /// line of its source, however long.
 pub fn window_holding(chars: usize) -> usize {
     const WIDEST_ESCAPE: usize = 6;
-    let gutter = usize::MAX.to_string().len() + 2;
+    let gutter = super::numbered::gutter_units(u64::MAX);
     chars
         .saturating_mul(WIDEST_ESCAPE + gutter)
         .saturating_add(ROW_SKELETON_CHARS)
+}
+
+/// The context a capture reads its source pages under: the call's deadline
+/// and cancellation, with a reader window holding the capture's whole
+/// budget. Every reader page reads, scans and digests the whole source, and
+/// the capture keeps every page, so a page sized to the caller's response
+/// share (a single long line: 16 KiB byte pages) cost one full source pass
+/// per 16 KiB: 640 passes and 844 G instructions for a 10 MiB line.
+pub fn reader_context(
+    context: &crate::execution::ExecutionContext,
+    max_chars: usize,
+) -> crate::execution::ExecutionContext {
+    crate::execution::ExecutionContext {
+        response_window: Some(window_holding(max_chars)),
+        ..context.clone()
+    }
 }
 
 /// Fallback when a caller has no configured response window. Runtime calls
@@ -184,6 +200,16 @@ const FALLBACK_PAGE_CHARS: usize = 24_000;
 /// the envelope, stats, pagination, warnings, and the fixed text of row
 /// continuations and handoffs.
 pub const ROW_SKELETON_CHARS: usize = 2_000;
+
+/// Response chars one row's own page fills as the response publishes it
+/// (`response::read_share::published_row_chars`): the row's share of the
+/// response page the dispatcher passes (`response_window`, the caller's
+/// `responseChars` or the automatic page), else [`FALLBACK_PAGE_CHARS`]. A
+/// page that continues by its row offset fits the window of the call that
+/// reads it, so its continuation needs no window of its own.
+pub fn row_window(response_window: Option<usize>) -> usize {
+    response_window.unwrap_or(FALLBACK_PAGE_CHARS).max(1)
+}
 
 /// Chars a streamed page's entries may take. With a response window, the
 /// page leaves room for the row around it (`reserve`); a tiny window

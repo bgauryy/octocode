@@ -3,33 +3,51 @@
 //! it resumes, `rowPart.text` the string. A part that begins on a whole element
 //! of the row's outermost array carries neither, so a joiner appends its
 //! elements; one that resumes a file but begins on a whole hit names the file.
+//! A localSearch hit string is one piece: a hit longer than the page is
+//! never cut but served whole on a page that says it is `oversized`.
 use super::walk;
 use crate::support::Workspace;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
-/// The first or last hit of a part's files: `(path, line)`.
-fn hit(files: &[Value], last: bool) -> Option<(String, u64)> {
-    let file = if last { files.last()? } else { files.first()? };
-    let matches = file["matches"].as_array()?;
-    let found = if last {
-        matches.last()?
-    } else {
-        matches.first()?
-    };
-    Some((file["path"].as_str()?.to_owned(), found["line"].as_u64()?))
+/// The last hit of a part's files, its hit string read back:
+/// `(path, line, value)`.
+fn last_hit(files: &[Value]) -> Option<(String, u64, String)> {
+    let file = files.last()?;
+    let hit = crate::support::hit_object(file["matches"].as_array()?.last()?);
+    Some((
+        file["path"].as_str()?.to_owned(),
+        hit["line"].as_u64()?,
+        hit["value"].as_str()?.to_owned(),
+    ))
+}
+
+/// Line `line` of fixture file `file`: short, or long enough that a
+/// 450-char page cuts its value.
+fn line_text(file: usize, line: usize) -> String {
+    format!(
+        "needle file {file} line {line} {}",
+        "padding ".repeat(if line.is_multiple_of(5) { 300 } else { 2 })
+    )
+}
+
+/// Whether the hit `(path, line, value)` shows less than its source line:
+/// a part cut it, and the next part resumes its value.
+fn is_cut((path, line, value): &(String, u64, String)) -> bool {
+    let file = path
+        .trim_start_matches("docs/f")
+        .trim_end_matches(".txt")
+        .parse()
+        .expect("fixture path");
+    let line = usize::try_from(*line).expect("line");
+    value.len() < line_text(file, line).trim_end().len()
 }
 
 /// Hits of every width: short ones a part holds whole, and long ones whose
 /// value a 450-char page cuts.
 fn hits(file: usize, lines: usize) -> String {
     (1..=lines)
-        .map(|line| {
-            format!(
-                "needle file {file} line {line} {}\n",
-                "padding ".repeat(if line % 5 == 0 { 300 } else { 2 })
-            )
-        })
+        .map(|line| format!("{}\n", line_text(file, line)))
         .collect()
 }
 
@@ -82,7 +100,9 @@ async fn a_later_part_names_a_continued_value_only_when_one_is_cut() {
             let first_path = files.first().and_then(|file| file["path"].as_str());
             let last_path = previous.last().and_then(|file| file["path"].as_str());
             let resumes_file = first_path.is_some() && first_path == last_path;
-            let resumes_hit = resumes_file && hit(&files, false) == hit(&previous, true);
+            // A hit string cut at the part's end goes on as the first string
+            // of the next part, which states no identity of its own.
+            let resumes_hit = resumes_file && last_hit(&previous).is_some_and(|hit| is_cut(&hit));
             let continues = marker.get("continues");
             assert_eq!(
                 continues.is_some(),
@@ -120,8 +140,29 @@ async fn a_later_part_names_a_continued_value_only_when_one_is_cut() {
         }
     }
     assert!(
-        later > 0 && bare > 0 && cut_text > 0,
+        later > 0 && cut_text == 0,
         "{later} later parts, {bare} bare, {cut_text} cut values"
     );
+    // Every long hit arrives whole, on a page that discloses its size.
+    let mut long = 0;
+    for page in &pages {
+        for row in page["results"].as_array().into_iter().flatten() {
+            for file in row["data"]["files"].as_array().into_iter().flatten() {
+                let path = file["path"].as_str().expect("path");
+                for hit in file["matches"].as_array().into_iter().flatten() {
+                    let hit = crate::support::hit_object(hit);
+                    let line = hit["line"].as_u64().expect("a whole hit string");
+                    let value = hit["value"].as_str().expect("value").to_owned();
+                    let at = (path.to_owned(), line, value);
+                    if line.is_multiple_of(5) {
+                        long += 1;
+                        assert!(!is_cut(&at), "a long hit is served whole: {at:?}");
+                        assert_eq!(page["oversized"], true, "{page}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(long, 2 * 8, "each long hit once");
     runtime.close().await;
 }

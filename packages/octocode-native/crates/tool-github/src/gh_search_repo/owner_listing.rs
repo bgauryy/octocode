@@ -1,74 +1,77 @@
 //! An owner-only query's REST repository listing, by latest push.
-use octocode_github::{GitHubProvider, ProviderError, RepositorySearchPage, RequestContext};
+use super::walk::{Candidate, Enough};
+use octocode_github::{GitHubProvider, ProviderError, RepositorySearchItem, RequestContext};
 
-/// List an owner's repositories by latest push. The listing API cannot rank
-/// by relevance, and its own default order is creation (oldest first).
-/// Search excludes archived repositories by default (`archived:false`); the
-/// listing API cannot, so unless `keep_archived` it filters them and keeps
-/// reading provider pages until a page of kept rows or the end of the listing
-/// (no Link next): the request's own cancellation and the transport's pacing
-/// bound the reads, not a page count. A page never holds more than `per`
-/// rows: a provider page whose kept rows would overflow it is left whole to
-/// the next call (the cursor resumes at it), so no kept row is cut or shown
-/// twice.
+/// What one listing page read from its row offset: the kept repositories
+/// in listing order, each with its place in the provider's order, and
+/// whether the listing reads on past them.
+pub struct OwnerListing {
+    pub(super) kept: Vec<Candidate>,
+    /// Rows the archive filter left out of the rows read: archived ones
+    /// under `exclude`, non-archived ones under `only`, each at its place.
+    pub(super) filtered: Vec<usize>,
+    /// The provider's row just past the last one read.
+    pub(super) read_to: usize,
+    /// The last provider page read carried a Link `rel="next"`.
+    pub(super) more: bool,
+}
+
+/// List an owner's repositories by latest push, from provider row `offset`
+/// (archive-filtered rows included), `per` rows a provider page. The listing
+/// API cannot rank by relevance, and its own default order is creation
+/// (oldest first). Search excludes archived repositories by default
+/// (`archived:false`); the listing API cannot, so unless `archive` includes
+/// them it filters them and keeps reading provider pages until `enough` says
+/// the kept rows fill the page or the listing ends (no Link next): the
+/// request's own cancellation and the transport's pacing bound the reads,
+/// not a page count.
 pub async fn owner_listing(
     provider: &GitHubProvider,
-    owner: &str,
+    (owner, order): (&str, &str),
     archive: octocode_contract_types::GitHubArchive,
-    order: &str,
-    current: usize,
-    per: usize,
+    (offset, per): (usize, usize),
     context: &RequestContext,
-) -> Result<(RepositorySearchPage, OwnerListing), ProviderError> {
-    let mut items = Vec::new();
-    let mut filtered_out = 0;
-    let mut provider_page = current;
-    let more = loop {
+    enough: &mut (dyn Enough + Send),
+) -> Result<OwnerListing, ProviderError> {
+    let per = per.max(1);
+    let mut listing = OwnerListing {
+        kept: Vec::new(),
+        filtered: Vec::new(),
+        read_to: offset,
+        more: false,
+    };
+    let mut provider_page = offset / per + 1;
+    let mut skip = offset % per;
+    loop {
         let (batch, has_next) = provider
             .transport
             .list_owner_repositories(owner, "pushed", order, provider_page, per, context)
             .await?;
+        let first = (provider_page - 1) * per;
         let read = batch.len();
-        let kept = batch
-            .into_iter()
-            .filter(|item| match archive {
-                octocode_contract_types::GitHubArchive::Include => true,
-                octocode_contract_types::GitHubArchive::Only => item.archived,
-                octocode_contract_types::GitHubArchive::Exclude => !item.archived,
-            })
-            .collect::<Vec<_>>();
-        if !items.is_empty() && items.len() + kept.len() > per {
-            provider_page -= 1;
-            break true;
+        for (at, item) in batch.into_iter().enumerate().skip(skip) {
+            let place = first + at;
+            if kept(archive, &item) {
+                listing.kept.push(Candidate { place, item });
+            } else {
+                listing.filtered.push(place);
+            }
         }
-        filtered_out += read - kept.len();
-        items.extend(kept);
-        if !has_next || items.len() >= per {
-            break has_next;
+        listing.read_to = first + read;
+        listing.more = has_next;
+        skip = 0;
+        if !has_next || enough.holds(&listing.kept) {
+            return Ok(listing);
         }
         provider_page += 1;
-    };
-    Ok((
-        RepositorySearchPage {
-            total_count: items.len(),
-            incomplete_results: false,
-            items,
-            sso_partial_organizations: Vec::new(),
-        },
-        OwnerListing {
-            last_page: provider_page,
-            more,
-            filtered_out,
-        },
-    ))
+    }
 }
 
-pub struct OwnerListing {
-    /// Last provider page listed; the next cursor is the page after it.
-    pub(super) last_page: usize,
-    /// The last page carried a Link `rel="next"`.
-    pub(super) more: bool,
-    /// Repositories the archive filter left out on the provider pages read:
-    /// archived ones under `exclude`, non-archived ones under `only`.
-    pub(super) filtered_out: usize,
+/// Whether the archive filter keeps `item`.
+fn kept(archive: octocode_contract_types::GitHubArchive, item: &RepositorySearchItem) -> bool {
+    match archive {
+        octocode_contract_types::GitHubArchive::Include => true,
+        octocode_contract_types::GitHubArchive::Only => item.archived,
+        octocode_contract_types::GitHubArchive::Exclude => !item.archived,
+    }
 }

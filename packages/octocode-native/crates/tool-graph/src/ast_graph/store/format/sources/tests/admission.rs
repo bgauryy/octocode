@@ -3,10 +3,9 @@ use super::*;
 #[test]
 fn publication_read_preflight_matches_actual_allocation_and_items() {
     let mut large_catalog = table();
-    large_catalog.descriptors.snapshots[0].path = "long/path/".repeat(4096);
-    large_catalog.descriptors.representations[0]
-        .producer
-        .version = "version".repeat(1000);
+    let descriptors = std::sync::Arc::make_mut(&mut large_catalog.descriptors);
+    descriptors.snapshots[0].path = "long/path/".repeat(4096);
+    descriptors.representations[0].producer.version = "version".repeat(1000);
     for value in [SourceTable::default(), table(), large_catalog] {
         let encoded = encode(&value, &NeverCancel).unwrap();
         let mut admitted = budget::Budget::new(&NeverCancel, &LIMITS);

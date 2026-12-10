@@ -11,10 +11,10 @@ fn keys(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// A pass over one synthetic `data` schema, leaked for the test's life.
+/// A pass over one synthetic `data` schema, kept for the test process.
 fn pass_over(data: Value) -> Pass {
     static NO_DEFS: Value = Value::Null;
-    let data: Schema = Box::leak(Box::new(data));
+    let data: Schema = octocode_test_support::kept(data);
     Pass {
         output: Places::new(&NO_DEFS, vec![data]),
         queries: HashMap::new(),
@@ -390,5 +390,52 @@ fn a_rows_identity_leads_its_data_in_reading_order() {
     assert_eq!(
         keys(&data),
         ["owner", "commitSha", "root", "files", "matchCount"]
+    );
+}
+
+/// A row states whether it holds evidence before the evidence: its status
+/// before its data, and in its data, after its identity, every field its
+/// contract leads with, in the contract's order, before any other field.
+#[test]
+fn a_row_states_its_status_disclosures_and_totals_before_its_evidence() {
+    let tool = ToolId::LocalSearch;
+    let lead = lead_names(tool);
+    for name in ["partialReasons", "warnings", "matchCount", "filesScanned"] {
+        assert!(lead.iter().any(|known| known == name), "{name} in {lead:?}");
+    }
+    let built = json!({"results": [{
+        "index": 0,
+        "data": {
+            "files": [{"path": "a.rs", "matches": ["1:a"]}],
+            "matchCount": 1,
+            "remote": "github.com/o/r",
+            "warnings": ["w"],
+            "filesScanned": 3,
+            "commitSha": "c",
+            "partialReasons": ["filesSkipped"],
+            "matchedFiles": 1
+        },
+        "status": "empty"
+    }]});
+    let mut ordered = built.clone();
+    order_rows(tool, &mut ordered);
+    assert_eq!(ordered, built, "the pass moves keys only");
+    let row = &ordered["results"][0];
+    assert_eq!(keys(row)[..2], ["index", "status"], "{row}");
+    let data = keys(&row["data"]);
+    let identity = identity_names();
+    let rank = |key: &str| {
+        if identity.iter().any(|name| name == key) {
+            (0, identity.iter().position(|name| name == key).unwrap_or(0))
+        } else if let Some(at) = lead.iter().position(|name| name == key) {
+            (1, at)
+        } else {
+            (2, 0)
+        }
+    };
+    let ranks: Vec<_> = data.iter().map(|key| rank(key)).collect();
+    assert!(
+        ranks.windows(2).all(|pair| pair[0] <= pair[1]),
+        "identity, then the lead in its order, then evidence: {data:?}"
     );
 }

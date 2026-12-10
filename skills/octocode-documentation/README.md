@@ -23,7 +23,7 @@ For a design proposal with open decisions, use `octocode-rfc-generator`. For cod
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-documentation --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-documentation --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -71,10 +71,10 @@ Each takes `--help`.
 | You see | Fix |
 |---|---|
 | `brokenLinks` or `missingAnchors` | Fix each entry; `suggestion` names the anchor you probably meant. |
-| `missingCommands` | Fix the script path or name. Ignore it when the command runs your own file or a folder the text names. `counts.commands: 0` means no command was checked. |
+| `missingCommands` | Fix the script path or name. Ignore it when the command runs your own file or a folder the text names. When `counts.commands: 0` appears, the document had no checkable local commands. |
 | `staleInboundAnchors` without `written: true` | Replace the `link` with `replacement` yourself, or rerun with `--write`. `replacementOk: false` means the renamed heading or file does not exist yet. |
 | `headingIssues`, `wordListHits`, `styleIssues` | Judge each in context; keep names and quoted examples as written. |
-| Exit 2 | Fix the arguments the error names; `--help` lists the options. |
+| Exit 2 | Pass valid flags as shown in `doc-check.mjs --help`; the JSON error names the bad option. |
 
 ## Learn more
 

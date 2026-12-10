@@ -17,6 +17,7 @@ fn default_line_pages_fill_the_rendered_budget_and_resume_completely() {
         None,
         None,
         Edges::WHOLE,
+        Gaps::ByText,
     );
     assert_eq!(first.pagination.length, LINE_PAGE_BYTES / rendered);
     assert_eq!(first.text, source[..2 * (LINE_PAGE_BYTES / rendered)]);
@@ -35,6 +36,7 @@ fn default_line_pages_fill_the_rendered_budget_and_resume_completely() {
             None,
             None,
             Edges::WHOLE,
+            Gaps::ByText,
         );
         walked.push_str(&page.text);
     }
@@ -61,6 +63,7 @@ fn a_line_over_the_configured_page_resumes_line_paging_after_it() {
             None,
             None,
             Edges::WHOLE,
+            Gaps::ByText,
         );
         if page.pagination.unit == ReadProgressUnit::Bytes {
             assert!(
@@ -91,15 +94,23 @@ fn a_line_rendered_over_the_fill_is_a_one_line_page_and_paging_stays_in_lines() 
     let budget = LineBudget {
         fill: 100,
         line: 200,
-        gutter: 4,
+        numbers: Numbers::Source,
     };
-    assert!(budget.rendered(&wide) > budget.fill && wide.len() <= budget.line);
+    assert!(budget.rendered(Gaps::At(&[]), 0, &wide) > budget.fill && wide.len() <= budget.line);
     let mut query: LocalFetchQuery =
         serde_json::from_value(json_fixture(r#"{"path": "quotes.txt"}"#)).expect("query");
     let mut walked = String::new();
     let mut units = Vec::new();
     loop {
-        let page = page_within(&content, &query, budget, None, None, Edges::WHOLE);
+        let page = page_within(
+            &content,
+            &query,
+            budget,
+            None,
+            None,
+            Edges::WHOLE,
+            Gaps::At(&[]),
+        );
         units.push(page.pagination.unit);
         walked.push_str(&page.text);
         let Some(next) = continuation(&query, &page.pagination) else {
@@ -130,6 +141,7 @@ fn default_raw_line_windows_keep_source_coordinates_after_transformations() {
         Some(&source),
         None,
         Edges::WHOLE,
+        Gaps::ByText,
     );
     assert_eq!(result.text, content);
     assert_eq!(result.pagination.length, source.total);
@@ -230,6 +242,7 @@ fn a_transformed_view_walks_through_an_oversized_line_without_repeating() {
                 Some(&source),
                 None,
                 Edges::WHOLE,
+                Gaps::ByText,
             );
             walked.push_str(&page.text);
             let Some(next) = continuation(&query, &page.pagination) else {
@@ -262,7 +275,15 @@ fn walk_spans(
         serde_json::from_value(json_fixture(r#"{"path": "bundle.min.js"}"#)).expect("query");
     let (mut pages, mut shown, mut rest) = (Vec::new(), Vec::new(), None);
     loop {
-        let page = page_within(content, &query, budget, None, long_lines, Edges::WHOLE);
+        let page = page_within(
+            content,
+            &query,
+            budget,
+            None,
+            long_lines,
+            Edges::WHOLE,
+            Gaps::ByText,
+        );
         let at = match page.pagination.unit {
             ReadProgressUnit::Bytes => page.pagination.offset,
             ReadProgressUnit::Lines => content
@@ -321,11 +342,14 @@ fn a_match_first_walk_shows_every_window_then_the_next_lines() {
 }
 
 /// The byte walk of a line whose match windows one page does not hold:
-/// every window first, in source order, then the bytes between them in
-/// order, then line paging resumes. Every byte of the view is on exactly
-/// one page, and a page never crosses a window's edge.
+/// every window once, in source order, over as many pages as they take; the
+/// page that shows the last one says the rest of the line is its optional
+/// read (`rest_of_line`), and line paging resumes right after. The line's
+/// unmatched bytes are no page of the read (a minified `bootstrap.min.js`
+/// read walked 36 pages of them after its 4 pages of hits), and no byte is
+/// on two pages.
 #[test]
-fn a_match_first_walk_of_windows_over_a_page_shows_the_rest_exactly_once() {
+fn a_match_first_walk_of_windows_over_a_page_ends_at_its_last_window() {
     let line = "ab".repeat(20_000);
     let content = format!("head\n{line}\ntail\n");
     let start = "head\n".len();
@@ -335,28 +359,18 @@ fn a_match_first_walk_of_windows_over_a_page_shows_the_rest_exactly_once() {
     let runs = [
         (start, start + wide),
         (start + 15_000, start + 15_000 + wide),
-        (end - wide, end),
+        (end - wide - 100, end - 100),
     ];
-    let (pages, _, rest) = walk_spans(&content, &runs);
-    assert_eq!(rest, None, "the line is walked whole");
+    let (pages, shown, rest) = walk_spans(&content, &runs);
     assert_eq!(pages[0], (0, start), "the short line before, by lines");
-    assert_eq!(&pages[1..4], &runs, "the windows first, in order");
-    assert_eq!(pages[4].0, runs[0].1, "then the rest, from its first byte");
-    assert_eq!(pages.last(), Some(&(end, content.len())), "then the tail");
-    for &(from, to) in &pages[4..] {
-        assert!(
-            runs.iter().all(|window| to <= window.0 || from >= window.1),
-            "{from}..{to} holds no window byte"
-        );
-    }
-    let mut placed = pages.clone();
-    placed.sort_unstable();
-    let mut reached = 0;
-    for (from, to) in placed {
-        assert_eq!(from, reached, "no gap and no byte twice");
-        reached = to;
-    }
-    assert_eq!(reached, content.len());
+    assert_eq!(&pages[1..4], &runs, "the windows, in order");
+    let last_window = shown.len() - 2;
+    assert_eq!(
+        rest,
+        Some(last_window),
+        "the last window's page ends the line"
+    );
+    assert_eq!(&pages[4..], &[(end, content.len())], "then the tail");
 }
 
 /// A line one byte page holds whole is not reordered, whatever windows it
@@ -379,6 +393,7 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
             placement: None,
         }),
         Edges::WHOLE,
+        Gaps::ByText,
     );
     assert_eq!(page.text, short);
     assert_eq!(page.pagination.unit, ReadProgressUnit::Lines);
@@ -394,6 +409,7 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
             placement: None,
         }),
         Edges::WHOLE,
+        Gaps::ByText,
     );
     assert_eq!(filled.pagination.unit, ReadProgressUnit::Bytes);
     assert_eq!(filled.pagination.offset, 0);
@@ -403,7 +419,15 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
         "full: `\\n` takes two"
     );
     assert_eq!(filled.view_lines, (1, 2));
-    let plain = page_within(&long, &query, budget, None, None, Edges::WHOLE);
+    let plain = page_within(
+        &long,
+        &query,
+        budget,
+        None,
+        None,
+        Edges::WHOLE,
+        Gaps::ByText,
+    );
     assert_eq!(plain.text, "head\n");
     assert_eq!(plain.pagination.unit, ReadProgressUnit::Lines);
 }

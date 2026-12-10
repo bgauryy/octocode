@@ -2,12 +2,12 @@
 //! reads (`number`, `headCommitSha`/`baseCommitSha`/`mergeCommitSha`, `commitSha`,
 //! changed files as path+stat, patch lines numbered on their own side).
 use super::{HistoryItemRequest, execute};
+use crate::gh_shared::test_support::{fixture_context, mock_provider};
 use octocode_github::RetryPolicy;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_runtime_base::test_support::{checks, published};
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{fixture_context, mock_provider};
 use serde_json::{Value, json};
 use std::time::Duration;
 use wiremock::matchers::{method, path};
@@ -15,14 +15,22 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod batches;
 mod bots;
+mod branch_walk;
 mod commit;
 mod commit_match;
 mod compare;
 mod discussion_match;
+mod fit;
+mod huge;
+mod hunks;
 mod issue;
+mod one_exit;
+mod pr_commits;
 mod pull_request;
 mod redaction;
 mod renamed;
+mod reply_keys;
+mod shown;
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const HEAD: &str = "2222222222222222222222222222222222222222";

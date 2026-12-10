@@ -1,12 +1,12 @@
 //! Checkout destinations, process locks and atomic publication.
 use super::{GitContext, GitError, check_control, hash};
 use octocode_contract_types::ErrorCode;
-use octocode_io::lock::{LockedFile, TryLock};
+use octocode_io::lock::{LOCK_POLL, LockError, LockedFile, TryLock, lock_within};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 static STAGE_ID: AtomicU64 = AtomicU64::new(0);
@@ -39,8 +39,7 @@ impl StoreKey {
             hash(host, 16)
         );
         Self {
-            parent: octocode_tools_shared::gh_git::store_root(home)
-                .join(owner.to_ascii_lowercase()),
+            parent: crate::gh_git::store_root(home).join(owner.to_ascii_lowercase()),
             stem,
         }
     }
@@ -116,7 +115,7 @@ pub(super) fn is_store_worktree(home: &Path, checkout: &Path) -> bool {
     let Some(git_dir) = git_dir(checkout).filter(|_| is_file) else {
         return false;
     };
-    let root = octocode_tools_shared::gh_git::store_root(home);
+    let root = crate::gh_git::store_root(home);
     git_dir.starts_with(&root)
         || root
             .canonicalize()
@@ -245,12 +244,11 @@ fn repo_dir(home: &Path, owner: &str, repo: &str) -> PathBuf {
 }
 
 /// The destination of `commit` (a full SHA, keyed lowercase: one commit
-/// in any case is one checkout) with its sparse set. Every checkout holds
-/// the commit's whole ancestry, so history keys nothing: this is the very
-/// entry an earlier build gave a row without a requested depth, so its
-/// checkouts are still found and reused. An entry an earlier build keyed by
-/// a depth (`__d<n>` before `__host_`) is no row's destination: it stays on
-/// disk, readable and registered in its store, beside this one.
+/// in any case is one checkout) with its sparse set (`__sp_<hash>`) and
+/// host. Every checkout holds the commit's whole ancestry, so history keys
+/// nothing and the name says nothing of it. An entry an earlier build named
+/// otherwise (`__full`, `__d<n>`) is no row's destination: it stays on disk,
+/// readable and registered in its store, beside this one.
 pub(super) fn clone_dir(
     home: &Path,
     owner: &str,
@@ -263,7 +261,7 @@ pub(super) fn clone_dir(
         .map(|key| format!("__sp_{}", hash(key, 6)))
         .unwrap_or_default();
     repo_dir(home, owner, repo).join(format!(
-        "{}__full{sparse}__host_{}",
+        "{}{sparse}__host_{}",
         commit.to_ascii_lowercase(),
         hash(host, 16)
     ))
@@ -290,14 +288,18 @@ pub(super) struct CloneLock {
 impl CloneLock {
     pub(super) fn acquire(clone_dir: &Path, context: &GitContext<'_>) -> Result<Self, GitError> {
         let path = lock_path(&context.config.home, clone_dir);
-        let mut file = open_lock(&path).map_err(storage_io)?;
         loop {
             check_control(context)?;
-            match octocode_io::lock::try_lock(file).map_err(storage_io)? {
-                TryLock::Locked(lock) => return Ok(Self { _held: lock }),
-                TryLock::Busy(busy) => file = busy,
+            let file = open_lock(&path).map_err(storage_io)?;
+            let wait = context
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .min(LOCK_POLL);
+            match lock_within(file, wait, LOCK_POLL) {
+                Ok(lock) => return Ok(Self { _held: lock }),
+                Err(LockError::Busy) => {}
+                Err(LockError::Io(error)) => return Err(storage_io(error)),
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -320,11 +322,7 @@ pub(super) fn try_lock_checkout(
 /// holds code the user could read with their own token, so a directory this
 /// tool creates (under whatever home exists) is never group- or world-readable.
 pub(super) fn create_private_dir_all(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    octocode_io::atomic::create_private_dir_all(path)
 }
 
 fn open_lock(path: &Path) -> io::Result<fs::File> {
@@ -339,7 +337,7 @@ fn open_lock(path: &Path) -> io::Result<fs::File> {
 }
 
 pub(super) fn stage_dir(home: &Path, clone_dir: &Path) -> Result<PathBuf, GitError> {
-    let base = octocode_tools_shared::gh_git::stage_root(home);
+    let base = crate::gh_git::stage_root(home);
     create_private_dir_all(&base).map_err(storage_io)?;
     let id = STAGE_ID.fetch_add(1, Ordering::Relaxed);
     let name = clone_dir.file_name().unwrap_or_default().to_string_lossy();
@@ -407,12 +405,12 @@ pub(super) fn promote(
 /// belongs to; `git worktree prune` then drops its registration. A stage of
 /// this process or of a live one is left alone.
 pub(super) fn remove_crashed_stages(home: &Path) {
-    let Ok(stages) = fs::read_dir(octocode_tools_shared::gh_git::stage_root(home)) else {
+    let Ok(stages) = fs::read_dir(crate::gh_git::stage_root(home)) else {
         return;
     };
     for stage in stages.flatten().map(|entry| entry.path()) {
         if stage_owner(&stage).is_some_and(|pid| {
-            pid != std::process::id() && !octocode_tools_shared::gh_git::process::process_alive(pid)
+            pid != std::process::id() && !crate::gh_git::process::process_alive(pid)
         }) {
             remove_dir(&stage);
         }
@@ -518,16 +516,17 @@ pub(super) fn record_completion(stage: &Path) -> Result<String, GitError> {
             "Clone checkout has no git directory to record its completion in.",
         )
     })?;
-    fs::write(git_dir.join(COMPLETED_AT_FILE), &at).map_err(storage_io)?;
+    octocode_io::atomic::write_atomic(&git_dir.join(COMPLETED_AT_FILE), at.as_bytes(), false)
+        .map_err(storage_io)?;
     Ok(at)
 }
 
 /// Record what the checkout at `checkout` holds for the local tools
-/// ([`clone_scope`](octocode_tools_shared::gh_git::clone_scope)), unless it
+/// ([`clone_scope`](octocode_tools_shared::clone_scope)), unless it
 /// already says so.
 pub(super) fn record_scope(
     checkout: &Path,
-    record: &octocode_tools_shared::gh_git::clone_scope::CloneRecord,
+    record: &octocode_tools_shared::clone_scope::CloneRecord,
 ) -> Result<(), GitError> {
     let git_dir = git_dir(checkout).ok_or_else(|| {
         GitError::new(
@@ -535,18 +534,19 @@ pub(super) fn record_scope(
             "Clone checkout has no git directory to record its scope in.",
         )
     })?;
-    let scope = octocode_tools_shared::gh_git::clone_scope::read_record(&git_dir);
+    let scope = octocode_tools_shared::clone_scope::read_record(&git_dir);
     if scope.as_ref() == Some(record) {
         return Ok(());
     }
-    octocode_tools_shared::gh_git::clone_scope::write_record(&git_dir, record).map_err(storage_io)
+    octocode_tools_shared::clone_scope::write_record(&git_dir, record).map_err(storage_io)
 }
 
 /// When the checkout was completed ([`record_completion`]); `None` for a
 /// checkout made before the stamp existed.
 pub(super) fn completed_at(path: &Path) -> Option<String> {
-    fs::read_to_string(git_dir(path)?.join(COMPLETED_AT_FILE))
+    octocode_io::read::read_string_limited(git_dir(path)?.join(COMPLETED_AT_FILE), 64)
         .ok()
+        .flatten()
         .map(|text| to_the_second(text.trim()))
         .filter(|text| !text.is_empty())
 }

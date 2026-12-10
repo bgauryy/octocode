@@ -1,6 +1,7 @@
 //! Code and repository searches.
 
 use super::{CodeSearchPage, CodeSearchRequest, RepositorySearchPage, RepositorySearchRequest};
+use crate::query_syntax::canonical_terms;
 use crate::{GitHubTransport, ProviderError, RequestContext, RequestSpec};
 
 impl GitHubTransport {
@@ -23,15 +24,16 @@ impl GitHubTransport {
         Ok(page)
     }
 
-    /// How many of `requests` the code-search quota must cover: those a
-    /// resumed continuation's journal or a saved answer cannot answer with
-    /// every provider page they read (neither costs a provider call).
+    /// How many code searches `requests` can send, at most: the provider
+    /// pages they read that neither a resumed continuation's journal nor a
+    /// saved answer answers (neither costs a provider call). Requests that
+    /// read one provider page count it once.
     pub fn code_search_unanswered(
         &self,
         requests: &[CodeSearchRequest],
         context: &RequestContext,
     ) -> Result<usize, ProviderError> {
-        let mut unanswered = 0;
+        let mut unanswered = Vec::new();
         for request in requests {
             let specs = self.search_requests(
                 |page, per_page| self.code_search_spec(request, page, per_page),
@@ -39,11 +41,17 @@ impl GitHubTransport {
                 request.per_page,
                 context,
             )?;
-            if !specs.iter().all(|spec| self.answers_unasked(spec, context)) {
-                unanswered += 1;
+            for spec in specs {
+                if !self.answers_unasked(&spec, context)
+                    && !unanswered.iter().any(|asked: &RequestSpec| {
+                        asked.url == spec.url && asked.headers == spec.headers
+                    })
+                {
+                    unanswered.push(spec);
+                }
             }
         }
-        Ok(unanswered)
+        Ok(unanswered.len())
     }
 
     fn code_search_spec(
@@ -54,7 +62,7 @@ impl GitHubTransport {
     ) -> Result<RequestSpec, ProviderError> {
         let mut url = self.endpoint().rest(&["search", "code"])?;
         url.query_pairs_mut()
-            .append_pair("q", &request.query)
+            .append_pair("q", &canonical_terms(&request.query))
             .append_pair("page", &page.to_string())
             .append_pair("per_page", &per_page.to_string());
         let mut spec = RequestSpec::get(url);
@@ -74,12 +82,13 @@ impl GitHubTransport {
         request: &RepositorySearchRequest,
         context: &RequestContext,
     ) -> Result<RepositorySearchPage, ProviderError> {
+        let query = canonical_terms(&request.query);
         let spec = |page: usize, per_page: usize| -> Result<RequestSpec, ProviderError> {
             let mut url = self.endpoint().rest(&["search", "repositories"])?;
             {
                 let mut pairs = url.query_pairs_mut();
                 pairs
-                    .append_pair("q", &request.query)
+                    .append_pair("q", &query)
                     .append_pair("page", &page.to_string())
                     .append_pair("per_page", &per_page.to_string());
                 // The wire `sort` is `field:direction`; the API takes two params.

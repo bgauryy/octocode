@@ -265,7 +265,7 @@ impl DiscoveryWalk<'_> {
     ) -> Option<(bool, std::fs::FileType)> {
         let kind = file_type.filter(|kind| !kind.is_symlink())?;
         let (parent, name) = (path.parent()?, path.file_name()?);
-        let real = self
+        let parent_real = self
             .parents
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -273,9 +273,9 @@ impl DiscoveryWalk<'_> {
             .filter(|parent| parent.admitted)?
             .real
             .clone();
-        // The name alone cannot say: the setting depends on where the file lies.
-        if self.policy.allows_credential_files() {
-            return None;
+        let real = parent_real.child(path, name)?;
+        if self.policy.is_closed(&real) || self.policy.is_closed(path) {
+            return Some((false, kind));
         }
         let entry = if kind.is_dir() {
             EntryKind::Dir
@@ -284,7 +284,7 @@ impl DiscoveryWalk<'_> {
         };
         let permitted = !crate::policy::discovery::is_sensitive_under_cleared(name, entry)?;
         if permitted && kind.is_dir() {
-            let child = match real.child(path, name)? {
+            let child = match real {
                 Cow::Borrowed(_) => Real::Same,
                 Cow::Owned(real) => Real::At(real),
             };

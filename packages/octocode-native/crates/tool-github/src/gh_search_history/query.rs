@@ -1,8 +1,8 @@
 //! Routing (search or REST list) and the GitHub search terms a query runs.
 use super::{GhSearchHistoryQuery, HistoryOperation, HistorySearch};
 use crate::gh_search_history::gh_search_history_query;
+use crate::gh_shared::query::SearchTerms;
 use octocode_github::{ProviderError, ProviderErrorKind, validate_person_name};
-use octocode_tools_shared::gh_shared::query::SearchTerms;
 
 /// A keyword-less issue or pull-request search runs newest created first,
 /// the sort's documented default without keywords (and the REST list
@@ -76,6 +76,8 @@ pub(super) fn uses_search(q: &HistorySearch) -> bool {
         HistoryOperation::Commit => !gh_search_history_query::keywords(q).is_empty(),
         HistoryOperation::Issue => true,
         HistoryOperation::PullRequest => should_use_search_for_prs(q),
+        // Served by their own modules before any search is built.
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => false,
     }
 }
 
@@ -188,6 +190,7 @@ pub(super) fn build_query(q: &HistorySearch) -> Result<String, ProviderError> {
         HistoryOperation::PullRequest | HistoryOperation::Issue => {
             issue_terms(q, &mut out)?;
         }
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {}
     }
     Ok(out.finish())
 }

@@ -24,6 +24,16 @@ pub(super) fn reading(label: &str, received: &Value, meant: &Value) -> String {
     format!("{label}: {}", sketch(meant))
 }
 
+/// A whitespace-holding text read as one keyword (`meant`), said with the
+/// list that sends its `words` as separate keywords.
+pub(super) fn one_keyword(label: &str, meant: &Value, words: &[String]) -> String {
+    format!(
+        "{label} as {}, one keyword; send {} for separate keywords",
+        sketch(meant),
+        Value::from(words.to_vec())
+    )
+}
+
 /// `path` as a note names it: object keys joined by `.`, a list item by its
 /// index in brackets (`resources.a`, `assets[0].source`).
 pub(super) fn label(path: &[String]) -> String {

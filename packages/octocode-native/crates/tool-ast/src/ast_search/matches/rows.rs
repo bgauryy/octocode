@@ -1,19 +1,22 @@
 //! Match rows and the diagnostics a scan reports.
 use super::query::{MatchQuery, Move};
-use octocode_engine::structural::{StructuralDetailedMatch, StructuralDiagnostic};
 use octocode_engine::text::analysis::{ObservedSpan, OriginProjection, SourceDescriptors};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::source_evidence::{self, ProjectionBudget, ProjectionLimits};
+use octocode_syntax::structural::{StructuralDetailedMatch, StructuralDiagnostic};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// One match row, an object: `line`, `column` (1-based), `endLine` for a
 /// multi-line match, and `value` (source text or a structural header). With
-/// `includeCaptures` the row also carries `endColumn` (exclusive), and each capture once in `metavarRanges` (1-based position, plus
-/// `text` only when `value` does not hold it; the engine `metavars` map is a fallback for a capture
-/// without a range).
+/// `includeCaptures` the row also carries `endColumn` (exclusive), and each
+/// capture once in `metavarRanges`: its `text` and `line` (the engine
+/// `metavars` map is a fallback for a capture without a range). A capture's
+/// `column` places it for the judging of its text and is dropped after
+/// ([`super::super::judged_rows::drop_judging_positions`]): a reader reads
+/// the text, never slices `value` by it.
 pub(super) struct MatchRow {
     pub(super) value: Value,
     pub(super) source_descriptors: Option<Arc<SourceDescriptors>>,
@@ -38,12 +41,6 @@ impl MatchedNode {
             end: (m.end_line, m.end_col),
         }
     }
-}
-
-/// Whether the `inner` span (`(line, column)` start and end) lies inside
-/// `outer`; positions order by line, then column.
-fn within(outer: ((u32, u32), (u32, u32)), inner: ((u32, u32), (u32, u32))) -> bool {
-    outer.0 <= inner.0 && inner.1 <= outer.1
 }
 
 fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
@@ -86,28 +83,11 @@ fn display_value(m: &StructuralDetailedMatch, capture_text: bool) -> MatchRow {
         let rows = values
             .iter()
             .map(|range| {
-                let mut row = json!({
+                json!({
+                    "text":range.text,
                     "line":range.line,
                     "column":one_based_column(range.column),
-                    "endColumn":one_based_column(range.end_column)
-                });
-                // `value` is the match's verbatim source here (a header or
-                // clipped value is a lean row, which has no ranges): a range
-                // inside the span states the text, so only a capture outside
-                // it keeps `text`.
-                if !within(
-                    ((m.start_line, m.start_col), (m.end_line, m.end_col)),
-                    (
-                        (range.line, range.column),
-                        (range.end_line, range.end_column),
-                    ),
-                ) {
-                    row["text"] = json!(range.text);
-                }
-                if range.end_line != range.line {
-                    row["endLine"] = json!(range.end_line);
-                }
-                row
+                })
             })
             .collect::<Vec<_>>();
         if !rows.is_empty() {

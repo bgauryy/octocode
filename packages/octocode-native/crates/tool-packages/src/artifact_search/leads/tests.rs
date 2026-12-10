@@ -27,12 +27,12 @@ fn only_a_registry_naming_no_repository_warns() {
 }
 
 /// A versioned row whose source resolves to the default branch (a
-/// monorepo package without a release ref) states it as `verification`,
-/// which says the branch may hold another version: no warning repeats it.
-/// A redirect beside it still warns, and says the branch may differ; a row
-/// at a release ref, or a discovery row, does not warn.
+/// monorepo package without a release ref) says that branch may hold a newer
+/// version, and with a publish day names the history call that finds the
+/// version's commit; a redirect beside it is said too. A row at a release
+/// ref, or a discovery row, does not warn.
 #[test]
-fn a_default_branch_source_warns_only_with_a_reason_of_its_own() {
+fn a_default_branch_source_says_it_may_be_a_newer_version() {
     let mut row = item(
         ArtifactType::Npm,
         "https://github.com/DefinitelyTyped/DefinitelyTyped",
@@ -42,14 +42,31 @@ fn a_default_branch_source_warns_only_with_a_reason_of_its_own() {
     row.repository_directory = Some("types/node".into());
     label_release_source(&mut row, true);
     assert_eq!(row.verification, Some("defaultBranch"));
-    assert_eq!(source_warning(&row), None);
+    assert_eq!(
+        source_warning(&row).as_deref(),
+        Some(
+            "@types/node 20.19.43: no release ref names this version, so the source on the default branch may be a newer version."
+        )
+    );
+    let mut dated = row.clone();
+    dated.published_at = Some("2026-05-05".into());
+    let warning = source_warning(&dated).expect("warns");
+    assert!(
+        warning.contains("ghSearchHistory") && warning.contains("types/node up to 2026-05-05"),
+        "{warning}"
+    );
+    assert!(super::release_commit_lead(&dated).is_some());
+    assert!(
+        super::release_commit_lead(&row).is_none(),
+        "no day bounds it"
+    );
     let mut moved = row.clone();
     moved.repository_status = Some(crate::artifact::RepositoryStatus::Moved);
     moved.successor_repository = Some("DefinitelyTyped/types".into());
     assert_eq!(
         source_warning(&moved).as_deref(),
         Some(
-            "@types/node 20.19.43: GitHub redirects DefinitelyTyped/DefinitelyTyped to DefinitelyTyped/types; its source on the default branch may be another version."
+            "@types/node 20.19.43: GitHub redirects DefinitelyTyped/DefinitelyTyped to DefinitelyTyped/types; the source on the default branch may be a newer version."
         )
     );
     let mut pinned = row.clone();
@@ -115,7 +132,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and no tag of the shapes checked names this version; its tag list could not be read (GitHub's rate limit stopped it), so a tag may still name it; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and no tag of the shapes checked names this version; its tag list could not be read (GitHub's rate limit stopped it), so a tag may still name it; the source on the default branch may be a newer version."
         )
     );
     // No shape could be checked: none is claimed checked.
@@ -125,7 +142,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and no tag could be checked on GitHub (GitHub's rate limit stopped it), so a tag may name this version; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and no tag could be checked on GitHub (GitHub's rate limit stopped it), so a tag may name this version; the source on the default branch may be a newer version."
         )
     );
     // Only another package's tags name it.
@@ -136,7 +153,7 @@ fn an_unread_tag_list_scopes_the_no_tag_claim_and_names_its_cause() {
     assert_eq!(
         source_warning(&unpinned).as_deref(),
         Some(
-            "x 1.0.0: the registry names no release ref, and only tags of other packages (a@1.0.0, b-v1.0.0) name this version; its source on the default branch may be another version."
+            "x 1.0.0: the registry names no release ref, and only tags of other packages (a@1.0.0, b-v1.0.0) name this version; the source on the default branch may be a newer version."
         )
     );
 }
@@ -263,11 +280,10 @@ fn peer_dependencies_are_one_list_shape() {
     );
 }
 
-/// Final round, item 4: a module's retraction reason is the module's text,
-/// quoted as judged: a credential in it shows as the placeholder a read
-/// shows, and the reason's words stay.
+/// Module-authored retraction text reaches the same response gate as every
+/// other result: credentials are hidden and the reason's words remain.
 #[test]
-fn a_retraction_reason_is_quoted_as_judged() {
+fn a_retraction_reason_is_redacted_at_the_response_boundary() {
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let mut row = item(ArtifactType::Go, "https://github.com/o/m");
     row.version = Some("v1.2.3".into());
@@ -275,6 +291,23 @@ fn a_retraction_reason_is_quoted_as_judged() {
         reason: Some(format!("leaked GITHUB_TOKEN={token}.")),
     });
     let warning = retraction_warning(&row).expect("warning");
+    let response = octocode_runtime_base::response::rows::seal(
+        octocode_runtime_base::id::ToolId::ArtifactSearch,
+        vec![octocode_runtime_base::response::rows::result_row(
+            0,
+            json!({"warnings": [warning]}),
+            None,
+        )],
+        &octocode_runtime_base::security::JudgedLeaves::default(),
+        &octocode_runtime_base::security::Admitted::default(),
+        &octocode_runtime_base::security::ContentSecurity::new(),
+        octocode_runtime_base::security::Pii::default(),
+        || Ok::<_, std::convert::Infallible>(()),
+    )
+    .unwrap();
+    let warning = response["results"][0]["data"]["warnings"][0]
+        .as_str()
+        .unwrap();
     assert!(
         !warning.contains(&token) && warning.contains("[REDACTED-"),
         "{warning}"

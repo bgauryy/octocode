@@ -3,9 +3,9 @@
 //! left incomplete read by REST, a failed fast path falling back to REST, and
 //! an issue's closing references.
 use super::{HistoryItemRequest, execute};
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::mock_http::{Delayed, mount_json};
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -69,8 +69,18 @@ async fn read(
     server: &MockServer,
     row: Value,
 ) -> octocode_runtime_base::response::result::ToolData {
+    read_on_page(server, row, None).await
+}
+
+/// [`read`] under the response page `page_chars` (`None`: the automatic one).
+async fn read_on_page(
+    server: &MockServer,
+    row: Value,
+    page_chars: Option<usize>,
+) -> octocode_runtime_base::response::result::ToolData {
     let provider = one_shot_provider(server);
-    let request = HistoryItemRequest::from_row(row).expect("valid row");
+    let mut request = HistoryItemRequest::from_row(row).expect("valid row");
+    request.auto_page_chars = page_chars;
     execute(&provider, &request, &default_context(), &Passthrough)
         .await
         .expect("history item")

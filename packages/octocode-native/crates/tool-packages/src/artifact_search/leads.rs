@@ -5,8 +5,8 @@ use crate::artifact::{
 };
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::broaden::{Broaden, broaden};
 use octocode_runtime_base::response::result::{Continuation, query_row};
-use octocode_tools_shared::leads::broaden::{Broaden, broaden};
 use serde_json::{Map, Value, json};
 
 /// Labels a row's release source, the one place the label is decided: a
@@ -51,8 +51,8 @@ pub(super) fn label_release_source(artifact: &mut ArtifactItem, exact: bool) {
 /// registry release commit GitHub does not have, a release tag naming
 /// another commit than the registry's, and a default-branch row
 /// (`verification:"defaultBranch"`) whose tag lookup was cut short or found
-/// only other packages' tags. A plain default-branch row says nothing: its
-/// `verification` already states that the branch may hold another version.
+/// only other packages' tags. Every default-branch row says that branch may
+/// hold a newer version and names the call that finds the version's commit.
 /// A redirect is said beside the ref's own reason, never instead of it.
 pub(super) fn source_warning(artifact: &ArtifactItem) -> Option<String> {
     let default_branch = artifact.verification == Some("defaultBranch");
@@ -106,14 +106,22 @@ pub(super) fn source_warning(artifact: &ArtifactItem) -> Option<String> {
             )
         }),
     };
-    let reasons = moved.into_iter().chain(reference).collect::<Vec<_>>();
-    if reasons.is_empty() {
-        return None;
-    }
-    let source = if default_branch {
-        "; its source on the default branch may be another version"
+    let mut reasons = moved.into_iter().chain(reference).collect::<Vec<_>>();
+    // A default-branch row always says that branch may hold a newer
+    // version, and where the version's own commit is found.
+    let source = if !default_branch {
+        if reasons.is_empty() {
+            return None;
+        }
+        String::new()
+    } else if reasons.is_empty() {
+        reasons.push(format!(
+            "no release ref names this version, so {}",
+            default_branch_reason(artifact)
+        ));
+        String::new()
     } else {
-        ""
+        format!("; {}", default_branch_reason(artifact))
     };
     Some(format!(
         "{}: {}{source}.",
@@ -149,9 +157,94 @@ fn tag_absence(artifact: &ArtifactItem) -> Option<String> {
     })
 }
 
+/// The call that finds the commit of a version no release ref names
+/// (`verification:"defaultBranch"`): the commits of its directory (else the
+/// whole repository) up to the end of its publish day, newest first; the
+/// release commit is among the first. `None` off GitHub or with no publish
+/// day, which leave nothing to bound the history by.
+pub(super) fn release_commit_lead(artifact: &ArtifactItem) -> Option<Value> {
+    if artifact.verification != Some("defaultBranch") {
+        return None;
+    }
+    let (owner, repo) = github_slug(artifact.repository.as_deref()?)?;
+    let day = publish_day(artifact)?;
+    let mut row = json!({
+        "operation": "commit",
+        "owner": owner,
+        "repo": repo,
+        "filters": {"committedAt": {"to": format!("{day}T23:59:59Z")}},
+    });
+    if let Some(directory) = artifact.repository_directory.as_deref() {
+        row["path"] = json!(directory);
+    }
+    // No field of the row names the release commit: the warning sends the
+    // reader to this call, so the row needs it.
+    Some(
+        Continuation::related(ToolId::GhSearchHistory, row)
+            .required()
+            .build(),
+    )
+}
+
+/// The row's publish day (`YYYY-MM-DD`, of its publish time or the day a
+/// registry states alone), the form a history date bound extends to the
+/// day's end: a commit dated a little past the publish instant still falls
+/// inside it.
+fn publish_day(artifact: &ArtifactItem) -> Option<&str> {
+    artifact
+        .published_at
+        .as_deref()
+        .and_then(|at| at.get(..10))
+        .filter(|day| {
+            day.bytes().enumerate().all(|(at, byte)| match at {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            })
+        })
+}
+
+/// What a row whose source is read on the default branch says of it: that
+/// source may be a newer version, and the release commit lead
+/// ([`release_commit_lead`]) finds the version's own.
+fn default_branch_reason(artifact: &ArtifactItem) -> String {
+    let scope = artifact
+        .repository_directory
+        .as_deref()
+        .unwrap_or("the repository");
+    let lead = match (
+        publish_day(artifact),
+        artifact.repository.as_deref().and_then(github_slug),
+    ) {
+        (Some(day), Some(_)) => format!(
+            "; the related ghSearchHistory call lists the commits of {scope} up to {day}, newest first"
+        ),
+        _ => String::new(),
+    };
+    format!("the source on the default branch may be a newer version{lead}")
+}
+
+/// An exact row whose source is not on GitHub: its `repository` is the URL
+/// git clones, and no GitHub tool can open it, which no field says.
+pub(super) fn off_github_warning(artifact: &ArtifactItem) -> Option<String> {
+    let repository = artifact.repository.as_deref()?;
+    if github_slug(repository).is_some() {
+        return None;
+    }
+    Some(format!(
+        "{}: its source {repository} is not on GitHub, so GitHub tools cannot open it; clone it with git{}.",
+        package_label(artifact),
+        artifact
+            .source_ref
+            .as_deref()
+            .map_or_else(String::new, |reference| format!(
+                " and check out {reference}"
+            ))
+    ))
+}
+
 /// An exact row whose registry names no source repository at all: no field
 /// shows the absence, so this says it. A repository on another host is the
-/// row's `repository`, beside its ref, and needs no word.
+/// row's `repository` ([`off_github_warning`]).
 pub(super) fn unknown_source_warning(artifact: &ArtifactItem) -> Option<String> {
     if artifact.repository.is_some() {
         return None;
@@ -192,10 +285,7 @@ pub(super) fn retraction_warning(artifact: &ArtifactItem) -> Option<String> {
         .reason
         .as_deref()
         .map_or(String::new(), |reason| {
-            format!(
-                ": {}",
-                octocode_runtime_base::security::quoted(reason.trim_end_matches('.'))
-            )
+            format!(": {}", reason.trim_end_matches('.'))
         });
     Some(format!(
         "{} {} is retracted by its module's latest go.mod{reason}.",
@@ -343,6 +433,11 @@ pub(super) fn with_repair(mut error: ArtifactError, query: &ArtifactSearchQuery)
             ))
         }
         _ if error.missing_version && !error.nearest.is_empty() => {
+            // One correction: the error names the nearest published
+            // versions (as many as one call carries, newest first) and the
+            // repair resolves the nearest. No hint tells the caller to
+            // discover them, and the one left names the field to correct,
+            // never the package name the shared not-found recovery would.
             let limit =
                 octocode_runtime_base::contracts::batch_limit(ToolId::ArtifactSearch).unwrap_or(1);
             let versions = crate::artifact::suggested(
@@ -350,23 +445,17 @@ pub(super) fn with_repair(mut error: ArtifactError, query: &ArtifactSearchQuery)
                 &error,
                 limit,
             );
-            // The repair reads the nearest published versions: no hint
-            // tells the caller to discover them, and the one left names the
-            // field to correct, never the package name the shared
-            // not-found recovery would.
+            error.message = format!(
+                "{}; the nearest published: {}.",
+                error.message.trim_end_matches('.'),
+                versions.join(", ")
+            );
             error.point_at_version();
-            let queries = versions
-                .iter()
-                .map(|version| {
-                    let mut row = exact.clone();
-                    row.insert("version".into(), json!(version));
-                    Value::Object(row)
-                })
-                .collect::<Vec<_>>();
+            let mut row = exact.clone();
+            row.insert("version".into(), json!(error.nearest[0]));
             Some((
                 "repair",
-                Continuation::related_input(ToolId::ArtifactSearch, json!({ "queries": queries }))
-                    .build(),
+                Continuation::related(ToolId::ArtifactSearch, Value::Object(row)).build(),
             ))
         }
         _ if (error.missing_version || error.code == ErrorCode::CapabilityUnavailable)
@@ -422,7 +511,7 @@ pub(super) fn lookalike(
                 data,
                 [format!(
                     "{name}: the names one edit away could not be counted ({}), so no lookalike was checked.",
-                    octocode_runtime_base::security::quoted(&error.message)
+                    error.message
                 )],
             );
             return;

@@ -225,3 +225,64 @@ fn reference_cycles_terminate_and_real_recursive_values_remain_visible() {
         ])
     );
 }
+
+/// The B4 echoes of `data` answering `request`, as lspSearch's contract
+/// declares its collections.
+fn echoes_of(request: &Value, data: &Value) -> Findings {
+    let mut found = Findings::new();
+    echoes(
+        &mut Report {
+            tool: "lspSearch",
+            findings: &mut found,
+        },
+        request,
+        data,
+    );
+    found
+}
+
+/// A file row's `path` locates the findings the row holds: an answer about
+/// the file asked holds rows in that file, and that is evidence, not an
+/// echo. A field that restates a request value and locates nothing is still
+/// one: a `path` beside no findings (an empty list, no list, a lone path in
+/// the row's data) and any other field.
+#[test]
+fn a_path_that_locates_findings_is_a_location_and_a_real_echo_still_fails() {
+    let request = json!({"path": "src/a.ts", "symbolName": "needleA", "line": 2});
+    let located = json!({"files": [
+        {"path": "src/a.ts", "declarations": ["2-4:function needleA"], "matches": ["2:export function needleA() {"]},
+        {"path": "src/b.ts", "matches": ["1:import { needleA } from \"./a\";"]}
+    ]});
+    assert_eq!(echoes_of(&request, &located), Findings::new());
+    for (data, echo) in [
+        (
+            json!({"files": [{"path": "src/a.ts", "matches": []}]}),
+            "files[].path <- request path",
+        ),
+        (
+            json!({"files": [{"path": "src/a.ts"}]}),
+            "files[].path <- request path",
+        ),
+        (
+            json!({"files": [
+                {"path": "src/b.ts", "matches": ["1:x"]},
+                {"path": "src/a.ts"}
+            ]}),
+            "files[].path <- request path",
+        ),
+        (
+            json!({"path": "src/a.ts", "matches": ["2:x"]}),
+            "path <- request path",
+        ),
+        (
+            json!({"files": [{"path": "src/a.ts", "symbolName": "needleA", "matches": ["2:x"]}]}),
+            "files[].symbolName <- request symbolName",
+        ),
+    ] {
+        let found = echoes_of(&request, &data);
+        assert!(
+            found.contains(&format!("B4 echo | lspSearch | {echo}")),
+            "{data} -> {found:?}"
+        );
+    }
+}

@@ -32,7 +32,7 @@ describe('MCP process lifecycle', () => {
     expect(await process.start()).toBe('started');
     expect(spawn).toHaveBeenCalledWith(
       'npx',
-      ['-y', 'octocode-mcp@latest'],
+      ['-y', '@octocodeai/octocode-mcp@latest'],
       expect.objectContaining({
         env: expect.objectContaining({ GH_TOKEN: 'token' }),
       })

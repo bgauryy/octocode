@@ -89,14 +89,11 @@ impl PatchStream<'_> {
                     if let Some(full) = self.narrowed[i] {
                         row["fullPatchChars"] = json!(full);
                     }
-                    // Hits this window shows of the file, so "every hit
-                    // shown" is checkable against the rows.
-                    if let Some(hits) = &self.hits[i] {
-                        let shown = hits
-                            .iter()
-                            .filter(|&&at| at >= local_start && at < local_end)
-                            .count();
-                        row["matchCount"] = json!(shown);
+                    // Every hit of the file, on the window that starts its
+                    // patch: a cut window still tells its reader how many
+                    // hits the walk holds, and a continuing one restates none.
+                    if let Some(hits) = self.hits[i].as_ref().filter(|_| local_start == 0) {
+                        row["matchCount"] = json!(hits.len());
                     }
                     if local_start == 0 && !self.clipped[i].is_empty() {
                         row["contextClipped"] = json!(true);
@@ -134,19 +131,17 @@ impl PatchStream<'_> {
     }
 }
 
-/// A changed file shown without its patch says why (`patchUnavailable`).
-/// A patch GitHub did not send (too large, binary, omitted) leaves the row
-/// partial. The diff is gone, but a file whose source a read reaches
-/// (`source_readable_without_patch`) leads to that read, so the limit is
-/// not terminal; a binary file's is. A credential file's patch the path
-/// policy withheld is the whole served answer for it: its path, status and
-/// counts are shown and nothing is missing that a read could add.
+/// A changed file shown without its patch says why (`patchUnavailable`):
+/// that reason is the gap, and the row holding the file states it as its
+/// declared partial reason (`exit::state_patch_gaps`). The diff is gone,
+/// but a file whose source a read reaches (`source_readable_without_patch`)
+/// leads to that read, so the limit is not terminal; a binary file's is. A
+/// credential file's patch the path policy withheld is the whole served
+/// answer for it: its path, status and counts are shown and nothing is
+/// missing that a read could add.
 pub(super) fn mark_patchless(row: &mut Value, file: &Value, reason: &'static str) {
-    if reason != WITHHELD {
-        octocode_runtime_base::response::paging::set_partial(row, true);
-        if !source_readable_without_patch(file) {
-            row["terminalLimit"] = json!(true);
-        }
+    if reason != WITHHELD && !source_readable_without_patch(file) {
+        octocode_runtime_base::response::paging::set_terminal(row);
     }
     row["patchUnavailable"] = json!(reason);
 }
@@ -156,23 +151,89 @@ pub(super) fn mark_patchless(row: &mut Value, file: &Value, reason: &'static str
 /// to its last line end, so a walk does not ship windows mostly empty.
 const PACK_SHARE: (usize, usize) = (3, 4);
 
+/// The stream as a window counts it: positions in chars, room in response
+/// chars (each char as it escapes in a JSON string, in UTF-16 units, and
+/// each file the window shows its row's header).
+pub(super) struct Stream<'a> {
+    pub(super) views: &'a [Option<String>],
+    pub(super) starts: &'a [usize],
+    pub(super) lengths: &'a [usize],
+    /// Response chars of each file's row besides its patch text: its
+    /// compact header and the comma before it.
+    pub(super) headers: &'a [usize],
+}
+
+impl Stream<'_> {
+    /// Response chars of the rows a window showing chars `from` to `to` of
+    /// the stream publishes: each file's header and its escaped text.
+    fn units(&self, from: usize, to: usize) -> usize {
+        (0..self.lengths.len())
+            .filter(|&i| self.lengths[i] > 0)
+            .map(|i| {
+                let (start, end) = (self.starts[i], self.starts[i] + self.lengths[i]);
+                let (lo, hi) = (from.max(start), to.min(end));
+                if lo >= hi {
+                    return 0;
+                }
+                self.headers[i]
+                    + self.views[i].as_deref().map_or(0, |view| {
+                        view.chars()
+                            .skip(lo - start)
+                            .take(hi - lo)
+                            .map(octocode_runtime_base::response::cut::escaped_units)
+                            .sum()
+                    })
+            })
+            .sum()
+    }
+
+    /// The stream position a window from `offset` reaches within `room`
+    /// response chars: past every char whose text fits beside the headers
+    /// of the files it shows, and past one char at least, so a walk always
+    /// moves.
+    fn reach(&self, offset: usize, room: usize) -> usize {
+        let mut used = 0;
+        let mut at = offset;
+        for i in (0..self.lengths.len()).filter(|&i| self.lengths[i] > 0) {
+            let (start, end) = (self.starts[i], self.starts[i] + self.lengths[i]);
+            if end <= at {
+                continue;
+            }
+            let Some(view) = self.views[i].as_deref() else {
+                continue;
+            };
+            used += self.headers[i];
+            for ch in view.chars().skip(at - start) {
+                let units = octocode_runtime_base::response::cut::escaped_units(ch);
+                if used + units > room && at > offset {
+                    return at;
+                }
+                used += units;
+                at += 1;
+            }
+        }
+        at
+    }
+}
+
 /// Where a window that starts at stream position `offset` ends: the last
 /// file end it holds whole, unless the next file is larger than a whole
 /// window (it would never fit, so it starts at once) or that end fills less
 /// than [`PACK_SHARE`] of the window (the window packs on into the next
-/// file). A cut inside a file ends after the last line end the window
-/// holds, or with none in reach at the shared clean cut (never inside a
-/// redaction marker); a packed window whose next file has no line end in reach keeps
-/// the file boundary.
-pub(super) fn window_end(
-    views: &[Option<String>],
-    starts: &[usize],
-    lengths: &[usize],
-    offset: usize,
-    window: usize,
-) -> usize {
+/// file). The window holds `window` response chars of rows, as they
+/// publish; positions count chars. A cut inside a file ends after the last line end
+/// the window holds, or with none in reach at the shared clean cut (never
+/// inside a redaction marker); a packed window whose next file has no line
+/// end in reach keeps the file boundary.
+pub(super) fn window_end(stream: &Stream<'_>, offset: usize, window: usize) -> usize {
+    let Stream {
+        views,
+        starts,
+        lengths,
+        ..
+    } = *stream;
     let total = lengths.iter().sum::<usize>();
-    let stream_end = offset.saturating_add(window).min(total);
+    let stream_end = stream.reach(offset, window).min(total);
     if stream_end == total {
         return total;
     }
@@ -183,10 +244,10 @@ pub(super) fn window_end(
     let next_overflows = |at: usize| {
         (0..lengths.len())
             .find(|&i| starts[i] == at && lengths[i] > 0)
-            .is_some_and(|i| lengths[i] > window)
+            .is_some_and(|i| stream.units(starts[i], starts[i] + lengths[i]) > window)
     };
     let (num, den) = PACK_SHARE;
-    let filled = |at: usize| (at - offset) * den >= window * num;
+    let filled = |at: usize| stream.units(offset, at) * den >= window * num;
     if let Some(at) = boundary.filter(|&at| !next_overflows(at) && filled(at)) {
         return at;
     }

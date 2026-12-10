@@ -69,7 +69,7 @@ pub fn warn_redacted_rows(envelope: &mut Value, before: &[usize]) {
                 leads.retain(|lead| {
                     !lead
                         .to_string()
-                        .contains(octocode_engine::security::REDACTION_PREFIX)
+                        .contains(octocode_security::REDACTION_PREFIX)
                 });
                 if leads.is_empty()
                     && let Some(fields) = row["data"].as_object_mut()

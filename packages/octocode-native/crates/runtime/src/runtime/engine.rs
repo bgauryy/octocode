@@ -42,6 +42,26 @@ pub struct HostOptions {
     /// start does not read them again; `env`, `cwd` and `surface` still decide.
     #[serde(skip)]
     pub loaded: Option<config::ConfigInput>,
+    /// Whether the host serves later calls or ends with its one call. Never
+    /// read from a request: a warm server's runtimes serve later calls
+    /// whatever process asked for them.
+    #[serde(skip)]
+    pub lifetime: HostLifetime,
+}
+
+/// How long a runtime's host lives, which decides what a call may leave
+/// running after its reply.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HostLifetime {
+    /// The host serves later calls (the MCP server, the warm server): work a
+    /// reply does not need, starting language servers and writing saved
+    /// symbol answers, runs after it.
+    #[default]
+    Serving,
+    /// The host ends with its one call (a one-shot CLI run): nothing starts
+    /// in the background, since the process stops every language server
+    /// when it exits, and what a call saves is written before it answers.
+    OneCall,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,7 +74,12 @@ pub struct RuntimeError {
     #[serde(skip)]
     pub validation_issues: Option<Vec<contracts::ValidationIssue>>,
 }
+
+const _: () = assert!(std::mem::size_of::<RuntimeError>() <= 64);
+
 impl RuntimeError {
+    #[cold]
+    #[inline(never)]
     pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -62,6 +87,14 @@ impl RuntimeError {
             payload: None,
             validation_issues: None,
         }
+    }
+
+    /// A call cancelled before or while it ran elsewhere (a warm server),
+    /// ended as a cancelled call in this runtime ends.
+    #[cold]
+    #[must_use]
+    pub fn cancelled() -> Self {
+        runtime_execution_error(ExecutionError::Cancelled)
     }
 
     #[must_use]
@@ -83,9 +116,10 @@ pub struct ToolRuntime {
     github_services: Arc<
         std::sync::OnceLock<Result<super::github::GitHubServices, octocode_github::ProviderError>>,
     >,
-    /// Provider answers kept across calls and, when persistent, processes.
-    provider_answers: Arc<octocode_runtime_base::providers::saved_answers::KeptAnswers>,
-    lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+    /// Provider answers kept across calls and, when persistent, processes;
+    /// none with caching off (`storage.cache`).
+    provider_answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+    lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     /// Whether this runtime created [`Self::lsp_pool`]: only its creator
     /// stops the servers on close; a runtime given a shared pool leaves them
     /// to the pool's owner and to its other runtimes.
@@ -99,17 +133,22 @@ pub struct ToolRuntime {
     /// failures are request-local and do not remove an advertised tool.
     availability: Arc<octocode_runtime_base::execution::availability::ToolAvailability>,
     /// Provider settings and clasify availability, resolved once.
-    evaluator: octocode_tools_shared::judgment::Evaluator,
+    evaluator: octocode_tool_clasify::judgment::Evaluator,
     clasify_available: bool,
     lsp_execution_config: Arc<octocode_tool_lsp::lsp_search::LspExecutionConfig>,
     lsp_answers: Arc<octocode_tool_lsp::lsp_search::ContinuationAnswers>,
     /// Complete graph answer rows its first page retained for continuations.
     graph_rows: Arc<octocode_tool_graph::ast_graph::store::SavedRows>,
     graph_snapshots: Arc<octocode_tool_graph::ast_graph::store::SnapshotReads>,
+    /// Source-free persistent trigram and judgment metadata shards (`cache/local-index`).
+    local_index: Option<Arc<octocode_runtime_base::cache::LocalIndexStore>>,
+    /// Source-free declaration outlines enclosing names read
+    /// (`cache/structural-outlines`).
+    saved_outlines: Option<Arc<octocode_tool_local::local_search::SavedOutlines>>,
     /// The sandbox workspace root (configured workspaceRoot, else host cwd).
     workspace_root: PathBuf,
     /// The retention sweep a long-lived host repeats; stops on close.
-    maintenance: super::maintenance::Periodic,
+    maintenance: Arc<super::maintenance::Periodic>,
 }
 
 /// Who makes one call. Both read the same JSON envelope; they differ in
@@ -141,6 +180,10 @@ impl ToolRuntime {
         if self.owns_lsp_pool {
             self.lsp_pool.clear_all().await;
         }
+        self.clear_runtime_memory_stores();
+    }
+
+    pub(super) fn clear_runtime_memory_stores(&self) {
         self.page_replays.store.clear_memory();
         self.cursors.clear_memory();
         self.section_sessions.clear_memory();
@@ -150,6 +193,36 @@ impl ToolRuntime {
     }
     pub fn inspect_config(&self) -> config::ConfigInspectorData {
         config::inspector_data(&self.input, &self.config)
+    }
+
+    pub(super) fn clone_for_call(&self) -> Self {
+        Self {
+            requests: self.requests.clone(),
+            input: self.input.clone(),
+            config: Arc::clone(&self.config),
+            analysis_capabilities: self.analysis_capabilities.clone(),
+            limits: self.limits,
+            paths: Arc::clone(&self.paths),
+            security: Arc::clone(&self.security),
+            github_services: Arc::clone(&self.github_services),
+            provider_answers: self.provider_answers.clone(),
+            lsp_pool: Arc::clone(&self.lsp_pool),
+            owns_lsp_pool: self.owns_lsp_pool,
+            page_replays: Arc::clone(&self.page_replays),
+            cursors: Arc::clone(&self.cursors),
+            section_sessions: Arc::clone(&self.section_sessions),
+            availability: Arc::clone(&self.availability),
+            evaluator: self.evaluator.clone(),
+            clasify_available: self.clasify_available,
+            lsp_execution_config: Arc::clone(&self.lsp_execution_config),
+            lsp_answers: Arc::clone(&self.lsp_answers),
+            graph_rows: Arc::clone(&self.graph_rows),
+            graph_snapshots: Arc::clone(&self.graph_snapshots),
+            local_index: self.local_index.clone(),
+            saved_outlines: self.saved_outlines.clone(),
+            workspace_root: self.workspace_root.clone(),
+            maintenance: Arc::clone(&self.maintenance),
+        }
     }
 }
 
@@ -177,14 +250,14 @@ impl ToolRuntime {
     /// after `initialize`): only under `lsp.prewarm` `all`, its top languages,
     /// and only while `lspSearch` is available. Each start is a whole-project
     /// index, up to gigabytes for a session that may never call `lspSearch`,
-    /// so `targeted` waits for a response that serves an lspSearch call.
+    /// so `targeted` waits for the session's first lspSearch call.
     /// See [`octocode_tool_lsp::lsp_search::prewarm::workspace::schedule_workspace`].
     pub fn prewarm_lsp_workspace(&self, handle: &tokio::runtime::Handle) {
         let starts = match self.config.resolved.lsp.prewarm {
             octocode_runtime_base::config::LspPrewarm::Off
             | octocode_runtime_base::config::LspPrewarm::Targeted => return,
             octocode_runtime_base::config::LspPrewarm::All => {
-                octocode_tool_lsp::lsp_search::prewarm::MAX_PREWARM_KEYS
+                octocode_tool_lsp::lsp_search::prewarm::prewarm_capacity()
             }
         };
         if !self.is_available(ToolId::LspSearch.as_str()) {
@@ -207,7 +280,7 @@ impl ToolRuntime {
     }
 
     fn lsp_server_languages(&self) -> Vec<&'static str> {
-        octocode_engine::lsp::config::available_server_languages(
+        octocode_lsp::config::available_server_languages(
             &self.lsp_root().to_string_lossy(),
             &self.lsp_execution_config.discovery(),
         )

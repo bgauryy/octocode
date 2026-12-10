@@ -94,10 +94,11 @@ fn a_symbols_page_counts_the_secrets_its_outline_redacted() {
     );
 }
 
-/// `view:"symbols"` uses one gutter, `N\t`, in every language and on
-/// every line, closing-brace lines included.
+/// `view:"symbols"` uses one gutter, an outline row (`N:`, a head's span
+/// `N-M:`), in every language and on every line, closing-brace lines
+/// included.
 #[test]
-fn symbols_view_uses_a_tab_gutter_everywhere() {
+fn symbols_view_uses_one_gutter_everywhere() {
     let t = Fixture::new();
     let paths = Paths(t.0.clone());
     let p = t.0.join("b.ts");
@@ -111,15 +112,10 @@ fn symbols_view_uses_a_tab_gutter_everywhere() {
         .expect("content");
     assert!(!content.is_empty());
     for line in content.lines() {
-        let (number, _) = line
-            .split_once('\t')
-            .unwrap_or_else(|| panic!("tab gutter: {line:?} in {content:?}"));
         // A declaration head reads `start-end`; every other line one number.
-        let mut bounds = number.splitn(2, '-');
-        assert!(
-            bounds.all(|bound| bound.parse::<u64>().is_ok()),
-            "{line:?} in {content:?}"
-        );
+        let (start, end, _) = octocode_runtime_base::response::numbered::span_row(line)
+            .unwrap_or_else(|| panic!("outline gutter: {line:?} in {content:?}"));
+        assert!(end.is_none_or(|end| end > start), "{line:?} in {content:?}");
     }
 }
 
@@ -162,7 +158,12 @@ fn symbols_outline_data_keys_and_name_why_an_outline_is_missing() {
     assert_eq!(r.view, Some(ReadView::Symbols), "{r:?}");
     assert_eq!(
         r.content.as_deref(),
-        Some("2\t  \"name\": \"x\",\n3-205\t  \"items\": {\n")
+        Some(
+            octocode_runtime_base::response::numbered::fixture_rows(
+                "2\t  \"name\": \"x\",\n3-205\t  \"items\": {\n"
+            )
+            .as_str()
+        )
     );
     let text = t.0.join("notes.txt");
     fs::write(&text, "plain\n".repeat(100)).expect("fixture");
@@ -278,9 +279,24 @@ fn symbols_view_heads_carry_line_ranges() {
     )
     .content
     .expect("content");
-    assert!(content.contains("3-5\tdef first(a):"), "{content}");
-    assert!(content.contains("8-11\tdef second(b):"), "{content}");
-    assert!(content.contains("1\timport os"), "{content}");
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "3-5\tdef first(a):"
+        )),
+        "{content}"
+    );
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "8-11\tdef second(b):"
+        )),
+        "{content}"
+    );
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1\timport os"
+        )),
+        "{content}"
+    );
 }
 
 /// A declaration that starts with annotations or decorators carries its
@@ -303,7 +319,10 @@ fn symbols_view_spans_sit_on_the_head_row_below_annotations() {
     );
     // An annotation run opening a declaration keeps its first row, marked
     // cut when the run goes on.
-    let has_row = |text: &str, row: &str| text.lines().any(|line| line.starts_with(row));
+    let has_row = |text: &str, row: &str| {
+        let row = octocode_runtime_base::response::numbered::fixture_rows(row);
+        text.lines().any(|line| line.starts_with(&row))
+    };
     for row in [
         "3\t@Entity",
         "5-15\tpublic class Ann {",
@@ -329,9 +348,10 @@ fn symbols_view_spans_sit_on_the_head_row_below_annotations() {
     }
     // Every row shows once: no line both inside a span's head and its own row.
     for text in [&java, &ts] {
-        let mut lines: Vec<&str> = text
+        let mut lines: Vec<u64> = text
             .lines()
-            .filter_map(|row| row.split_once('\t')?.0.split('-').next())
+            .filter_map(octocode_runtime_base::response::numbered::span_row)
+            .map(|(start, _, _)| start)
             .collect();
         let all = lines.len();
         lines.dedup();
@@ -340,8 +360,9 @@ fn symbols_view_spans_sit_on_the_head_row_below_annotations() {
 }
 
 /// A compact view no smaller than the content view of the same lines (here
-/// nothing to remove) is not served as compact: the content view is, with
-/// `viewFallback` saying why, and no warning beside it.
+/// nothing to remove) is not served as compact: the exact text is, and the
+/// row says nothing of minifying (no `minified`, no `viewFallback`, no
+/// warning).
 #[test]
 fn a_compact_view_no_smaller_than_the_content_view_serves_the_content() {
     let t = Fixture::new();
@@ -353,15 +374,7 @@ fn a_compact_view_no_smaller_than_the_content_view_serves_the_content() {
         &Paths(t.0.clone()),
     );
     assert_eq!(r.view, None, "{:?}", r.view_fallback);
-    let fallback = r.view_fallback.as_ref().expect("viewFallback");
-    assert_eq!(
-        (
-            fallback.requested,
-            fallback.applied,
-            fallback.reason.as_str()
-        ),
-        (ReadView::Compact, ReadView::Content, "not-smaller")
-    );
+    assert_eq!(r.view_fallback, None);
     // The content view as the runtime serves it; the response numbers it.
     assert_eq!(r.content.as_deref(), Some(source));
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);

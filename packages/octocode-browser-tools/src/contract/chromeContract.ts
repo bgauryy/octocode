@@ -3,15 +3,16 @@ import {
   chromeCommands,
   chromeGuideTopics,
   chromeHelperNames,
+  chromeInputExamples,
   chromePlanOperations,
   chromeSessionStore,
-} from './chromeCommands.js';
+} from './chromeCommands.ts';
 import {
   cdpEnable,
   cdpScope,
   chromePlan,
   chromePlanStep,
-} from './chromePlan.js';
+} from './chromePlan.ts';
 import {
   chromeCheckOptions,
   chromeRecipeOptionNames,
@@ -19,7 +20,7 @@ import {
   deniedChromeFlag,
   foreignRecipeOptions,
   requiredRecipeOptions,
-} from './chromeOptions.js';
+} from './chromeOptions.ts';
 
 export {
   chromePlan,
@@ -51,7 +52,7 @@ const portField = positive
 /**
  * The connection as advertised: the selectors and the port. closeTab, keepTab
  * and stealth stay accepted (the strict `connection` validates every call)
- * but are not advertised.
+ * but are not advertised so the 15-tool surface stays under its token budget.
  */
 const advertisedConnection = z
   .looseObject({
@@ -68,7 +69,7 @@ const advertisedConnection = z
     newTab: z.string().min(1).optional().describe('Open URL in new tab.'),
   })
   .describe(
-    'Open-tab selector (launch with open first; no url/headless).'
+    'Open-tab selector (open first; no url/headless).'
   ) as unknown as typeof connection;
 /** For tools that list or read the browser and ignore tab selectors. */
 const portShape = { port: portField };
@@ -314,6 +315,10 @@ export const chromeShapes = {
   open: {
     port: portField,
     url: z.string().min(1).optional().describe('Initial URL.'),
+    browser: z
+      .enum(['chrome', 'firefox', 'safari'])
+      .optional()
+      .describe('Engine: chrome (default), firefox or safari.'),
     headless: z
       .boolean()
       .optional()
@@ -328,13 +333,13 @@ export const chromeShapes = {
       .looseObject({})
       .optional()
       .describe(
-        'Import approved cookies/localStorage ({domains, from?, exportStorageState?, dryRun?}); needs acknowledge: true.'
+        'Import approved cookies/localStorage ({domains, from?, ...}); needs acknowledge.'
       ),
     allowOrigins: z
       .array(origin)
       .min(1)
       .optional()
-      .describe('Allowed navigation origins, e.g. https://app.example.com.'),
+      .describe('Allowed navigation origins.'),
     attach: z
       .boolean()
       .optional()
@@ -345,11 +350,18 @@ export const chromeShapes = {
       .describe(
         "Connect to user's visible default Chrome ('Octocode🐙'); needs acknowledge: true."
       ),
+    remote: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Remote browser ws(s):// or http(s):// URL; needs acknowledge.'
+      ),
     acknowledge: z
       .literal(true)
       .optional()
       .describe(
-        'User consent for attach, defaultBrowser, cookies or geolocation.'
+        'User consent for attach, defaultBrowser, remote, cookies or geolocation.'
       ),
     noSandbox: z
       .boolean()
@@ -466,9 +478,8 @@ export const chromeShapes = {
   },
   query: {
     file: z
-      .string()
-      .min(1)
-      .optional()
+      .string({ error: 'file is required' })
+      .min(1, 'file is required')
       .describe('Saved file path from files or evidence.'),
     format: z
       .enum(['json', 'jsonl', 'text', 'binary'])
@@ -538,13 +549,14 @@ export const chromeShapes = {
   script: {
     ...core,
     file: z
-      .string()
-      .min(1)
-      .optional()
+      .string({ error: 'file is required' })
+      .min(1, 'file is required')
       .describe('Module (.mjs or .js) exporting async run(cdp).'),
     acknowledge: z
-      .literal(true)
-      .optional()
+      .literal(true, {
+        error:
+          'acknowledge: true is required with file: the module runs custom code',
+      })
       .describe('Required user consent to run custom CDP module.'),
   },
   run: { ...core, plan: advertisedPlan },
@@ -629,7 +641,7 @@ export const chromeShapes = {
     plan: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe('Plan object (save only).'),
+      .describe('Plan or {description?, params?, plan} playbook (save).'),
   },
   schema: {
     command: z
@@ -644,7 +656,9 @@ export const chromeShapes = {
     topic: z
       .enum(guideTopics)
       .optional()
-      .describe('Guide topic (operating indexes all 19; omit command).'),
+      .describe(
+        'Guide topic or alias (e.g. sourcemap, stealth; operating indexes all 20; omit command).'
+      ),
     offset: z
       .number()
       .int()
@@ -681,11 +695,38 @@ type Value<T, K extends PropertyKey> = T extends unknown
 export type ChromeInvocation = {
   [K in Keys<InputUnion>]?: Value<InputUnion, K>;
 };
+const advertisedWaitShape = {
+  ...core,
+  ms: positive.optional().describe('Timer pause in ms.'),
+  ref: z.string().min(1).optional().describe('eN snapshot ref.'),
+  selector: z.string().min(1).optional().describe('Visible CSS selector.'),
+  role: z.string().min(1).optional().describe('Accessible role.'),
+  name: z.string().min(1).optional().describe('Accessible name.'),
+  text: z.string().min(1).optional().describe('Visible page text.'),
+  url: z.string().min(1).optional().describe('URL or path substring.'),
+  loadState: z
+    .enum(['load', 'networkIdle'])
+    .optional()
+    .describe('Document load or networkIdle.'),
+  timeoutMs: positive.optional().describe('Deadline in ms (default 8000).'),
+};
 const shapeByName: ReadonlyMap<string, z.ZodRawShape> = new Map(
   Object.entries({ ...chromeShapes, helper: helperShape })
 );
+const advertisedShapeByName: ReadonlyMap<string, z.ZodRawShape> = new Map(
+  Object.entries({
+    ...chromeShapes,
+    wait: advertisedWaitShape,
+    helper: helperShape,
+  })
+);
 const chromeShapeFor = (name: string): z.ZodRawShape => {
   const shape = shapeByName.get(name);
+  if (!shape) throw Error(`Unknown Chrome command ${name}`);
+  return shape;
+};
+const chromeAdvertisedShapeFor = (name: string): z.ZodRawShape => {
+  const shape = advertisedShapeByName.get(name);
   if (!shape) throw Error(`Unknown Chrome command ${name}`);
   return shape;
 };
@@ -814,6 +855,51 @@ const refineEmulation = (input: RefineInput, ctx: RefineCtx) => {
     );
 };
 const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
+  if (input.browser === 'firefox') {
+    for (const key of [
+      'launch',
+      'defaultBrowser',
+      'attach',
+      'remote',
+      'group',
+      'noSandbox',
+      'allowOrigins',
+      'proxy',
+    ])
+      if (isSet(input[key]))
+        issue(
+          ctx,
+          [key],
+          `${key} is Chrome-only: with browser "firefox" open accepts port, url, headless, cookies, emulation and acknowledge`
+        );
+  }
+  if (input.browser === 'safari') {
+    if (input.headless === true)
+      issue(
+        ctx,
+        ['headless'],
+        'safari runs in a visible window only (Apple safaridriver provides no headless mode); omit headless or pass headless: false'
+      );
+    for (const key of [
+      'launch',
+      'cookies',
+      'defaultBrowser',
+      'attach',
+      'remote',
+      'group',
+      'noSandbox',
+      'allowOrigins',
+      'emulation',
+      'proxy',
+      'acknowledge',
+    ])
+      if (isSet(input[key]))
+        issue(
+          ctx,
+          [key],
+          `${key} is not supported with browser "safari": open accepts port, url and headless: false`
+        );
+  }
   if (
     typeof input.group === 'string' &&
     input.group !== 'false' &&
@@ -833,6 +919,35 @@ const refineOpenInput = (input: RefineInput, ctx: RefineCtx) => {
     for (const key of ['url', 'headless', 'noSandbox', 'cookies'])
       if (isSet(input[key]))
         issue(ctx, [key], `attach cannot combine with ${key}`);
+  }
+  if (isSet(input.remote)) {
+    if (input.acknowledge !== true)
+      issue(
+        ctx,
+        ['acknowledge'],
+        "remote requires acknowledge: true, only after the user explicitly agrees to send this session's pages, cookies and typed input to the remote browser's provider"
+      );
+    if (
+      typeof input.remote === 'string' &&
+      !/^(?:wss?|https?):\/\/[^\s/]+/i.test(input.remote.trim())
+    )
+      issue(
+        ctx,
+        ['remote'],
+        'remote needs a ws://, wss://, http:// or https:// URL'
+      );
+    for (const key of [
+      'headless',
+      'attach',
+      'defaultBrowser',
+      'noSandbox',
+      'cookies',
+      'group',
+      'proxy',
+      'launch',
+    ])
+      if (isSet(input[key]))
+        issue(ctx, [key], `remote cannot combine with ${key}`);
   }
   if (input.defaultBrowser === true) {
     if (input.acknowledge !== true)
@@ -1064,7 +1179,7 @@ const refinePlan = (input: RefineInput, ctx: RefineCtx) => {
 
 /** The shape clients see: every field a tool advertises, and no more. */
 export const chromeAdvertisedSchemaFor = (name: string) =>
-  z.strictObject(chromeShapeFor(name));
+  z.strictObject(chromeAdvertisedShapeFor(name));
 export const chromeSchemaFor = (name: string) =>
   z.strictObject(chromeShapeFor(name)).superRefine((input, ctx) => {
     if (name === 'schema') refineSchemaInput(input, ctx);
@@ -1164,6 +1279,11 @@ export const chromeLaunchGuide = {
 export const chromeEmulationGuide = {
   fields: fieldGuide(chromeEmulationSchema),
   example: { emulation: { colorScheme: 'dark', width: 390, height: 844 } },
+};
+/** Full fields of `wait`, including advanced conditions omitted from the compact wire schema. */
+export const chromeWaitGuide = {
+  fields: fieldGuide(z.strictObject(chromeShapes.wait)),
+  example: chromeInputExamples.wait,
 };
 /** Fields of one `check` recipe, its required options and a minimal example. */
 const recipeGuide = (recipe: string) => {

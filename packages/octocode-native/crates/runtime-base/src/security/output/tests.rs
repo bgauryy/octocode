@@ -152,14 +152,10 @@ fn sanitizer_redacts_real_secret_in_next_query_and_location() {
     assert!(!local_path.contains("ghp_"), "token leaked in location");
 }
 
-/// Round 13: a continuation's runtime state was judged as text, so the
-/// stored call lost its `snapshot` and the walk ended in
-/// `outputContractViolation`. State the detector would hide (here a
-/// token-shaped value in every kind of state field and a fresh handle)
-/// passes unchanged; the call's path, a related call's `matchString` taken
-/// from a hit, and the row's own text are judged as before.
+/// Issued opaque handles remain executable; a known credential hidden in
+/// continuation-shaped data is redacted just as it is anywhere else.
 #[test]
-fn continuation_state_is_never_judged() {
+fn continuation_state_cannot_exempt_a_known_credential() {
     use crate::response::cursor::issued;
     let token = format!("ghp_{}", "a1B2".repeat(9));
     let handle = issued::format(&issued::encode(&[7; 16]), &issued::encode(&[9; 16]));
@@ -186,9 +182,7 @@ fn continuation_state_is_never_judged() {
     );
     let sealed = seal(response.clone(), false);
     for pointer in [
-        "/results/0/data/next/nextPage/input/queries/0/snapshot",
         "/results/0/data/next/nextPage/input/queries/0/readProgress",
-        "/results/0/data/next/quiet/input/queries/0/assessment",
         "/next/input/cursor",
     ] {
         assert_eq!(
@@ -198,6 +192,8 @@ fn continuation_state_is_never_judged() {
         );
     }
     for judged in [
+        "/results/0/data/next/nextPage/input/queries/0/snapshot",
+        "/results/0/data/next/quiet/input/queries/0/assessment",
         "/results/0/data/content",
         "/results/0/data/next/nextPage/input/queries/0/path",
         "/results/0/data/related/0/input/queries/0/matchString",
@@ -505,6 +501,34 @@ fn a_refused_request_value_is_never_admitted_text() {
             r#"{"background": "review"}"#
         ))])
     );
+    // Credential-shaped path fields are admitted by the input gate so callers
+    // can address files, but Admitted::of must never admit PATH_FIELDS or
+    // credential-shaped strings so output redaction can never be undone.
+    let path_row = ContentSecurity::new()
+        .check_input(
+            json!({"path": format!("deploy-{token}.txt")}),
+            crate::security::InputPolicy::LocalQuery,
+        )
+        .expect("path field admitted");
+    assert!(
+        Admitted::of([&path_row]).is_empty(),
+        "path fields must not enter Admitted"
+    );
+    let echoed = json!({"error": format!("failed to read deploy-{token}.txt")});
+    let sealed = ContentSecurity::new()
+        .seal_judged(
+            echoed,
+            &JudgedLeaves::default(),
+            &Admitted::of([&path_row]),
+            crate::security::Pii::default(),
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap_or_else(|never| match never {})
+        .into_value();
+    assert!(
+        !sealed["error"].as_str().expect("error").contains(&token),
+        "credential in path must stay redacted in output: {sealed}"
+    );
 }
 
 /// A `name@version` spec is not an address: masking it would destroy the
@@ -533,5 +557,20 @@ fn email_redaction_keeps_version_specs() {
             Some("by [REDACTED-EMAIL].".to_owned()),
             "{address}"
         );
+    }
+}
+
+/// A response may contain content that happens to use continuation-shaped
+/// keys. No string or object key can claim a redaction exemption by name.
+#[test]
+fn continuation_shaped_data_cannot_bypass_redaction() {
+    let token = format!("ghp_{}", "A".repeat(36));
+    for value in [
+        json!({"next":{"tool":token,"query":{"path":"src"}}}),
+        json!({"next":{token.clone():{"tool":"localFetch","query":{token.clone():token}}}}),
+        json!({"nested":{"next":{"page":{"tool":token,"query":{"path":"src"}}}}}),
+    ] {
+        let shown = seal(value, false);
+        assert!(!shown.to_string().contains(&token), "{shown}");
     }
 }

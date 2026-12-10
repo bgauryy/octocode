@@ -3,8 +3,8 @@
 //! use [`repeated`] to detect rows that also share their displayed text.
 //! Each tool checks the full result before paging and calls [`mark`], so
 //! hits on opposite sides of a page boundary keep their columns.
+use foldhash::{HashMap, HashMapExt};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
 

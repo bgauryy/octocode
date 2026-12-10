@@ -202,3 +202,38 @@ fn a_regex_match_limit_is_named_in_partial_reasons() {
         "{row}"
     );
 }
+
+/// A regex past its match limit, in some files or in every one, tells the
+/// caller which engine to send instead as the field and value a localSearch
+/// query declares.
+#[test]
+fn a_regex_match_limit_names_the_engine_as_the_query_sends_it() {
+    let root = workspace();
+    fs::write(
+        root.path().join("narrow/runaway.txt"),
+        format!("{}!\n", "a".repeat(40)),
+    )
+    .expect("fixture");
+    let runaway = json_fixture(r#"{"matchString": ["(a+)+$"], "regexEngine": "pcre2"}"#);
+    let narrow = root.path().join("narrow").to_string_lossy().into_owned();
+    let row = search(root.path(), &narrow, runaway.clone());
+    let warnings = row["warnings"].as_array().expect("warnings");
+    let limit = warnings
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("matching limit"))
+        .unwrap_or_else(|| panic!("a match-limit warning: {row}"));
+    assert_names_declared_query_fields(octocode_runtime_base::id::ToolId::LocalSearch, limit);
+
+    let only = root.path().join("narrow/runaway.txt");
+    let (policy, security) = policy_for(root.path());
+    let mut fields = runaway;
+    fields["path"] = serde_json::json!(only.to_string_lossy());
+    let error = search_in(&ls_query(fields, None), &policy, &security, None)
+        .expect_err("every file past the limit");
+    assert!(error.message.contains("matching limit"), "{error:?}");
+    assert_names_declared_query_fields(
+        octocode_runtime_base::id::ToolId::LocalSearch,
+        &error.message,
+    );
+}

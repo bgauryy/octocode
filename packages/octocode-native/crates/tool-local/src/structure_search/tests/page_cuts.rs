@@ -1,11 +1,9 @@
-//! A stored walk cuts its pages once, for exactly the inputs it was cut for,
-//! and is weighed by what it holds.
-use super::super::cut::page_ranges;
+//! A stored walk serves its later pages at any window, and is weighed by
+//! what it holds.
 use super::super::memo;
-use super::super::rows::{self, Row};
-use super::super::walked::{PageCut, Walked, cost_passes};
+use super::super::rows::Row;
+use super::super::walked::Walked;
 use super::*;
-use octocode_contract_types::StructureSearchView as View;
 use octocode_test_support::json_fixture;
 use std::sync::Arc;
 
@@ -32,90 +30,25 @@ fn stored(root: &Fixture, query: Value, budget: usize) -> (Arc<Walked>, Value) {
     (walk, next)
 }
 
-/// Every page of a stored walk reuses the cut its first page made: serving
-/// one prices no row again.
+/// One stored walk read at two windows: a page continues at its row offset
+/// under whatever window reads it, so a continuation read at another window
+/// lists the rows after the ones its page listed, and a walk at either window
+/// delivers each row once, in the same order.
 #[test]
-fn a_stored_walk_prices_its_rows_once_however_many_pages_it_serves() {
+fn pages_at_two_windows_continue_at_their_row_offset() {
     let root = Fixture::new();
     tree(&root);
-    let before = cost_passes();
-    let pages = walk_pages_budget(&root.0, query(&root), Some(120));
-    assert!(pages.len() > 3, "several pages: {}", pages.len());
-    assert_eq!(cost_passes() - before, 1, "{} pages", pages.len());
-}
-
-/// The kept cut answers only for what it was cut for: asked with any other
-/// prefix, view, detail reserve, budget or limit, a stored walk cuts afresh
-/// and keeps what it holds.
-#[test]
-fn a_kept_page_cut_answers_only_for_its_own_inputs() {
-    let root = Fixture::new();
-    tree(&root);
-    let details = json!({"operation":"files","path":root.0,"entryType":"file","view":"details"});
-    let (walk, _) = stored(&root, details, 400);
-    let cut = |prefix: &str, view, deferred_detail, budget, limit| PageCut {
-        prefix: prefix.to_owned(),
-        view,
-        deferred_detail,
-        flat: None,
-        budget,
-        limit,
-    };
-    let kept = cut(".", View::Details, true, 400, None);
-    let expect = |cut: &PageCut| {
-        page_ranges(
-            &rows::costs(
-                &walk.rows,
-                &cut.prefix,
-                cut.view,
-                cut.deferred_detail,
-                cut.flat.as_deref(),
-            ),
-            cut.budget,
-            cut.limit,
-        )
-    };
-    let first = walk.pages(kept.clone()).into_owned();
-    assert_eq!(first, expect(&kept));
-    for other in [
-        cut(
-            "a/long/prefix/that/costs/more/chars/in/every/header",
-            View::Details,
-            true,
-            400,
-            None,
-        ),
-        cut(".", View::Paths, true, 400, None),
-        cut(".", View::Details, false, 400, None),
-        cut(".", View::Details, true, 800, None),
-        cut(".", View::Details, true, 400, Some(1)),
-        PageCut {
-            flat: Some(".".to_owned()),
-            ..kept.clone()
-        },
-    ] {
-        let fresh = expect(&other);
-        assert_ne!(fresh, first, "the inputs must move the cut: {other:?}");
-        assert_eq!(*walk.pages(other.clone()), fresh, "{other:?}");
-    }
-    assert_eq!(*walk.pages(kept), first, "the kept cut stays");
-}
-
-/// One stored walk, two response budgets: a page asked at another budget
-/// restarts instead of cutting the stored walk elsewhere, and either budget
-/// read on its own delivers each row once, in the same order.
-#[test]
-fn pages_at_two_budgets_never_mix_over_one_stored_walk() {
-    let root = Fixture::new();
-    tree(&root);
-    let (_, next) = stored(&root, query(&root), 120);
-    let other = run_budget(&root.0, next, 300).expect("other budget");
-    assert_eq!(other["errorCode"], "staleSnapshot", "{other}");
     let whole = paths(&run(&root.0, query(&root)).expect("whole"));
     assert_eq!(whole.len(), 21);
-    for budget in [120, 300] {
+    // A window narrower than the listing: its first page continues.
+    let first = run_budget(&root.0, query(&root), 150).expect("first page");
+    let (_, next) = stored(&root, query(&root), 150);
+    let wider = run_budget(&root.0, next, 3_000).expect("a wider window");
+    assert!(wider.get("errorCode").is_none(), "{wider}");
+    let read = [paths(&first), paths(&wider)].concat();
+    assert_eq!(read, whole, "{first} {wider}");
+    for budget in [150, 3_000] {
         let pages = walk_pages_budget(&root.0, query(&root), Some(budget));
-        assert!(pages.len() > 1, "budget {budget}");
         let read = pages.iter().flat_map(paths).collect::<Vec<_>>();
         assert_eq!(read, whole, "budget {budget}");
     }
@@ -129,12 +62,7 @@ fn a_stored_walk_weighs_the_heap_its_rows_hold() {
     tree(&root);
     let (walk, _) = stored(&root, query(&root), 120);
     let strings = |row: &Row| {
-        row.dir.capacity()
-            + row.entry.capacity()
-            + row.display_name.capacity()
-            + row.path.capacity()
-            + row.name.capacity()
-            + row.source.capacity()
+        row.dir.capacity() + row.path.capacity() + row.name.capacity() + row.source.capacity()
     };
     let held = walk.rows.capacity() * std::mem::size_of::<Row>()
         + walk.rows.iter().map(strings).sum::<usize>();
@@ -196,38 +124,104 @@ fn a_secret_looking_path_keeps_its_redacted_rank_across_window_edges() {
     );
 }
 
-/// A flat ranked page is priced as it is emitted: its rows' costs are the
-/// page's serialized `files` exactly in the names-only view, and never less
-/// in the details view, whose line counts are read after the cut.
+/// A walk keeps each row's fields, not its text: only the rows a page may
+/// list get their entry text built, however many rows the walk holds.
 #[test]
-fn a_flat_page_is_priced_as_the_strings_it_emits() {
+fn a_page_builds_entry_text_for_its_own_rows_only() {
     let root = Fixture::new();
-    tree(&root);
-    for view in [View::Paths, View::Details] {
-        let start = json!({"operation":"files","path":root.0,"entryType":"file","view":view,
-            "sort":{"by":"bytes","order":"desc"}});
-        let first = run_budget(&root.0, start.clone(), 300).expect("first page");
-        let (walk, _) = stored(&root, start, 300);
-        let listed = first["files"].as_array().expect("files");
-        assert!(listed.iter().all(Value::is_string), "{first}");
+    let files = 600;
+    for at in 0..files {
+        root.write(&format!("f{at:04}.rs"), "x");
+    }
+    for view in ["paths", "details"] {
+        let before = super::super::rows::entry_texts_built();
+        let out = run(
+            &root.0,
+            json!({"operation":"files","path":root.0,"view":view,"limit":20}),
+        )
+        .expect("listing");
+        let shown = listed(&out).len();
+        assert!(shown < files, "{out}");
+        let built = super::super::rows::entry_texts_built() - before;
         assert!(
-            listed.len() > 1 && listed.len() < walk.rows.len(),
-            "{first}"
+            built < files,
+            "{view}: {built} texts for {shown} listed rows"
         );
-        let deferred = view == View::Details;
-        let priced = rows::costs(&walk.rows, ".", view, deferred, Some("."))[..listed.len()]
-            .iter()
-            .map(|cost| {
-                assert_eq!((cost.header, cost.continues), (0, true));
-                cost.entry
-            })
-            .sum::<usize>();
-        // `[` `]` and one comma fewer than entries.
-        let emitted = octocode_engine::json_size::utf16_units(listed).expect("size") - 1;
-        if deferred {
-            assert!(priced >= emitted, "{view:?}: {priced} < {emitted}");
-        } else {
-            assert_eq!(priced, emitted, "{view:?}");
+    }
+}
+
+/// A page builds each row's text once: the text that prices a row for the
+/// window is the one the page lists, in a paths view and in a details view
+/// that reads no detail of its own (a line rank already counted the lines).
+/// So it is whatever times the rows state: all in one second (the page
+/// states it once), every row another, or one second up to a row and
+/// another after it, near the page's end or past it.
+#[test]
+fn a_page_builds_each_row_text_once() {
+    const FILES: usize = 600;
+    let root = Fixture::new();
+    let paths: Vec<_> = (0..FILES)
+        .map(|at| root.write(&format!("f{at:04}.rs"), "x\n"))
+        .collect();
+    // Whole seconds long settled, and the moment the files were written,
+    // not yet settled (its rows may or may not share a second).
+    let settled = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let at_second = move |second: u64| settled + std::time::Duration::from_secs(second);
+    let written = std::time::SystemTime::now();
+    // Each layout's name, and the time it gives the row at each place.
+    type Layout = (String, Box<dyn Fn(usize) -> std::time::SystemTime>);
+    let mut times: Vec<Layout> = vec![
+        ("just written".into(), Box::new(move |_| written)),
+        ("one second".into(), Box::new(move |_| at_second(0))),
+        (
+            "a second each".into(),
+            Box::new(move |at| at_second(u64::from(at % 2 == 1))),
+        ),
+    ];
+    // Rows rank by name here (one line each): a second that changes at row
+    // `split`, around and past where a page of the shared time ends.
+    for split in [1, 100, 300, 400, 450, 500, 527, 528, 550, 599] {
+        times.push((
+            format!("another second from row {split}"),
+            Box::new(move |at| at_second(u64::from(at >= split))),
+        ));
+    }
+    for (times, time_of) in &times {
+        for (at, path) in paths.iter().enumerate() {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(time_of(at)))
+                .expect("dated");
+        }
+        for (view, sort) in [
+            ("paths", json!({"by":"path","order":"asc"})),
+            ("paths", json!({"by":"modifiedAt","order":"asc"})),
+            ("details", json!({"by":"totalLines","order":"desc"})),
+        ] {
+            let before = super::super::rows::entry_texts_built();
+            let out = run(
+                &root.0,
+                json!({"operation":"files","path":root.0,"view":view,"sort":sort}),
+            )
+            .expect("listing");
+            let built = super::super::rows::entry_texts_built() - before;
+            // The rows a page may list are those it shows and the one after,
+            // which tells the fit the next does not fit.
+            let rows = listed(&out);
+            let shown = rows.len();
+            assert!(
+                built <= shown + 1,
+                "{times}, {view} by {sort}: {built} texts for {shown} listed rows"
+            );
+            // A time the page states once is every listed entry's.
+            if let Some(time) = out["modifiedAt"].as_str() {
+                let files = out["files"].to_string();
+                assert!(
+                    !files.contains("Z)"),
+                    "{times}: an entry states its own time beside {time}: {out}"
+                );
+            }
         }
     }
 }

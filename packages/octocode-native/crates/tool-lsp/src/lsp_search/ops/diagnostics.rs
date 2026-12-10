@@ -143,8 +143,8 @@ pub(in super::super) fn dedupe_diagnostics(items: Value) -> Value {
     use std::hash::BuildHasher;
 
     let mut listed: Vec<(Value, Vec<Value>)> = Vec::new();
-    let hashes = std::collections::hash_map::RandomState::new();
-    let mut indices = std::collections::HashMap::<u64, Vec<usize>>::new();
+    let hashes = foldhash::fast::FixedState::default();
+    let mut indices = rustc_hash::FxHashMap::<u64, Vec<usize>>::default();
     for mut item in into_items(items) {
         let range = item
             .as_object_mut()

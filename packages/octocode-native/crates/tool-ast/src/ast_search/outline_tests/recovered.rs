@@ -23,9 +23,9 @@ fn flow_js_symbols_list_hooks_and_mark_a_recovered_parse_partial() {
     assert!(!names.contains(&"if"), "{out}");
     let recovered = out["diagnostics"].as_array().is_some_and(|ds| {
         ds.iter().any(|d| {
-            d["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("tree-sitter recovered"))
+            d["message"].as_str().is_some_and(|m| {
+                m.starts_with("parsed with syntax errors; declarations there may be missing")
+            })
         })
     });
     // A recovered parse is a partial inventory, never a complete one.
@@ -61,7 +61,10 @@ fn symbols_count_one_recovery_note_across_files_that_list_declarations() {
     let diagnostics = out["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{out}");
     let message = diagnostics[0]["message"].as_str().expect("message");
-    assert!(message.starts_with("tree-sitter recovered"), "{out}");
+    assert!(
+        message.starts_with("parsed with syntax errors; declarations there may be missing"),
+        "{out}"
+    );
     assert!(message.ends_with("(3 files)"), "{out}");
     let mut files = diagnostics[0]["files"]
         .as_array()
@@ -101,9 +104,9 @@ fn symbols_group_recovery_notes_of_files_without_a_listed_declaration() {
     assert_eq!(files.len(), 2, "{out}");
     assert!(files.iter().all(|file| file["path"].is_string()), "{out}");
     assert!(
-        diagnostics[0]["message"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("tree-sitter recovered")),
+        diagnostics[0]["message"].as_str().is_some_and(
+            |m| m.starts_with("parsed with syntax errors; declarations there may be missing")
+        ),
         "{out}"
     );
     assert_eq!(out["isPartial"], true, "{out}");
@@ -204,4 +207,52 @@ fn a_recovered_file_that_lists_the_named_declaration_keeps_its_note() {
         json_fixture(r#"["parseRecovered"]"#),
         "{out}"
     );
+}
+
+/// An outline's parse notes say what they leave out of the listing, in its
+/// terms: a JavaScript file the oxc parser could not read keeps oxc's
+/// reason and says what the tree-sitter outline lacks, never the graph
+/// facts (module loads) another tool reads from the same extraction.
+#[test]
+fn outline_notes_speak_of_declarations_not_graph_facts() {
+    let root = Fixture::new();
+    root.write(
+        "bad.ts",
+        "function a( {\n  return 1\n}\nfunction b() { return 2 }\n",
+    );
+    let out = run(&root.0, json!({"operation":"symbols","path":root.0})).expect("symbols");
+    let notes = out["diagnostics"].to_string();
+    assert!(!notes.contains("graph facts"), "{out}");
+    assert!(!notes.contains("module load"), "{out}");
+    assert!(
+        notes.contains(
+            "its outline comes from tree-sitter and lists no class fields or interface members"
+        ),
+        "{out}"
+    );
+}
+
+/// A directory outline that counts files parsed with syntax errors names
+/// each at its first error line, where its declarations may be missing.
+#[test]
+fn a_directory_count_of_recovered_files_names_each_error_line() {
+    let root = Fixture::new();
+    root.write("a.rs", "fn ok() {}\nfn broken() { let x = ]; }\n");
+    root.write("b.rs", "fn fine() {}\n\nfn worse(: u8) {}\n");
+    let out = run(&root.0, json!({"operation":"symbols","path":root.0})).expect("symbols");
+    let note = out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("parsed with syntax errors"))
+        })
+        .unwrap_or_else(|| panic!("a recovered-parse note: {out}"));
+    let files = note["files"].as_array().expect("files");
+    assert_eq!(files.len(), 2, "{out}");
+    for file in files {
+        assert!(file["line"].as_u64().is_some_and(|line| line >= 2), "{out}");
+    }
 }

@@ -89,13 +89,7 @@ pub(super) fn row(
         // live walk does, and shows the units each request would send. Tools
         // that call out (GitHub, registries) and lspSearch, which starts
         // language servers, stay selectors.
-        match octocode_tools_shared::source_capture::read_rows(
-            tool,
-            &source["query"],
-            None,
-            reader,
-            context,
-        ) {
+        match crate::source_capture::read_rows(tool, &source["query"], None, reader, context) {
             Ok((data, _)) => {
                 let units = units::page_unit_states(&data, &source["query"]);
                 selection.insert("units".into(), json!(units.len()));
@@ -109,16 +103,50 @@ pub(super) fn row(
             }
             Err(error) => return evaluate::rejected(error, None),
         }
+    } else if let Input::Judge(target) = &row.input
+        && row.collapse
+        && row.assets.is_none()
+        && match target {
+            Target::Content(Value::String(_)) => true,
+            Target::Source(s) => s["tool"] == "localFetch" && s["query"].get("ranges").is_none(),
+            _ => false,
+        }
+    {
+        match evaluate::preview_local_state(target, reader, context) {
+            Ok(Some(state)) => {
+                let text = state["text"]
+                    .as_str()
+                    .or_else(|| state.as_str())
+                    .unwrap_or_default();
+                let kinds = super::kinds::kinds(text);
+                if kinds.is_empty() {
+                    return evaluate::rejected(units::empty_kinds_error(), None);
+                }
+                selection.insert("units".into(), json!(kinds.len()));
+                if matches!(target, Target::Source(_)) {
+                    let states = kinds.iter().map(|kind| kind.state.clone()).collect();
+                    selection.insert("captured".into(), Value::Array(states));
+                }
+                price = Some(units::preview_kinds_price(evaluator, row, kinds));
+            }
+            Ok(None) => {}
+            Err(error) => return evaluate::rejected(error, None),
+        }
+    } else if let Input::Resources(resources) = &row.input
+        && row.assets.is_none()
+        && let Some(named) = resources.as_object()
+        && !named.is_empty()
+        && named.values().all(|entry| entry["tool"] == "localFetch")
+    {
+        price = preview_local_resources(evaluator, row, named, reader, context, &mut selection);
     }
     let mut selection = Value::Object(selection);
     // URL queries, userinfo and image encodings never appear in the preview.
     safe_display(&mut selection);
-    reader.security().sanitize_data(&mut selection);
-    let markers = octocode_runtime_base::security::placeholders_in(&selection);
     preview["selection"] = selection;
-    preview["redaction"] = json!(format!(
-        "Screened selection contains {markers} redaction markers. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
-    ));
+    preview["redaction"] = json!(
+        "Known secret formats are redacted by the response gate. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
+    );
     // The first round and its bound are the live row's own plan, read from
     // text captured here; a source still to be fetched has none.
     if let Some(price) = price {
@@ -133,6 +161,52 @@ pub(super) fn row(
         preview["requestsCeiling"] = json!(ceiling);
     }
     RowOutcome::Preview(json!({"preview":preview}))
+}
+
+fn preview_local_resources(
+    evaluator: &Evaluator,
+    row: &Row,
+    named: &Map<String, Value>,
+    reader: &dyn SourceReader,
+    context: &ExecutionContext,
+    selection: &mut Map<String, Value>,
+) -> Option<super::reply::Price> {
+    let expanded = crate::source_capture::glob::expand(named, reader, context);
+    let mut captured = Map::new();
+    let mut plan = super::admission::Plan {
+        first: 0,
+        at_most: 0,
+        bounded: true,
+        units: 0,
+        tokens: 0,
+        window: Some(evaluator.request_window(row.long_context == Some(true))),
+    };
+    for (key, entry) in expanded.resources {
+        let Ok(source) = entry else {
+            continue;
+        };
+        if let Ok(Some(prepared)) =
+            evaluate::preview_text(row, &Target::Source(source), reader, context)
+        {
+            let one = prepared.plan(evaluator, row);
+            plan.first = plan.first.saturating_add(one.first);
+            plan.at_most = plan.at_most.saturating_add(one.at_most);
+            plan.bounded &= one.bounded;
+            plan.tokens = plan.tokens.saturating_add(one.tokens);
+            plan.units += 1;
+            captured.insert(key, prepared.sent(row).into_owned());
+        }
+    }
+    if !captured.is_empty() {
+        selection.insert("captured".into(), Value::Object(captured));
+    }
+    (plan.units > 0).then(|| {
+        let named_len = u64::try_from(named.len()).unwrap_or(u64::MAX);
+        match super::admission::admit(row.max_requests, plan, named_len, evaluator.retry_room()) {
+            Ok(admitted) => admitted.price,
+            Err(over) => over.price,
+        }
+    })
 }
 
 /// The fields that select or supply evidence to the classification provider.
@@ -152,8 +226,13 @@ fn declared_selection(row: &Row, evaluator: &Evaluator) -> Map<String, Value> {
         "model",
         "longContext",
     ] {
-        if let Some(value) = row.query.get(key) {
-            selection.insert(key.to_owned(), value.clone());
+        // The goal is the call's, read by every row's judge.
+        let value = match key {
+            "mainGoal" => row.goal.clone().map(Value::String),
+            key => row.query.get(key).cloned(),
+        };
+        if let Some(value) = value {
+            selection.insert(key.to_owned(), value);
         }
     }
     selection
@@ -202,7 +281,7 @@ fn reader_destinations(
 ) -> Result<Vec<Value>, ClassificationError> {
     let github = &reader.config().resolved.github.api_url;
     if let Some(raw) = source["url"].as_str() {
-        let url = octocode_tools_shared::source_capture::url::parse(raw)?;
+        let url = crate::source_capture::url::parse(raw)?;
         return Ok(vec![
             json!({"provider":"source website","origin":url.origin().ascii_serialization(),"sends":["requested URL path and query"],"when":"source capture"}),
             json!({"provider":"source website","sends":["redirect URL path and query"],"when":"source responds with a redirect to another permitted HTTPS origin"}),

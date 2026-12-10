@@ -78,11 +78,15 @@ const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.
 const escapePointer = key => String(key).replaceAll('~', '~0').replaceAll('/', '~1');
 const pointerSteps = pointer => pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
-/** `pointer → is it a collection` from collectionPaths (`*` matches one step) and collectionRefs. */
+// Whether a pattern step takes key `part`: `*` any, the folder step (`*~1` in a pointer) a folder group's key (one
+// ending in `/`), else its own.
+const stepTakes = (key, part) => key === '*' || key === part || (key === '*/' && String(part).endsWith('/'));
+
+/** `pointer → is it a collection` from collectionPaths (`*` matches one step, `*~1` a folder group's key) and collectionRefs. */
 export function collectionRoute({ collectionPaths = [], collectionRefs = [] }) {
   const paths = collectionPaths.map(pointerSteps);
   const refs = collectionRefs.map(({ path: from, target }) => ({ path: pointerSteps(from), target: pointerSteps(target) }));
-  const matches = (pattern, parts) => pattern.length <= parts.length && pattern.every((key, i) => key === '*' || key === parts[i]);
+  const matches = (pattern, parts) => pattern.length <= parts.length && pattern.every((key, i) => stepTakes(key, parts[i]));
   return pointer => {
     let parts = pointerSteps(pointer);
     for (let hops = 0; hops <= refs.length; hops += 1) {

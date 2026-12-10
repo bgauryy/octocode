@@ -15,7 +15,7 @@
 //!
 //! A part is the share of the text's lines that balances the two costs a
 //! cut sets ([`part_count`]), counted as a read renders them (JSON text and
-//! `N\t` gutter): every part adds a label to each companion, which the
+//! `N:` gutter): every part adds a label to each companion, which the
 //! provider answers with a probability per label, and the deciding part is
 //! what the agent then reads. Finer parts shrink that read and lengthen the
 //! request, so the count is the square root of the text over what one part
@@ -41,27 +41,30 @@
 //! no lines, as before. Its cost is the marker lines and each companion's
 //! labels, in the same request's tokens.
 //!
-//! An answer names lines as a sectioned one does
-//! ([`super::combined`]) except that a `noul` below 0.5 keeps the part its
-//! companion chose: that part is the judge's own pick. `next.read` reads the
-//! parts that decide; with no yes, the parts the answers chose, so a
-//! negative is checked where it came nearest. An `unknown` `choice` names
-//! none, and neither does an answer whose companion chose no part.
+//! An answer names the part its companion chose, as a sectioned one names
+//! its section ([`super::combined`]), except that a `noul` below a yes keeps
+//! that part too: it is the judge's own pick. `next.read` reads, for each
+//! answer that decides, every part its companion rated likely, each its own
+//! range: their union, never the hull from the first to the last (a review
+//! fixture of 1,749 lines read lines 1-1313 for two likely parts). With no
+//! yes it reads the parts the answers chose, so a negative is checked where
+//! it came nearest. An `unknown` `choice` (a label the caller offered)
+//! names none, and neither does an answer whose companion chose no part.
 //!
-//! [`EvaluationInput::companions`]: octocode_tools_shared::judgment::EvaluationInput::companions
+//! [`EvaluationInput::companions`]: crate::judgment::EvaluationInput::companions
 //! [`RuntimeLimits::auto_page_chars`]: octocode_runtime_base::execution::RuntimeLimits::auto_page_chars
 use super::Target;
 use super::combined::{abstains, read_lines};
+use crate::source_capture::{self, Captured};
 use lines::{file_lines, without_gaps};
-use octocode_tools_shared::source_capture::{self, Captured};
 use serde_json::{Map, Value, json};
 
-/// Labels one choice question may list: the provider's limit. One of them
-/// is `unknown`; the rest bound the parts.
+/// Labels one choice question may list: the provider's limit, which bounds
+/// the parts. A companion lists the parts and nothing else: a choice always
+/// picks one of its labels, and a "none" label competes with the real ones
+/// for probability (docs.typesafe.ai, choice questions), so whether the text
+/// holds the fact at all is the asked question's own answer.
 const LABELS: usize = octocode_runtime_base::id::clasify_policy::CHOICE_LABELS;
-
-/// The label a companion chooses when no part decides its question.
-const NO_PART: &str = "unknown";
 
 /// A text cut into parts for one request, and the companion questions that
 /// point into it.
@@ -110,20 +113,9 @@ pub(super) fn locate(
         ),
         _ => return None,
     };
-    // The provider boundary sanitizes what it sends; a secret spread over
-    // lines must be found before markers come between them. The text is
-    // screened whole here, by the rules the request would apply to it, and
-    // cut only when the screen kept every line in place.
-    let mut screened = state.clone();
-    octocode_runtime_base::security::ContentSecurity::new().sanitize_data(&mut screened);
-    let clean = match &screened {
-        Value::String(clean) => clean.as_str(),
-        other => other.get("text")?.as_str()?,
-    };
-    if clean.split_inclusive('\n').count() != text.split_inclusive('\n').count() {
-        return None;
-    }
-    let gapped = without_gaps(clean, &at);
+    // Input and captured-source response gates screened this text before
+    // it reached the locator. Preserve that judgment while adding markers.
+    let gapped = without_gaps(text, &at);
     let (marked, parts) = mark_with_gaps(
         &gapped.text,
         page_chars,
@@ -131,6 +123,7 @@ pub(super) fn locate(
         serves.len(),
         &gapped.gaps,
     )?;
+    let mut screened = state.clone();
     match &mut screened {
         Value::String(text) => *text = marked,
         other => other["text"] = json!(marked),
@@ -163,6 +156,9 @@ pub(super) fn questions<'a>(
         None => asked.into(),
     }
 }
+
+/// A part's first and last line.
+type Span = (usize, usize);
 
 /// The label of the part holding lines `start..=end`, as its marker lines
 /// and its companion's criteria name it: the span itself.
@@ -200,7 +196,7 @@ struct Parts {
 /// stack trace, a wrapped record) stays with it. A lead-in stays with what
 /// it introduces: no part ends on a block whose last line is a heading or
 /// ends with `:` ([`leads_in`]). The last line always ends a part.
-fn block_ends(lines: &[&str]) -> Vec<Option<u8>> {
+pub(super) fn block_ends(lines: &[&str]) -> Vec<Option<u8>> {
     let blank = |line: &str| line.trim().is_empty();
     let indented = |line: &str| line.starts_with([' ', '\t']);
     // Whether a fenced block is open after each line: one it opens or
@@ -250,7 +246,7 @@ fn block_ends(lines: &[&str]) -> Vec<Option<u8>> {
 
 /// The level of the heading `line` is (`#` to `######` and a space, as
 /// Markdown and comment banners write one), if it is one.
-fn heading(line: &str) -> Option<u8> {
+pub(super) fn heading(line: &str) -> Option<u8> {
     let line = line.trim_end();
     let text = line.trim_start_matches('#');
     let hashes = line.len() - text.len();
@@ -287,7 +283,7 @@ fn part_count(total: usize, lines: usize, page_chars: usize, companions: usize) 
     (total / part_chars(lines, companions))
         .isqrt()
         .max(total.div_ceil(page_chars.max(1)))
-        .clamp(2, LABELS - 1)
+        .clamp(2, LABELS)
         .min(lines)
 }
 
@@ -313,7 +309,7 @@ fn spans(lines: &[&str], page_chars: usize, companions: usize) -> Parts {
     };
     let (mut start, mut left, mut carried) = (0, total, false);
     while start < lines.len() {
-        if left <= share || parts.spans.len() == LABELS - 2 {
+        if left <= share || parts.spans.len() == LABELS - 1 {
             parts.spans.push((start + 1, lines.len()));
             parts.continues.push(carried);
             break;
@@ -403,16 +399,15 @@ fn companion(question: &Value, parts: &[(usize, usize)], continued: bool) -> Val
         Value::String(text) => text.clone(),
         _ => question.to_string(),
     };
-    let mut criteria: Map<String, Value> = parts
+    let criteria: Map<String, Value> = parts
         .iter()
         .map(|&span| (label(span), Value::Null))
         .collect();
     let first = parts.first().map(|&span| label(span)).unwrap_or_default();
-    criteria.insert(NO_PART.into(), Value::Null);
     json!({
         "type": "choice",
         "instructions": format!(
-            "The text is cut into parts, each between an opening and a closing marker line naming the lines it holds (<{first}> … </{first}>).{} Which part holds the text that decides this question: {asked} Choose {NO_PART} when no part does.",
+            "The text is cut into parts, each between an opening and a closing marker line naming the lines it holds (<{first}> … </{first}>).{} Which part holds the text that decides this question, or comes nearest to deciding it: {asked}",
             if continued {
                 " A part opening <lines A-B continues> carries on the block the part before it ends in."
             } else {
@@ -426,68 +421,112 @@ fn companion(question: &Value, parts: &[(usize, usize)], continued: bool) -> Val
 impl Located {
     /// Split the companions' answers off `answers` (the first `asked` are the
     /// asked questions') and put the deciding lines on the rest
-    /// ([`Self::attach`]). Answers judged without their companions (the
-    /// window split the request) stay as they are.
-    pub(super) fn settle(&self, answers: &mut Vec<Value>, asked: usize) {
+    /// ([`Self::attach`]); returns, per asked answer, the parts its read
+    /// cites. Answers judged without their companions (the window split the
+    /// request) stay as they are and cite nothing.
+    pub(super) fn settle(&self, answers: &mut Vec<Value>, asked: usize) -> Vec<Vec<(u64, u64)>> {
         let companions = answers.split_off(asked.min(answers.len()));
-        self.attach(answers, &companions);
+        self.attach(answers, &companions)
     }
 
     /// Put the deciding lines on `answers` (the asked questions' answers, in
-    /// question order) from `companions`, the companions' answers; a
-    /// companion that was dropped or failed (`null`) names none.
-    pub(super) fn attach(&self, answers: &mut [Value], companions: &[Value]) {
+    /// question order) from `companions`, the companions' answers: the part
+    /// each chose. Returns, per answer, every part its read cites
+    /// ([`Self::cited`]); a companion that was dropped or failed (`null`)
+    /// names none.
+    pub(super) fn attach(
+        &self,
+        answers: &mut [Value],
+        companions: &[Value],
+    ) -> Vec<Vec<(u64, u64)>> {
+        let mut likely = vec![Vec::new(); answers.len()];
         for (&index, choice) in self.serves.iter().zip(companions) {
-            let Some((start, end)) = self.cited(choice) else {
+            let Some((chosen, parts)) = self.cited(choice) else {
                 continue;
             };
             let Some(answer) = answers.get_mut(index) else {
                 continue;
             };
             if names_lines(answer) {
-                answer["lines"] = json!({"startLine": start, "endLine": end});
+                answer["lines"] = json!({"startLine": chosen.0, "endLine": chosen.1});
+                likely[index] = parts
+                    .into_iter()
+                    .map(|(start, end)| (wide(start), wide(end)))
+                    .collect();
             }
         }
+        likely
     }
 
-    /// The lines a companion's answer cites: from the first to the last of
-    /// the parts it holds the deciding text may sit in. That is the part it
-    /// chose and every part its probabilities rate above an even share of
-    /// its labels: an answer that rests on text in two parts (a key set in
-    /// one, its value in another) cites both. `None` when it chose no part.
-    fn cited(&self, choice: &Value) -> Option<(usize, usize)> {
+    /// The part a companion's answer chose, and the parts the deciding text
+    /// may sit in: that part and every part its probabilities rate at or
+    /// above an even share of its labels, each its own span (adjacent ones
+    /// merged), in source order. An answer that rests on text in two parts
+    /// (a key set in one, its value in another) cites both, and the parts
+    /// between them stay unread. `None` when it chose no part.
+    fn cited(&self, choice: &Value) -> Option<(Span, Vec<Span>)> {
         let chosen = choice["choice"].as_str()?;
         let picked = *self.parts.iter().find(|&&span| label(span) == chosen)?;
         let probabilities = choice["probabilities"].as_object();
-        // Every part's label and `unknown`.
-        let labels = self.parts.len() + 1;
+        // Every part's label.
+        let labels = self.parts.len();
         let even = 1.0 / f64::from(u32::try_from(labels).unwrap_or(u32::MAX));
-        let likely = self.parts.iter().filter(|&&span| {
-            probabilities
-                .and_then(|probabilities| probabilities.get(&label(span)))
-                .and_then(Value::as_f64)
-                .is_some_and(|probability| probability > even)
-        });
-        Some(likely.fold(picked, |(start, end), &(first, last)| {
-            (start.min(first), end.max(last))
-        }))
+        let mut cited: Vec<(usize, usize)> = Vec::new();
+        for &span in &self.parts {
+            let likely = span == picked
+                || probabilities
+                    .and_then(|probabilities| probabilities.get(&label(span)))
+                    .and_then(Value::as_f64)
+                    .is_some_and(|probability| probability >= even);
+            if !likely {
+                continue;
+            }
+            match cited.last_mut() {
+                Some(last) if span.0 <= last.1 + 1 => last.1 = last.1.max(span.1),
+                _ => cited.push(span),
+            }
+        }
+        Some((picked, cited))
     }
 }
 
 /// `captured`'s read narrowed to the lines of `answers` a read cites
 /// ([`read_lines`]: the deciding ones, else the nearest miss), pinned as the
 /// capture was ([`source_capture::narrowed_read`]): `readChars` counts what
-/// that read returns. `state` is the captured `{source, text}`. A row whose
-/// answers name no lines keeps the read of the whole source.
+/// that read returns. A deciding answer is read at every part its companion
+/// rated likely (`likely`, per answer, from [`Located::settle`]), each part
+/// its own range; a nearest miss at the part it chose. `state` is the
+/// captured `{source, text}`. A row whose answers name no lines keeps the
+/// read of the whole source.
 pub(super) fn narrow_read(
     captured: &mut Captured,
     source: &Value,
     state: &Value,
     answers: &[Value],
+    likely: &[Vec<(u64, u64)>],
     can_resume: bool,
     auto_page_chars: usize,
 ) {
-    let lines = read_lines(answers);
+    // Each deciding answer once per part it cites, so the read is their
+    // union and never the hull around them.
+    let cited: Vec<Value> = answers
+        .iter()
+        .enumerate()
+        .flat_map(
+            |(index, answer)| match likely.get(index).filter(|parts| !parts.is_empty()) {
+                Some(parts) if super::combined::decides_read(answer) => parts
+                    .iter()
+                    .map(|&(start, end)| {
+                        let mut part = answer.clone();
+                        part["lines"] = json!({"startLine": start, "endLine": end});
+                        part
+                    })
+                    .collect(),
+                _ => vec![answer.clone()],
+            },
+        )
+        .collect();
+    let lines = read_lines(&cited);
     let Some(read) = source_capture::narrowed_read(&captured.read, &lines) else {
         return;
     };
@@ -512,6 +551,11 @@ pub(super) fn narrow_read(
     captured.read_pages = !can_resume && chars > auto_page_chars;
 }
 
+/// A line number as a read names it.
+fn wide(line: usize) -> u64 {
+    u64::try_from(line).unwrap_or(u64::MAX)
+}
+
 /// Whether `answer` has a part to show: a `noul` of any value (the part is
 /// the judge's own pick, a low answer's included: the read cites it when no
 /// answer is a yes), a `choice` other than `unknown`, a `score`.
@@ -526,6 +570,6 @@ fn names_lines(answer: &Value) -> bool {
     }
 }
 
-mod lines;
+pub(super) mod lines;
 #[cfg(test)]
 mod tests;

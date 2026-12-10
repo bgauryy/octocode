@@ -1,6 +1,9 @@
 use super::pin::api_refusal;
 use super::validate::is_sparse_path;
 use super::*;
+use crate::gh_git::endpoint::{repository_url, web_root};
+use crate::gh_git::{GitConfig, GitOutput, GitRunControl, GitRunner, SystemGit};
+use crate::gh_shared::test_support::{mock_endpoint, one_shot_provider, one_shot_provider_at};
 use crate::test_support::fixture_git;
 use crate::test_support::git;
 use octocode_contract_types::ErrorCode;
@@ -9,11 +12,6 @@ use octocode_runtime_base::execution::cancel::{CancellationCheck, NeverCancel};
 use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
 use octocode_runtime_base::test_support;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_git::endpoint::{repository_url, web_root};
-use octocode_tools_shared::gh_git::{GitConfig, GitOutput, GitRunControl, GitRunner, SystemGit};
-use octocode_tools_shared::gh_shared::test_support::{
-    mock_endpoint, one_shot_provider, one_shot_provider_at,
-};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +24,7 @@ mod bench;
 mod concurrency;
 mod deployment;
 mod git_process;
+mod history;
 mod home;
 mod latency;
 mod lifecycle;
@@ -303,7 +302,7 @@ impl Fixture {
 /// generation.
 fn store_dirs(home: &Path) -> Vec<PathBuf> {
     let mut stores = Vec::new();
-    for owner in fs::read_dir(octocode_tools_shared::gh_git::store_root(home))
+    for owner in fs::read_dir(crate::gh_git::store_root(home))
         .into_iter()
         .flatten()
         .flatten()
@@ -368,6 +367,7 @@ fn setup<'a>(
         deadline: Instant::now() + Duration::from_secs(30),
         path_policy: policy,
         git: runner,
+        proactive_auth: false,
     }
 }
 

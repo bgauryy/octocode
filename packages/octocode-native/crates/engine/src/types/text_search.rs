@@ -42,6 +42,8 @@ pub struct TextSearchMatch {
     pub window_start: Option<u32>,
 }
 
+const _: () = assert!(std::mem::size_of::<TextSearchMatch>() <= 128);
+
 /// The [`TextSearchMatch::rank`] of a hit that is a declared name.
 pub const DECLARATION_RANK: u32 = 3;
 
@@ -308,7 +310,7 @@ pub struct TextSearchOptions {
 
     /// Per-file byte ceiling: a file larger than this is skipped before it is
     /// searched (surfaced as a `fileTooLarge` cap reason). `None` uses
-    /// [`DEFAULT_MAX_SEARCH_FILE_BYTES`](crate::search::text_search::DEFAULT_MAX_SEARCH_FILE_BYTES). Guards against OOM on pathological
+    /// `crate::search::text_search::DEFAULT_MAX_SEARCH_FILE_BYTES`. Guards against OOM on pathological
     /// multi-GB single-line files.
     pub max_file_bytes: Option<u32>,
     /// The bytes the search's collected evidence may hold before it is
@@ -326,12 +328,20 @@ pub struct TextSearchOptions {
     /// The text each file is searched as, in place of its bytes, when its
     /// judge replaced any of them ([`SourceJudge`]); `None` searches every
     /// file's bytes as they are. A file whose own bytes prove the text it
-    /// serves holds no match is not judged ([`JudgeWrites`]).
+    /// serves holds no match is not judged (`JudgeWrites`).
     pub judge: Option<SourceJudge>,
     /// Count the masked spans of every searched file
     /// ([`TextSearchStats::masked_spans`]). The count must not depend on the
     /// pattern, so no file is skipped by its pattern: every file is judged.
     pub count_masked: bool,
+    /// Optional pre-walked directory snapshot shared across local tools,
+    /// avoiding redundant directory `readdir` walks when proven current.
+    pub walk_snapshot: Option<std::sync::Arc<super::WalkSnapshot>>,
+    /// Optional per-runtime persistent trigram and judgment metadata index
+    /// (`cache/local-index`), of text a read shows unredacted
+    /// ([`super::IndexPersistence::serves_unchanged`]). `None` keeps entries
+    /// in process memory only.
+    pub index_store: Option<std::sync::Arc<dyn super::IndexPersistence>>,
 }
 
 /// The text a judge serves of one source in place of its bytes, line for
@@ -392,14 +402,32 @@ pub(super) type JudgeWrites = dyn Fn(&str, bool) -> bool + Send + Sync;
 /// when it replaced some of them; `None` when they are searched as they are.
 pub type JudgeHeldSource = dyn Fn(&std::path::Path, &[u8]) -> Option<ServedText> + Send + Sync;
 
+/// [`JudgeHeldSource`] with an optional settled [`crate::stamp::SourceStamp`]
+/// for single-read whole-file judging and stamp-verified pass memoization.
+/// The read's bytes come with their digest, hashed at most once for the
+/// judge and the index record of the read together.
+pub(super) type JudgeStampedSource = dyn Fn(
+        &std::path::Path,
+        Option<crate::stamp::SourceStamp>,
+        &crate::digest::LazyDigest<'_>,
+    ) -> Option<ServedText>
+    + Send
+    + Sync;
+
+/// Optional hook invoked when a settled, previously clean-judged file is
+/// skipped via the stamp-verified trigram index.
+pub(super) type NoteJudged = dyn Fn(&std::path::Path) + Send + Sync;
+
 /// A [`JudgeHeldSource`], for bytes of at most `limit`.
 #[derive(Clone)]
 pub struct JudgeHeld {
     pub limit: u64,
     pub serve: std::sync::Arc<JudgeHeldSource>,
+    pub stamped: Option<std::sync::Arc<JudgeStampedSource>>,
+    pub note_judged: Option<std::sync::Arc<NoteJudged>>,
 }
 
-/// A shared [`JudgeSource`], with what it writes ([`JudgeWrites`]), and its
+/// A shared [`JudgeSource`], with what it writes (`JudgeWrites`), and its
 /// judgment of held bytes, when it has one: without it, a file that grew
 /// while it was searched is searched again until a search of it settles.
 #[derive(Clone)]
@@ -429,10 +457,13 @@ pub struct RowWindow {
     pub margin: usize,
 }
 
-/// Decides one deferred line from the bytes the search read: it leaves the
-/// value empty, or the text to keep, and sets [`TextSearchMatch::deferred`] to
-/// the row's price, or `Some(0)` when the line needs a source re-read.
-pub type InspectDeferred = dyn Fn(&std::path::Path, &mut TextSearchMatch) + Send + Sync;
+/// Decides one deferred line from the bytes the search read: receives the
+/// file path, the borrowed line text (`line_text`), and the match (`hit`, whose
+/// `value` starts empty so no heap string is allocated on the common path),
+/// leaving `hit.value` empty (or setting the text to keep) and setting
+/// [`TextSearchMatch::deferred`] to the row's price, or `Some(0)` when the
+/// line needs a source re-read.
+pub type InspectDeferred = dyn Fn(&std::path::Path, &str, &mut TextSearchMatch) + Send + Sync;
 
 /// A shared [`InspectDeferred`].
 #[derive(Clone)]
@@ -472,6 +503,21 @@ pub enum PatternSyntax {
     /// A PCRE2 regex (`-P`): lookaround and backreferences, bounded by a
     /// wall-clock deadline.
     Pcre2,
+}
+
+impl PatternSyntax {
+    /// The query field and value that select this syntax, as a hint tells
+    /// the caller to send them (`regexEngine:"rust"`): `localSearch` and
+    /// `localFetch` name it alike, and every message that suggests another
+    /// engine spells it here.
+    #[must_use]
+    pub const fn as_query(self) -> &'static str {
+        match self {
+            Self::Literal => "regexEngine:\"literal\"",
+            Self::Regex => "regexEngine:\"rust\"",
+            Self::Pcre2 => "regexEngine:\"pcre2\"",
+        }
+    }
 }
 
 /// How a text search compares letter case.

@@ -4,7 +4,7 @@ use octocode_runtime_base::response::symbol_outline::{
     DECLARATION_INDEX, PARENT_INDEX, declaration_rows,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
@@ -134,7 +134,7 @@ pub(super) fn error_text(source: &str, spans: &[[u32; 2]]) -> String {
 /// told apart; every other declaration keeps its name.
 fn display_name<'a>(
     d: &'a GraphFactDeclaration,
-    implements: &HashMap<&str, &str>,
+    implements: &HashMap<&str, &str, foldhash::fast::FixedState>,
 ) -> std::borrow::Cow<'a, str> {
     match implemented(d, implements) {
         Some(implemented) => format!("{implemented} for {}", d.name).into(),
@@ -146,7 +146,7 @@ fn display_name<'a>(
 /// syntactic heritage edges ([`implemented_traits`]).
 fn implemented<'a>(
     d: &GraphFactDeclaration,
-    implements: &HashMap<&str, &'a str>,
+    implements: &HashMap<&str, &'a str, foldhash::fast::FixedState>,
 ) -> Option<&'a str> {
     (d.kind == "impl")
         .then(|| implements.get(d.id.as_str()).copied())
@@ -157,7 +157,7 @@ fn implemented<'a>(
 /// [`display_name`].
 pub(super) fn implemented_traits<'a>(
     edges: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
-) -> HashMap<&'a str, &'a str> {
+) -> HashMap<&'a str, &'a str, foldhash::fast::FixedState> {
     edges
         .filter(|(_, relation, _)| *relation == "implements")
         .map(|(from, _, to)| (from, to))
@@ -189,7 +189,7 @@ pub(super) fn implemented_traits<'a>(
 /// `provenance` asks for it.
 pub(super) fn compact_declarations(
     raw: &[&GraphFactDeclaration],
-    implements: &HashMap<&str, &str>,
+    implements: &HashMap<&str, &str, foldhash::fast::FixedState>,
     provenance: bool,
 ) -> (Vec<Value>, Vec<u32>) {
     let names: Vec<std::borrow::Cow<'_, str>> =
@@ -202,9 +202,10 @@ pub(super) fn compact_declarations(
             (name.as_ref(), start.line + 1, start.character)
         })
         .collect();
-    let mut per_name = HashMap::<&str, usize>::new();
-    let mut per_anchor = HashMap::<(&str, u32), usize>::new();
-    let mut per_name_line = HashMap::<(&str, u32, &str), usize>::new();
+    let mut per_name = HashMap::<&str, usize, foldhash::fast::FixedState>::default();
+    let mut per_anchor = HashMap::<(&str, u32), usize, foldhash::fast::FixedState>::default();
+    let mut per_name_line =
+        HashMap::<(&str, u32, &str), usize, foldhash::fast::FixedState>::default();
     for (d, (name, line, _)) in raw.iter().zip(&anchors) {
         *per_name.entry(name).or_default() += 1;
         *per_anchor.entry((name, *line)).or_default() += 1;
@@ -212,7 +213,7 @@ pub(super) fn compact_declarations(
             .entry((name, *line, d.kind.as_str()))
             .or_default() += 1;
     }
-    let by_engine_id: HashMap<&str, usize> = raw
+    let by_engine_id: HashMap<&str, usize, foldhash::fast::FixedState> = raw
         .iter()
         .enumerate()
         .map(|(index, d)| (d.id.as_str(), index))
@@ -225,7 +226,7 @@ pub(super) fn compact_declarations(
     };
     // Names and lines cannot distinguish a class from its same-line constructor,
     // or two same-named impl blocks. Keep the exact parent only where necessary.
-    let ambiguous_parents: HashSet<usize> = raw
+    let ambiguous_parents: rustc_hash::FxHashSet<usize> = raw
         .iter()
         .filter_map(|d| parent_of(d))
         .filter(|&index| {

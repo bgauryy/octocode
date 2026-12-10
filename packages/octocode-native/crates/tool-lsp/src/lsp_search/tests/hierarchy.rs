@@ -297,6 +297,11 @@ async fn hierarchy_walk_collects_per_node_failures_and_skips_out_of_policy_nodes
     let walk = walk(&graph, 2).await;
     assert!(walk.edges.is_empty());
     assert_eq!(walk.out_of_policy, 2);
+    assert_eq!(
+        walk.withheld_files.iter().collect::<Vec<_>>(),
+        ["file:///etc/hosts"],
+        "a withheld citation is kept for the removal proof"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -462,7 +467,7 @@ async fn one_callee_of_roots_in_two_files_keeps_a_row_per_file() {
     let uri_of = |name: &str| {
         let file = root.join(name);
         std::fs::write(&file, "// c\n").expect("file");
-        octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri")
+        octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri")
     };
     let (header, source, other) = (uri_of("a.h"), uri_of("a.c"), uri_of("b.c"));
     let roots = [

@@ -5,7 +5,7 @@ Load to ask for the least that answers, or to judge unread material with `clasif
 | Needed evidence | Select |
 |---|---|
 | File names | `localSearch view:files`; `ghSearchCode fields:[path]`; `structureSearch view:paths` |
-| Counts or distinct values | `localSearch` `view:"countLines"`, `view:"countMatches"` (these scan the whole scope and state exact totals; a content page's `loaded` total is a floor), or `view:"matchOnly"` + `unique:"count"` |
+| Counts or distinct values | `localSearch` `view:"countLines"`, `view:"countMatches"` (whole scope, exact totals; a content page's total is a floor until its scan covered the scope), or `view:"matchOnly"` + `unique:"count"` |
 | Outline | `localFetch view:symbols`; large code: filtered `astSearch` symbols |
 | One declaration | Unique `matchString` + `block:true`, or AST span → `ranges` |
 | Neighboring lines | `matchString` + `contextLines`; reuse search case, whole-word and regex options |
@@ -13,14 +13,14 @@ Load to ask for the least that answers, or to judge unread material with `clasif
 | Who uses a symbol | `lspSearch references view:files`; `callers` for calls only |
 | Inferred type | `lspSearch hover`; definition alone only locates source |
 | One change | History `sections` + `include`, then matching patch lines |
-| Read comment-heavy code | `view:compact`; quote or edit from `view:content` |
+| Read code | A read is exact by default, to quote or edit; `view:compact` skims (`minified: true`, source line numbers kept; do not quote it) |
 | Minified text | Inspect the returned window and `column`; use the emitted `localFetch` call when the claim needs the whole line |
 
 Views select evidence: files have no bodies, symbols no implementations, compact no exact quotes. Widen only when the claim needs more; smaller pages never replace completing the selected evidence.
 
 - `block:true` returns the whole enclosing declaration or Markdown section, and `blocks[]` states its `line`/`endLine`. One Markdown section with its subsections: `localFetch` `{"path":"<file>.md","matchString":["^## <Heading>$"],"regexEngine":"rust","block":true}` (escape regex characters in the heading); a literal `"## <Heading>"` also matches longer headings that contain it. Underline-style headings are content of the enclosing `#` section. For code, verify the declaration closes; follow its continuation or use the AST's `line`/`endLine`, never a guessed end.
-- On parser limits inspect `viewFallback` or `fileTooLarge`; use exact search rather than treating a missing outline as absence.
-- `localSearch` owners use `enclosing` indexes into `declarations`; a hit that declares a name points at its own row by `declaration`: read that row's line to end line instead of a guessed range. LSP locations group under `files[].path`. Read the returned span before citing it.
+- On parser limits inspect `viewFallback` (an outline not made) or `fileTooLarge`; use exact search rather than treating a missing outline as absence.
+- A `localSearch` hit ending `(in N)` or `(declares N)` points at row N of its file's `declarations`: read the line span that row states, or `block:true` at the hit line, never a guessed range. An LSP callers site already states its line and enclosing function.
 - `workspaceSymbol` takes `symbolName` and may return fuzzy candidates; confirm each at a source anchor.
 
 ## Scout: judge what you have not read

@@ -233,7 +233,7 @@ async function main() {
   }
   if (openedTabId) await confirmTabLoaded(cdp, line => console.error(line));
 
-  const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE);
+  const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE, PORT);
   const runLogFile = join(sessionMetaDir, 'run-history.json');
   const nowIso = new Date().toISOString();
   const baseMeta = {

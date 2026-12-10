@@ -27,13 +27,14 @@
 
 use super::blocking_cancellable;
 use super::failure::LspFailure;
+use foldhash::{HashMap, HashMapExt};
 use octocode_engine::search::text_search::search_cancellable;
 use octocode_engine::text::word_pattern;
 use octocode_engine::types::TextSearchOptions;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -57,8 +58,10 @@ mod scan;
 mod spelling_index;
 pub(super) use spelling_index::in_flight;
 mod text;
+#[cfg(test)]
+pub(super) use fingerprint::fingerprint as scope_fingerprint;
 use fingerprint::{Fingerprint, fingerprint};
-pub(super) use fingerprint::{same_file, written_since};
+pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
 pub(super) use paths::{
     canonical, canonical_root, canonical_uri, judged_files, widest_authorized_dir,
     with_canonical_memo, with_judged_files,
@@ -160,6 +163,11 @@ pub struct Scope {
     /// Canonical files the language server's answer covers (listed, or
     /// verified as importers), recorded by the operation.
     answered: Mutex<BTreeSet<String>>,
+    /// Canonical files the answer cites whose text the read policy withheld
+    /// (outside its roots, withheld by name, or gone when the answer was
+    /// read): they cover nothing, but one removed while the page ran
+    /// unsettles its revision ([`Self::cited_removed`]).
+    withheld_citations: Mutex<BTreeSet<String>>,
     /// How a text-scan file uses a symbol (in code, only in comments or
     /// strings, or out of the declaration's reach), by symbol and canonical
     /// path; see [`Self::text_only_files`].
@@ -179,7 +187,7 @@ pub struct Scope {
     dependents: std::sync::OnceLock<Dependents>,
     /// Language server discovery of the request: what roots each scanned
     /// file's own server ([`Self::project_root_of`]).
-    discovery: octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: octocode_lsp::config::LspDiscoveryOptions,
     /// What the server resolved at the anchor of an empty type answer
     /// ([`Self::note_anchor_resolved`]).
     anchor_resolved: std::sync::OnceLock<AnchorResolved>,
@@ -225,13 +233,14 @@ impl Scope {
             question: std::sync::OnceLock::new(),
             walked: Mutex::new(None),
             answered: Mutex::new(BTreeSet::new()),
+            withheld_citations: Mutex::new(BTreeSet::new()),
             code_uses: Arc::new(Mutex::new(HashMap::new())),
             site: Mutex::new(None),
             reach: Arc::new(Mutex::new(None)),
             listed: Mutex::default(),
             gaps: Mutex::new(None),
             dependents: std::sync::OnceLock::new(),
-            discovery: octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+            discovery: octocode_lsp::config::LspDiscoveryOptions::default(),
             anchor_resolved: std::sync::OnceLock::new(),
         }
     }
@@ -334,6 +343,12 @@ impl Scope {
         Ok(found)
     }
 
+    /// The key of the canonical file `path` in this scope's fingerprint
+    /// entries.
+    pub(super) fn entry_key(&self, path: &str) -> String {
+        fingerprint::entry_key(Path::new(&self.root), Path::new(path))
+    }
+
     /// The directories the fingerprint walk covers whole.
     pub(super) fn fingerprint_roots(&self) -> Vec<PathBuf> {
         fingerprint::walked_roots(Path::new(&self.root), self.server_root.as_deref())
@@ -346,7 +361,7 @@ impl Scope {
             server_root: self.server_root.clone(),
             include: self.include.clone(),
             cargo_caches_unloaded: self.cargo_caches_unloaded,
-            global_ignore: self.global_ignore,
+            global_ignore: self.global_ignore.clone(),
         }
     }
 }
@@ -384,7 +399,7 @@ impl WalkInputs {
                 server_root: self.server_root.as_deref(),
                 include: &self.include,
                 cargo_caches_unloaded: self.cargo_caches_unloaded,
-                global_ignore: self.global_ignore,
+                global_ignore: self.global_ignore.clone(),
             },
             observed,
             stopped,

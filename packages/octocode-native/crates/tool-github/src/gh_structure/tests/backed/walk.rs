@@ -86,13 +86,14 @@ async fn tree_pattern_finds_paths_by_name_at_any_depth() {
         })))
         .mount(&server)
         .await;
-    // Globs read paths below the listed path; the row stays repo-relative.
+    // Globs read paths below the listed path; rows name repository paths.
     let mut under = find("routing.py");
     under["path"] = json!("starlette");
     let under = run(&server, under)
         .await
         .expect("glob relative to the listed path");
     assert_eq!(under.data["summary"]["fileCount"], 1);
+    assert_eq!(under.data["path"], "starlette");
     assert_eq!(
         under.data["files"],
         json_fixture(r#"["starlette/routing.py (3)"]"#)
@@ -222,7 +223,7 @@ async fn an_include_that_restates_path_leads_to_the_path_relative_globs() {
     );
     let hints = out.data["hints"].to_string();
     // The related request's globs, relative to path, list what they name:
-    // the rows stay repo-relative.
+    // the rows are named from that path.
     let mut relative = broaden["input"]["queries"][0].clone();
     relative
         .as_object_mut()
@@ -231,7 +232,7 @@ async fn an_include_that_restates_path_leads_to_the_path_relative_globs() {
     let listed = run(&server, relative).await.expect("relative globs");
     let rows = listed.data["files"].to_string();
     assert!(
-        rows.contains("routing.py") && rows.contains("a.py") && rows.contains("starlette"),
+        rows.contains("routing.py") && rows.contains("a.py") && listed.data["path"] == "starlette",
         "{}",
         listed.data
     );
@@ -336,10 +337,9 @@ async fn deep_tree_is_fetched_once_at_the_resolved_commit() {
 async fn committed_build_output_names_are_listed_and_walked() {
     let expected = json_fixture(
         r#"[
-            {
-                "dir": ".",
-                "files": ["app.rs (3)", "coverage/", "node_modules/"]
-            },
+            "app.rs (3)",
+            "coverage/",
+            "node_modules/",
             "coverage/coverage.go (2)",
             "node_modules/kept.rs (4)"
         ]"#,
@@ -471,9 +471,10 @@ async fn committed_build_output_names_are_listed_and_walked() {
     assert!(out.data.get("omitted").is_none(), "{}", out.data);
 }
 
-/// A one-level listing reads the root's own git tree, so a symlink is
-/// typed by its mode there as in a deep listing: named, not listed as a
-/// file the Contents API would type `file`.
+/// A one-level listing reads the root's own git tree (recursive, so each
+/// folder states what it holds), so a symlink is typed by its mode there as
+/// in a deep listing: named, not listed as a file the Contents API would
+/// type `file`.
 #[tokio::test]
 async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     let server = MockServer::builder().start().await;
@@ -508,6 +509,22 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
         json!({"sha":"c".repeat(40),"truncated":false,"tree":entries}),
     )
     .await;
+    // The recursive tree lists the folder's entries too, as GitHub's does.
+    let mut recursive = entries.as_array().expect("entries").clone();
+    recursive.extend([
+        json!({"path":"src/lib.rs","type":"blob","mode":"100644","size":7}),
+        json!({"path":"src/link.rs","type":"blob","mode":"120000","size":6}),
+    ]);
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{TREE_SHA}")))
+        .and(wiremock::matchers::query_param("recursive", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"sha":"c".repeat(40),"truncated":false,"tree":recursive})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .and(wiremock::matchers::path_regex(format!(
             "/git/trees/{TREE_SHA}(:|%3A)src$"
@@ -549,14 +566,8 @@ async fn a_one_level_listing_types_symlinks_like_a_deep_one() {
     .expect("root level");
     assert_eq!(
         root.data["files"],
-        json_fixture(
-            r#"[
-                {
-                    "dir": ".",
-                    "files": [".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/"]
-                }
-            ]"#
-        ),
+        // One level reads no folder below it: `src/` states no count.
+        json_fixture(r#"[".env (link)", "CHANGELOG.md (link)", "README.md (5)", "src/"]"#),
         "{}",
         root.data
     );
@@ -693,12 +704,13 @@ async fn a_deep_listing_of_a_directory_reads_that_directorys_tree_once() {
     )
     .await
     .expect("directory tree");
+    // Each entry named by its repository path, never from the row's `path`.
     assert_eq!(
         out.data["files"],
         json_fixture(
             r#"[
                 {"dir": "src", "files": ["lib.rs (7)", "util/"]},
-                {"dir": "src/util", "files": ["deep.rs (3)", "more/"]}
+                {"dir": "src/util", "files": ["deep.rs (3)", "more/ (1)"]}
             ]"#
         ),
         "{}",

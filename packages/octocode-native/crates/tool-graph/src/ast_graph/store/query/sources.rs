@@ -222,7 +222,7 @@ impl Graph {
             .filter(|_| occurrence_rows)
             .into_iter()
             .flatten();
-        let policy = paths.withholding_credentials();
+        let policy = paths;
         let mut checked = std::collections::HashSet::new();
         for path in snapshots
             .chain(occurrences)

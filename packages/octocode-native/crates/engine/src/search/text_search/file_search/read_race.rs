@@ -11,6 +11,14 @@ pub type ReadRace = (std::path::PathBuf, Box<dyn FnMut(u64) -> bool + Send>);
 /// The writes [`during_read`] makes, by canonical source path.
 pub static DURING_SEARCH_READ: std::sync::Mutex<Vec<ReadRace>> = std::sync::Mutex::new(Vec::new());
 
+/// Whether any read-race test hook is currently registered.
+pub(in super::super) fn is_active() -> bool {
+    !DURING_SEARCH_READ
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+}
+
 /// Makes the write registered for `path`, if any, the read at `offset`.
 pub(super) fn during_read(path: &std::path::Path, offset: u64) {
     let mut races = DURING_SEARCH_READ

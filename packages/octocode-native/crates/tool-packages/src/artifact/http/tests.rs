@@ -197,7 +197,7 @@ async fn a_malformed_body_is_not_cached_and_the_retry_reads_again() {
 mod kept_answers {
     use super::super::*;
     use octocode_github::{Partition, SavedAnswer, SavedAnswers};
-    use octocode_runtime_base::providers::saved_answers::{KeptAnswers, ReusedSince};
+    use octocode_providers::saved_answers::{KeptAnswers, ReusedSince};
     use std::sync::Mutex;
 
     /// Answers each read with the next scripted answer and records what asked.
@@ -432,7 +432,7 @@ mod kept_answers {
 
     #[tokio::test]
     async fn an_uncacheable_replacement_forgets_the_superseded_answer() {
-        for cache_control in ["no-store", "no-cache", ""] {
+        for cache_control in ["no-store", "no-cache"] {
             let http = Scripted::new(vec![
                 (200, "{\"v\":1}", &[("etag", "\"e\"")]),
                 (200, "{\"v\":2}", &[("cache-control", cache_control)]),
@@ -522,5 +522,163 @@ mod kept_answers {
             ],
             "the undecoded answer gave no validator, and the 404 dropped the kept one"
         );
+    }
+
+    /// An answer that states no lifetime and no validator (crates.io sends
+    /// neither) answers a repeat within the search window, and the reuse is
+    /// disclosed: nothing vouches for it but its age.
+    #[tokio::test]
+    async fn an_answer_stating_no_lifetime_answers_within_the_window_disclosed() {
+        let http = Scripted::new(vec![(200, "{\"v\":1}", &[])]);
+        let answers = KeptAnswers::new(None);
+        let reused = ReusedSince::default();
+        read(&http, &answers, &reused, None).await.unwrap();
+        assert_eq!(reused.get(), None, "sent now: nothing to disclose");
+        let again = read(&http, &answers, &reused, None).await.unwrap().unwrap();
+        assert_eq!(again["v"], 1);
+        assert_eq!(http.asked(), [None], "the repeat sent nothing");
+        assert!(reused.get().is_some(), "the window's reuse is disclosed");
+    }
+
+    /// npm's CDN serves download counts with an `Age` past their own
+    /// `max-age`: no stated lifetime lets one answer again, and a validator
+    /// would ask every call. A count answers within the search window
+    /// whatever freshness it states, disclosed; any other read asks.
+    #[tokio::test]
+    async fn a_count_stale_at_receipt_answers_within_the_window_disclosed() {
+        let stale: &[(&str, &str)] = &[
+            ("cache-control", "public, max-age=300"),
+            ("age", "1660"),
+            ("last-modified", "Thu, 10 Dec 2026 10:12:37 GMT"),
+        ];
+        let http = Scripted::new(vec![(200, "{\"zod\":{\"downloads\":1}}", stale)]);
+        let answers = KeptAnswers::new(None);
+        let reused = ReusedSince::default();
+        let budget = budget();
+        let client = RegistryClient {
+            answers: Some(&answers),
+            reused: &reused,
+            ..RegistryClient::new(&http, &budget)
+        };
+        let url = url::Url::parse("https://registry.invalid/zod").unwrap();
+        let counts = || client.counts(octocode_contract_types::ArtifactType::Npm, url.clone());
+        counts().await.unwrap();
+        assert_eq!(reused.get(), None);
+        let again = counts().await.unwrap().unwrap();
+        assert_eq!(again["zod"]["downloads"], 1);
+        assert_eq!(http.asked(), [None], "the repeat sent nothing");
+        assert!(reused.get().is_some(), "the window's reuse is disclosed");
+    }
+
+    /// A 404 the registry states a lifetime for (npm and deps.dev do) answers
+    /// a repeat within it unasked; one it states none for asks again.
+    #[tokio::test]
+    async fn a_404_the_registry_states_a_lifetime_for_answers_again_unasked() {
+        let http = Scripted::new(vec![
+            (404, "{}", &[("cache-control", "public, max-age=300")]),
+            (404, "{}", &[]),
+        ]);
+        let answers = KeptAnswers::new(None);
+        let reused = ReusedSince::default();
+        for _ in 0..3 {
+            assert_eq!(read(&http, &answers, &reused, None).await.unwrap(), None);
+        }
+        assert_eq!(http.asked(), [None], "the dated 404 answered both repeats");
+        assert_eq!(
+            reused.get(),
+            None,
+            "the origin vouched: nothing to disclose"
+        );
+        let undated = Scripted::new(vec![(404, "{}", &[]), (404, "{}", &[])]);
+        let answers = KeptAnswers::new(None);
+        for _ in 0..2 {
+            assert_eq!(read(&undated, &answers, &reused, None).await.unwrap(), None);
+        }
+        assert_eq!(
+            undated.asked(),
+            [None, None],
+            "an undated 404 is asked again"
+        );
+    }
+}
+
+mod kept_views {
+    use super::super::*;
+    use octocode_github::{Partition, SavedAnswers};
+    use octocode_providers::saved_answers::{KeptAnswers, ReusedSince};
+    use secrecy::SecretString;
+
+    /// Of a document, only its `name`.
+    const NAME: View = View {
+        name: "name only",
+        decode: |body| {
+            let document: serde_json::Value = serde_json::from_slice(body).ok()?;
+            Some(serde_json::json!({"name": document.get("name")?}))
+        },
+    };
+
+    fn document() -> serde_json::Value {
+        serde_json::json!({"name": "zod", "versions": {"1.0.0": {"dist": "x".repeat(4096)}}})
+    }
+
+    /// What is kept of a document read through a view is the view: a
+    /// repeat within the document's lifetime is answered by it, unasked and
+    /// undecoded again, and it holds none of what the view leaves out.
+    #[tokio::test]
+    async fn a_document_read_through_a_view_is_kept_as_the_view() {
+        let body = document().to_string();
+        let http = crate::artifact::test_http::RouteHttp::new()
+            .json("/zod", document())
+            .header("/zod", "cache-control", "public, max-age=300");
+        let answers = KeptAnswers::new(None);
+        let reused = ReusedSince::default();
+        let budget = crate::artifact::test_http::test_budget();
+        let client = RegistryClient {
+            answers: Some(&answers),
+            reused: &reused,
+            ..RegistryClient::new(&http, &budget)
+        };
+        let url = url::Url::parse("https://registry.invalid/zod").unwrap();
+        let read = || {
+            client.json_view(
+                octocode_contract_types::ArtifactType::Npm,
+                url.clone(),
+                true,
+                None,
+                None,
+                JSON,
+                NAME,
+            )
+        };
+        let first = read().await.unwrap();
+        let again = read().await.unwrap();
+        assert_eq!(first, Some(serde_json::json!({"name": "zod"})));
+        assert_eq!(again, first);
+        assert_eq!(http.targets().len(), 1, "the repeat sent nothing");
+        let scope = Partition::new(url.origin().ascii_serialization(), None::<&SecretString>)
+            .identity()
+            .to_owned();
+        let identity = format!("GET {url}\n{JSON}\nview {}", NAME.name);
+        let kept = SavedAnswers::load(&answers, &scope, &identity).expect("the view is kept");
+        assert!(
+            kept.answer.body.len() < body.len() / 10,
+            "the view, not the document: {} of {} bytes",
+            kept.answer.body.len(),
+            body.len()
+        );
+        // The whole document is another read: the view never answers it.
+        let whole = client
+            .json(
+                octocode_contract_types::ArtifactType::Npm,
+                url.clone(),
+                true,
+                None,
+                None,
+                JSON,
+            )
+            .await
+            .unwrap();
+        assert_eq!(whole, Some(document()));
+        assert_eq!(http.targets().len(), 2);
     }
 }

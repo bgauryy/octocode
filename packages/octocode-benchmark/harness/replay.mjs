@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { walk } from '../../../skills-dev/octocode-dev/scripts/walk.mjs';
-import { evidenceOf, missingFrom, rowsOf } from './evidence.mjs';
+import { evidenceOf, missingFrom, readHitsEvidence, rowsOf } from './evidence.mjs';
 import {
   CLI, HarnessError, cli, fill, isMain, isRecord, loadManifest, parseArgs, passPath, pool, questions, readTranscript, realGh, removeTree,
   removeTreeAndEmptyParents, runChild, runPath, sessionEnv, sha256File,
@@ -21,6 +21,9 @@ evidence items (file path + line number + text, match path + line, patch lines, 
 path; the reply envelope is left out) and compared twice:
   reachable    every item the base returns over all pages must be returned by the candidate over all pages;
   first reply  every item in the base's first reply must be in the candidate's first reply.
+Each side's items include the readHits reads its rows offer for hit lines a cut listing leaves out (walked too):
+a hit a candidate's cut moves from its listing to that read is still reached, and a listing's declaration is due
+only while the candidate lists a line inside it.
 A call fails when either comparison loses an item that --declare does not cover, or when the candidate's walk
 breaks the continuation contract where the base's did not. An item the base itself no longer returns on a second
 run is listed as unstable (a live provider answer moved) and does not fail the call.
@@ -94,9 +97,49 @@ function runner(bin, env) {
   };
 }
 
+/** The `readHits` reads a reply's rows offer for the hit lines their listing leaves out: [{index, call}]. */
+export function readHitsCalls(rows) {
+  const calls = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const next = row?.data?.next;
+    if (!isRecord(next)) continue;
+    for (const [key, call] of Object.entries(next))
+      if (/^readHits\d*$/.test(key) && isRecord(call) && typeof call.tool === 'string' && isRecord(call.input)) calls.push({ index: Number.isSafeInteger(row.index) ? row.index : 0, call });
+  }
+  return calls;
+}
+
 /**
- * One call on one build, walked to its end: {failed?, pages, chars, first, all, violations, rowErrors, partial}.
- * `first` and `all` are evidence maps of the first reply and of every page.
+ * The evidence of every `readHits` read `rows` offer, each walked to its end, as hits of the query that offered it
+ * ([`readHitsEvidence`]): a listing that leaves hit lines to that read still reaches them (docs/TOOL_DATA_CONTRACT.md,
+ * executable continuations). `schemaOf(tool)` gives a read tool's output schema.
+ */
+function readHitsOf(rows, { run, schemaOf, maxPages, replace }) {
+  const items = new Map();
+  for (const { index, call } of readHitsCalls(rows)) {
+    let walked;
+    try {
+      walked = walk({ tool: call.tool, input: call.input, run, schema: schemaOf(call.tool), maxPages });
+    } catch (error) {
+      if (error instanceof HarnessError || error.code === undefined) throw error;
+      continue;
+    }
+    for (const [item, texts] of readHitsEvidence(walked.results, index, { replace, queries: Array.isArray(call.input?.queries) ? call.input.queries : [] })) items.set(item, [...(items.get(item) ?? []), ...texts]);
+  }
+  return items;
+}
+
+/** `a` with every item of `b` added. */
+function union(a, b) {
+  const out = new Map(a);
+  for (const [item, texts] of b) out.set(item, [...(out.get(item) ?? []), ...texts]);
+  return out;
+}
+
+/**
+ * One call on one build, walked to its end: {failed?, pages, chars, first, all, listed, violations, rowErrors,
+ * partial}. `first` and `all` are evidence maps of the first reply and of every page, each with the `readHits` reads
+ * they offer; `listed` is every page's own evidence, without them.
  */
 export function observe({ tool, input, run, schema, maxPages, replace }) {
   let firstReply;
@@ -120,12 +163,23 @@ export function observe({ tool, input, run, schema, maxPages, replace }) {
     return { failed: `${error.code}: ${error.message}`, pages: 1, chars: 0, first: new Map(), all: new Map(), violations: [], rowErrors: [], partial: [] };
   }
   const whole = walked.violations.find(violation => ['badPage', 'pageError'].includes(violation.code) && violation.page === 1);
+  const schemas = new Map([[tool, schema]]);
+  const schemaOf = name => {
+    if (!schemas.has(name)) {
+      const ran = run(['schema', name, '--view', 'output', '--json']);
+      schemas.set(name, JSON.parse(ran.stdout));
+    }
+    return schemas.get(name);
+  };
+  const reads = rows => readHitsOf(rows, { run, schemaOf, maxPages, replace });
+  const listed = evidenceOf(walked.results, { queries, replace });
   return {
     failed: whole && `${whole.code}: ${whole.message}`,
     pages: walked.pages,
     chars: walked.replyChars,
-    first: evidenceOf(rowsOf(firstReply), { queries, replace }),
-    all: evidenceOf(walked.results, { queries, replace }),
+    first: union(evidenceOf(rowsOf(firstReply), { queries, replace }), reads(rowsOf(firstReply))),
+    all: union(listed, reads(walked.results)),
+    listed,
     violations: walked.violations,
     rowErrors: walked.rowErrors,
     partial: walked.partial,
@@ -144,8 +198,18 @@ export function compareCall({ tool, observeOn, declared = [] }) {
   const stats = side => ({ pages: side.pages, chars: side.chars, items: side.all.size, firstItems: side.first.size, rowErrors: side.rowErrors.length, partial: side.partial.length, failed: side.failed });
   const out = { status: 'same', base: stats(base), cand: stats(cand), lost: [], firstReplyLost: [], declared: [], unstable: [], contract: [] };
   if (base.failed) return { ...out, status: 'baseFailed' };
-  let lost = missingFrom(base.all, cand.all);
-  let firstLost = missingFrom(base.first, cand.first);
+  // A declaration states where a read around a listed hit ends: one whose span holds no line the candidate lists
+  // (its hits moved to the candidate's readHits read, which reaches them) is not due.
+  const due = item => {
+    const decl = / decl (.+):(\d+) \S+ \((?:.*?\bend (\d+))?/.exec(item);
+    if (!decl || !cand.listed) return true;
+    const [, file, start, end = start] = decl;
+    const q = item.slice(0, item.indexOf(' '));
+    for (let line = Number(start); line <= Number(end); line += 1) if (cand.listed.has(`${q} match ${file}:${line}`)) return true;
+    return false;
+  };
+  let lost = missingFrom(base.all, cand.all).filter(due);
+  let firstLost = missingFrom(base.first, cand.first).filter(due);
   if (lost.length || firstLost.length) {
     // A live answer can move between two runs: what the base itself no longer returns is not the candidate's loss.
     const again = observeOn('base');

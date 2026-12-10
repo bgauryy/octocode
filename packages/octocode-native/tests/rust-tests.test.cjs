@@ -39,7 +39,8 @@ if (testing && process.env.FAKE_MODE === 'fail') process.exit(1);
 if (testing && process.env.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 if (args[0] === 'test' && args.includes('--no-run')) {
   const dir = path.dirname(process.env.FAKE_BINARY);
-  console.log(JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file://' + dir + '#octocode-fake@1.0.0', manifest_path: path.join(dir, 'Cargo.toml'), target: { kind: ['lib'], name: 'octocode_fake' }, profile: { test: true }, executable: process.env.FAKE_BINARY, filenames: [], fresh: true }));
+  const kind = process.env.FAKE_KIND || 'lib';
+  console.log(JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file://' + dir + '#octocode-fake@1.0.0', manifest_path: path.join(dir, 'Cargo.toml'), target: { kind: [kind], name: 'octocode_fake' }, profile: { test: true }, executable: process.env.FAKE_BINARY, filenames: [], fresh: true }));
 }
 `;
 
@@ -134,10 +135,17 @@ test('test:dev runs only the crates it names, with the libtest arguments it was 
   assert.deepEqual(calls().map(call => call.args.slice(0, 2)), [['test', '--no-run']]);
   testRuns(calls(), env, 'test:dev');
   assert.deepEqual(binaries().map(record => record.args[0]), ['a_filter']);
+  for (const kind of ['bin', 'rlib']) {
+    const unitKind = await run({ ...env, FAKE_KIND: kind }, ['dev', '--crate', 'fake', '--lib', '--', `${kind}_unit`]).exited;
+    assert.equal(unitKind.code, 0, unitKind.output);
+  }
+  const integrationOnly = await run({ ...env, FAKE_KIND: 'test' }, ['dev', '--crate', 'fake', '--lib', '--', 'skipped_integration']).exited;
+  assert.equal(integrationOnly.code, 0, integrationOnly.output);
+  assert.deepEqual(binaries().map(record => record.args[0]), ['a_filter', 'bin_unit', 'rlib_unit'], '--lib runs lib, rlib and bin unit targets, never integration test targets');
   const unknown = await run(env, ['dev', '--crate', 'no-such-crate']).exited;
   assert.equal(unknown.code, 2, unknown.output);
   assert.match(unknown.output, /Unknown crate no-such-crate\. Crates: octocode-fake/);
-  assert.equal(binaries().length, 1, 'an unknown crate runs nothing');
+  assert.equal(binaries().length, 3, 'an unknown crate runs nothing');
   assert.deepEqual(slots(), []);
 });
 

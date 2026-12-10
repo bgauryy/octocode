@@ -16,6 +16,9 @@ pub(crate) enum View {
     CountLines,
     CountMatches,
     MatchOnly,
+    /// Whole files ranked for the words of `matchString` (the executor's
+    /// `relevance` module).
+    Relevance,
 }
 pub(crate) use octocode_contract_types::LocalSearchQueryMatchOnlyUnique as Unique;
 pub(crate) use octocode_contract_types::LocalSearchQueryMultiline as Multiline;
@@ -66,9 +69,6 @@ pub(crate) fn whole_word(q: &LocalSearchQuery) -> Option<bool> {
 pub(crate) fn default_excludes(q: &LocalSearchQuery) -> &Option<DefaultExcludes> {
     common!(q, default_excludes, default_excludes)
 }
-pub(crate) fn page(q: &LocalSearchQuery) -> u32 {
-    common!(q, page, saturating_u32(page.get()))
-}
 /// Rows per page (`limit`): hit rows in content and matchOnly views, files
 /// in the others; `None` cuts pages by the budget alone.
 pub(crate) fn limit(q: &LocalSearchQuery) -> Option<usize> {
@@ -85,8 +85,8 @@ pub(crate) fn max_depth(q: &LocalSearchQuery) -> Option<u32> {
         max_depth.map(|depth| saturating_u32(depth.get()).saturating_sub(1))
     )
 }
-/// Candidates, in walk order, the paused windows of a PCRE2 search searched
-/// (see [`super::window`]).
+/// Rows (files in list views) the pages before listed: where a ranked
+/// scan's page starts, and what a streamed walk's pages showed so far.
 pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,
@@ -95,7 +95,8 @@ pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     )
 }
 /// Candidates, in walk order, before the first file a streamed page has not
-/// shown whole (see [`super::streamed`](super::executor::streamed)).
+/// shown whole (see [`super::streamed`](super::executor::streamed)), or
+/// that the paused windows of a PCRE2 search searched (see [`super::window`]).
 pub(crate) fn walk_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,
@@ -152,23 +153,19 @@ pub(crate) fn view(q: &LocalSearchQuery) -> View {
             LocalSearchQueryFilesView::FilesWithout => View::FilesWithout,
             LocalSearchQueryFilesView::CountLines => View::CountLines,
             LocalSearchQueryFilesView::CountMatches => View::CountMatches,
+            LocalSearchQueryFilesView::Relevance => View::Relevance,
         },
     }
 }
 /// The value a matchOnly row leaves out of its spans: the query's one
 /// `matchString` term, so a span equal to it states only where it is and a
 /// reader takes the text from the request. `None` for another view, several
-/// terms, or a term the output gate would not serve as written (a span
-/// showing it would be redacted, never the term).
+/// terms. The shared input gate already refused credential-bearing terms.
 pub(crate) fn derived_value(q: &LocalSearchQuery) -> Option<&str> {
     let [term] = patterns(q).0.as_slice() else {
         return None;
     };
-    (view(q) == View::MatchOnly
-        && octocode_runtime_base::security::ContentSecurity::new()
-            .sanitize_leaf(term.as_str())
-            .is_none())
-    .then_some(term.as_str())
+    (view(q) == View::MatchOnly).then_some(term.as_str())
 }
 pub(crate) fn multiline(q: &LocalSearchQuery) -> Multiline {
     common!(q, multiline, *multiline)
@@ -249,7 +246,7 @@ pub(crate) fn case_sensitive(q: &LocalSearchQuery, term: &str) -> bool {
 /// The alternation of `entries`, each keeping the query's case rule for
 /// itself and escaped unless the query is a regex.
 fn alternation_of<'a>(q: &LocalSearchQuery, entries: impl Iterator<Item = &'a str>) -> String {
-    octocode_tools_shared::match_list::alternation(
+    crate::match_list::alternation(
         entries.map(|entry| (entry, case_sensitive(q, entry))),
         regex_mode(q) != RegexEngine::Literal,
     )

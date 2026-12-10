@@ -7,7 +7,9 @@ use serde_json::Value;
 /// A `staleSnapshot` row: its pages describe a source that changed, so the
 /// walk starts again. `next.restart` is the row's own query without its
 /// private progress, a required continuation; a related call restating it
-/// is dropped, so the restart never reads as optional work.
+/// is dropped, so the restart never reads as optional work. (Another
+/// `restart` code's recovery is not its own query: a graph snapshot of
+/// another analysis version rebuilds through its `related` graphBuild.)
 pub fn require_restart(tool: ToolId, data: &mut Value, query: &Value) {
     if crate::id::error_code_of(data) != Some(ErrorCode::StaleSnapshot) || !query.is_object() {
         return;

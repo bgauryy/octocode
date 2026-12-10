@@ -737,3 +737,53 @@ fn a_limit_beyond_the_github_window_holds_only_the_process_that_received_it() {
     assert_eq!(peer.blocked("core", &config), None);
     assert_eq!(peer.blocked("graphql", &config), None);
 }
+
+/// A key with no state directory mirrors nothing: the refresh before each
+/// admission ends at once, with no hop to the blocking pool.
+#[tokio::test]
+async fn a_key_without_a_state_dir_refreshes_in_place() {
+    use futures_util::FutureExt as _;
+    let budget = GitHubBudget::with_config(ExecutorConfig::relaxed());
+    let state = budget.key_state(&LimiterKey::new("in-memory.example", None), None);
+    assert!(state.refresh_off_thread().now_or_never().is_some());
+}
+
+/// One process serving two homes (the CLI's warm server) mirrors each
+/// home's facts to that home's own file: a key's state attached to one
+/// home's directory never writes, locks or names another home's.
+#[test]
+fn each_home_mirrors_its_own_state_file() {
+    let (one, two) = (
+        tempfile::tempdir().expect("home one"),
+        tempfile::tempdir().expect("home two"),
+    );
+    let key = LimiterKey::new("ghe.example", Some("tok"));
+    let budget = GitHubBudget::relaxed();
+    drop(budget.key_state(&key, Some(one.path())));
+    budget
+        .key_state(&key, Some(two.path()))
+        .cool_down(now_ms() + 30_000);
+    assert!(
+        two.path().join(key.file_name()).exists(),
+        "the second home's own file"
+    );
+    assert!(
+        !one.path().join(key.file_name()).exists(),
+        "not the first home's"
+    );
+}
+
+/// A state directory removed under a live process (a home deleted while the
+/// warm server keeps its runtime) is created again before its lock is
+/// opened: the write lands, and no warning names a missing lock.
+#[test]
+fn a_removed_state_directory_is_created_again_for_the_next_write() {
+    let home = tempfile::tempdir().expect("home");
+    let dir = home.path().join("ratelimit");
+    let key = LimiterKey::new("ghe.example", Some("tok"));
+    let budget = GitHubBudget::relaxed();
+    let state = budget.key_state(&key, Some(&dir));
+    std::fs::remove_dir_all(&dir).expect("removed");
+    state.cool_down(now_ms() + 30_000);
+    assert!(dir.join(key.file_name()).exists(), "written again");
+}

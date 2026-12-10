@@ -39,12 +39,13 @@ async fn repo_scoped_hits_list_every_occurrence_with_line_numbers() {
         .expect("routing row");
     assert_eq!(
         listing(routing),
-        json_fixture(
-            r#"[
+        json!(
+            [
                 "1\tfrom h import wrap_app",
                 "4\t    await wrap_app(app)(scope)",
                 "7\t    await wrap_app(s)(scope)"
-            ]"#
+            ]
+            .map(octocode_runtime_base::response::numbered::fixture_rows)
         ),
         "{data}"
     );
@@ -93,11 +94,20 @@ async fn complete_long_and_many_hits_need_no_recovery_read() {
             .expect("lines")
             .clone()
     };
-    assert_eq!(lines("src/handler.py"), vec![json!(format!("1\t{long}"))]);
+    assert_eq!(
+        lines("src/handler.py"),
+        vec![json!(
+            octocode_runtime_base::response::numbered::fixture_rows(&format!("1\t{long}"))
+        )]
+    );
     assert_eq!(
         lines("src/routing.py"),
         (1..=25)
-            .map(|n| json!(format!("{n}\twrap_app()")))
+            .map(
+                |n| json!(octocode_runtime_base::response::numbered::fixture_rows(
+                    &format!("{n}\twrap_app()")
+                ))
+            )
             .collect::<Vec<_>>()
     );
     assert!(out.data["next"].get("readHits").is_none());
@@ -137,7 +147,14 @@ async fn fully_shown_hit_files_get_no_hit_read() {
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["path"] == file))
             .unwrap_or_else(|| panic!("{file}: {}", out.data));
-        assert_eq!(listing(row), json!([line]), "{}", out.data);
+        assert_eq!(
+            listing(row),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                line
+            )]),
+            "{}",
+            out.data
+        );
     }
     assert!(out.data.to_string().contains(TREE_SHA), "{}", out.data);
 }
@@ -317,22 +334,27 @@ async fn context_lines_surround_hits_and_rows_carry_no_matches() {
     };
     assert_eq!(
         lines_of("src/handler.py"),
-        json_fixture(r#"["2\t", "3\tdef wrap_app(app):", "4\t    return app"]"#),
+        // The hit lines are selected rows, the lines around them context rows.
+        json!(
+            ["2-\t", "3\tdef wrap_app(app):", "4-\t    return app"]
+                .map(octocode_runtime_base::response::numbered::fixture_rows)
+        ),
         "{data}"
     );
     // Windows 1-2, 4-6 and 8-9 touch but never repeat a line.
     assert_eq!(
         lines_of("src/routing.py"),
-        json_fixture(
-            r#"[
+        json!(
+            [
                 "1\tfrom h import wrap_app",
-                "2\timport y",
-                "4\tasync def a():",
+                "2-\timport y",
+                "4-\tasync def a():",
                 "5\t    await wrap_app(app)(scope)",
-                "6\t    pass",
-                "8\tasync def b():",
+                "6-\t    pass",
+                "8-\tasync def b():",
                 "9\t    await wrap_app(s)(scope)"
-            ]"#
+            ]
+            .map(octocode_runtime_base::response::numbered::fixture_rows)
         ),
         "{data}"
     );
@@ -341,9 +363,12 @@ async fn context_lines_surround_hits_and_rows_carry_no_matches() {
     }
 }
 
-/// `matchedLines` appears only when context lines are listed beside the hits.
+/// A whole row names its hits by its rows' marks, with or without context
+/// listed beside them: every row of a plain listing is a selected hit row,
+/// and beside context the selected rows are exactly the hit lines (`N-` the
+/// context), so no `matchedLines` repeats them.
 #[tokio::test]
-async fn matched_lines_name_the_hits_only_when_context_is_listed() {
+async fn selected_rows_name_the_hits_beside_listed_context() {
     let server = MockServer::builder().start().await;
     mount_code_search(&server).await;
     mount_ref(&server, "HEAD").await;
@@ -367,6 +392,14 @@ async fn matched_lines_name_the_hits_only_when_context_is_listed() {
     .expect("search");
     for row in plain.data["files"].as_array().expect("files") {
         assert!(row.get("matchedLines").is_none(), "{row}");
+        for entry in row["matches"].as_array().expect("matches") {
+            let entry = entry.as_str().expect("a numbered row");
+            assert_eq!(
+                octocode_runtime_base::response::numbered::numbered_row(entry).map(|row| row.mark),
+                Some(octocode_runtime_base::response::numbered::Mark::Selected),
+                "{row}"
+            );
+        }
     }
     let out = run(
         &server,
@@ -383,24 +416,21 @@ async fn matched_lines_name_the_hits_only_when_context_is_listed() {
     .expect("search");
     let files = out.data["files"].as_array().expect("files");
     let matched = |path: &str| {
-        files
+        let row = files.iter().find(|row| row["path"] == path).expect("row");
+        assert!(row.get("matchedLines").is_none(), "{row}");
+        row["matches"]
+            .as_array()
+            .expect("matches")
             .iter()
-            .find(|row| row["path"] == path)
-            .map(|row| row["matchedLines"].clone())
-            .expect("row")
+            .filter_map(|entry| {
+                octocode_runtime_base::response::numbered::numbered_row(entry.as_str()?)
+            })
+            .filter(|row| row.mark == octocode_runtime_base::response::numbered::Mark::Selected)
+            .map(|row| row.line)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(
-        matched("src/handler.py"),
-        json_fixture(r#"[3]"#),
-        "{}",
-        out.data
-    );
-    assert_eq!(
-        matched("src/routing.py"),
-        json_fixture(r#"[1, 5, 9]"#),
-        "{}",
-        out.data
-    );
+    assert_eq!(matched("src/handler.py"), [3], "{}", out.data);
+    assert_eq!(matched("src/routing.py"), [1, 5, 9], "{}", out.data);
 }
 
 /// A hit whose blob the scan refuses (over the scan limit) is not silently

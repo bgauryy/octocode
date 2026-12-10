@@ -17,14 +17,24 @@ fn line(repeated: &str) -> String {
 fn walked(line: &str, pattern: &str) -> Vec<(u64, String)> {
     let root = tempfile::tempdir().expect("fixture directory");
     fs::write(root.path().join("one.txt"), format!("{line}\n")).expect("fixture");
-    let (walk, pages) = walk_search(
-        root.path(),
-        serde_json::json!({
-            "path": root.path(), "matchString": [pattern], "regexEngine": "rust",
-            "view": "matchOnly"
-        }),
-        Some(900),
+    let start = serde_json::json!({
+        "path": root.path(), "matchString": [pattern], "regexEngine": "rust",
+        "view": "matchOnly"
+    });
+    // A page of 600 chars, or half of what the walk's first default page
+    // publishes when that holds it whole: the spans cross page edges
+    // whatever a hit string takes.
+    let (_, whole) = walk_search(root.path(), start.clone(), None);
+    let published = octocode_runtime_base::test_support::published(
+        octocode_runtime_base::id::ToolId::LocalSearch,
+        &whole[0],
     );
+    let window = if whole.len() > 1 {
+        600
+    } else {
+        600.min(octocode_engine::json_size::utf16_units(&published).expect("measured") / 2)
+    };
+    let (walk, pages) = walk_search(root.path(), start, Some(window));
     assert!(pages.len() > 1, "the spans cross page edges");
     let mut rows: Vec<(u64, String)> = pages
         .iter()
@@ -45,7 +55,7 @@ fn walked(line: &str, pattern: &str) -> Vec<(u64, String)> {
 /// `value` without its redaction placeholders (a pattern's, or a span's bare
 /// one): the source text it shows.
 fn unmasked(value: &str) -> String {
-    octocode_engine::security::placeholder_regex()
+    octocode_security::placeholder_regex()
         .replace_all(value, "")
         .replace("[REDACTED]", "")
 }

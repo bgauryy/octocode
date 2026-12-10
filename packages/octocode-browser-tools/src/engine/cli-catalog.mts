@@ -210,6 +210,7 @@ export const connection = {
 
 export const launchValues = [
   '--port',
+  '--browser',
   '--url',
   '--profile',
   '--chromePath',
@@ -227,6 +228,7 @@ export const launchValues = [
   '--emulation',
   '--group',
   '--cookies',
+  '--remote',
   '--prune-days',
 ];
 /** Boolean `open` flags; --allow-origin takes a comma list. */

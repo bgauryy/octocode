@@ -2,6 +2,7 @@
 mod checkout;
 mod evict;
 mod git;
+pub mod history;
 mod pin;
 mod plan;
 mod precheck;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use validate::validate_query;
 
-use octocode_tools_shared::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, control};
+use crate::gh_git::{GitContext, GitError, GitRunRequest, GitSetup, PROACTIVE_AUTH_FLOOR, control};
 
 /// Clone storage is an execution prerequisite, before provider or Git work.
 pub fn require_persistent_storage(enabled: bool) -> Result<(), GitError> {
@@ -69,7 +70,8 @@ impl Sparse {
 }
 
 /// Where the checkout lives and what it holds; owner/repo are the caller's
-/// own input.
+/// own input. The row states it flat, beside `bytes` and `fileCount`, as
+/// every tool states its commit: only what a next step uses.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloneLocation {
@@ -81,8 +83,9 @@ pub struct CloneLocation {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub ref_: Option<String>,
     /// The sparse scope the checkout holds: the requested paths on disk, in
-    /// request order (a withheld credential file is in `skipped` alone);
-    /// absent on a full checkout.
+    /// request order (a withheld credential file is in `skipped` alone),
+    /// stated only when it is not every requested path; absent on a full
+    /// checkout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
     /// Repository symlinks in the checkout, each a plain file holding its
@@ -93,14 +96,23 @@ pub struct CloneLocation {
     /// leaves out, as ghStructure materialize does; absent when there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<Vec<String>>,
-    /// When the checkout of this commit was cloned.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// When the checkout of this commit was cloned. Never served:
+    /// `commitSha` pins what it holds, whenever it was fetched.
+    #[serde(skip)]
     pub cloned_at: Option<String>,
     /// The checkout was already on disk, verified unchanged, and nothing was
-    /// fetched: `clonedAt` is its first clone.
+    /// fetched: `cloned_at` is its first clone. Never served, as above.
+    #[serde(skip)]
     pub reused: bool,
-    /// Whether the runtime permits language servers to load fetched projects.
+    /// Whether the runtime permits language servers to load fetched
+    /// projects: stated only when it does (absent, lspSearch there is
+    /// refused, as the tool description says).
+    #[serde(skip_serializing_if = "is_false")]
     pub lsp_trust_fetched_code: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -109,7 +121,9 @@ pub struct CloneResult {
     pub bytes: u64,
     /// Regular files the checkout holds outside `.git` (symlinks not
     /// counted): the sparse `paths` scope's files, or the whole tree's.
+    #[serde(rename = "fileCount")]
     pub files: u64,
+    #[serde(flatten)]
     pub location: CloneLocation,
     /// Continuations into the local tools on the checkout.
     #[serde(
@@ -128,13 +142,14 @@ pub struct CloneResult {
 pub fn repository_not_found(query: &GhCloneRepoQuery) -> GitError {
     let (owner, repo) = (query.owner.as_str(), query.repo.as_str());
     GitError {
-        hints: vec![octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
-        calls: Some(Box::new(
-            octocode_tools_shared::gh_shared::repository_recovery(Some(owner), repo),
-        )),
+        hints: vec![crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()],
+        calls: Some(Box::new(crate::gh_shared::repository_recovery(
+            Some(owner),
+            repo,
+        ))),
         ..GitError::new(
             ErrorCode::NotFound,
-            octocode_tools_shared::gh_shared::repository_not_found_message(owner, repo),
+            crate::gh_shared::repository_not_found_message(owner, repo),
         )
     }
 }
@@ -186,7 +201,12 @@ pub async fn run(
     )
     .await;
     let pin = pin?;
-    prepared.map_err(CloneFailure::from)?;
+    let version = prepared.map_err(CloneFailure::from)?;
+    // A private repository answers git's anonymous first request 401: a git
+    // that can sends the credential with it instead, sparing that round trip
+    // on each network step. A public one is fetched anonymously first, as
+    // GitHub serves it.
+    let proactive_auth = pin.private && version >= PROACTIVE_AUTH_FLOOR;
     let decode = |error: octocode_contract_types::error::ConversionError| {
         CloneFailure::Clone(GitError::new(ErrorCode::InvalidInput, error.to_string()))
     };
@@ -204,18 +224,23 @@ pub async fn run(
     // The clone itself (lock, fetch, checkout, verification) blocks for as
     // long as git runs: off the runtime thread, so other requests go on.
     let mut result = setup
-        .off_runtime(move |context| execute_prepared(&pinned, context))
+        .off_runtime(move |context| {
+            let context = GitContext {
+                proactive_auth,
+                git_limiter: context.git_limiter.clone(),
+                ..*context
+            };
+            execute_prepared(&pinned, &context)
+        })
         .await
         .map_err(CloneFailure::from)?;
     result.location.ref_ = query.ref_.is_none().then_some(pin.label);
     if pin.renamed {
-        result
-            .warnings
-            .push(octocode_tools_shared::gh_shared::renamed_warning(
-                query.owner.as_str(),
-                query.repo.as_str(),
-                &(pin.owner, pin.repo),
-            ));
+        result.warnings.push(crate::gh_shared::renamed_warning(
+            query.owner.as_str(),
+            query.repo.as_str(),
+            &(pin.owner, pin.repo),
+        ));
     }
     Ok(result)
 }
@@ -239,10 +264,23 @@ fn check_control(context: &GitContext<'_>) -> Result<(), GitError> {
         .map_err(|_| GitError::new(ErrorCode::Cancelled, "Clone execution was cancelled"))
 }
 
+/// Movable ref `query` resolves before checking out a commit.
+pub fn warm_target(query: &serde_json::Value) -> Option<crate::gh_shared::WarmTarget> {
+    let query = serde_json::from_value::<GhCloneRepoQuery>(query.clone()).ok()?;
+    let target = crate::gh_shared::WarmTarget {
+        owner: query.owner.to_string(),
+        repo: query.repo.to_string(),
+        reference: query.ref_.as_ref().map(|r| r.as_str().to_owned()),
+        path: String::new(),
+    };
+    target.resolves().then_some(target)
+}
+
 fn hash(value: &str, characters: usize) -> String {
     let mut digest = octocode_engine::digest::HashWriter::default();
     digest.update(value.as_bytes());
-    hex::encode(digest.finalize())[..characters].to_owned()
+    let encoded = hex::encode(digest.finalize());
+    encoded.get(..characters).unwrap_or(&encoded).to_owned()
 }
 
 #[cfg(test)]

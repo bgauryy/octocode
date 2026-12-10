@@ -7,8 +7,9 @@
 //!    derives (a constant, another field, a template over one);
 //! 2. holders (F1, [`holder`]): a value every item of a holder's collections
 //!    shares, stated on the holder, innermost first, out to `data`; then the
-//!    declaration lists the plan names as outline strings ([`outline`], Q5),
-//!    joined here from the sealed leaves and never by a tool;
+//!    declaration lists the plan names as outline strings ([`outline`], Q5)
+//!    and its hit lists as hit strings ([`hits`]), joined here from the
+//!    sealed leaves and never by a tool;
 //! 3. the batch (F4, [`batch`]): warnings, keyed facts, shared row fields,
 //!    hints and merged related calls, stated once in the envelope.
 //!
@@ -20,6 +21,7 @@
 //! runs unchanged; `path` and `line` are never planned. Tools that cut their
 //! own pages price a row as the stage states it ([`apply_on`]).
 mod batch;
+mod hits;
 mod holder;
 mod omit;
 mod outline;
@@ -118,6 +120,28 @@ fn same_text(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Publishes each listing `tool`'s plan names (`hoistPlan.folders`) in the
+/// one folder-group form, in every result row of `structured`.
+pub fn folder_groups(tool: ToolId, structured: &mut Value) {
+    let plan = plan::of(tool);
+    if plan.folders.is_empty() {
+        return;
+    }
+    let rows = structured.get_mut("results").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        let Some(data) = row.get_mut("data") else {
+            continue;
+        };
+        for list in &plan.folders {
+            for found in list.matches(data).into_iter().rev() {
+                if let Some(Value::Array(files)) = data.pointer_mut(&found.pointer()) {
+                    crate::response::groups::folder_groups(files);
+                }
+            }
+        }
+    }
+}
+
 /// [`apply`] for one result row's `data`, as the stage states it before the
 /// batch step: a tool that sizes its rows before the response stage
 /// measures them as they are published.
@@ -154,9 +178,19 @@ pub fn apply_at(tool: ToolId, at: &str, item: &mut Value) {
 fn state_row(tool: ToolId, plan: &plan::Plan, data: &mut Value) {
     omit::apply(&plan.omit, data);
     omit::through(&plan.refs, &plan.omit, data);
+    // A files or count view states each file as one entry string, once the
+    // omitted values are out of it.
+    for list in &plan.summaries {
+        for found in list.matches(data).into_iter().rev() {
+            if let Some(Value::Array(files)) = data.pointer_mut(&found.pointer()) {
+                crate::response::groups::summary_strings(files);
+            }
+        }
+    }
     let context = page_context_fields(tool);
     holder::apply(&plan.holders, data, &|pointer| context.at(pointer));
     outline::apply(&plan.outline, data);
+    hits::apply(&plan.hits, data);
 }
 
 #[cfg(test)]

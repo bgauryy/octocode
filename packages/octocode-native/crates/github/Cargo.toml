@@ -7,13 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "GitHub protocol and bounded provider operations for Octocode"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
 
 # No doctests: nextest runs the tests (crates/runtime/Cargo.toml).
 [lib]
 doctest = false
 
 [dependencies]
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-contract-base = { path = "../contract-base" }
 base64 = { workspace = true }
 bytes = { workspace = true }

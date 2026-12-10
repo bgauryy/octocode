@@ -2,6 +2,25 @@
 use super::cursor::Cursor;
 use serde_json::Value;
 
+/// The automatic page of a call of `queries` queries that names no
+/// `responseChars`: one automatic page of `per_query` chars per query, so a
+/// batch shares the characters its queries would return as separate calls,
+/// without a turn per query. An explicit `responseChars` is the size of one
+/// reply page, whatever the batch.
+#[must_use]
+pub fn automatic_page(per_query: usize, queries: usize) -> usize {
+    per_query.saturating_mul(queries.max(1))
+}
+
+/// The page an automatic reply bounded by its own requests fills whole
+/// instead of a first page and a cursor (`pages::bounded`): two of its
+/// automatic `page`s. The bound is the page itself: a second page costs a
+/// turn worth more than the page it carries.
+#[must_use]
+pub fn bounded_page(page: usize) -> usize {
+    page.saturating_mul(2)
+}
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct ResponsePageOptions {
     #[serde(rename = "responseChars")]
@@ -41,13 +60,18 @@ impl ResponsePageOptions {
         self.paging = true;
     }
     pub fn pages(&self, structured: &Value, auto_page: usize) -> bool {
+        self.pages_measured(auto_page, || {
+            octocode_engine::json_size::utf16_units(structured).unwrap_or(0)
+        })
+    }
+    /// [`Self::pages`] of a response whose UTF-16 size `units` measures,
+    /// asked only when a budget applies.
+    pub fn pages_measured(&self, auto_page: usize, units: impl FnOnce() -> usize) -> bool {
         self.paging
             || self
                 .response_chars
                 .or((auto_page != 0).then_some(auto_page))
-                .is_some_and(|budget| {
-                    octocode_engine::json_size::utf16_units(structured).unwrap_or(0) > budget
-                })
+                .is_some_and(|budget| units() > budget)
     }
     pub(crate) fn auto_paginate(&mut self, structured: &Value, auto_page: usize) {
         if self.paging || self.fits_page {

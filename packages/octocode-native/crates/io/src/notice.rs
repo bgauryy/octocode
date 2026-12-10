@@ -15,7 +15,9 @@
 //! runtime's row work and row fan-out, the clasify and ranked-read workers,
 //! and the GitHub budget's blocking state writes. A notice raised outside
 //! every scope cannot name its call: when it is about the process
-//! ([`kind`]), every call in flight relays it; a notice about a request goes
+//! ([`kind`]), every call in flight relays it; one about state an owner
+//! keeps for its own calls (a runtime's GitHub rate-limit record) goes to the
+//! calls of that owner's [`Audience`] alone; a notice about a request goes
 //! only to stderr, never into an unrelated call's reply.
 
 use std::cell::RefCell;
@@ -106,19 +108,53 @@ fn scrubbed(text: String) -> String {
     }
 }
 
-/// The notice kinds about the whole process, not one call: each call in
-/// flight relays one raised outside every scope. Every other kind belongs to
-/// the call that raised it.
+/// Notice kinds raised by more than one crate. Only [`PROCESS`](kind)
+/// kinds are about the whole process, not one call: each call in flight
+/// relays one raised outside every scope. Every other kind belongs to the
+/// call that raised it, or to its owner's [`Audience`].
 pub mod kind {
-    /// The shared GitHub rate-limit record cannot be used; this process
-    /// paces alone.
+    /// A runtime's shared GitHub rate-limit record cannot be used; it paces
+    /// alone. Raised through that runtime's [`super::Audience`].
     pub const GITHUB_BUDGET_UNSHARED: &str = "github-budget-unshared";
     /// No GitHub credential and no usable credential store: requests run
     /// unauthenticated.
     pub const GITHUB_ANONYMOUS: &str = "github-anonymous";
 
     /// Every process-level kind.
-    pub(super) const PROCESS: &[&str] = &[GITHUB_BUDGET_UNSHARED, GITHUB_ANONYMOUS];
+    pub(super) const PROCESS: &[&str] = &[GITHUB_ANONYMOUS];
+}
+
+/// The calls one owner serves (a runtime's GitHub rate-limit state): where a
+/// notice about that owner's own state goes when code raises it outside
+/// every call, as a write that outlived its call does. A call joins while
+/// it uses the owner ([`Self::join_current`]) and leaves when its scope ends;
+/// another owner's calls never hear it.
+#[derive(Clone, Default)]
+pub struct Audience(Arc<Mutex<Vec<Weak<Notices>>>>);
+
+impl Audience {
+    /// Count the call running this code ([`Scope::current`]) among this
+    /// audience while its scope lives.
+    pub fn join_current(&self) {
+        let Some(scope) = Scope::current() else {
+            return;
+        };
+        let mut calls = lock(&self.0);
+        calls.retain(|call| call.strong_count() > 0);
+        if !calls
+            .iter()
+            .any(|call| std::ptr::eq(call.as_ptr(), Arc::as_ptr(&scope.0)))
+        {
+            calls.push(Arc::downgrade(&scope.0));
+        }
+    }
+
+    /// [`raise`] for this owner: in the current scope; outside every scope,
+    /// in each live call of this audience, never in another owner's.
+    pub fn raise(&self, kind: &'static str, text: impl Into<String>) {
+        let calls: Vec<_> = lock(&self.0).iter().filter_map(Weak::upgrade).collect();
+        raise_unscoped_to(kind, text, &calls);
+    }
 }
 
 /// The scopes of the calls in flight, for a process-level notice raised
@@ -236,12 +272,15 @@ pub fn progress_sink() -> Option<Progress> {
 }
 
 /// `work`, made to run in the caller's [`Scope`] on whichever thread runs
-/// it: how work handed to another thread keeps its call's notices.
+/// it: how work handed to another thread keeps its call's notices, result
+/// notes and cache-bypass state ([`crate::memo::is_cache_bypassed`]).
 pub fn carried<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
     let (scope, notes) = (Scope::current(), ResultNotes::current());
+    let bypass = crate::memo::is_cache_bypassed();
     move || {
         let _in = scope.as_ref().map(Scope::enter);
         let _noting = notes.as_ref().map(ResultNotes::enter);
+        let _bypass = crate::memo::enter_cache_bypass(bypass);
         work()
     }
 }
@@ -286,21 +325,30 @@ pub fn raise(kind: &'static str, text: impl Into<String>) {
     raise_among(kind, text, kind::PROCESS);
 }
 
+fn raise_among(kind: &'static str, text: impl Into<String>, process_kinds: &[&str]) {
+    let live: Vec<_> = if process_kinds.contains(&kind) {
+        lock(&LIVE).iter().filter_map(Weak::upgrade).collect()
+    } else {
+        Vec::new()
+    };
+    raise_unscoped_to(kind, text, &live);
+}
+
+/// Record `text` in the current scope, else in each of `unscoped`; say it on
+/// stderr once per process and kind.
 #[expect(
     clippy::print_stderr,
     reason = "the notice owner: stderr is where a notice is said"
 )]
-fn raise_among(kind: &'static str, text: impl Into<String>, process_kinds: &[&str]) {
+fn raise_unscoped_to(kind: &'static str, text: impl Into<String>, unscoped: &[Arc<Notices>]) {
     let text = scrubbed(text.into());
     match Scope::current() {
         Some(scope) => record(&scope.0, kind, &text),
-        None if process_kinds.contains(&kind) => {
-            let live: Vec<_> = lock(&LIVE).iter().filter_map(Weak::upgrade).collect();
-            for notices in live {
-                record(&notices, kind, &text);
+        None => {
+            for notices in unscoped {
+                record(notices, kind, &text);
             }
         }
-        None => {}
     }
     if lock(&PRINTED).insert(kind) {
         eprintln!("{}", as_note(&text));

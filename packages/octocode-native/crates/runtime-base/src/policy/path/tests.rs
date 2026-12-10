@@ -495,13 +495,12 @@ fn a_missing_path_with_a_repeated_folder_names_the_one_that_exists() {
     assert!(!other.message.contains("exists"), "{}", other.message);
 }
 
-/// A search or listing root that repeats a run of its folders is read as
-/// the one folder that exists without the repeat, and the read says which
-/// path was asked; asked strictly, the same path is missing and its error
-/// names that folder. A folder that really repeats its name is read as
-/// asked, and a missing path with no such reading stays missing.
+/// A missing search or listing root that repeats a run of its folders
+/// names the one folder that exists without the repeat. A folder that
+/// really repeats its name is read as asked, and a missing path with no
+/// such reading names none.
 #[test]
-fn a_root_with_a_repeated_folder_is_read_as_the_one_that_exists() {
+fn a_missing_root_with_a_repeated_folder_names_the_one_that_exists() {
     let dir = tempfile::tempdir().expect("workspace");
     let root = dir.path().canonicalize().expect("canonical workspace");
     std::fs::create_dir_all(root.join("python/django/utils")).expect("folders");
@@ -512,17 +511,9 @@ fn a_root_with_a_repeated_folder_is_read_as_the_one_that_exists() {
         ("python/python/django/utils", "python/django/utils"),
         ("python/django/python/django/utils", "python/django/utils"),
     ] {
-        let asked_at = root.join(asked);
-        let meant = paths.validate_meant(&asked_at).expect("read as meant");
-        assert_eq!(meant.path.canonical, root.join(read), "{asked}");
-        let repeated = meant.repeated.expect("the asked path");
-        assert_eq!(repeated, asked, "{asked}");
-        let warning = repeated_folder_warning(&paths.shown(&meant.path.canonical), &repeated);
-        assert!(
-            warning.contains(read) && warning.contains(asked),
-            "{warning}"
-        );
-        let strict = paths.validate(&asked_at).expect_err("missing as asked");
+        let strict = paths
+            .validate(root.join(asked))
+            .expect_err("missing as asked");
         assert_eq!(strict.code, PolicyErrorCode::NotFound);
         assert!(
             strict.message.contains(&format!("{read} exists")),
@@ -530,17 +521,60 @@ fn a_root_with_a_repeated_folder_is_read_as_the_one_that_exists() {
             strict.message
         );
     }
-    let real = paths
-        .validate_meant(root.join("real/real/src"))
-        .expect("exists");
-    assert_eq!(real.path.canonical, root.join("real/real/src"));
-    assert_eq!(real.repeated, None);
+    let real = paths.validate(root.join("real/real/src")).expect("exists");
+    assert_eq!(real.canonical, root.join("real/real/src"));
     let missing = paths
-        .validate_meant(root.join("python/flask"))
+        .validate(root.join("python/flask"))
         .expect_err("no reading");
     assert_eq!(missing.code, PolicyErrorCode::NotFound);
+    assert!(!missing.message.contains("exists"), "{}", missing.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn validated_metadata_is_the_canonical_entrys_and_refusals_are_unchanged() {
+    let root = fixture();
+    let file = root.join("source.rs");
+    std::fs::write(&file, "safe").expect("path policy test setup should succeed");
+    std::fs::create_dir(root.join("dir")).expect("path policy test setup should succeed");
+    std::os::unix::fs::symlink(&file, root.join("link.rs"))
+        .expect("path policy test setup should succeed");
+    std::fs::write(root.join(".env"), "TOKEN=x").expect("path policy test setup should succeed");
+    std::os::unix::fs::symlink(root.join(".env"), root.join("alias"))
+        .expect("path policy test setup should succeed");
+    let policy = PathPolicy::new(PathPolicyConfig {
+        workspace_root: Some(root.clone()),
+        ..Default::default()
+    })
+    .expect("path policy test setup should succeed");
+    let (validated, meta) = policy
+        .validate_with_metadata(root.join("link.rs"))
+        .expect("a link to a workspace file validates");
+    let on_disk = std::fs::symlink_metadata(&validated.canonical)
+        .expect("path policy test setup should succeed");
+    assert!(meta.is_file() && on_disk.is_file());
+    assert_eq!(meta.len(), on_disk.len());
+    assert!(
+        policy
+            .validate_with_metadata(root.join("dir"))
+            .expect("a directory validates")
+            .1
+            .is_dir()
+    );
+    // The same refusals as `validate`: a withheld file, by its name or a link.
+    for withheld in [root.join(".env"), root.join("alias")] {
+        let plain = policy.validate(&withheld).expect_err("withheld");
+        let with_meta = policy
+            .validate_with_metadata(&withheld)
+            .expect_err("withheld");
+        assert_eq!(plain.code, with_meta.code);
+        assert_eq!(plain.message, with_meta.message);
+    }
     assert_eq!(
-        Err(missing),
-        paths.validate(root.join("python/flask")).map(|_| ())
+        policy
+            .validate_read(root.join("dir"))
+            .expect_err("not a file")
+            .code,
+        PolicyErrorCode::NotRegular
     );
 }

@@ -129,6 +129,7 @@ fn call_edges_compact_to_per_file_call_rows() {
                             "symbolName": "load",
                             "kind": "function",
                             "line": 718,
+                            "endLine": 718,
                             "sites": [{"line": 729, "column": 24}],
                             "source": "recoveredFromReferences"
                         }
@@ -606,6 +607,10 @@ fn a_detail_that_only_names_the_place_is_left_out() {
         let fields = expected.as_object_mut().expect("caller");
         fields.remove("detail");
         fields.remove("path");
+        // Every call row states its span: a recorded caller named by its
+        // name range (no outline is read here) spans its one line.
+        let line = fields["line"].clone();
+        fields.entry("endLine").or_insert(line);
         assert_eq!(*call, expected, "only the detail leaves");
     }
     octocode_runtime_base::contracts::validate_output("lspSearch", &public_row(&row))
@@ -620,4 +625,45 @@ fn a_detail_that_only_names_the_place_is_left_out() {
         held["files"][0]["matches"][0]["detail"], "github.com/prometheus/prometheus/storage • Head",
         "{held}"
     );
+}
+
+/// A caller whose hierarchy item spans only its name line (clangd's index
+/// and gopls name a caller by its name range) still states its
+/// declaration's span: the end its file's outline gives, else its one line.
+/// Every call row states `endLine`, a one-line declaration's too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_caller_named_by_its_name_range_states_its_declaration_span() {
+    let (_dir, root, paths) = temp_workspace();
+    let file = root.join("a.ts");
+    std::fs::write(
+        &file,
+        "export function caller(\n  x: number,\n) {\n  return target(x);\n}\nexport function one() { return target(1); }\n",
+    )
+    .expect("source");
+    let path = file.to_string_lossy().into_owned();
+    let edge = |name: &str, line: u64, site: u64| {
+        serde_json::json!({
+            "from": {"symbolName": name, "kind": "function", "uri": format!("file://{path}"),
+                "path": path, "line": line, "column": 17},
+            "fromRanges": [{"line": site, "column": 10}],
+            "level": 1
+        })
+    };
+    let mut row = serde_json::json!({"operation": "callers", "matches": [
+        edge("caller", 1, 4),
+        edge("one", 6, 6),
+    ]});
+    state_call_end_lines(
+        &mut row,
+        &mut SourceCache::new(&paths),
+        &octocode_runtime_base::execution::cancel::NeverCancel,
+    )
+    .await;
+    compact_calls(&mut row, &[], &paths);
+    let rows = row["files"][0]["matches"].as_array().expect("call rows");
+    let spans = rows
+        .iter()
+        .map(|call| (call["line"].as_u64(), call["endLine"].as_u64()))
+        .collect::<Vec<_>>();
+    assert_eq!(spans, [(Some(1), Some(5)), (Some(6), Some(6))], "{row}");
 }

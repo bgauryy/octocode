@@ -157,12 +157,13 @@ fn only_a_github_saved_page_is_found_from_another_directory() {
         };
         let (_, retained) = first
             .page_replays
-            .insert(tool.as_str(), &cursor, replay, deadline);
+            .insert(tool.as_str(), &cursor, replay, deadline)
+            .expect("insert");
         assert!(retained, "{tool}");
         first.page_replays.store.clear_memory();
-        assert!(first.page_replays.get(&cursor).is_some(), "{tool}");
+        assert!(first.page_replays.get(tool, &cursor).is_some(), "{tool}");
         assert_eq!(
-            elsewhere.page_replays.get(&cursor).is_some(),
+            elsewhere.page_replays.get(tool, &cursor).is_some(),
             found,
             "{tool}"
         );

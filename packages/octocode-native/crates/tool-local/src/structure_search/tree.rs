@@ -59,6 +59,9 @@ super::listing::listing_fields!(StructureSearchQueryTree {
     fn broadening(&self) -> Self {
         self.clone()
     }
+    fn depth_limit(&self) -> Option<usize> {
+        Some(octocode_engine::num::saturating_usize(self.max_depth.get()))
+    }
     /// A file names no outline: the call leads to its read instead.
     fn check_root(
         &self,

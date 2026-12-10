@@ -1,8 +1,8 @@
 //! Reads of a renamed repository, and a path the tree lists but the read
 //! could not find.
 use super::*;
+use crate::gh_shared::test_support::{assert_leads_canonical, mount_renamed};
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::{assert_leads_canonical, mount_renamed};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -35,7 +35,7 @@ async fn a_read_of_a_renamed_repository_leads_canonically() {
     );
     assert_eq!(
         data["warnings"][0],
-        octocode_tools_shared::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
+        crate::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into())),
         "{data}"
     );
     assert_leads_canonical(data);

@@ -2,6 +2,11 @@
 //! the recovery read (the right operation, the listing that names the
 //! right item, the refs listing) and, for a ref that is not there, the
 //! default branch named (a comparison also retries there).
+use crate::gh_shared::failed_read::name_missing_owner;
+use crate::gh_shared::{
+    DefaultBranchRetry, GhFailure, default_branch_retry, failure_scope, renamed_warning,
+    repository_failure, repository_not_found, unresolved_refs, with_repo,
+};
 use octocode_contract_types::{GhGetHistoryItemQuery, GhSearchHistoryQuery};
 use octocode_github::{
     GitHubProvider, ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext,
@@ -9,15 +14,10 @@ use octocode_github::{
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::wire_query;
-use octocode_tools_shared::gh_shared::failed_read::name_missing_owner;
-use octocode_tools_shared::gh_shared::{
-    DefaultBranchRetry, GhFailure, default_branch_retry, failure_scope, renamed_warning,
-    repository_failure, repository_not_found, unresolved_refs, with_repo,
-};
 use serde_json::{Map, Value, json};
 
 /// The failure of a history-item read of `query` (its wire row): the
-/// shared history wording ([`octocode_tools_shared::gh_shared::history::history_failure`]),
+/// shared history wording ([`crate::gh_shared::history::history_failure`]),
 /// [`recovery`]'s lead and, for a missing ref, [`missing_ref`]'s message
 /// (and a comparison's `atDefaultBranch` retry). A bare 404 of a repository that does not
 /// resolve is the shared repository failure, whose leads search for it
@@ -88,7 +88,7 @@ pub(crate) async fn recover(
         )
         .into_boxed_str();
     }
-    let (message, hint) = octocode_tools_shared::gh_shared::history::history_failure(&error, false);
+    let (message, hint) = crate::gh_shared::history::history_failure(&error, false);
     let mut failure = GhFailure::new(error, message);
     if let Some(hint) = hint {
         failure = failure.hint(hint);
@@ -179,9 +179,7 @@ fn recovery(
             query.get("repo").and_then(Value::as_str),
         )
     {
-        return Some(
-            json!({"viewRefs": octocode_tools_shared::gh_shared::ref_recovery(owner, repo)}),
-        );
+        return Some(json!({"viewRefs": crate::gh_shared::ref_recovery(owner, repo)}));
     }
     if kind == ProviderErrorKind::NotFound
         && matches!(reason, None | Some(ProviderErrorReason::RefNotFound))
@@ -238,7 +236,7 @@ fn find_item(operation: Option<&str>, query: &Value) -> Option<Value> {
     let repo = query.get("repo").and_then(Value::as_str)?;
     let listing = Continuation::related_query(wire_query::<GhSearchHistoryQuery>(
         json!({"operation": search, "owner": owner, "repo": repo,
-            "limit": octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+            "limit": crate::gh_shared::RECOVERY_LIMIT}),
     )?)
     .build();
     Some(Value::Object(Map::from_iter([(name.to_owned(), listing)])))

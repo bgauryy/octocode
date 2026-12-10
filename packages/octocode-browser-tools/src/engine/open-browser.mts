@@ -2,8 +2,10 @@
 
 import { stopProxyFor } from './cdp-proxy.mjs';
 import { connectCDP } from './cdp-connection.mjs';
-import { spawn, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import { platform } from 'os';
+import { randomBytes } from 'crypto';
+import { pipeHostFileIn, readPipeHost } from './chrome-host-client.mjs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -29,8 +31,10 @@ import {
   bridgeStateFile,
   discoverDefaultBrowser,
   ensureDefaultBrowserBridge,
+  hasLiveDefaultBrowserBridge,
   stopDefaultBrowserBridge,
 } from './default-browser-bridge.mjs';
+import { defaultPortKey } from './port-lock.mjs';
 import {
   normalizeOrigin,
   originAndPath,
@@ -50,7 +54,14 @@ import {
   type Emulation,
 } from './emulation-state.mjs';
 import { errorMessage } from './error-message.mjs';
+import {
+  parseRemoteUrl,
+  redactRemoteUrl,
+  scrubRemote,
+} from './remote-browser.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
+import { cleanupFirefox, isFirefoxPort, openFirefox } from './firefox/open.mjs';
+import { cleanupSafari, isSafariPort, openSafari } from './safari/open.mjs';
 import {
   findChrome,
   removeDirWithRetry,
@@ -63,6 +74,9 @@ import {
 import {
   checkRunning,
   clearMatchingActiveSession,
+  clearSessionTmpState,
+  ensureSessionTmpDir,
+  sessionTmpRelDir,
   profileDirIn,
   readSession,
   removeMachineSession,
@@ -92,12 +106,51 @@ if (hasFlag('--help') || hasFlag('-h')) {
   process.exit(0);
 }
 
-const PORT = getArg('--port', '9222');
+// browser "firefox" has its own engine path (WebDriver BiDi); a cleanup follows the browser the port recorded.
+const BROWSER = getArg('--browser', 'chrome');
+if (BROWSER !== 'chrome' && BROWSER !== 'firefox' && BROWSER !== 'safari') {
+  console.log(
+    JSON.stringify({
+      status: 'ERROR',
+      message: `--browser needs chrome, firefox or safari, got ${BROWSER}`,
+    })
+  );
+  process.exit(1);
+}
+const CLEANUP = hasFlag('--cleanup');
+const PORT = hasFlag('--port')
+  ? getArg('--port', '9222')
+  : CLEANUP
+    ? defaultPortKey(process.cwd())
+    : '9222';
+if (BROWSER === 'firefox' || (CLEANUP && isFirefoxPort(process.cwd(), PORT)))
+  process.exit(
+    CLEANUP
+      ? await cleanupFirefox(
+          hasFlag('--port') ? argv : [...argv, '--port', PORT]
+        )
+      : await openFirefox(argv)
+  );
+if (BROWSER === 'safari' || (CLEANUP && isSafariPort(process.cwd(), PORT)))
+  process.exit(
+    CLEANUP
+      ? await cleanupSafari(
+          hasFlag('--port') ? argv : [...argv, '--port', PORT]
+        )
+      : await openSafari(argv)
+  );
 const PROFILE = getArg('--profile', 'Default');
 const URL_ARG = getArg('--url', '');
 const REAL_PROFILE = hasFlag('--profile');
 const DEFAULT_BROWSER = hasFlag('--default-browser');
 const ATTACH = hasFlag('--attach');
+// The remote browser URL usually holds an API key: it arrives on stdin (`--remote -`), never in argv.
+const REMOTE = hasFlag('--remote');
+const REMOTE_URL = REMOTE
+  ? getArg('--remote', '-') === '-'
+    ? readFileSync(0, 'utf8').trim()
+    : getArg('--remote', '')
+  : '';
 const EXPLICIT_VISIBLE =
   hasFlag('--no-headless') ||
   hasFlag('--visible') ||
@@ -109,8 +162,7 @@ const HEADLESS = EXPLICIT_VISIBLE
   ? false
   : EXPLICIT_HEADLESS
     ? true
-    : !(REAL_PROFILE || DEFAULT_BROWSER || ATTACH);
-const CLEANUP = hasFlag('--cleanup');
+    : !(REAL_PROFILE || DEFAULT_BROWSER || ATTACH || REMOTE);
 const DRY_RUN = hasFlag('--dry-run');
 const CHROME_PATH = getArg('--chromePath', '');
 const WINDOW_SIZE = getArg('--windowSize', HEADLESS ? '1280x720' : '');
@@ -173,7 +225,12 @@ function ok(payload: Record<string, unknown>) {
   console.log(JSON.stringify({ ...payload, ...runPruneIfRequested() }));
 }
 function err(message: string): never {
-  console.log(JSON.stringify({ status: 'ERROR', message }));
+  console.log(
+    JSON.stringify({
+      status: 'ERROR',
+      message: scrubRemote(message, REMOTE_URL),
+    })
+  );
   process.exit(1);
 }
 
@@ -208,6 +265,17 @@ function writeSession(pid: number | undefined, wsUrl?: string) {
 }
 
 function killChromeTree(pid: number, sig: NodeJS.Signals): boolean {
+  if (platform() === 'win32' && pid > 0) {
+    try {
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+      return true;
+    } catch {
+      // Fall through to process.kill if taskkill failed or process already exited.
+    }
+  }
   if (platform() !== 'win32' && pid > 1) {
     try {
       process.kill(-pid, sig);
@@ -231,6 +299,36 @@ async function disposeGroupContexts(): Promise<number> {
   }
 }
 
+/** Stops the pipe host of this port when its command line is the host script; removes its record. */
+async function stopPipeHost(stateDir: string) {
+  const file = pipeHostFileIn(stateDir, PORT);
+  const info = readPipeHost(PORT, dirname(dirname(dirname(dirname(stateDir)))));
+  if (info && platform() !== 'win32') {
+    let command = '';
+    try {
+      command = execFileSync(
+        'ps',
+        ['-p', String(info.hostPid), '-o', 'command='],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }
+      );
+    } catch {}
+    if (command.includes('chrome-pipe-host')) {
+      for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
+        try {
+          process.kill(info.hostPid, sig);
+        } catch {
+          break;
+        }
+        if (await waitForExit(info.hostPid, 1500)) break;
+      }
+    }
+  }
+  rmSync(file, { force: true });
+}
+
 async function cleanupSession() {
   // A proxy forwards to this browser; it must not outlive it. A dry run changes nothing.
   if (!DRY_RUN) await stopProxyFor(PORT, CHROME_STATE_DIR);
@@ -238,8 +336,25 @@ async function cleanupSession() {
     !DRY_RUN && (await stopDefaultBrowserBridge(PORT, CHROME_STATE_DIR));
   const disposedContexts = await disposeGroupContexts();
   let session = readSession(SESSION_FILE);
+  if (
+    DRY_RUN &&
+    !session &&
+    hasLiveDefaultBrowserBridge(PORT, CHROME_STATE_DIR)
+  ) {
+    ok({
+      status: 'CLEANUP_DRY_RUN',
+      port: PORT,
+      defaultBrowserBridge: true,
+      wouldStopBridge: true,
+      wouldKill: false,
+      userBrowserPreserved: true,
+      workspace: WORKSPACE,
+    });
+    return;
+  }
   if (stoppedBridge && !session) {
     clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
+    clearSessionTmpState(CHROME_STATE_DIR, PORT);
     removeSessionMeta(PORT, WORKSPACE);
     ok({
       status: 'CLEANED_UP',
@@ -309,8 +424,10 @@ async function cleanupSession() {
     try {
       rmSync(sessionFile, { force: true });
     } catch {}
+    await stopPipeHost(dirname(sessionFile));
     removeMachineSession(PORT);
     clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
+    clearSessionTmpState(CHROME_STATE_DIR, PORT);
     removeSessionMeta(PORT, WORKSPACE);
     ok({
       status: 'STALE_SESSION_REMOVED',
@@ -359,6 +476,7 @@ async function cleanupSession() {
     }
     await waitForExit(session.pid, 1000);
   }
+  await stopPipeHost(dirname(sessionFile));
 
   if (session.profileDir && existsSync(session.profileDir)) {
     try {
@@ -374,6 +492,7 @@ async function cleanupSession() {
   } catch {}
   removeMachineSession(PORT);
   clearMatchingActiveSession(CHROME_STATE_DIR, PORT);
+  clearSessionTmpState(CHROME_STATE_DIR, PORT);
   removeSessionMeta(PORT, WORKSPACE);
   removeStoredLocalStorage(PORT, WORKSPACE);
   if (
@@ -382,6 +501,7 @@ async function cleanupSession() {
     existsSync(owner.workspace)
   ) {
     clearMatchingActiveSession(stateDirFor(owner.workspace), PORT);
+    clearSessionTmpState(stateDirFor(owner.workspace), PORT);
     removeSessionMeta(PORT, owner.workspace);
   }
   console.error('[BROWSER] Session cleaned up');
@@ -566,6 +686,36 @@ function runCookieImport(): {
   };
 }
 
+if (REMOTE) {
+  if (!ACKNOWLEDGE)
+    err(
+      "--remote needs --acknowledge (acknowledge: true): a remote browser is a third party that receives the pages, cookies and typed input of this session; only with the user's explicit consent"
+    );
+  try {
+    parseRemoteUrl(REMOTE_URL);
+  } catch (e) {
+    err(errorMessage(e));
+  }
+  const disallowed = [
+    (EXPLICIT_HEADLESS || EXPLICIT_VISIBLE) && '--headless',
+    ATTACH && '--attach',
+    DEFAULT_BROWSER && '--default-browser',
+    HAS_COOKIES && '--cookies',
+    NO_SANDBOX && '--no-sandbox',
+    (HAS_GROUP || NO_GROUP) && '--group',
+    REAL_PROFILE && '--profile',
+    CHROME_PATH && '--chromePath',
+    proxyRequested && 'proxy settings',
+    ENABLE_FEATURES && '--enableFeatures',
+    USER_AGENT && '--userAgent',
+    hasFlag('--windowSize') && '--windowSize',
+    ...typedLaunchFlags,
+  ].filter(Boolean);
+  if (disallowed.length)
+    err(
+      `--remote never launches a browser, so ${disallowed.join(', ')} cannot apply`
+    );
+}
 if (DEFAULT_BROWSER) {
   if (!ACKNOWLEDGE)
     err(
@@ -741,6 +891,61 @@ async function attachedFacts(
   };
 }
 
+if (REMOTE) {
+  const ownBridgeExists = existsSync(bridgeStateFile(CHROME_STATE_DIR, PORT));
+  if (existing && !ownBridgeExists) {
+    err(
+      `Port ${PORT} is already in use by another browser session; pass a free --port (for example --port 9223) or run cleanup --port ${PORT} first.`
+    );
+  }
+  mkdirSync(CHROME_STATE_DIR, { recursive: true, mode: 0o700 });
+  let bridge: Awaited<ReturnType<typeof ensureDefaultBrowserBridge>>;
+  try {
+    bridge = await ensureDefaultBrowserBridge({
+      listenPort: PORT,
+      upstreamWsUrl: '',
+      family: 'remote',
+      stateDir: CHROME_STATE_DIR,
+      remoteUrl: REMOTE_URL,
+    });
+  } catch (e) {
+    err(errorMessage(e));
+  }
+  if (allowOrigins || emulation)
+    updateSessionMeta(
+      PORT,
+      { ...(allowOrigins ? { allowOrigins } : {}), ...emulationPatch },
+      WORKSPACE
+    );
+  const targetId = URL_ARG
+    ? await openTab(URL_ARG, effectiveOrigins)
+    : undefined;
+  const sessionTmp = ensureSessionTmpDir(WORKSPACE, PORT, {
+    fresh: !bridge.reused,
+  });
+  recordActiveSession(CHROME_STATE_DIR, {
+    port: PORT,
+    wsUrl: bridge.wsUrl,
+    reused: bridge.reused,
+    ...(targetId ? { targetId } : {}),
+  });
+  ok({
+    status: 'BROWSER_READY',
+    remote: redactRemoteUrl(REMOTE_URL),
+    wsUrl: bridge.wsUrl,
+    port: PORT,
+    reused: bridge.reused,
+    browser: bridge.browser,
+    isolated: false,
+    bridgeMode: 'remote',
+    sessionTmpDir: sessionTmp.relDir,
+    profileNote: `Connected to a remote browser through a local CDP bridge on port ${PORT}; its provider receives this session's pages, cookies and input. cleanup stops only the bridge and leaves the remote browser running.`,
+    ...emulationReport,
+    ...(targetId ? { url: URL_ARG || 'about:blank', targetId } : {}),
+    ...(effectiveOrigins ? { allowOrigins: effectiveOrigins } : {}),
+  });
+  process.exit(0);
+}
 if (DEFAULT_BROWSER) {
   if (HEADLESS) {
     err(
@@ -829,6 +1034,9 @@ if (DEFAULT_BROWSER) {
         err(errorMessage(e));
       }
     }
+    const sessionTmp = ensureSessionTmpDir(WORKSPACE, PORT, {
+      fresh: !bridge.reused,
+    });
     recordActiveSession(CHROME_STATE_DIR, {
       port: PORT,
       wsUrl: bridge.wsUrl,
@@ -845,6 +1053,7 @@ if (DEFAULT_BROWSER) {
       browser: bridge.browser,
       isolated: false,
       bridgeMode: 'macos-automation',
+      sessionTmpDir: sessionTmp.relDir,
       fullCdpTip:
         'Enable chrome://inspect/#remote-debugging once in Chrome 144+ for full 59-domain CDP and automatic in-page purple-gradient UX with zero extensions or AppleScript toggles.',
       profileNote: `Connected automatically to your default ${found.family} (non-headless) on port ${PORT}; cleanup stops only the local bridge and leaves your browser open.`,
@@ -922,6 +1131,9 @@ if (DEFAULT_BROWSER) {
         err(errorMessage(e));
       }
     }
+    const sessionTmp = ensureSessionTmpDir(WORKSPACE, PORT, {
+      fresh: !bridge.reused,
+    });
     recordActiveSession(CHROME_STATE_DIR, {
       port: PORT,
       wsUrl: bridge.wsUrl,
@@ -938,6 +1150,7 @@ if (DEFAULT_BROWSER) {
       browser: bridge.browser,
       isolated: false,
       bridgeMode: 'devtools-active-port',
+      sessionTmpDir: sessionTmp.relDir,
       profileNote: `Connected to your default ${found.family} via local CDP bridge on port ${PORT}; cleanup stops only the bridge and leaves your browser open.`,
       ...emulationReport,
       ...groupReport,
@@ -1020,6 +1233,13 @@ if (existing) {
       err(errorMessage(e));
     }
   }
+  // A browser another workspace owns gets no state here: report the folder this cwd's commands use.
+  const foreignOwner = Boolean(
+    owner.workspace && owner.workspace !== WORKSPACE
+  );
+  const sessionTmp = foreignOwner
+    ? { relDir: sessionTmpRelDir(WORKSPACE, PORT) }
+    : ensureSessionTmpDir(WORKSPACE, PORT, { fresh: false });
   const selectedId = targetId;
   // Commands without a port use this browser next, unless another workspace owns it.
   if (!owner.workspace || owner.workspace === WORKSPACE)
@@ -1039,6 +1259,7 @@ if (existing) {
     wsUrl: existing.webSocketDebuggerUrl,
     port: PORT,
     reused: true,
+    sessionTmpDir: sessionTmp.relDir,
     ...attachedReply,
     ...emulationReport,
     ...cookiesReport,
@@ -1099,7 +1320,7 @@ if (REAL_PROFILE || DEFAULT_BROWSER) {
   );
 } else {
   usingIsolatedProfile = true;
-  mkdirSync(HEADLESS_PROFILE_DIR, { recursive: true });
+  mkdirSync(HEADLESS_PROFILE_DIR, { recursive: true, mode: 0o700 });
   userDataDir = HEADLESS_PROFILE_DIR;
   if (!HEADLESS)
     console.error(
@@ -1151,15 +1372,69 @@ console.error(
   `[BROWSER] Launching Chrome: headless=${HEADLESS} port=${PORT} profile=${profileLabel}`
 );
 
+const sessionTmp = ensureSessionTmpDir(WORKSPACE, PORT, { fresh: true });
 // Chrome's start-up complaints (a missing sandbox) go to a file this process can read back.
 const launchLog = join(CHROME_STATE_DIR, `cdp-chrome-launch-${PORT}.log`);
 const launchLogFd = openSync(launchLog, 'w', 0o600);
-const child = spawn(chromePath, chromeArgs, {
-  detached: true,
-  stdio: ['ignore', 'ignore', launchLogFd],
-});
-closeSync(launchLogFd);
-child.unref();
+// An isolated Chrome is owned by a detached pipe host: Chrome also gets --remote-debugging-pipe, whose root
+// session serves PWA.* and the host keeps routes, logpoints and screencasts alive between calls.
+const pipeStateFile = pipeHostFileIn(CHROME_STATE_DIR, PORT);
+const usePipeHost = usingIsolatedProfile && platform() !== 'win32';
+async function launchViaPipeHost(): Promise<{ pid?: number }> {
+  rmSync(pipeStateFile, { force: true });
+  const configFile = join(CHROME_STATE_DIR, `cdp-pipe-launch-${PORT}.json`);
+  writeFileSync(
+    configFile,
+    JSON.stringify({
+      chromeBin: chromePath,
+      chromeArgs: [...chromeArgs, '--remote-debugging-pipe'],
+      chromeLogPath: launchLog,
+      stateFile: pipeStateFile,
+      port: PORT,
+      token: randomBytes(24).toString('hex'),
+      workspace: WORKSPACE,
+    }),
+    { mode: 0o600 }
+  );
+  const host = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL('./chrome-pipe-host.mjs', import.meta.url)),
+      configFile,
+    ],
+    { detached: true, stdio: 'ignore', cwd: WORKSPACE }
+  );
+  let hostGone = false;
+  host.once('exit', () => {
+    hostGone = true;
+  });
+  host.unref();
+  for (let waited = 0; waited < 10000; waited += 50) {
+    const info = readPipeHost(PORT, WORKSPACE);
+    if (info) return { pid: info.chromePid };
+    if (hostGone) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  rmSync(configFile, { force: true });
+  if (!hostGone && host.pid !== undefined) killChromeTree(host.pid, 'SIGKILL');
+  rmSync(HEADLESS_PROFILE_DIR, { recursive: true, force: true });
+  clearSessionTmpState(CHROME_STATE_DIR, PORT);
+  return err('The Chrome pipe host did not start Chrome');
+}
+const child: { pid?: number } = usePipeHost
+  ? await (async () => {
+      closeSync(launchLogFd);
+      return launchViaPipeHost();
+    })()
+  : (() => {
+      const direct = spawn(chromePath, chromeArgs, {
+        detached: true,
+        stdio: ['ignore', 'ignore', launchLogFd],
+      });
+      closeSync(launchLogFd);
+      direct.unref();
+      return direct;
+    })();
 const launchOutput = () => {
   try {
     return readFileSync(launchLog, 'utf8');
@@ -1206,6 +1481,7 @@ while (attempts < 40) {
           rmSync(SESSION_FILE, { force: true });
           removeMachineSession(PORT);
         }
+        clearSessionTmpState(CHROME_STATE_DIR, PORT);
         rmSync(launchLog, { force: true });
         err(errorMessage(e));
       }
@@ -1272,6 +1548,7 @@ while (attempts < 40) {
       reused: false,
       browser: info.Browser,
       isolated: usingIsolatedProfile,
+      sessionTmpDir: sessionTmp.relDir,
       profileDir: usingIsolatedProfile ? HEADLESS_PROFILE_DIR : undefined,
       profileNote: usingIsolatedProfile
         ? isolatedProfileNote(HEADLESS, PORT)
@@ -1303,6 +1580,7 @@ if (noSandboxFailure) {
     rmSync(SESSION_FILE, { force: true });
     removeMachineSession(PORT);
   }
+  clearSessionTmpState(CHROME_STATE_DIR, PORT);
   err(`Chrome exited at start: ${NO_SANDBOX_HINT}`);
 }
 
@@ -1316,6 +1594,7 @@ if (usingIsolatedProfile && existsSync(HEADLESS_PROFILE_DIR)) {
   rmSync(SESSION_FILE, { force: true });
   removeMachineSession(PORT);
 }
+clearSessionTmpState(CHROME_STATE_DIR, PORT);
 if (!usingIsolatedProfile) {
   // The real-profile browser we started never exposed CDP; close it gracefully so the
   // profile is not left held by a window the caller cannot drive.

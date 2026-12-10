@@ -142,7 +142,7 @@ fn push_numbered(out: &mut String, line: &DiffLine<'_>) {
     if let Some(number) = number {
         out.push_str(&number.to_string());
     }
-    out.push(octocode_runtime_base::response::numbered::SEPARATOR);
+    out.push(super::PATCH_GUTTER);
     out.push_str(&line.text);
 }
 

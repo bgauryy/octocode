@@ -8,19 +8,19 @@
     "url": "https://github.com/bgauryy/octocode",
     "source": "github"
   },
-  "version": "20.0.0",
+  "version": "20.4.0",
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "octocode-mcp",
-      "version": "20.0.0",
+      "identifier": "@octocodeai/octocode-mcp",
+      "version": "20.4.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "GITHUB_TOKEN",
-          "description": "GitHub token. Optional: sign in once with `npx -y octocode-mcp auth login` (or `gh auth login`) and the server uses that login; set this only to pass a token directly, as in CI. Without any token, GitHub tools run anonymously: 60 requests an hour, public repositories, no code search.",
+          "description": "GitHub token. Optional: sign in once with `npx -y @octocodeai/octocode-mcp auth login` (or `gh auth login`) and the server uses that login; set this only to pass a token directly, as in CI. Without any token, GitHub tools run anonymously: 60 requests an hour, public repositories, no code search.",
           "isRequired": false,
           "isSecret": true
         },

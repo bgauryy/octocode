@@ -1,5 +1,11 @@
 //! ghStructure: a known repository's tree at one commit, optionally written
 //! to a local directory (`materialize`).
+use crate::gh_git::blobs::BlobSource;
+use crate::gh_shared::{
+    GhFailure, PathRecovery, RepoPath, WarmTarget, default_branch, locate_path, missing_path,
+    parent_dir, push_warning_front, read_failure_scope, search_failure, tree_recovery,
+    with_read_recovery,
+};
 use octocode_contract_types::{
     GhStructureQuery, GhStructureQueryLanguages, GhStructureQueryRefs, GhStructureQueryTree,
 };
@@ -10,11 +16,6 @@ use octocode_github::{
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::response::result::query_row;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
-use octocode_tools_shared::gh_shared::{
-    GhFailure, PathRecovery, RepoPath, default_branch, locate_path, missing_path, parent_dir,
-    push_warning_front, read_failure_scope, search_failure, tree_recovery, with_read_recovery,
-};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::Path;
@@ -32,27 +33,50 @@ use materialize::*;
 use traverse::*;
 use tree::*;
 
+/// The ref `query` resolves before walking its tree: a first-page tree
+/// listing whose ref is not already a full commit SHA.
+pub fn warm_target(query: &Value) -> Option<WarmTarget> {
+    let GhStructureQuery::Tree(tree) =
+        serde_json::from_value::<GhStructureQuery>(query.clone()).ok()?
+    else {
+        return None;
+    };
+    if tree.walk_offset.is_some() || tree.materialize_offset.is_some() {
+        return None;
+    }
+    let target = WarmTarget {
+        owner: tree.owner.to_string(),
+        repo: tree.repo.to_string(),
+        reference: tree.ref_.as_ref().map(|r| r.as_str().to_owned()),
+        path: String::new(),
+    };
+    target.resolves().then_some(target)
+}
+
+/// Run one ghStructure row. `window`: the response chars the row's page may
+/// fill (its share of the response page), `None` for the fallback window;
+/// a page continues by its row offset, so any window reads it.
 pub async fn run(
     provider: &GitHubProvider,
     query: &GhStructureQuery,
     request: Result<&RequestContext, ProviderError>,
     home: &Path,
     blobs: Option<&BlobSource>,
+    window: Option<usize>,
 ) -> Result<ToolData, GhFailure> {
     if let GhStructureQuery::Tree(query) = query {
-        return run_tree(provider, query, request, home, blobs).await;
+        return run_tree(provider, query, request, home, blobs, window).await;
     }
     let context = request.map_err(search_failure)?;
-    let error = match execute(provider, query, context, home, blobs).await {
+    let error = match execute_within(provider, query, context, home, blobs, window).await {
         Ok(output) => return Ok(output),
         Err(error) => error,
     };
     let (owner, repo) = repository(query);
-    let renamed =
-        octocode_tools_shared::gh_shared::canonical_query(provider, query, owner, repo, context)
-            .await
-            .ok()
-            .flatten();
+    let renamed = crate::gh_shared::canonical_query(provider, query, owner, repo, context)
+        .await
+        .ok()
+        .flatten();
     let query = renamed.as_ref().map_or(query, |(_, canonical)| canonical);
     let (owner, repo) = repository(query);
     Err(with_read_recovery(
@@ -75,6 +99,8 @@ fn repository(query: &GhStructureQuery) -> (&str, &str) {
     }
 }
 
+/// [`execute_within`] the fallback window.
+#[cfg(test)]
 pub(crate) async fn execute(
     provider: &GitHubProvider,
     query: &GhStructureQuery,
@@ -82,11 +108,23 @@ pub(crate) async fn execute(
     home: &Path,
     blobs: Option<&BlobSource>,
 ) -> Result<ToolData, ProviderError> {
+    execute_within(provider, query, context, home, blobs, None).await
+}
+
+/// One row whose page fills `window` response chars ([`run`]).
+pub(crate) async fn execute_within(
+    provider: &GitHubProvider,
+    query: &GhStructureQuery,
+    context: &RequestContext,
+    home: &Path,
+    blobs: Option<&BlobSource>,
+    window: Option<usize>,
+) -> Result<ToolData, ProviderError> {
     match query {
         GhStructureQuery::Tree(query) => {
-            execute_tree(provider, query, context, home, blobs, &mut None).await
+            execute_tree(provider, query, context, home, blobs, (&mut None, window)).await
         }
-        GhStructureQuery::Refs(query) => refs::refs(provider, query, context).await,
+        GhStructureQuery::Refs(query) => refs::refs(provider, query, context, window).await,
         GhStructureQuery::Languages(query) => refs::languages(provider, query, context).await,
     }
 }
@@ -100,12 +138,21 @@ async fn run_tree(
     request: Result<&RequestContext, ProviderError>,
     home: &Path,
     blobs: Option<&BlobSource>,
+    window: Option<usize>,
 ) -> Result<ToolData, GhFailure> {
     let context = request.map_err(search_failure)?;
     let listed = listed_at(query).map_err(search_failure)?;
     let query = listed.as_ref().unwrap_or(query);
     let mut read_commit = None;
-    let error = match execute_tree(provider, query, context, home, blobs, &mut read_commit).await {
+    let read = execute_tree(
+        provider,
+        query,
+        context,
+        home,
+        blobs,
+        (&mut read_commit, window),
+    );
+    let error = match read.await {
         Ok(output) => return Ok(output),
         Err(error) => error,
     };
@@ -129,9 +176,10 @@ async fn run_tree(
     )
     .await;
     let error = scope.error;
-    let renamed = scope.canonical.as_ref().and_then(|(owner, repo)| {
-        octocode_tools_shared::gh_shared::with_repo(query, owner, repo).ok()
-    });
+    let renamed = scope
+        .canonical
+        .as_ref()
+        .and_then(|(owner, repo)| crate::gh_shared::with_repo(query, owner, repo).ok());
     let query = renamed.as_ref().unwrap_or(query);
     let at = RepoPath {
         owner: query.owner.as_str(),
@@ -144,10 +192,7 @@ async fn run_tree(
     }
     if error.reason == Some(ProviderErrorReason::Submodule) {
         let failure = search_failure(error);
-        return Err(octocode_tools_shared::gh_shared::submodule_failure(
-            provider, &at, context, failure,
-        )
-        .await);
+        return Err(crate::gh_shared::submodule_failure(provider, &at, context, failure).await);
     }
     if !missing_path(&error, Some(at.path)) {
         return Err(with_read_recovery(
@@ -166,14 +211,14 @@ async fn run_tree(
 }
 
 /// The query with its `path` as the repository names it
-/// ([`octocode_tools_shared::gh_shared::listing_path`]), so the listing, its
+/// ([`crate::gh_shared::listing_path`]), so the listing, its
 /// continuations and its recovery leads all name one path; `None` when it
 /// already does. A path climbing above the root is invalid input.
 fn listed_at(query: &GhStructureQueryTree) -> Result<Option<GhStructureQueryTree>, ProviderError> {
     let Some(requested) = query.path.as_deref().map(String::as_str) else {
         return Ok(None);
     };
-    let path = octocode_tools_shared::gh_shared::listing_path(requested)?;
+    let path = crate::gh_shared::listing_path(requested)?;
     if path == requested {
         return Ok(None);
     }
@@ -188,7 +233,7 @@ fn listed_at(query: &GhStructureQueryTree) -> Result<Option<GhStructureQueryTree
     }))
 }
 
-use octocode_tools_shared::gh_shared::CONTENTS_LIMIT;
+use crate::gh_shared::CONTENTS_LIMIT;
 /// GitHub reads one listing step (a walk level, a materialize chunk) sends at
 /// once: the request budget's own concurrency, so a step keeps every permit
 /// busy and no read waits on a permit the step itself holds.
@@ -233,6 +278,26 @@ struct Traversal {
     /// it answers the target's bytes under the link's name.
     #[serde(default)]
     unchecked: usize,
+    /// Entries below `maxDepth` of the subtrees read whole: never listed,
+    /// only counted under the listed folder above them ([`folder_counts`]).
+    #[serde(default)]
+    deeper: Vec<TreeEntry>,
+    /// The folders (repo-relative, `""` the repository root) whose whole
+    /// subtree the walk read: a folder in one has a known count.
+    #[serde(default)]
+    whole: std::collections::BTreeSet<String>,
+    /// Listed entries the `exclude` globs left out.
+    #[serde(default)]
+    excluded: usize,
+    /// Listed entries `testCode` left out.
+    #[serde(default)]
+    test_code_excluded: usize,
+    /// Every folder's real entry count (each entry below it at every depth)
+    /// as read, before the filters cut the listing: what a folder states
+    /// ([`folder_counts`]) under `include`, `exclude` or `testCode`, never
+    /// the matches left inside it. `None`: nothing filtered the entries.
+    #[serde(skip)]
+    real_counts: Option<std::collections::HashMap<String, usize>>,
 }
 
 impl Traversal {
@@ -245,11 +310,40 @@ impl Traversal {
 
 /// What one listing covers: the requested directory, the depth, and the
 /// `include` globs (ORed: a path matching any is kept), which read paths
-/// relative to that directory, as the local walks read theirs.
+/// relative to that directory, as the local walks read theirs; the
+/// `exclude` globs, which leave a path out with all below it, as the local
+/// walks prune; and the side of the test-code line `testCode` keeps, judged
+/// by the repository path alone ([`octocode_engine::text::test_paths::is_test_path`]),
+/// as structureSearch judges a path it reads no mount or item of.
 struct Scope {
     path: String,
     depth: usize,
     filter: Option<crate::include_globs::IncludeGlobs>,
+    exclude: Option<ExcludeGlobs>,
+    test_code: Option<octocode_contract_types::TestCode>,
+}
+
+/// `exclude` globs over paths below the listed directory, compiled by the
+/// local walks' own code ([`octocode_engine::search::glob::compile`], where
+/// `!x` means the same as `x`) against a base no repository path names, so
+/// no file system is read.
+struct ExcludeGlobs(octocode_engine::search::glob::Globs);
+
+impl ExcludeGlobs {
+    const BASE: &str = "/octocode-exclude-base";
+
+    fn new<'a>(globs: impl IntoIterator<Item = &'a str>) -> Result<Self, ProviderError> {
+        let globs = globs.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        octocode_engine::search::glob::compile(Path::new(Self::BASE), &[], &globs)
+            .map(Self)
+            .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error.to_string()))
+    }
+
+    /// Whether a glob matches `relative` (a `/`-separated path below the base).
+    fn matches(&self, relative: &str, is_dir: bool) -> bool {
+        self.0
+            .excludes(&Path::new(Self::BASE).join(relative), is_dir)
+    }
 }
 
 impl Scope {
@@ -260,16 +354,42 @@ impl Scope {
     /// tree before the first file. An omitted entry stays named only when
     /// the globs keep its path too.
     fn select(&self, traversal: &mut Traversal) {
+        let filters = self.filter.is_some()
+            || self.exclude.is_some()
+            || self
+                .test_code
+                .is_some_and(|test_code| test_code != octocode_contract_types::TestCode::Include);
+        if filters {
+            traversal.real_counts = Some(real_counts(traversal));
+        }
         if let Some(filter) = &self.filter {
             let kept = |path: &str, is_dir: bool| filter.matches(self.below(path), is_dir);
             traversal
                 .entries
+                .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
+            traversal
+                .deeper
                 .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
             for paths in traversal.omitted.values_mut() {
                 paths.retain(|path| kept(path, false));
             }
             traversal.omitted.retain(|_, paths| !paths.is_empty());
         }
+        let listed = traversal.entries.len();
+        let unpruned = |entry: &TreeEntry| !self.pruned(&entry.path, entry.kind == EntryKind::Dir);
+        traversal.entries.retain(unpruned);
+        traversal.deeper.retain(unpruned);
+        for paths in traversal.omitted.values_mut() {
+            paths.retain(|path| !self.pruned(path, false));
+        }
+        traversal.omitted.retain(|_, paths| !paths.is_empty());
+        traversal.excluded = listed - traversal.entries.len();
+        let listed = traversal.entries.len();
+        let on_side =
+            |entry: &TreeEntry| self.on_kept_side(&entry.path, entry.kind == EntryKind::Dir);
+        traversal.entries.retain(on_side);
+        traversal.deeper.retain(on_side);
+        traversal.test_code_excluded = listed - traversal.entries.len();
         let entries = &mut traversal.entries;
         let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         entries.sort_by(|left, right| {
@@ -277,6 +397,53 @@ impl Scope {
                 .cmp(&parent(&right.path))
                 .then_with(|| left.path.cmp(&right.path))
         });
+    }
+
+    /// Whether the listing keeps `entry`, as [`Self::select`] judges it: the
+    /// `include` globs keep it, no `exclude` glob prunes it, and `testCode`
+    /// keeps its side.
+    fn keeps(&self, entry: &TreeEntry) -> bool {
+        let is_dir = entry.kind == EntryKind::Dir;
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(self.below(&entry.path), is_dir))
+            && !self.pruned(&entry.path, is_dir)
+            && self.on_kept_side(&entry.path, is_dir)
+    }
+
+    /// Whether an `exclude` glob matches `path` (repo-relative) or a folder
+    /// above it below the listed directory: a matched folder is left out
+    /// with everything it holds, as a local walk prunes it.
+    fn pruned(&self, path: &str, is_dir: bool) -> bool {
+        let Some(exclude) = &self.exclude else {
+            return false;
+        };
+        let below = self.below(path);
+        exclude.matches(below, is_dir)
+            || below.match_indices('/').any(|(at, _)| {
+                below
+                    .get(..at)
+                    .is_some_and(|above| exclude.matches(above, true))
+            })
+    }
+
+    /// Whether `testCode` keeps the entry at `path` (repo-relative): a
+    /// folder by its path as a folder, a file (or link) by its path.
+    /// Nothing prunes: a production folder may hold a test file.
+    fn on_kept_side(&self, path: &str, is_dir: bool) -> bool {
+        use octocode_contract_types::TestCode;
+        let test = || {
+            if is_dir {
+                octocode_engine::text::test_paths::is_test_path(&format!("{path}/"))
+            } else {
+                octocode_engine::text::test_paths::is_test_path(path)
+            }
+        };
+        match self.test_code {
+            None | Some(TestCode::Include) => true,
+            Some(TestCode::Exclude) => !test(),
+            Some(TestCode::Only) => test(),
+        }
     }
 
     /// `path` (repo-relative) as the globs read it: below the listed
@@ -301,9 +468,15 @@ impl Scope {
                 .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error))?,
             )
         };
-        let path = octocode_tools_shared::gh_shared::listing_path(
-            query.path.as_deref().map_or("", String::as_str),
-        )?;
+        let exclude = if query.exclude.is_empty() {
+            None
+        } else {
+            Some(ExcludeGlobs::new(
+                query.exclude.iter().map(|glob| glob.as_str()),
+            )?)
+        };
+        let path =
+            crate::gh_shared::listing_path(query.path.as_deref().map_or("", String::as_str))?;
         // A name search, a materialize and a size rank take every level unless
         // the caller bounds them: each selects files, and a folder is not one.
         let depth = match query.max_depth {
@@ -317,6 +490,8 @@ impl Scope {
             path,
             depth,
             filter,
+            exclude,
+            test_code: query.test_code,
         })
     }
 }

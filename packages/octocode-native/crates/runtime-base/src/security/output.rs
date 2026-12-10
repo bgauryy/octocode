@@ -5,10 +5,8 @@
 //!
 //! Sanitizing replaces secret text and nothing else: no evidence is dropped,
 //! and every key and string leaf of the envelope is scanned, error rows and
-//! continuation leads included, except what the runtime authored itself: the
-//! state a continuation carries, which is never judged, and the envelope's
-//! messages (warnings, hints, notices), never judged as the row's file text:
-//! only by the pathless net and for the values the gate hid elsewhere.
+//! continuation leads and state included. Envelope messages (warnings, hints,
+//! notices) are scanned without file context and for values hidden elsewhere.
 
 use std::ops::Deref;
 
@@ -145,8 +143,8 @@ impl ContentSecurity {
     /// on a GitHub tool). `check` runs before each pass so a cancelled call
     /// stops between them. A leaf whose source `path` is credential-named
     /// ([`crate::policy::discovery::is_sensitive_repository_file`]) marks the
-    /// envelope [`Sanitized::held`]. Continuation state is not judged, and
-    /// the envelope's own messages not as file text
+    /// envelope [`Sanitized::held`]. The envelope's own messages are not
+    /// judged as file text
     /// ([`super::walk::Messages::Authored`]).
     pub fn seal_output<E>(
         &self,
@@ -168,9 +166,9 @@ impl ContentSecurity {
 
     /// [`Self::seal_output`] of a value some of whose leaves a tool judged
     /// against their whole source (`judged`, held beside the value): a
-    /// marked leaf whose text still has the marked digest passes only the
-    /// patterns that whole pass did not apply
-    /// ([`Self::sanitize_judged_leaf`]); every other leaf the full gate.
+    /// marked leaf whose text still has the marked digest keeps that whole
+    /// judgment without rescanning a fragment out of context. Every other
+    /// leaf passes the full gate.
     /// `own` is the text of the rows the value answers: where a leaf repeats
     /// a string of it, the gate leaves those bytes as the caller sent them
     /// ([`Self::sanitize_response_leaf`]). A marked leaf is text of a file
@@ -202,7 +200,7 @@ impl ContentSecurity {
             &mut |text, path, source| {
                 held |= path.is_some_and(crate::policy::discovery::is_sensitive_repository_file);
                 Ok(match source {
-                    Some(_) => self.sanitize_judged_leaf(text),
+                    Some(_) => None,
                     None => self.sanitize_response_leaf(text, own),
                 })
             },
@@ -242,7 +240,7 @@ fn assert_gate_fixed_point(value: &Value, judged: &[(String, String)], own: &Adm
                 .iter()
                 .find(|(whole, _)| !text.is_empty() && whole.contains(text));
             Ok::<_, std::convert::Infallible>(match source {
-                Some(_) => security.sanitize_judged_leaf(text),
+                Some(_) => None,
                 None => security.sanitize_response_leaf(text, own),
             })
         },

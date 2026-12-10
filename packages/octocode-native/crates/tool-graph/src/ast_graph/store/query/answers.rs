@@ -179,7 +179,8 @@ pub(super) fn symbols(
     range: std::ops::Range<usize>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Result<(Map<String, Value>, Page), GraphOutput> {
-    let mut window = Window::budgeted(range, g.row_budget());
+    // A symbols page states once what its rows share ([`super::shape`]).
+    let mut window = Window::budgeted(range, g.row_budget().map(super::budget::RowBudget::sharing));
     let mut listed = std::collections::HashSet::new();
     for &root in roots {
         let mut stack = vec![(root, 0u32)];

@@ -5,7 +5,7 @@ use crate::security_check::github_double::Double;
 use crate::security_check::repository::{RepoFacts, RepoFailure};
 use crate::security_check::{Net, RepositoryRead};
 use octocode_contract_types::ErrorCode;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const DAY_MILLIS: i64 = 86_400_000;
@@ -45,6 +45,7 @@ async fn row(registered: Registered, github: Option<&dyn RepositoryRead>) -> Val
         config: &crate::security_check::tests::default_config(),
         github,
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         share: &crate::artifact::CallShare::new(),
     };
     let mut data = json_fixture(r#"{"sources": [{"source": "osv", "status": "found"}]}"#);
@@ -58,9 +59,7 @@ async fn row(registered: Registered, github: Option<&dyn RepositoryRead>) -> Val
         release: None,
         import: None,
     };
-    read(registered, &confirmed, &net)
-        .await
-        .apply(&mut data, &serde_json::Map::new());
+    read(registered, &confirmed, &net).await.apply(&mut data);
     data
 }
 
@@ -198,9 +197,10 @@ fn the_answer_names_review_cautions_only() {
         successor: None,
         advisories: None,
         first_page: true,
+        scorecard: None,
     };
     let mut data = json_fixture(r#"{"answer": "x@1: none known to OSV."}"#);
-    trust.apply(&mut data, &serde_json::Map::new());
+    trust.apply(&mut data);
     let answer = data["answer"].as_str().expect("answer");
     assert!(answer.starts_with("x@1: none known to OSV."), "{answer}");
     assert!(answer.contains("deprecated"), "{answer}");
@@ -219,8 +219,9 @@ fn the_answer_names_review_cautions_only() {
         successor: None,
         advisories: None,
         first_page: true,
+        scorecard: None,
     }
-    .apply(&mut note_only, &serde_json::Map::new());
+    .apply(&mut note_only);
     assert_eq!(note_only["answer"], "x@1: none known to OSV.");
 }
 

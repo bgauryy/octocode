@@ -13,9 +13,9 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
     let other = workspace.write("other.txt", "other source\n");
     let runtime = workspace.runtime(&[]);
     let mut pending = std::collections::VecDeque::from([json!({"queries":[
-        {"path":other},
+        {"path":other,"view":"content"},
         {"path":file,"bogus":true},
-        {"path":file}
+        {"path":file,"view":"content"}
     ],"responseChars":1200})]);
     let mut seen = std::collections::HashSet::new();
     let mut lines = Vec::new();
@@ -48,7 +48,12 @@ async fn tool_continuations_preserve_nonzero_indices_and_every_source_line() {
                         .as_str()
                         .expect("source content")
                         .lines()
-                        .map(|line| line.split_once('\t').expect("numbered source").1.to_owned()),
+                        .map(|line| {
+                            octocode_runtime_base::response::numbered::numbered_row(line)
+                                .expect("numbered source")
+                                .text
+                                .to_owned()
+                        }),
                 );
             }
             for call in row["data"]["next"]
@@ -159,6 +164,7 @@ async fn rejected_rows_and_admitted_evidence_keep_original_indices_across_pages(
                 .structured_content;
             octocode_runtime_base::contracts::validate_output("localSearch", &output)
                 .expect("page output contract");
+            let output = crate::support::hit_objects(&output);
             for row in output["results"].as_array().expect("indexed rows") {
                 let index = row["index"].as_u64().expect("original index");
                 if row["status"] == "error" {

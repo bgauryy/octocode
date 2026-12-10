@@ -395,6 +395,36 @@ fn an_unknown_field_in_a_row_without_its_selector_names_every_form() {
     }
 }
 
+/// A field of the objects an array field holds (`ranges[].startLine`), sent
+/// on the row itself, is named with that array and the element to send.
+#[test]
+fn a_field_of_an_array_s_elements_names_the_array_and_its_element() {
+    let sent = json!({"queries": [{"path": "a.ts", "startLine": 3, "endLine": 9}]});
+    let error = prepare_rows("localFetch", sent.clone()).expect_err("unknown fields");
+    let rendered = crate::contracts::format_input_error("localFetch", &error, &sent);
+    let lead = rendered["error"].as_str().expect("error");
+    assert!(
+        lead.contains("'startLine' is a field of ranges"),
+        "{rendered}"
+    );
+    assert!(lead.contains(r#"ranges:[{"startLine":…"#), "{rendered}");
+    // The example runs the row as meant: the values sent, inside ranges.
+    let lines = std::iter::once(&rendered["error"])
+        .chain(rendered["details"].as_array().into_iter().flatten())
+        .filter_map(serde_json::Value::as_str);
+    let example = lines
+        .filter_map(|line| line.strip_prefix("Example: "))
+        .next()
+        .expect("an example");
+    let example: serde_json::Value = serde_json::from_str(example).expect("example json");
+    assert_eq!(
+        example["queries"][0],
+        json!({"path": "a.ts", "ranges": [{"startLine": 3, "endLine": 9}]}),
+        "{rendered}"
+    );
+    prepare_rows("localFetch", example).expect("the example runs");
+}
+
 /// A wrong value leads over a missing form selector: the value is wrong under
 /// any form. Nothing is dropped: the selector follows in `details`.
 #[test]

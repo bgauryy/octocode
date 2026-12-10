@@ -12,8 +12,9 @@ use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::result::query_value;
 use serde_json::{Value, json};
 
-/// The page's continuation: the next file page of a kept scan. Storing the
-/// scan for later pages happens here, once a page names the snapshot.
+/// The page's continuation: the rest of a kept scan from the row after the
+/// page. Storing the scan for later pages happens here, once a page names
+/// the snapshot.
 pub(super) fn cursor(
     query: &LocalSearchQuery,
     view: &super::page_view::PageView,
@@ -22,18 +23,20 @@ pub(super) fn cursor(
     policy_key: String,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Value>, ToolError> {
-    let page = local_search_query::page(query).max(1);
     let layout = &view.layout;
     let empty = view.totals.files == 0;
-    let snapshot = (!empty
-        && (local_search_query::snapshot(query).is_some() || page < layout.total_pages))
+    let snapshot = (!empty && (local_search_query::snapshot(query).is_some() || layout.more))
         .then(|| result_identity.to_owned());
     if snapshot.is_some()
         && let Some(scan) = reusable
     {
         super::manifest::put_checked(result_identity.to_owned(), policy_key, scan, cancelled);
     }
-    build_next(query, page, layout.total_pages, snapshot.as_deref())
+    build_next(
+        query,
+        layout.more.then_some(layout.offset + layout.length),
+        snapshot.as_deref(),
+    )
 }
 
 /// The call that continues a streamed page where its walk goes on
@@ -89,10 +92,13 @@ pub(super) fn changed_since_scan(query: &LocalSearchQuery) -> ToolError {
     stale_snapshot(query)
 }
 
+/// The call that reads a ranked scan on from row (file, on a list page)
+/// `offset` (`scanOffset`), under `snapshot`; `None` when no row remains.
+/// The next call cuts its page at its own budget, so a walk may change
+/// `responseChars` between pages.
 pub(super) fn build_next(
     q: &LocalSearchQuery,
-    page: u32,
-    total_pages: u32,
+    offset: Option<usize>,
     snapshot: Option<&str>,
 ) -> Result<Option<Value>, ToolError> {
     let mut map = json!({});
@@ -100,12 +106,12 @@ pub(super) fn build_next(
     if let Some(snapshot) = snapshot {
         base["snapshot"] = json!(snapshot);
     }
-    if page < total_pages
+    if let Some(offset) = offset
         && let Some(call) = octocode_runtime_base::response::collection::continued_page(
             ToolId::LocalSearch,
             base,
-            "page",
-            page as usize + 1,
+            "scanOffset",
+            offset,
             &[],
         )
     {
@@ -123,7 +129,7 @@ pub(super) fn build_next(
 /// field that changes which matches are collected or how their values read,
 /// with defaults applied), then the collected result and source digests.
 /// Source outside matched lines can change enclosing names and page cuts.
-/// Pagination fields (`page`, `pageSize`) only select
+/// Cursor fields (`scanOffset`, `walkOffset`, `rowOffset`) only select
 /// from that result and stay out, so a continuation may change them while
 /// keeping its snapshot.
 ///
@@ -208,18 +214,15 @@ pub(super) fn malformed_snapshot(query: &LocalSearchQuery) -> Option<ToolError> 
 /// carry the caller's intent: they stay out of [`query_key`], so a
 /// continuation may change them and keep its snapshot. Every other field
 /// is search semantics, including any field the contract adds later.
-const NON_SEMANTIC_FIELDS: [&str; 5] =
-    ["page", "scanOffset", "walkOffset", "rowOffset", "snapshot"];
+const NON_SEMANTIC_FIELDS: [&str; 4] = ["scanOffset", "walkOffset", "rowOffset", "snapshot"];
 
 /// Digest of the search semantics a snapshot answers: the whole normalized
 /// query less [`NON_SEMANTIC_FIELDS`], with the defaults the walk applies
-/// spelled out, under the validated `root` (which replaces `path`), and the
-/// page cut.
-pub(super) fn query_key(
-    q: &LocalSearchQuery,
-    root: &std::path::Path,
-    page_budget: usize,
-) -> String {
+/// spelled out, under the validated `root` (which replaces `path`). The
+/// page size stays out: each page is cut from its row offset at its own
+/// call's budget, so a walk keeps its snapshot under another
+/// `responseChars`.
+pub(super) fn query_key(q: &LocalSearchQuery, root: &std::path::Path) -> String {
     let mut semantics = query_value(q);
     // A field stated at its contract default is its omission, as a
     // continuation that drops it runs.
@@ -236,9 +239,6 @@ pub(super) fn query_key(
             "defaultExcludes".into(),
             json!(local_search_query::default_excludes(q).defaults()),
         );
-        // The page cut: a continuation served under another response window
-        // would cut other pages, so it restarts instead of skipping rows.
-        fields.insert("pageChars".into(), json!(page_budget));
         // Match-only spans include columns, which affect the page cut.
         fields.insert(
             "spanColumns".into(),

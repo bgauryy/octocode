@@ -9,9 +9,9 @@ pub(crate) fn write_for_publish(
     cancel: &dyn CancellationCheck,
 ) -> Result<(usize, String), ToolError> {
     let encoder = checked_encoder(tables, limits, cancel)?;
-    let mut file = std::fs::File::create(path).map_err(io_error)?;
+    let mut file = octocode_io::atomic::create_new(path, 0o600).map_err(io_error)?;
     let result = write_snapshot(&encoder, &mut file, limits, cancel)?;
-    file.sync_all().map_err(io_error)?;
+    crate::ast_graph::durable::sync_file(&file, path).map_err(io_error)?;
     Ok(result)
 }
 
@@ -43,6 +43,7 @@ pub(super) fn write_snapshot(
     let start = (HEADER_LEN + tags.len() * TABLE_ENTRY_LEN).next_multiple_of(8);
     let mut offset = write_section(output, 0, &vec![0; start], limit, cancel)?;
     let mut directory = Vec::with_capacity(tags.len() * TABLE_ENTRY_LEN);
+    let mut varint_buf = Vec::new();
     for tag in &tags {
         cancel.check().map_err(ToolError::cancelled)?;
         if tag == b"STRE" {
@@ -52,71 +53,116 @@ pub(super) fn write_snapshot(
             offset = section.finish(tag, &mut directory)?;
             continue;
         }
-        let flat = match tag {
-            b"STRS" => encoder.record_strings(),
-            b"NODE" => encoder.nodes(),
-            b"LOOK" => super::super::selective::encode_lookup(encoder).map_err(invalid_graph)?,
-            b"EDGE" => encoder.edges(),
-            b"KEYX" => varints(&t.key_index),
-            b"NAMX" => varints(&t.name_index),
-            b"DIAG" => encoder.diagnostics(),
-            b"WITN" => encoder.witnesses(),
-            b"UNRS" => encoder.unresolved(),
-            b"DECL" => encoder.declarations(),
-            b"SRCE" => {
-                let (catalog, pool) =
-                    sources::encode_parts(&t.sources, cancel).map_err(ToolError::source)?;
-                origins = Some(pool);
-                catalog
+        if tag == b"WITN" {
+            // The two evidence sections, adjacent in the file, deflate at
+            // once: WITN here, UNRS on a scoped thread. Each is the same
+            // sealed body a lone pass writes.
+            let (witnesses, unresolved) = std::thread::scope(|scope| {
+                let unresolved =
+                    scope.spawn(|| blocks::seal(b"UNRS", &encoder.unresolved(), limit));
+                (
+                    blocks::seal(b"WITN", &encoder.witnesses(), limit),
+                    unresolved.join(),
+                )
+            });
+            let unresolved = unresolved.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            for (tag, body) in [(*b"WITN", witnesses?), (*b"UNRS", unresolved)] {
+                cancel.check().map_err(ToolError::cancelled)?;
+                directory.extend(tag);
+                directory.extend(offset.to_le_bytes());
+                directory.extend((body.len() as u64).to_le_bytes());
+                directory.extend(blocks::digest(&tag, &body).map_err(invalid_graph)?);
+                offset = write_section(output, offset, &body, limit, cancel)?;
             }
-            b"SRCO" => origins.take().unwrap_or_default(),
-            b"FDIG" => varints(
-                &t.digests
-                    .iter()
-                    .flat_map(|(node, digest)| [*node, encoder.sid(*digest)])
-                    .collect::<Vec<_>>(),
-            ),
-            b"FCMP" => varints(
-                &t.components
-                    .iter()
-                    .flat_map(|(node, dir, name, meta)| {
+            continue;
+        }
+        if tag == b"UNRS" {
+            // Written with WITN.
+            continue;
+        }
+        let owned_flat: Vec<u8>;
+        let flat: &[u8] = match tag {
+            b"FDIG" => {
+                encode_varints_into(
+                    &mut varint_buf,
+                    t.digests.len().saturating_mul(2),
+                    t.digests
+                        .iter()
+                        .flat_map(|(node, digest)| [*node, encoder.sid(*digest)]),
+                );
+                &varint_buf
+            }
+            b"FCMP" => {
+                encode_varints_into(
+                    &mut varint_buf,
+                    t.components.len().saturating_mul(4),
+                    t.components.iter().flat_map(|(node, dir, name, meta)| {
                         [
                             *node,
                             encoder.sid(*dir),
                             encoder.sid(*name),
                             encoder.sid(*meta),
                         ]
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            b"ENTR" => varints(
-                &t.entries
-                    .iter()
-                    .flat_map(|(node, rule)| [*node, encoder.sid(*rule)])
-                    .collect::<Vec<_>>(),
-            ),
-            b"FSTM" => stamp_section(&t.stamps),
-            _ => return Err(invalid_graph("unknown encoder section".into())),
+                    }),
+                );
+                &varint_buf
+            }
+            b"ENTR" => {
+                encode_varints_into(
+                    &mut varint_buf,
+                    t.entries.len().saturating_mul(2),
+                    t.entries
+                        .iter()
+                        .flat_map(|(node, rule)| [*node, encoder.sid(*rule)]),
+                );
+                &varint_buf
+            }
+            _ => {
+                owned_flat = match tag {
+                    b"STRS" => encoder.record_strings(),
+                    b"NODE" => encoder.nodes(),
+                    b"LOOK" => {
+                        super::super::selective::encode_lookup(encoder).map_err(invalid_graph)?
+                    }
+                    b"EDGE" => encoder.edges(),
+                    b"KEYX" => varints(&t.key_index),
+                    b"NAMX" => varints(&t.name_index),
+                    b"DIAG" => encoder.diagnostics(),
+                    b"DECL" => encoder.declarations(),
+                    b"SRCE" => {
+                        let (catalog, pool) =
+                            sources::encode_parts(&t.sources, cancel).map_err(ToolError::source)?;
+                        origins = Some(pool);
+                        catalog
+                    }
+                    b"SRCO" => origins.take().unwrap_or_default(),
+                    b"FSTM" => stamp_section(&t.stamps),
+                    _ => return Err(invalid_graph("unknown encoder section".into())),
+                };
+                &owned_flat
+            }
         };
         if blocks::blocked(tag) {
-            let rows = Reader::new(&flat, "encoder records")
+            let rows = Reader::new(flat, "encoder records")
                 .rows()
                 .map_err(invalid_graph)?;
             let mut section = BlockedSection::begin(output, offset, rows, limit, cancel)?;
-            blocks::record_blocks(tag, &flat, &mut |body| section.sealed(tag, body))?;
+            blocks::record_blocks(tag, flat, &mut |body| section.sealed(tag, body))?;
             offset = section.finish(tag, &mut directory)?;
             continue;
         }
-        let flat = if blocks::sealed(tag) {
-            blocks::seal(tag, &flat, limit)?
+        let sealed_flat;
+        let flat: &[u8] = if blocks::sealed(tag) {
+            sealed_flat = blocks::seal(tag, flat, limit)?;
+            &sealed_flat
         } else {
             flat
         };
         directory.extend(tag);
         directory.extend(offset.to_le_bytes());
         directory.extend((flat.len() as u64).to_le_bytes());
-        directory.extend(blocks::digest(tag, &flat).map_err(invalid_graph)?);
-        offset = write_section(output, offset, &flat, limit, cancel)?;
+        directory.extend(blocks::digest(tag, flat).map_err(invalid_graph)?);
+        offset = write_section(output, offset, flat, limit, cancel)?;
     }
     let digest = octocode_engine::digest::sha256_digest(&directory);
     output.seek(SeekFrom::Start(0)).map_err(io_error)?;
@@ -136,15 +182,23 @@ pub(super) fn write_snapshot(
     Ok((written, hex::encode(digest)))
 }
 
-/// One blocked section on its way to the file: each block's body is written
-/// as it is built, past the directory's reserved place; the directory, which
-/// commits to every body, is written last.
+/// Bounded raw-block batching before parallel DEFLATE sealing so huge snapshots
+/// parallelize block compression without holding unbounded uncompressed bytes.
+const SEAL_WAVE_BLOCKS: usize = 64;
+const SEAL_WAVE_BYTES: usize = 16 * 1024 * 1024;
+
+/// One blocked section on its way to the file: unsealed blocks reach the file
+/// immediately and sealed 256-row blocks deflate in bounded parallel waves,
+/// written in exact block order past the directory's reserved place; the
+/// directory, which commits to every body, is written last.
 struct BlockedSection<'o, O> {
     output: &'o mut O,
     start: u64,
     end: u64,
     limit: u64,
     directory: Vec<u8>,
+    pending: Vec<blocks::PendingBlock>,
+    pending_bytes: usize,
     cancel: &'o dyn CancellationCheck,
 }
 
@@ -169,6 +223,8 @@ impl<'o, O: std::io::Write + std::io::Seek> BlockedSection<'o, O> {
             end,
             limit,
             directory,
+            pending: Vec::new(),
+            pending_bytes: 0,
             cancel,
         })
     }
@@ -185,19 +241,60 @@ impl<'o, O: std::io::Write + std::io::Seek> BlockedSection<'o, O> {
         Ok(())
     }
 
+    fn sealed_block(&mut self, block: &blocks::SealedBlock) -> Result<(), ToolError> {
+        let end = self
+            .end
+            .checked_add(block.bytes.len() as u64)
+            .filter(|end| *end <= self.limit)
+            .ok_or_else(|| over_limit(self.limit))?;
+        blocks::directory_entry_prehashed(
+            &mut self.directory,
+            (block.first, block.last, block.count),
+            self.end - self.start,
+            block.bytes.len() as u64,
+            &block.digest,
+        );
+        write_chunks(self.output, &block.bytes, self.cancel)?;
+        self.end = end;
+        Ok(())
+    }
+
+    fn flush_pending(&mut self, tag: &[u8; 4]) -> Result<(), ToolError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        self.pending_bytes = 0;
+        let pending = std::mem::take(&mut self.pending);
+        for block in blocks::seal_blocks(tag, pending, self.limit, self.cancel)? {
+            self.sealed_block(&block)?;
+        }
+        Ok(())
+    }
+
     /// [`Self::body`] of the stored form of `body`, a block of `tag`.
     fn sealed(&mut self, tag: &[u8; 4], body: blocks::Body<'_>) -> Result<(), ToolError> {
-        let stored = blocks::seal(tag, body.bytes, self.limit)?;
-        self.body(&blocks::Body {
-            bytes: &stored,
-            ..body
-        })
+        if !blocks::sealed(tag) {
+            return self.body(&body);
+        }
+        blocks::check_raw_limit(body.bytes.len(), self.limit)?;
+        self.pending_bytes = self.pending_bytes.saturating_add(body.bytes.len());
+        self.pending.push(blocks::PendingBlock {
+            first: body.first,
+            last: body.last,
+            count: body.count,
+            raw: body.bytes.to_vec(),
+        });
+        if self.pending.len() >= SEAL_WAVE_BLOCKS || self.pending_bytes >= SEAL_WAVE_BYTES {
+            self.flush_pending(tag)?;
+        }
+        Ok(())
     }
 
     /// Writes the directory and the padding, adds the section to the outer
     /// `table`, and returns where the next section starts.
-    fn finish(self, tag: &[u8; 4], table: &mut Vec<u8>) -> Result<u64, ToolError> {
+    fn finish(mut self, tag: &[u8; 4], table: &mut Vec<u8>) -> Result<u64, ToolError> {
         use std::io::SeekFrom;
+        self.flush_pending(tag)?;
         let length = usize::try_from(self.end - self.start)
             .map_err(|_| invalid_graph("graph section size overflows this platform".into()))?;
         let (next, padding) = checked_end(self.start, length, self.limit)?;
@@ -265,6 +362,15 @@ fn over_limit(limit: u64) -> ToolError {
 
 fn invalid_graph(message: String) -> ToolError {
     ToolError::new(octocode_contract_types::ErrorCode::Decode, message)
+}
+
+fn encode_varints_into(out: &mut Vec<u8>, count: usize, values: impl IntoIterator<Item = u32>) {
+    out.clear();
+    out.reserve(count.saturating_mul(3).saturating_add(5));
+    put(out, count as u64);
+    for value in values {
+        put(out, u64::from(value));
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 // One DOM step end to end: locate, act (trusted input when pending), settle, then verify the effect.
 import { waitForPageReady } from '../dom-actionability.mjs';
 import { DONE, waitEndsAt } from './dom-config.mjs';
-import { locateWhenReady } from './dom-locate.mjs';
+import { locateWhenReady, probeUnmountedWaitReason } from './dom-locate.mjs';
 import {
   PAGE_STATE_JS,
   TRACE_STOP_FN,
@@ -82,18 +82,29 @@ export async function waitForText(
         .filter(Boolean);
   const start = Date.now();
   let lastProgress = -Infinity;
+  let prevBodyLen: number | undefined;
   const fn = textWaitFn(wanted);
   const endsAt = waitEndsAt(cfg, start);
   while (Date.now() < endsAt) {
     const hit = (await readText(cdp, fn, objectId))?.result?.value;
-    if (hit) return { hit, ms: Date.now() - start };
+    if (hit)
+      return { hit, ms: Date.now() - start, reason: null as string | null };
+    if (endsAt - start > 1500 && Date.now() - start >= 1050) {
+      const probe = await probeUnmountedWaitReason(cdp, { texts: wanted });
+      if (probe && probe.bodyLen >= 0) {
+        if (prevBodyLen === probe.bodyLen && probe.reason) {
+          return { hit: null, ms: Date.now() - start, reason: probe.reason };
+        }
+        prevBodyLen = probe.bodyLen;
+      }
+    }
     if (Date.now() - start - lastProgress >= 1000) {
       lastProgress = Date.now() - start;
       log(`[PROGRESS] waiting content elapsedMs=${lastProgress}`);
     }
     await sleep(150);
   }
-  return { hit: null, ms: Date.now() - start };
+  return { hit: null, ms: Date.now() - start, reason: null as string | null };
 }
 
 async function stateAfter(
@@ -196,7 +207,11 @@ export async function runStep(
   ctx: DomContext
 ): Promise<LocatedStep> {
   const deadlineAt = waitEndsAt(ctx.cfg, Date.now());
-  const { label, details, objectId } = await locateWhenReady(cdp, step, ctx);
+  const { label, details, objectId, remember } = await locateWhenReady(
+    cdp,
+    step,
+    ctx
+  );
   if (details.pending)
     await actPending(cdp, step, details, {
       objectId,
@@ -220,5 +235,5 @@ export async function runStep(
     });
     details.events = traced.result?.value || [];
   }
-  return { label, details, objectId };
+  return { label, details, objectId, remember };
 }

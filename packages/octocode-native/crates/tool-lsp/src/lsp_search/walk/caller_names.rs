@@ -7,8 +7,8 @@ use crate::lsp_search::cancellable;
 use crate::lsp_search::failure::LspFailure;
 use crate::lsp_search::render::{decode_uri_path, uri_to_path};
 use crate::lsp_search::source::SourceCache;
-use octocode_engine::lsp::client::NativeLspClient;
 use octocode_engine::symbol_kind;
+use octocode_lsp::client::NativeLspClient;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -175,29 +175,35 @@ pub(in crate::lsp_search) fn name_callers(
 
 /// [`name_callers`] over a walk's incoming edges, with one `documentSymbol`
 /// request per file that needs one (a failed request keeps the server's
-/// items).
+/// items). A server that answers concurrently is asked about several files
+/// at once.
 pub(super) async fn name_module_callers(
     client: &NativeLspClient,
     edges: Vec<HierarchyEdge>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<HierarchyEdge>, LspFailure> {
-    let mut outlines: HashMap<String, std::sync::Arc<Value>> = HashMap::new();
-    for edge in edges.iter().filter(|edge| needs_outline(edge)) {
-        let Some(uri) = edge.node.get("uri").and_then(Value::as_str) else {
-            continue;
-        };
-        if !outlines.contains_key(uri) {
-            let found = cancellable(cancel, client.get_document_symbols(uri_to_path(uri)))
-                .await?
-                .unwrap_or_default();
-            outlines.insert(uri.to_owned(), found);
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let uris = edges
+        .iter()
+        .filter(|edge| needs_outline(edge))
+        .filter_map(|edge| edge.node.get("uri").and_then(Value::as_str))
+        .filter(|uri| seen.insert(*uri))
+        .collect::<Vec<_>>();
+    let width = if client.serves_requests_concurrently() {
+        crate::lsp_search::importers::CONCURRENT_FILE_VERIFICATIONS
+    } else {
+        1
+    };
+    let found = crate::lsp_search::importers::ordered_concurrently(uris, width, |uri| async move {
+        let found = cancellable(cancel, client.get_document_symbols(uri_to_path(uri)))
+            .await?
+            .unwrap_or_default();
+        Ok((uri.to_owned(), found))
+    })
+    .await?;
+    let outlines: HashMap<String, std::sync::Arc<Value>> = found.into_iter().collect();
     Ok(name_callers(edges, &outlines))
 }
-
-/// Largest source parsed to narrow a class caller.
-const MAX_NARROW_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// LSP `SymbolKind` of a class.
 const CLASS_KIND: u64 = symbol_kind::CLASS as u64;
@@ -214,7 +220,7 @@ pub(in crate::lsp_search) struct ClassFacts(
 impl ClassFacts {
     /// [`narrowed_class_caller`] of an incoming `edge`; `None` for any other
     /// edge, a file the policy refuses or cannot read, or a file over
-    /// [`MAX_NARROW_SOURCE_BYTES`].
+    /// [`octocode_lsp::MAX_LSP_SOURCE_BYTES`].
     pub(in crate::lsp_search) async fn narrow(
         &mut self,
         edge: &HierarchyEdge,
@@ -225,8 +231,10 @@ impl ClassFacts {
         }
         let path = decode_uri_path(edge.node.get("uri")?.as_str()?).ok()?;
         if !self.0.contains_key(&path) {
+            let max_bytes =
+                octocode_engine::num::saturating_usize(octocode_lsp::MAX_LSP_SOURCE_BYTES);
             let facts = match sources.get(&path).await {
-                Some(source) if source.content.len() <= MAX_NARROW_SOURCE_BYTES => {
+                Some(source) if source.content.len() <= max_bytes => {
                     let file = path.clone();
                     // The parse is shared with outline pages and search hits:
                     // one parse per file version.

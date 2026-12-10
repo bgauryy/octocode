@@ -43,11 +43,13 @@ async fn windows_stay_windows_on_small_files() {
     }
 }
 
-/// Explicitly requested lines come back verbatim under the default view:
-/// a `ranges` read of comment lines is not emptied by the standard view,
-/// and a whole-file read keeps every line.
+/// The content view is line faithful: a `ranges` read of comment lines
+/// comes back verbatim, and a whole-file read keeps every line. The compact
+/// view (the one the default minify setting states on a row that leaves
+/// `view` out) drops comments and spare whitespace, and each kept line keeps
+/// its source line number.
 #[tokio::test]
-async fn ranges_and_full_content_are_line_faithful_under_the_default_view() {
+async fn the_content_view_is_line_faithful_and_the_compact_view_keeps_source_lines() {
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let body = "/*!\n * express\n * MIT Licensed\n */\n\n'use strict';\n\n// a note\nvar a = 1;\n";
@@ -61,7 +63,7 @@ async fn ranges_and_full_content_are_line_faithful_under_the_default_view() {
     let provider = mock_provider(&server, RetryPolicy::default());
     let ranged = read(
         &provider,
-        serde_json::json!({"owner":"a","repo":"b","path":"lib/r.js","ref":sha,"ranges":[{"startLine": 1, "endLine": 3}]}),
+        serde_json::json!({"owner":"a","repo":"b","path":"lib/r.js","ref":sha,"view":"content","ranges":[{"startLine": 1, "endLine": 3}]}),
     )
     .await;
     let file = &ranged.file.content;
@@ -73,12 +75,41 @@ async fn ranges_and_full_content_are_line_faithful_under_the_default_view() {
     );
     let whole = read(
         &provider,
-        serde_json::json!({"owner":"a","repo":"b","path":"lib/r.js","ref":sha}),
+        serde_json::json!({"owner":"a","repo":"b","path":"lib/r.js","ref":sha,"view":"content"}),
     )
     .await;
     let file = &whole.file.content;
     assert_eq!(file.content.as_deref(), Some(body), "{file:?}");
     assert_eq!(file.returned_lines, Some(9), "{file:?}");
+    let compact = read(
+        &provider,
+        serde_json::json!({"owner":"a","repo":"b","path":"lib/r.js","ref":sha,"view":"compact"}),
+    )
+    .await;
+    let file = &compact.file.content;
+    assert_eq!(
+        file.view,
+        Some(octocode_contract_types::ReadView::Compact),
+        "{file:?}"
+    );
+    let kept: Vec<(u64, &str)> = file
+        .content
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (number, end, text) = octocode_runtime_base::response::numbered::span_row(line)?;
+            end.is_none().then_some((number, text))
+        })
+        .collect();
+    let source: Vec<&str> = body.lines().collect();
+    assert!(!kept.is_empty(), "{file:?}");
+    for (number, text) in kept {
+        let at = usize::try_from(number).expect("source line number");
+        // Compaction drops whitespace, never a token.
+        let tokens = |line: &str| line.split_whitespace().collect::<String>();
+        assert_eq!(tokens(source[at - 1]), tokens(text), "{file:?}");
+    }
 }
 
 /// `ranges` that all start past the file end fail with a runnable

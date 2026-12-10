@@ -4,19 +4,27 @@ import { join } from 'path';
 import { waitForPageReady } from '../dom-actionability.mjs';
 import { collectRefs } from '../ax-snapshot.mjs';
 import { readDomConfig, readSteps } from './dom-config.mjs';
-import { locateWhenReady } from './dom-locate.mjs';
 import { runStep, waitForText } from './dom-act.mjs';
 import { actionabilityReason } from './dom-failure.mjs';
+import { locateWhenReady, resolveRefEntry } from './dom-locate.mjs';
+import { scopedSession } from './plan-scopes.mjs';
 import { recordNewRefs } from './dom-ref-diff.mjs';
+import { actionCachePath, writeCacheEntry } from '../action-cache.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
+import type { DisposableScope, PlanScope } from './plan-types.mjs';
 import type {
+  DialogAnswer,
   DomContext,
   DomEffects,
   DomOptions,
   DomStep,
+  LocatedStep,
   RefUnit,
+  RememberedLocator,
+  SnapshotRef,
+  StepPreview,
   StepDetails,
 } from './dom-types.mjs';
 
@@ -26,6 +34,49 @@ type OperationSession = Session &
 type NavigatedFrame = { parentId?: string; url: string };
 // Page.javascriptDialogOpening; the protocol sends message as a string.
 type DialogEvent = { type: string; message: string };
+type TargetCreated = {
+  targetInfo: {
+    targetId: string;
+    type: string;
+    url: string;
+    openerId?: string;
+  };
+};
+/** A flattened session on an isolated iframe target a step's ref lives in. */
+type FrameScope = { scope: DisposableScope; sessionId: string };
+
+/** The form around a control: up to 20 named fields, secrets masked. */
+const FORM_FIELDS_FN = `function() {
+  const form = this.form || this.closest('form');
+  if (!form) return [];
+  const label = el => ((el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 100);
+  const skip = ['button', 'submit', 'reset', 'image', 'fieldset', 'object', 'output'];
+  return [...form.elements]
+    .filter(el => (el.name || el.id) && !skip.includes(el.type || el.localName))
+    .slice(0, 20)
+    .map(el => {
+      const name = el.name || el.id;
+      const type = el.type || el.localName;
+      const secret = type === 'password' || /pass|secret|token|cvv|cvc/i.test(name);
+      const value = type === 'checkbox' || type === 'radio' ? String(el.checked) : String(el.value ?? '');
+      return { name, label: label(el), type, value: secret ? '[REDACTED]' : value.slice(0, 200) };
+    });
+}`;
+
+const AUTH_WORDS =
+  /\b(log[\s-]?in|sign[\s-]?in|sso|oauth|mfa|2fa|verify|challenge|captcha)\b/i;
+
+/** True when the page shows a login, MFA or CAPTCHA challenge. */
+const AUTH_BLOCKER_JS = `(() => {
+  const found = document.querySelector('input[type="password"], input[autocomplete="one-time-code"], iframe[src*="turnstile"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile');
+  const words = ${AUTH_WORDS.toString()};
+  return Boolean(found) || words.test(location.pathname + location.search) || words.test(document.title);
+})()`;
+const AUTH_FINDING =
+  'AUTH_HANDOFF_REQUIRED: login, MFA, or CAPTCHA challenge detected on current page';
+// A step aimed at the login form itself is not blocked by it.
+const AUTH_TARGET =
+  /pass|log.?in|sign.?in|otp|code|user|e-?mail|captcha|verify/i;
 type StepRow = {
   step: DomStep;
   label?: string;
@@ -91,7 +142,6 @@ export function createDomOperations(options: DomOptions = {}) {
   const MODE = cfg.mode;
   const WAIT_MS = cfg.waitMs;
   const WAIT_TEXT = cfg.waitText;
-  const ACCEPT_DIALOG = cfg.acceptDialog;
   const DIFF = cfg.diff;
   // The last step's effect may arrive after the action settles: a no-effect verdict waits for the post-action text, and a caller-awaited condition (selector, URL) replaces it.
   let deferredNoEffect: string | undefined;
@@ -160,7 +210,7 @@ export function createDomOperations(options: DomOptions = {}) {
       if (a.focus) parts.push(`focus=${a.focus}`);
       if (details.reaimed) parts.push('reaimed (target moved during approach)');
       if (a.dialogs) parts.push(`dialogs=${a.dialogs}`);
-      if (effects.popup) parts.push(`popup=${effects.popup}`);
+      if (effects.popup) parts.push(`popup=${effects.popup.url}`);
       if (a.connected === false && !effects.navigatedTo)
         parts.push('target-removed');
       emit(`[VERIFY] ${prefix}${parts.join(' ')}`);
@@ -221,6 +271,38 @@ export function createDomOperations(options: DomOptions = {}) {
     return step.action === 'inspect';
   }
 
+  // After a step that acted: say how a cached step was found again, and remember the element it used.
+  function rememberStep(
+    step: DomStep,
+    details: StepDetails,
+    remember: RememberedLocator | undefined,
+    prefix: string
+  ) {
+    if (!step.cache) return;
+    if (details.healed)
+      emit(
+        `[HEALED] ${prefix}cache=${details.healed.cache} via=${details.healed.via}`
+      );
+    const done = details.acted || details.operation?.startsWith('already-');
+    if (!done || !remember?.origin || remember.origin === 'null') return;
+    const { origin, ...locator } = remember;
+    try {
+      writeCacheEntry(
+        actionCachePath(),
+        origin,
+        step.cache,
+        locator,
+        undefined,
+        undefined,
+        message => emit(`[WARN] ${prefix}${message}`)
+      );
+    } catch (error) {
+      emit(
+        `[FINDING] ${prefix}ACTION_CACHE_WRITE_FAILED ${errorMessage(error)}`
+      );
+    }
+  }
+
   const currentRefs = async (cdp: Session): Promise<RefUnit[]> =>
     (await collectRefs(cdp, {}).catch(() => ({ useful: [] }))).useful;
 
@@ -234,7 +316,88 @@ export function createDomOperations(options: DomOptions = {}) {
     return diff.added;
   }
 
+  /** Flags a missed target on a page that shows a login, MFA or CAPTCHA challenge. */
+  async function flagAuthBlocker(
+    cdp: OperationSession,
+    step: DomStep,
+    details: StepDetails,
+    prefix: string
+  ) {
+    if (AUTH_TARGET.test([step.role, step.name, step.selector].join(' ')))
+      return;
+    const blocked = await cdp
+      .send<boolean>('Runtime.evaluate', {
+        expression: AUTH_BLOCKER_JS,
+        returnByValue: true,
+      })
+      .catch(() => null);
+    const isAuthPage =
+      blocked?.result?.value === true ||
+      (blocked === null &&
+        AUTH_WORDS.test(
+          `${cdp.targetInfo?.url ?? ''} ${cdp.targetInfo?.title ?? ''}`
+        ));
+    if (!isAuthPage) return;
+    details.authHandoffRequired = true;
+    details.error = [details.error, AUTH_FINDING].filter(Boolean).join('; ');
+    emit(`[FINDING] ${prefix}${AUTH_FINDING}`);
+  }
+
+  /** What an act step would target and the form around it; nothing is dispatched. */
+  async function previewStep(
+    session: OperationSession,
+    step: DomStep
+  ): Promise<LocatedStep> {
+    const located = await locateWhenReady(
+      session,
+      { ...step, action: 'inspect' },
+      ctx
+    );
+    const { details, objectId } = located;
+    if (!details.found) return located;
+    if (!details.visible || details.disabled || details.covered) {
+      details.operation = 'blocked-by-actionability';
+      details.canOperate = false;
+      return located;
+    }
+    const fields = objectId
+      ? await session
+          .send<StepPreview['formFields']>('Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: FORM_FIELDS_FN,
+            returnByValue: true,
+          })
+          .catch(() => null)
+      : null;
+    details.preview = {
+      action: step.action,
+      ...(details.tag ? { tag: details.tag } : {}),
+      ...(details.role ? { role: details.role } : {}),
+      ...(details.accessibleNameGuess
+        ? { name: details.accessibleNameGuess }
+        : {}),
+      ...(typeof details.text === 'string' ? { text: details.text } : {}),
+      bounds: details.bbox ?? null,
+      formFields: fields?.result?.value ?? [],
+    };
+    details.operation = 'previewed';
+    details.done = 'previewed';
+    return located;
+  }
+
   async function run(cdp: OperationSession) {
+    const release: (() => Promise<void> | void)[] = [];
+    try {
+      return await runSteps(cdp, release);
+    } finally {
+      for (const free of release.reverse()) await free();
+    }
+  }
+
+  async function runSteps(
+    cdp: OperationSession,
+    release: (() => Promise<void> | void)[]
+  ) {
     deferredNoEffect = undefined;
     await cdp.send('Runtime.enable');
     await cdp.send('DOM.enable');
@@ -263,17 +426,24 @@ export function createDomOperations(options: DomOptions = {}) {
       }
     };
     const dialogResponses = new Set<Promise<void>>();
+    // The running step's own policy wins over the run-wide one.
+    let answer: DialogAnswer = cfg.dialog;
     const onDialog = ({ type, message }: DialogEvent) => {
+      const { accept, promptText } = answer;
       const dialog: NonNullable<DomEffects['dialog']> = {
         type,
         message,
         accepted: null,
+        ...(promptText !== undefined ? { promptText } : {}),
       };
       effects.dialog = dialog;
       const response = cdp
-        .send('Page.handleJavaScriptDialog', { accept: ACCEPT_DIALOG })
+        .send('Page.handleJavaScriptDialog', {
+          accept,
+          ...(promptText !== undefined ? { promptText } : {}),
+        })
         .then(() => {
-          dialog.accepted = ACCEPT_DIALOG;
+          dialog.accepted = accept;
         })
         .catch(error => {
           dialog.error = errorMessage(error);
@@ -281,12 +451,122 @@ export function createDomOperations(options: DomOptions = {}) {
       dialogResponses.add(response);
       void response.finally(() => dialogResponses.delete(response));
     };
+    let popupAnnounced = false;
+    const announcePopup = (targetId: string, url: string) => {
+      effects.popup = { url, targetId };
+      if (popupAnnounced) return;
+      popupAnnounced = true;
+      emit(`[WARNING] POPUP_OPENED targetId=${targetId} url=${url}`);
+    };
     const onPopup = ({ url }: { url: string }) => {
-      effects.popup = url;
+      effects.popup = { ...effects.popup, url };
+    };
+    // A window the page opened: its target id lets a later step attach to it.
+    const onTargetCreated = ({ targetInfo }: TargetCreated) => {
+      if (
+        targetInfo.type === 'page' &&
+        targetInfo.openerId === cdp.targetInfo?.id
+      )
+        announcePopup(
+          targetInfo.targetId,
+          targetInfo.url || effects.popup?.url || ''
+        );
     };
     cdp.on('Page.frameNavigated', onNav);
     cdp.on('Page.javascriptDialogOpening', onDialog);
     cdp.on('Page.windowOpen', onPopup);
+    cdp.on('Target.targetCreated', onTargetCreated);
+    const frameScopes = new Map<string, FrameScope>();
+    release.push(async () => {
+      cdp.off('Page.frameNavigated', onNav);
+      cdp.off('Page.javascriptDialogOpening', onDialog);
+      cdp.off('Page.windowOpen', onPopup);
+      cdp.off('Target.targetCreated', onTargetCreated);
+      for (const { scope, sessionId } of frameScopes.values()) {
+        scope.dispose();
+        await cdp
+          .send('Target.detachFromTarget', { sessionId })
+          .catch(() => {});
+      }
+    });
+    if (STEPS.some(s => !['inspect', 'wait'].includes(s.action)))
+      await cdp
+        .send('Target.setDiscoverTargets', { discover: true })
+        .catch(() => {});
+
+    /** The session a step runs in: an isolated iframe's own session when its ref lives there. */
+    async function stepSession(step: DomStep) {
+      const own: { session: OperationSession; step: DomStep } = {
+        session: cdp,
+        step,
+      };
+      if (!step.ref) return own;
+      let entry: SnapshotRef;
+      try {
+        entry = resolveRefEntry(cdp, step.ref);
+      } catch {
+        return own; // the locator reports the unknown ref
+      }
+      const frameId = entry.frameTargetId;
+      if (!frameId || frameId === cdp.targetInfo?.id) return own;
+      let held = frameScopes.get(frameId);
+      if (!held) {
+        const { sessionId } = await cdp.send('Target.attachToTarget', {
+          targetId: frameId,
+          flatten: true,
+        });
+        const scope = scopedSession(
+          cdp as PlanScope,
+          { targetId: frameId, type: 'iframe' },
+          sessionId
+        );
+        held = { scope, sessionId };
+        frameScopes.set(frameId, held);
+        for (const method of [
+          'Runtime.enable',
+          'DOM.enable',
+          'Accessibility.enable',
+          'Page.enable',
+        ])
+          await scope.send(method).catch(() => {});
+      }
+      return {
+        session: held.scope as OperationSession,
+        step: { ...step, resolved: { ...entry, frame: undefined } },
+      };
+    }
+
+    /** The target id of a window the step opened, when its event had no id yet. */
+    async function settlePopup(known: Set<string>) {
+      if (!effects.popup || effects.popup.targetId) return;
+      for (let tries = 0; tries < 10 && !effects.popup.targetId; tries++) {
+        const listed = await cdp
+          .send<{
+            targetInfos: {
+              targetId: string;
+              type: string;
+              url: string;
+              openerId?: string;
+            }[];
+          }>('Target.getTargets')
+          .catch(() => null);
+        const opened = listed?.targetInfos?.find(
+          t =>
+            t.type === 'page' &&
+            t.openerId === cdp.targetInfo?.id &&
+            !known.has(t.targetId)
+        );
+        if (opened)
+          announcePopup(opened.targetId, opened.url || effects.popup.url);
+        else await new Promise(r => setTimeout(r, 100));
+      }
+    }
+    const knownPages = async () => {
+      const listed = await cdp
+        .send<{ targetInfos?: { targetId: string }[] }>('Target.getTargets')
+        .catch(() => null);
+      return new Set((listed?.targetInfos ?? []).map(t => t.targetId));
+    };
 
     const mutating = STEPS.some(s => !['inspect', 'wait'].includes(s.action));
     const before = DIFF && mutating ? await currentRefs(cdp) : null;
@@ -295,11 +575,14 @@ export function createDomOperations(options: DomOptions = {}) {
     for (const step of STEPS) {
       const prefix = STEPS.length > 1 ? `#${step.index} ` : '';
       Object.assign(effects, { navigatedTo: null, dialog: null, popup: null });
+      answer = step.dialog ?? cfg.dialog;
+      popupAnnounced = false;
       if (step.action === 'wait') {
-        const waited = step.waitTarget
-          ? await locateWhenReady(cdp, step, ctx)
+        const scoped = step.waitTarget ? await stepSession(step) : null;
+        const waited = scoped
+          ? await locateWhenReady(scoped.session, scoped.step, ctx)
           : null;
-        const { hit, ms } = waited
+        const { hit, ms, reason } = waited
           ? {
               hit:
                 waited.details.found &&
@@ -309,19 +592,23 @@ export function createDomOperations(options: DomOptions = {}) {
                   ? waited.label
                   : null,
               ms: null,
+              reason: waited.details.error ?? null,
             }
           : await waitForText(cdp, step.value || WAIT_TEXT, ctx);
-        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${WAIT_MS}ms`;
+        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${reason ? (ms ?? WAIT_MS) : WAIT_MS}ms${reason ? ` (${reason})` : ''}`;
         emit(
           hit
             ? `[WAIT] ${prefix}found ${JSON.stringify(hit)} after ${ms}ms`
             : `[FINDING] ${prefix}${timeout}`
         );
+        const missed: StepDetails = { error: timeout };
+        if (!hit && step.waitTarget)
+          await flagAuthBlocker(cdp, step, missed, prefix);
         results.push({
           step,
           found: Boolean(hit),
           ms,
-          ...(hit ? {} : { details: { error: timeout } }),
+          ...(hit ? {} : { details: missed }),
         });
         if (!hit) {
           ok = false;
@@ -329,18 +616,42 @@ export function createDomOperations(options: DomOptions = {}) {
         }
         continue;
       }
-      const { label, details, objectId } = await runStep(
-        cdp,
-        step,
+      const scoped = await stepSession(step);
+      if (step.preview) {
+        const previewed = await previewStep(scoped.session, scoped.step);
+        results.push({ step, ...previewed });
+        const { preview } = previewed.details;
+        if (!preview) {
+          if (!previewed.details.found)
+            await flagAuthBlocker(cdp, step, previewed.details, prefix);
+          reportStep(step, previewed.label, previewed.details, effects, prefix);
+          ok = false;
+          break;
+        }
+        emit(
+          `[PREVIEW] ${prefix}${step.action} ${JSON.stringify(preview.name ?? '')} (${preview.role ?? preview.tag}) not dispatched fields=${preview.formFields.length}`
+        );
+        continue;
+      }
+      const pagesBefore = await knownPages();
+      const { label, details, objectId, remember } = await runStep(
+        scoped.session,
+        scoped.step,
         effects,
         ctx
       );
       while (dialogResponses.size) await Promise.all(dialogResponses);
+      await settlePopup(pagesBefore);
+      if (details.effects && effects.popup)
+        details.effects = { ...details.effects, popup: effects.popup };
+      if (!details.found && !details.ambiguous)
+        await flagAuthBlocker(cdp, step, details, prefix);
       results.push({ step, label, details, objectId });
       if (!reportStep(step, label, details, effects, prefix)) {
         ok = false;
         break;
       }
+      rememberStep(step, details, remember, prefix);
     }
     if (ok && WAIT_TEXT && STEPS[STEPS.length - 1].action !== 'wait') {
       const { hit, ms } = await waitForText(
@@ -393,10 +704,6 @@ export function createDomOperations(options: DomOptions = {}) {
       emit(
         `[METRIC] STEPS done=${results.filter(r => r.found || r.details?.acted || r.step.action === 'inspect').length}/${STEPS.length}${ok ? '' : ' stopped'}`
       );
-
-    cdp.off('Page.frameNavigated', onNav);
-    cdp.off('Page.javascriptDialogOpening', onDialog);
-    cdp.off('Page.windowOpen', onPopup);
 
     const artifactPath = join(
       cdp.outputDir,

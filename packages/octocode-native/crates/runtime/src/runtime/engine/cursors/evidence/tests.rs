@@ -163,7 +163,8 @@ fn the_address_and_the_split_stay_on_a_repeat() {
 fn held_answers_never_reach_the_persistent_store() {
     let dir = tempfile::tempdir().expect("store");
     let config = octocode_runtime_base::cache::CacheConfig::derived();
-    let sealed_store: Store<Sealed> = Store::new(config.clone(), Some(dir.path().to_owned()));
+    let sealed_store: Store<Sealed, octocode_runtime_base::cache::CompressedCodec> =
+        Store::new(config.clone(), Some(dir.path().to_owned()));
     let held_store: Store<ProviderEvidence> = Store::new(config.clone(), None);
     let secret = format!("token = \"ghp_{}\"\n", "a1B2c3D4e5F6".repeat(3));
     let clean = answer("GET /clean", "fn main() {}\n".into());
@@ -175,16 +176,34 @@ fn held_answers_never_reach_the_persistent_store() {
     .expect("owned");
     let key = key("policy", Some("identity"), &owned.digest);
     retain(&sealed_store, &held_store, None, key.clone(), owned);
-    let whole = open(&sealed_store, &held_store, &key).expect("whole");
+    let opened: Store<ProviderEvidence> = Store::new(config.clone(), None);
+    let whole = open(&sealed_store, &held_store, &opened, &key).expect("whole");
     assert_eq!(whole.answers, vec![clean.clone(), raw]);
-    let restarted: Store<ProviderEvidence> = Store::new(config, None);
-    let saved = open(&sealed_store, &restarted, &key).expect("sealed part");
+    let restarted: Store<ProviderEvidence> = Store::new(config.clone(), None);
+    let reopened: Store<ProviderEvidence> = Store::new(config, None);
+    let saved = open(&sealed_store, &restarted, &reopened, &key).expect("sealed part");
     assert_eq!(saved.answers, vec![clean]);
+    let mut entries = 0usize;
     for entry in std::fs::read_dir(dir.path()).expect("entries").flatten() {
-        let bytes = std::fs::read(entry.path()).expect("entry");
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains("ghp_"), "{}", entry.path().display());
+        let path = entry.path();
+        let bytes = std::fs::read(&path).expect("entry");
+        if path.extension().and_then(|e| e.to_str()) == Some("entry") {
+            entries += 1;
+            let newline = bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .expect("header newline");
+            assert_eq!(
+                bytes.get(newline + 1..newline + 5),
+                Some(b"OCZ1".as_slice()),
+                "sealed continuation evidence must be OCZ1-framed"
+            );
+        }
+        let inflated = octocode_runtime_base::test_support::stored_bytes(bytes);
+        let text = String::from_utf8_lossy(&inflated);
+        assert!(!text.contains("ghp_"), "{}", path.display());
     }
+    assert!(entries > 0);
 }
 
 /// A call that observes the same saved answers as an earlier one (their

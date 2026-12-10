@@ -54,6 +54,49 @@ fn a_content_page_reads_only_the_files_its_page_needs() {
     assert!(out["next"].get("expandScan").is_none(), "{out}");
 }
 
+/// Page 1 of a large scope reads only the files its page needs, never the
+/// scope, and never a file again for a count: it states what it found so
+/// far (`pagination.total`, `countScope: loaded`) and how many files it
+/// read (`filesScanned`), and leads to the countMatches view of the same
+/// rule, the one call that counts every match.
+#[test]
+fn page_one_of_a_large_scope_reads_only_the_files_its_page_needs() {
+    let files = 800;
+    let root = hits(files, 3);
+    // The automatic page window of a reply.
+    let out = run_window(&root.0, query(&root, None), 8_000).expect("page 1");
+    let read = crate::ast_search::source::files_read_under(&root.0);
+    assert!(
+        read * 4 < files,
+        "{read} of {files} files read for page 1: {out}"
+    );
+    assert!(out.get("matchCount").is_none(), "no final count: {out}");
+    assert_eq!(out["pagination"]["countScope"], "loaded", "{out}");
+    let scanned = out["filesScanned"].as_u64().expect("files scanned so far");
+    assert!(scanned > 0 && scanned * 4 < files as u64, "{out}");
+    let count =
+        octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
+            input["queries"][0]["view"] == "countMatches"
+        });
+    let counted = run(&root.0, count["input"]["queries"][0].clone()).expect("count");
+    assert_eq!(counted["matchCount"], files * 3, "{counted}");
+    // The reply as served keeps both facts beside its evidence rows.
+    let served = octocode_runtime_base::test_support::published(
+        octocode_runtime_base::id::ToolId::AstSearch,
+        &out,
+    );
+    let data = &served["results"][0]["data"];
+    assert_eq!(data["filesScanned"], scanned, "{served}");
+    assert!(
+        data["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|call| call["input"]["queries"][0]["view"] == "countMatches"),
+        "{served}"
+    );
+}
+
 /// The window's last page leads on through `nextPage` to the next window,
 /// and walking every page reads each match of the scope exactly once, as
 /// the whole scan would list them.
@@ -147,11 +190,10 @@ fn later_windows_grow_so_a_walk_takes_few_windows() {
     );
 }
 
-/// Every page but the walk's last is whole, wherever a scan window ends: a
-/// page `limit` caps holds `limit` matches, so the walk takes the fewest
-/// pages its matches need, however the windows split the files.
+/// Page 1 holds `limit` matches; every later page fills the window, however
+/// the windows split the files, and the walk lists every match once.
 #[test]
-fn every_page_but_the_last_is_whole_across_windows() {
+fn page_one_holds_limit_and_later_pages_fill_across_windows() {
     for (files, per_file, limit) in [(40, 3, 2), (12, 7, 3), (5, 40, 9), (64, 1, 5)] {
         let root = hits(files, per_file);
         let pages = ast_chain(&root.0, query(&root, Some(limit)));
@@ -168,13 +210,14 @@ fn every_page_but_the_last_is_whole_across_windows() {
             .collect::<Vec<_>>();
         let total = files * per_file;
         assert_eq!(shown.iter().sum::<usize>(), total, "{shown:?}");
-        let (last, whole) = shown.split_last().expect("a page");
-        assert!(
-            whole.iter().all(|rows| *rows == limit as usize),
+        assert_eq!(
+            shown[0], limit as usize,
             "{files}x{per_file} limit {limit}: {shown:?}"
         );
-        assert!((1..=limit as usize).contains(last), "{shown:?}");
-        assert_eq!(pages.len(), total.div_ceil(limit as usize), "{shown:?}");
+        assert!(
+            pages.len() < total.div_ceil(limit as usize),
+            "later pages fill the window: {shown:?}"
+        );
     }
 }
 
@@ -202,9 +245,9 @@ fn a_file_a_window_ended_inside_stays_pinned_for_the_next_window() {
     assert_eq!(moved["errorCode"], "staleSnapshot", "{moved}");
 }
 
-/// Every page but the walk's last fills the response window, the first one
-/// too when the scan's census rides it: a window's pages are cut where the
-/// census is charged, so no short page sits between full ones.
+/// Every page within a window fills the response window as published (its
+/// rows, the declarations they name, the census on page 1); only the page a
+/// window's end cuts, and the walk's last, may be short.
 #[test]
 fn budget_filled_pages_stay_full_across_windows_with_a_census() {
     let root = hits(60, 4);
@@ -217,11 +260,16 @@ fn budget_filled_pages_stay_full_across_windows_with_a_census() {
     loop {
         let page = run_window(&root.0, next, 3000).expect("page");
         let rows = ast_rows(std::slice::from_ref(&page));
-        shown.push(rows.len());
-        seen.extend(rows);
+        seen.extend(rows.clone());
         let Some(call) = page["next"]["nextPage"]["input"]["queries"].get(0) else {
+            shown.push(rows.len());
             break;
         };
+        // A page the window's end cut short (the declarations its rows name
+        // cost more than the scan priced) is followed by the next window's.
+        if call.get("rowOffset").is_some() {
+            shown.push(rows.len());
+        }
         next = call.clone();
     }
     assert!(shown.len() >= 4, "{shown:?}");
@@ -236,4 +284,43 @@ fn budget_filled_pages_stay_full_across_windows_with_a_census() {
         "a page between the first and last is full: {shown:?}"
     );
     assert!(shown[0] <= full + 1, "{shown:?}");
+}
+
+/// A page follows the caller's size: a larger window lists more rows on
+/// page 1, and a walk whose pages each read under another window (each
+/// call's own `responseChars`) still lists every match exactly once, in
+/// walk order, across scan windows.
+#[test]
+fn every_page_follows_its_own_window_and_the_walk_lists_each_match_once() {
+    let root = hits(60, 4);
+    let small = run_window(&root.0, query(&root, None), 3_000).expect("small page");
+    let large = run_window(&root.0, query(&root, None), 60_000).expect("large page");
+    let count = |page: &Value| ast_rows(std::slice::from_ref(page)).len();
+    assert!(
+        count(&large) > 2 * count(&small),
+        "{} vs {}",
+        count(&large),
+        count(&small)
+    );
+    for sizes in [[3_000, 60_000, 8_000], [60_000, 2_500, 30_000]] {
+        let mut seen = Vec::new();
+        let mut next = query(&root, None);
+        for call in 0.. {
+            assert!(call < 400, "nonterminating walk");
+            // A fresh process keeps no scan: each later page rescans the
+            // window its cursor names.
+            if let Some(snapshot) = next["snapshot"].as_str() {
+                super::memo::SCANS.evict(snapshot);
+            }
+            let page = run_window(&root.0, next, sizes[call % sizes.len()]).expect("page");
+            assert!(page.get("errorCode").is_none(), "{sizes:?}: {page}");
+            seen.extend(ast_rows(std::slice::from_ref(&page)));
+            let Some(call) = page["next"]["nextPage"]["input"]["queries"].get(0) else {
+                break;
+            };
+            next = call.clone();
+        }
+        let distinct = seen.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!((seen.len(), distinct.len()), (240, 240), "{sizes:?}");
+    }
 }

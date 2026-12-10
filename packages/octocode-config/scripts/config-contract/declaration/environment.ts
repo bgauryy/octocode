@@ -90,7 +90,8 @@ export const environment: ContractInput['environment'] = {
     tokenPriority: 0,
     credential: true,
     type: 'key',
-    displayDefault: 'unset (npx -y octocode-mcp auth login also works)',
+    displayDefault:
+      'unset (npx -y @octocodeai/octocode-mcp auth login also works)',
     group: 'GitHub',
     description: 'GitHub CLI token',
   },
@@ -99,7 +100,8 @@ export const environment: ContractInput['environment'] = {
     tokenPriority: 1,
     credential: true,
     type: 'key',
-    displayDefault: 'unset (npx -y octocode-mcp auth login also works)',
+    displayDefault:
+      'unset (npx -y @octocodeai/octocode-mcp auth login also works)',
     group: 'GitHub',
     description: 'GitHub Actions token',
   },

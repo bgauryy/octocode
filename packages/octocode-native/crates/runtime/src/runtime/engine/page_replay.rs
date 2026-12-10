@@ -11,11 +11,14 @@ use octocode_runtime_base::response::pager::SavedPages;
 use octocode_runtime_base::response::result::ErrorClass;
 use octocode_runtime_base::security::{CheckedQuery, Sanitized};
 
-use octocode_runtime_base::cache::{CONTINUATION_IDLE, CacheClass};
+use octocode_runtime_base::cache::{CONTINUATION_IDLE, CacheClass, NotStored};
+use octocode_runtime_base::execution::ExecutionError;
 use octocode_runtime_base::id::ToolId;
 use octocode_tool_clasify::clasify::sections::PLAN_IDLE;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::sync::Arc;
 
 /// Immutable settled output. Page reads never consult its original sources.
@@ -34,12 +37,18 @@ pub(super) struct PageReplay {
 }
 
 pub(super) struct PageReplayMemo {
-    pub(super) store: octocode_runtime_base::cache::Store<PageReplay>,
+    pub(super) store: octocode_runtime_base::cache::Store<
+        PageReplay,
+        octocode_runtime_base::cache::CompressedCodec,
+    >,
     /// Saved responses whose envelope is [`Sanitized::held`] (text of a
     /// credential-named source): kept in this process only, in either
     /// storage mode, as held provider answers are. A later runtime answers
     /// their cursors by re-executing the pinned page.
-    held: octocode_runtime_base::cache::Store<PageReplay>,
+    held: octocode_runtime_base::cache::Store<
+        PageReplay,
+        octocode_runtime_base::cache::CompressedCodec,
+    >,
     /// The scope of saved work that depends on the workspace
     /// ([`replay_policy`]); every store but the GitHub tools' keeps its
     /// work under it.
@@ -101,12 +110,12 @@ impl From<String> for ReplayScope {
 
 impl PageReplayMemo {
     pub(super) fn new(config: &ConfigOutput, cwd: &std::path::Path) -> Self {
-        let persistent = config::saves_local_results(&config.resolved);
+        let persistent = config::is_persistent_storage_enabled(&config.resolved);
         let policy = replay_policy(config, cwd, BUILD_IDENTITY);
         let shared = shared_policy(config, BUILD_IDENTITY);
         Self {
             store: octocode_runtime_base::cache::Store::new(
-                octocode_runtime_base::cache::CacheConfig::derived(),
+                octocode_runtime_base::cache::Directory::ResponsePages.budget(),
                 persistent.then(|| {
                     octocode_runtime_base::cache::Directory::ResponsePages.path(&config.home)
                 }),
@@ -152,8 +161,15 @@ impl PageReplayMemo {
     /// response is under that tool's scope: the workspace's, or the shared
     /// one of a GitHub tool. A response another workspace saved is under
     /// neither.
-    pub(super) fn get(&self, cursor: &Cursor) -> Option<Arc<PageReplay>> {
-        [&self.policy, &self.shared].into_iter().find_map(|policy| {
+    pub(super) fn get(&self, tool: ToolId, cursor: &Cursor) -> Option<Arc<PageReplay>> {
+        // The tool's own scope first: a miss there costs a disk probe.
+        let own = self.scope_of(tool.as_str());
+        let other = if own == self.policy {
+            &self.shared
+        } else {
+            &self.policy
+        };
+        [own, other].into_iter().find_map(|policy| {
             let key = Self::key(cursor, policy);
             self.held
                 .get(&key)
@@ -168,7 +184,7 @@ impl PageReplayMemo {
         cursor: &Cursor,
         mut replay: PageReplay,
         deadline: std::time::Instant,
-    ) -> (Arc<PageReplay>, bool) {
+    ) -> Result<(Arc<PageReplay>, bool), ExecutionError> {
         // The saved request names files by their shown (redacted) names, as
         // the saved response does: a file named after a credential never
         // reaches the store by its true name.
@@ -179,22 +195,49 @@ impl PageReplayMemo {
                 Ok::<_, std::convert::Infallible>(security.sanitize_leaf(text))
             },
         );
-        // The page memo a first read builds holds about one more copy of
-        // the envelope (its row plan, bytes or text).
-        let weight = octocode_engine::json_size::bytes(&replay)
-            .map_or(usize::MAX, |bytes| bytes.saturating_mul(2));
         let store = if replay.structured.held() {
             &self.held
         } else {
             &self.store
         };
-        store.put_until(
-            deadline,
-            Self::key(cursor, self.scope_of(tool)),
-            replay,
-            weight,
-            retention_of(tool),
-        )
+        let key = Self::key(cursor, self.scope_of(tool));
+        // The key names the request, the content the pages cut and the page
+        // length; the per-call facts beside the content (`rateLimit`,
+        // `observedAt`) and who it answers are compared. The same response
+        // already saved answers: the read restarted its lifetime, and its
+        // page memo stays built.
+        if let Some(current) = store.get(&key)
+            && current.value.access == replay.access
+            && current.value.github_identity == replay.github_identity
+            && current.value.failure == replay.failure
+            && current.value.response_query == replay.response_query
+            && current.value.structured.held() == replay.structured.held()
+            && *current.value.structured == *replay.structured
+        {
+            return Ok((current.value, true));
+        }
+        // The page memo a first read builds holds about one more copy of
+        // the envelope (its row plan, bytes or text).
+        let weight = octocode_engine::json_size::bytes(&replay)
+            .map_or(usize::MAX, |bytes| bytes.saturating_mul(2));
+        let (value, stored) = store.put_checked(deadline, key, replay, weight, retention_of(tool));
+        match stored {
+            Ok(()) => Ok((value, true)),
+            Err(NotStored::Cancelled) => Err(ExecutionError::Cancelled),
+            Err(NotStored::Refused | NotStored::Unlocked(None)) => Ok((value, false)),
+            Err(NotStored::Unlocked(Some(kind)))
+                if matches!(
+                    kind,
+                    std::io::ErrorKind::StorageFull
+                        | std::io::ErrorKind::QuotaExceeded
+                        | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                Err(ExecutionError::StorageUnavailable(kind.into()))
+            }
+            Err(NotStored::Unlocked(Some(_))) => Ok((value, false)),
+            Err(NotStored::Failed(kind)) => Err(ExecutionError::StorageUnavailable(kind.into())),
+        }
     }
 }
 
@@ -290,7 +333,9 @@ pub(super) struct RefusalScope {
 /// The error for `refusal`: its cause, then the recovery every refusal
 /// shares. A handle that was never issued, or sent to the wrong tool, is the
 /// caller's input (`invalidInput`); any other cause is saved work this
-/// runtime cannot answer (`responseSnapshotExpired`).
+/// runtime cannot answer (`responseSnapshotExpired`). Both are
+/// `correctInput`: the rejected call holds no `next.restart`, so the caller
+/// reruns the original request without the cursor.
 pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> RuntimeError {
     let lifetime = idle_lifetime(scope.tool.as_str()).as_secs();
     let cause = match refusal {
@@ -301,7 +346,7 @@ pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> Runtime
             "Unknown or expired cursor: no saved work under it for this tool, configuration, workspace and Octocode build. Saved work expires {lifetime} seconds after its last read and may be evicted; an edited cursor, or one issued under another configuration, workspace or Octocode build (an upgrade or rebuild), names none here."
         ),
         Refusal::NotRetained => format!(
-            "Unknown or expired cursor: no saved work under it in this runtime. storage.mode is memory, or security.credentialFiles is allow, so saved work ends with the runtime that issued it (each CLI call is its own runtime); resuming across CLI calls needs storage.mode persistent with credential files withheld. Saved work also expires {lifetime} seconds after its last read and may be evicted; an edited cursor names none."
+            "Unknown or expired cursor: no saved work under it in this runtime. storage.mode is memory, so saved work ends with the runtime that issued it (each CLI call is its own runtime); resuming across CLI calls needs storage.mode persistent. Saved work also expires {lifetime} seconds after its last read and may be evicted; an edited cursor names none."
         ),
         Refusal::OtherTool => {
             "This cursor was issued to another tool; send it to the tool its emitted call names."
@@ -334,12 +379,74 @@ pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> Runtime
 
 /// A saved page whose response was no longer retained, re-executed, and
 /// whose sources now produce different content: the page it named no longer
-/// exists, so the walk restarts.
+/// exists, so the walk restarts. A refused cursor call holds no `next`, so
+/// the caller reruns the request (`responseSnapshotExpired`,
+/// `correctInput`), never a `restart` with no `next.restart`.
 pub(super) fn source_changed() -> RuntimeError {
     RuntimeError::new(
-        ErrorCode::StaleSnapshot,
+        ErrorCode::ResponseSnapshotExpired,
         "The saved response was no longer retained, so its rows were re-executed, and their sources now produce different content than the earlier pages. Rerun the original request without cursor.",
     )
+}
+
+/// Borrowed canonical JSON wrapper over [`Value`] (`Nulls::Drop`) that sorts
+/// object keys alphabetically and omits `null` object members without cloning
+/// or mutating `Value`.
+struct CanonicalDropNulls<'a>(&'a Value);
+
+impl Serialize for CanonicalDropNulls<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                self.0.serialize(serializer)
+            }
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Self(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) => {
+                if map.keys().is_sorted() {
+                    let count = map.values().filter(|value| !value.is_null()).count();
+                    let mut out = serializer.serialize_map(Some(count))?;
+                    for (key, value) in map {
+                        if !value.is_null() {
+                            out.serialize_entry(key, &Self(value))?;
+                        }
+                    }
+                    out.end()
+                } else {
+                    let mut entries: Vec<(&str, &Value)> = map
+                        .iter()
+                        .filter(|(_, value)| !value.is_null())
+                        .map(|(k, v)| (k.as_str(), v))
+                        .collect();
+                    entries.sort_unstable_by_key(|&(k, _)| k);
+                    let mut out = serializer.serialize_map(Some(entries.len()))?;
+                    for (key, value) in entries {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                    out.end()
+                }
+            }
+        }
+    }
+}
+
+struct CanonicalQueries<'a>(&'a [CheckedQuery]);
+
+impl Serialize for CanonicalQueries<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for query in self.0 {
+            seq.serialize_element(&CanonicalDropNulls(query))?;
+        }
+        seq.end()
+    }
 }
 
 /// Identity of an executed batch: validated rows in canonical key order,
@@ -352,19 +459,24 @@ pub(super) fn page_replay_key(
     indices: &[usize],
     credential: Option<&octocode_github::ResolvedCredential>,
 ) -> [u8; 32] {
+    #[derive(Serialize)]
+    struct ReplayIdentity<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        indices: &'a [usize],
+        queries: CanonicalQueries<'a>,
+        tool: &'a str,
+    }
+
     // A request-supplied token partitions replays: one caller's page never
     // answers another caller's continuation.
     let credential = credential
         .map(|credential| octocode_engine::digest::sha256(credential.expose_secret().as_bytes()));
-    let identity = json!({
-        "tool": tool,
-        "queries": queries,
-        "indices": indices,
-        "credential": credential,
-    });
-    octocode_engine::digest::sha256_digest(
-        octocode_engine::digest::canonical_json(identity, octocode_engine::digest::Nulls::Drop)
-            .to_string()
-            .as_bytes(),
-    )
+    let identity = ReplayIdentity {
+        credential,
+        indices,
+        queries: CanonicalQueries(queries),
+        tool,
+    };
+    octocode_engine::digest::json_sha256(&identity).unwrap_or_default()
 }

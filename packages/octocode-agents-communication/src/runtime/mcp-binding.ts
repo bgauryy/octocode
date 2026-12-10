@@ -1,9 +1,10 @@
 /** One connection's pending, externally owned or managed coordination identity. */
+import { createHash } from 'node:crypto';
 import * as catalog from './catalog.js';
 import { databasePath } from './config.js';
 import { ValidationError } from './errors.js';
-import { claimDeliveryOwner } from './owner-lock.js';
-import { initialize } from './sessions.js';
+import { claimDeliveryOwner, deliveryOwnerLive, OWNED_ELSEWHERE } from './owner-lock.js';
+import { autoInitialize, initialize } from './sessions.js';
 import { Store } from './store.js';
 import { isBlank } from './text.js';
 import { mcpInstructions } from './mcp-instructions.js';
@@ -17,6 +18,14 @@ export interface McpArgs {
   name?: string;
   tools?: string;
   managed: boolean;
+  autoSession?: boolean;
+}
+
+export function isAutoSessionEnabled(args: Pick<McpArgs, 'autoSession' | 'managed' | 'session'>): boolean {
+  if (args.managed || args.session) return false;
+  if (args.autoSession) return true;
+  const env = process.env.COMMUNICATION_AUTO_SESSION?.trim().toLowerCase();
+  return env === '1' || env === 'true';
 }
 
 export class McpBinding {
@@ -28,11 +37,42 @@ export class McpBinding {
 
   constructor(private readonly args: McpArgs) {}
 
+  private effectiveTools(): string | undefined {
+    return this.args.tools ?? (isAutoSessionEnabled(this.args) ? 'editing' : undefined);
+  }
+
   private open(create: boolean): Store {
     return this.store = new Store(databasePath(this.args.database), this.args.workspace, false, create);
   }
 
   async start(): Promise<void> {
+    if (isAutoSessionEnabled(this.args)) {
+      const store = this.open(true);
+      try {
+        const vendor = this.args.vendor && !isBlank(this.args.vendor) ? this.args.vendor : 'mcp-host';
+        const digest = createHash('sha256')
+          .update(`${store.workspace}:${process.ppid}`)
+          .digest('hex')
+          .slice(0, 16);
+        const vendorSession = `auto:${digest}`;
+        const name = this.args.name && !isBlank(this.args.name) ? this.args.name : `agent-${process.ppid}`;
+        const bound = autoInitialize(store, { name, vendor, vendorSession });
+        this.session = bound.session;
+        if (!deliveryOwnerLive(store.database, bound.session)) {
+          this.leave = bound.created;
+          try {
+            await this.own();
+          } catch (error) {
+            // A connection that won the lock after our probe owns this identity; we only borrow it.
+            if (!(error instanceof Error) || error.message !== OWNED_ELSEWHERE) throw error;
+          }
+        }
+      } catch (error) {
+        await this.close();
+        throw error;
+      }
+      return;
+    }
     if (!this.args.managed) {
       if (this.args.session) {
         const store = this.open(false);
@@ -76,7 +116,13 @@ export class McpBinding {
 
   private async own(): Promise<void> {
     const store = this.store!;
-    this.owner = await claimDeliveryOwner(store.database, this.session);
+    try {
+      this.owner = await claimDeliveryOwner(store.database, this.session);
+    } catch (error) {
+      // Failing to acquire ownership never authorizes ending a concurrent owner's identity.
+      this.leave = false;
+      throw error;
+    }
     this.manual();
     await store.present(this.session);
     this.leave = true;
@@ -96,15 +142,15 @@ export class McpBinding {
 
   describe() {
     const store = this.store!;
-    const identity = store.known(this.session);
+    const identity = store.known(this.session, false);
     return { session: this.session, caller: callerIdentity(identity), workspace: store.workspace, coordinationScope: store.coordinationScope,
-      branch: identity.branch ?? null, tools: catalog.selectedTools(this.args.tools).map(tool => tool.name) };
+      branch: identity.branch ?? null, tools: catalog.selectedTools(this.effectiveTools()).map(tool => tool.name) };
   }
 
   instructions(): string {
     return this.session
-      ? mcpInstructions(this.describe(), this.managed, catalog.selectedTools(this.args.tools))
-      : 'Introduce yourself with init: preserve your existing agent name and vendor (provider/host label). Supply vendorSession when you know your exact current native ID; never invent it or copy a peer identity. Initialization returns binding.caller to include on subsequent tool calls. Follow the returned tools and instructions.';
+      ? mcpInstructions(this.describe(), this.managed, catalog.selectedTools(this.effectiveTools()))
+      : 'Introduce yourself with init: preserve your existing agent name and vendor (provider/host label). Supply vendorSession when you know your exact current native ID; never invent it or copy a peer identity. Initialization returns binding.caller to include on subsequent tool calls. Static MCP hosts that ignore notifications/tools/list_changed must start the server with --auto-session (COMMUNICATION_AUTO_SESSION=1), --session <id>, or --managed --vendor <host>; raw CLI join identities expire in 60s unless renewed via heartbeat.';
   }
 
   async close(): Promise<void> {

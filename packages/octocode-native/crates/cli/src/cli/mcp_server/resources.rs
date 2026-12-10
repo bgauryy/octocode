@@ -102,7 +102,7 @@ const INPUT_VIEW: &str = "octocode://contract/input/";
 
 /// Tools with shorter discovery notes serve their full operation views on demand.
 fn has_operation_view(tool: &str) -> bool {
-    matches!(tool, "astSearch" | "graphQuery")
+    tool == "astSearch"
 }
 
 pub(super) fn templates<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<ResourceTemplate> {

@@ -55,7 +55,7 @@ pub enum BinaryVerdict {
 pub const SNIFF_BYTES: usize = 8192;
 
 /// The one binary definition: a NUL byte, or a dense run of C0 control
-/// bytes (over 5% of the first [`SNIFF_BYTES`], [`text_control`] bytes and
+/// bytes (over 5% of the first [`SNIFF_BYTES`], `text_control` bytes and
 /// ANSI CSI sequences aside). UTF-8 validity is an encoding question, not a
 /// binary one: Latin-1 and other 8-bit text is text ([`decode`]).
 pub fn sniff(bytes: &[u8]) -> BinaryVerdict {
@@ -139,7 +139,7 @@ pub(super) fn decode_unicode(bytes: &[u8]) -> Option<Cow<'_, str>> {
             .ok()
             .map(Cow::Owned)
     } else {
-        std::str::from_utf8(&bytes[super::bom_len(bytes)..])
+        simdutf8::basic::from_utf8(&bytes[super::bom_len(bytes)..])
             .ok()
             .map(Cow::Borrowed)
     }
@@ -214,7 +214,7 @@ impl<'a> Decoded<'a> {
     /// at a later line): no byte-order mark can lead them, so every U+FEFF
     /// they hold is text.
     pub fn interior(bytes: &'a [u8]) -> Self {
-        if let Ok(text) = std::str::from_utf8(bytes) {
+        if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
             return Self {
                 text: Cow::Borrowed(text),
                 charset: Charset::Utf8,
@@ -249,7 +249,7 @@ fn latin1_text(bytes: &[u8]) -> bool {
 /// of the bytes before it.
 pub fn interior_offset(bytes: &[u8], raw: usize) -> usize {
     let raw = raw.min(bytes.len());
-    if std::str::from_utf8(bytes).is_ok() {
+    if simdutf8::basic::from_utf8(bytes).is_ok() {
         raw
     } else if latin1_text(bytes) {
         raw + bytes[..raw].iter().filter(|byte| !byte.is_ascii()).count()
@@ -280,7 +280,7 @@ pub enum Decoding {
     /// Any 8-bit text: UTF-8, BOM-marked UTF-16, else Latin-1 or lossy UTF-8
     /// with a warning ([`decode`]). For readers that show text.
     Lenient,
-    /// Only UTF-8 and BOM-marked UTF-16 ([`decode_unicode`]). For readers
+    /// Only UTF-8 and BOM-marked UTF-16 (`decode_unicode`). For readers
     /// that parse or sync the text and must not infer a legacy encoding.
     Unicode,
 }
@@ -402,7 +402,12 @@ fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, Rea
             },
         )?;
         match settling.settled(&file, &opened) {
-            Settled::Stable(metadata) => return Ok(Source { bytes, metadata }),
+            Settled::Stable(metadata) => {
+                return Ok(Source {
+                    bytes,
+                    metadata: *metadata,
+                });
+            }
             Settled::Again => {}
             Settled::Unsettled => return Err(ReadError::Io(changed_while_read())),
         }

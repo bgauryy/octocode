@@ -353,7 +353,7 @@ fn lsp_results_print_as_lines() {
     assert_eq!(lines.notes, "# matchCount 3");
     // A declaration body prints as an `rg --heading` block; its
     // omission marker is a note.
-    let definition = json_fixture(
+    let definition = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -378,14 +378,14 @@ fn lsp_results_print_as_lines() {
                 }
             ]
         }"#,
-    );
+    ));
     let lines = render(ToolId::LspSearch, &definition, &json!({}), None).expect("lines");
     assert_eq!(
         lines.out,
         "w.rs\n72-/// doc\n73:pub fn f(  [column 8]\n74-) {}\n--\n90:f();  [column 4]\n# file w.rs:73: … 40 more lines omitted (source lines 133-172)."
     );
     // One-line locations print as hits; symbols as declarations.
-    let single = json_fixture(
+    let single = published(json_fixture(
         r#"{
             "results": [
                 {
@@ -404,7 +404,7 @@ fn lsp_results_print_as_lines() {
                 }
             ]
         }"#,
-    );
+    ));
     let lines = render(ToolId::LspSearch, &single, &json!({}), None).expect("lines");
     assert_eq!(
         lines.out,
@@ -768,7 +768,7 @@ fn refs_as_name_and_commit_strings_print_one_per_line() {
 }
 
 /// Q5: an outline of line-first strings prints each string as the row it
-/// is, `N: text` under the file's path: text adds, renames and drops nothing
+/// is, `N: text` (`N-M: text` for a span) under the file's path: text adds, renames and drops nothing
 /// the string states, so it is never larger than the JSON.
 #[test]
 fn an_outline_of_line_first_strings_prints_each_row_as_stated() {
@@ -786,10 +786,13 @@ fn an_outline_of_line_first_strings_prints_each_row_as_stated() {
     let mut rows = printed.out.lines();
     assert_eq!(rows.next(), Some("src/pager.rs"), "{}", printed.out);
     for line in &lines {
-        let (number, text) = line.split_once('\t').expect("a line-first row");
+        // `N:text` on one line, `N-M:text` over several: the span stays whole.
+        let (start, end, text) =
+            octocode_runtime_base::response::numbered::span_row(line).expect("a line-first row");
+        let gutter = end.map_or_else(|| start.to_string(), |end| format!("{start}-{end}"));
         assert_eq!(
             rows.next(),
-            Some(format!("{number}: {text}").as_str()),
+            Some(format!("{gutter}: {text}").as_str()),
             "{}",
             printed.out
         );

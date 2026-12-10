@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { canonicalUrl } from '../search.mjs';
@@ -60,6 +60,37 @@ test('search merges providers by URL, ranks agreement first, records per-provide
     assert.match(r.json.providers.serper.fix, /keys\.mjs set SERPER_API_KEY --stdin/);
     assert.equal(r.json.providers.exa.costDollars, 0.005);
     assert.equal(r.json.providers.tavily.credits, 1);
+  } finally { server.close(); }
+});
+
+test('search sends option-looking queries unchanged to the selected provider', async () => {
+  const queries = [];
+  const { server, base } = await serve(async (req, res) => {
+    const body = await readBody(req);
+    queries.push(body.query);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ results: [{ url: 'https://example.test/flags', title: 'CLI flags', content: body.query }] }));
+  });
+  const env = { TAVILY_API_KEY: 'fixture-key', TAVILY_BASE_URL: base };
+  const needles = ['--lang=ts', '--no-install', '--help', '-h'];
+  try {
+    for (const attached of [false, true]) {
+      queries.length = 0;
+      const args = attached
+        ? ['--providers=tavily', ...needles.map((phrase) => `--query=${phrase}`)]
+        : ['--providers', 'tavily', ...needles.flatMap((phrase) => ['--query', phrase])];
+      const result = await run('search.mjs', args, env);
+      assert.equal(result.status, 0, result.stdout);
+      assert.deepEqual(queries.toSorted(), needles.toSorted());
+    }
+    queries.length = 0;
+    const help = await run('search.mjs', ['--help'], env);
+    assert.equal(help.status, 0, help.stdout);
+    assert.match(help.stdout, /^Usage: search/);
+    const invalid = await run('search.mjs', ['--query'], env);
+    assert.equal(invalid.status, 2, invalid.stdout);
+    assert.equal(invalid.json.error.code, 'invalidArguments');
+    assert.deepEqual(queries, []);
   } finally { server.close(); }
 });
 
@@ -135,12 +166,12 @@ test('keys.mjs reports each key with its source in process, home, workspace orde
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("step 1's key check reports the optional search keys without failing when some are missing", async () => {
+test('the documented key check reports optional search keys without failing when some are missing', async () => {
   const skill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
-  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill.split('\n').find((line) => line.startsWith('1. ')) ?? '');
-  assert.ok(command, 'step 1 runs keys.mjs');
+  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill);
+  assert.ok(command, 'the skill documents a keys.mjs command');
   const args = command[1].split(/\s+/);
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-step1-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-search-keys-')));
   try {
     writeFileSync(join(root, '.env'), 'TAVILY_API_KEY=home-secret\n');
     const r = await new Promise((resolve) => {
@@ -430,6 +461,51 @@ test('read-page prints the text the verifier reads, and grep context to copy quo
   assert.ok(quoteInText(findMatches(page, 'the "limit" applies per', 0)[0].text, page), 'a snippet verifies against its page');
 });
 
+test('read-page treats option-looking search text as data in separated and attached values', async (t) => {
+  const phrases = ['--lang=ts', '--no-install', '--help', '-h', '--url', '--'];
+  let requests = 0;
+  const { server, base } = await serve((_req, res) => {
+    requests += 1;
+    res.setHeader('content-type', 'text/html');
+    res.end(`<p>${phrases.join(' ')}</p>`);
+  });
+  const env = { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' };
+  try {
+    for (const [name, needles, attached] of [
+      ['flag names and equals signs', ['--lang=ts', '--no-install', '--url', '--'], false],
+      ['help flags used as search text', ['--help', '-h'], false],
+      ['attached option values', phrases, true],
+    ]) {
+      await t.test(name, async () => {
+        const args = attached
+          ? [`--url=${base}/flags`, ...needles.map((phrase) => `--grep=${phrase}`), '--context=0', '--via=none']
+          : ['--url', `${base}/flags`, ...needles.flatMap((phrase) => ['--grep', phrase]), '--context', '0', '--via', 'none'];
+        const result = await run('read-page.mjs', args, env);
+        assert.equal(result.status, 0, result.stdout);
+        assert.ok(result.json?.ok, result.stdout);
+        for (const phrase of needles) {
+          assert.ok(result.json.counts[phrase] > 0, `no match for ${phrase}`);
+          assert.ok(result.json.matches.some((match) => match.grep === phrase && match.text === phrase));
+        }
+      });
+    }
+    await t.test('real help and malformed arguments never fetch a page', async () => {
+      const before = requests;
+      for (const flag of ['--help', '-h']) {
+        const help = await run('read-page.mjs', ['--url', `${base}/flags`, flag], env);
+        assert.equal(help.status, 0, help.stdout);
+        assert.match(help.stdout, /^Usage: read-page/);
+      }
+      for (const args of [['--grep'], ['--unknown', 'value'], ['--context', '--not-a-number']]) {
+        const invalid = await run('read-page.mjs', ['--url', `${base}/flags`, ...args], env);
+        assert.equal(invalid.status, 2, invalid.stdout);
+        assert.equal(invalid.json.error.code, 'invalidArguments');
+      }
+      assert.equal(requests, before);
+    });
+  } finally { server.close(); }
+});
+
 test('verify-claims counts several ledgers, reuses earlier results, checks the date window and links rows citing one source', async () => {
   let fetches = 0;
   const { server, base } = await serve((req, res) => {
@@ -444,8 +520,8 @@ test('verify-claims counts several ledgers, reuses earlier results, checks the d
     const a = join(dir, 'a.jsonl');
     const b = join(dir, 'b.jsonl');
     writeFileSync(a, [
-      { id: 'A1', claim: 'premortems find more failure modes', url: `${base}/article`, quote: 'wrote a premortem found more failure modes', claimStatus: 'proven', primary: true },
-      { id: 'A2', claim: 'premortems find more failure modes', url: `${base}/moved`, quote: 'found more failure modes than the control group', claimStatus: 'proven', primary: false },
+      { id: 'A1', claim: 'premortems find more failure modes', url: `${base}/article`, quote: 'wrote a premortem found more failure modes', claimStatus: 'supported', primary: true },
+      { id: 'A2', claim: 'premortems find more failure modes', url: `${base}/moved`, quote: 'found more failure modes than the control group', claimStatus: 'supported', primary: false },
     ].map((r) => JSON.stringify(r)).join('\n'));
     writeFileSync(b, `${JSON.stringify({ id: 'B1', claim: 'the effect is limited', url: `${base}/old`, quote: 'the effect held for small teams only', claimStatus: 'maybe' })}\n`);
     const env = { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' };
@@ -455,7 +531,7 @@ test('verify-claims counts several ledgers, reuses earlier results, checks the d
     assert.deepEqual(r.json.claims.map((c) => c.dateInWindow), ['yes', 'yes', 'no']);
     assert.deepEqual(r.json.claims[0].sameSourceAs, ['A2']);
     assert.equal(r.json.claims[0].distinctSources, 1, 'a redirect to the same page is not a second source');
-    assert.deepEqual(r.json.claimStatus, { counts: { proven: 2, maybe: 1 }, invalid: ['maybe'] });
+    assert.deepEqual(r.json.claimStatus, { counts: { supported: 2, maybe: 1 }, invalid: ['maybe'] });
     assert.deepEqual(r.json.primary.counts, { true: 1, false: 1 });
     assert.ok('modified' in r.json.claims[0]);
     const outFlag = await run('verify-claims.mjs', ['--ledger', a, '--ledger', b, '--out', join(dir, 'x.jsonl')], env);
@@ -494,11 +570,11 @@ test('verify-claims groups rows by the deciding claim they serve and summarizes 
     writeFileSync(ledger, [
       { id: 'A', decides: 'O3', direction: 'supports', claim: 'vendor benchmark: pooler halves tail latency', url: `${base}/a`, quote: 'The pooler halved tail latency for short transactions', claimStatus: 'unresolved', stake: 'vendor' },
       { id: 'B', decides: 'O3', direction: 'supports', claim: 'independent test: pooler halves tail latency', url: `${base}/b`, quote: 'found the pooler halved tail latency for short transactions', claimStatus: 'unresolved' },
-      { id: 'C', decides: 'O3', direction: 'refutes', claim: 'transaction pooling breaks prepared statements', url: `${base}/c`, quote: 'Transaction pooling breaks session-level prepared statements', claimStatus: 'proven' },
+      { id: 'C', decides: 'O3', direction: 'refutes', claim: 'transaction pooling breaks prepared statements', url: `${base}/c`, quote: 'Transaction pooling breaks session-level prepared statements', claimStatus: 'supported' },
     ].map((r) => JSON.stringify(r)).join('\n'));
     const r = await run('verify-claims.mjs', ['--ledger', ledger, '--since', '2025-01-01'], { OCTOCODE_NET_GUARD_TEST_LOOPBACK: '1' });
     assert.equal(r.status, 0, r.stdout);
-    assert.deepEqual(r.json.decidingClaims.O3, { rows: 3, verified: 3, distinctSources: 3, supports: 2, refutes: 1, claimStatus: ['proven', 'unresolved'], conflictingStatus: true });
+    assert.deepEqual(r.json.decidingClaims.O3, { rows: 3, verified: 3, distinctSources: 3, supports: 2, refutes: 1, claimStatus: ['supported', 'unresolved'], conflictingStatus: true });
     assert.deepEqual(r.json.claims.map((c) => c.distinctSources), [3, 3, 3], 'sources are counted per deciding claim, not per row text');
     assert.deepEqual(r.json.dateWindow, { since: '2025-01-01', until: null, yes: 2, no: 0, unknown: 1 });
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -658,7 +734,8 @@ test('fetch-asset plans without saving, downloads only with --approve, and recor
     const changed = await run('verify-claims.mjs', ['--ledger', ledger], env);
     assert.deepEqual(changed.json.claims.map((c) => c.status), ['refused']);
 
-    const outside = await run('fetch-asset.mjs', ['--run-dir', join(dir, 'elsewhere'), '--url', `${base}/paper.pdf`], env);
+    // The test temp root may itself be inside .octocode; this rejected path is never written.
+    const outside = await run('fetch-asset.mjs', ['--run-dir', join(parse(dir).root, 'outside-brainstorming'), '--url', `${base}/paper.pdf`], env);
     assert.equal(outside.status, 2);
     assert.equal(outside.json.error.code, 'invalidArguments');
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }

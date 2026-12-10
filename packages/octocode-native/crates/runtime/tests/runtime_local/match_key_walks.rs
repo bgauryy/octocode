@@ -36,6 +36,7 @@ fn page_rows(output: &Value) -> Vec<String> {
         "a page dropped key paths to keep its size: {output}"
     );
     let mut rows = Vec::new();
+    let output = &crate::support::hit_objects(output);
     let files = output["results"]
         .as_array()
         .into_iter()
@@ -47,9 +48,9 @@ fn page_rows(output: &Value) -> Vec<String> {
         for hit in file["matches"].as_array().into_iter().flatten() {
             rows.push(format!("{path}:{}", hit["line"]));
         }
-        for key in file["matchKeys"].as_array().into_iter().flatten() {
-            let key_path = key["keyPath"].as_str().expect("keyPath");
-            rows.push(format!("{path}:{}={key_path}", key["line"]));
+        for (line, key_path) in file["matchKeys"].as_object().into_iter().flatten() {
+            let key_path = key_path.as_str().expect("keyPath");
+            rows.push(format!("{path}:{line}={key_path}"));
         }
     }
     rows

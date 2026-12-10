@@ -14,11 +14,11 @@ use octocode_runtime_base::{
     security::ContentSecurity,
 };
 use octocode_tool_github::gh_clone_repo;
+use octocode_tool_github::gh_git::{self, GitConfig, GitSetup};
 use octocode_tool_github::{
     gh_clone_repo::CloneFailure, gh_get_file_content, gh_get_history_item, gh_search_code,
     gh_search_history, gh_search_repo, gh_structure,
 };
-use octocode_tools_shared::gh_git::{self, GitConfig, GitSetup};
 use serde_json::Value;
 
 impl GitHubServices {
@@ -46,7 +46,10 @@ impl GitHubServices {
         let row = match tool {
             GitHubTool::GhSearchRepo => {
                 let query = typed!(GhSearchRepoQuery);
-                tool_row(gh_search_repo::run(&self.provider, &query, request).await)
+                // A page fills the row's share of the response page and
+                // continues by row offset.
+                let window = Some(context.row_page_chars(self.auto_page_chars));
+                tool_row(gh_search_repo::run(&self.provider, &query, request, window).await)
             }
             GitHubTool::GhSearchCode => {
                 let query = typed!(GhSearchCodeQuery);
@@ -78,9 +81,19 @@ impl GitHubServices {
                     ),
                     _ => None,
                 };
+                // A page fills the row's share of the response page and
+                // continues by row offset.
+                let window = Some(context.row_page_chars(self.auto_page_chars));
                 tool_row(
-                    gh_structure::run(&self.provider, &query, request, &self.home, blobs.as_ref())
-                        .await,
+                    gh_structure::run(
+                        &self.provider,
+                        &query,
+                        request,
+                        &self.home,
+                        blobs.as_ref(),
+                        window,
+                    )
+                    .await,
                 )
             }
             GitHubTool::GhGetFileContent => {
@@ -139,7 +152,7 @@ impl GitHubServices {
             },
             GitHubTool::GhSearchHistory => match request {
                 Ok(request) => {
-                    self.execute_search_history_resolved(query, request, context, security)
+                    self.execute_search_history_resolved(query, request, context, security, paths)
                         .await?
                 }
                 Err(error) => history_error(error, true),
@@ -190,24 +203,19 @@ impl GitHubServices {
         match gh_clone_repo::run(&self.provider, query, Ok(request), &setup).await {
             Ok(mut result) => {
                 result.location.lsp_trust_fetched_code = self.lsp_trust_fetched_code;
-                DomainResult::payload(serde_json::to_value(result).unwrap_or_default(), None)
+                let mut payload = serde_json::to_value(&result).unwrap_or_default();
+                if result.files == 0 {
+                    octocode_runtime_base::response::paging::push_warnings(
+                        &mut payload,
+                        [String::from(
+                            "The checkout completed with 0 regular files outside .git under the requested scope (only symlinks, withheld credential files, or an empty directory matched).",
+                        )],
+                    );
+                }
+                DomainResult::payload(payload, None)
             }
             Err(CloneFailure::Provider(error)) => provider_error(error),
-            Err(CloneFailure::Clone(error)) => {
-                // Only a timed-out git transfer can succeed unchanged.
-                let upstream = Upstream {
-                    retryable: error.code == ErrorCode::Timeout,
-                    http_status: error.http_status,
-                    ..Upstream::default()
-                };
-                DomainResult::provider(
-                    error.code,
-                    error.message,
-                    error.hints,
-                    error.calls.map(|calls| *calls),
-                    upstream,
-                )
-            }
+            Err(CloneFailure::Clone(error)) => git_failure(error),
         }
     }
 
@@ -217,12 +225,48 @@ impl GitHubServices {
         request_context: &RequestContext,
         context: &ExecutionContext,
         security: &ContentSecurity,
+        paths: &PathPolicy,
     ) -> Result<DomainResult, ExecutionError> {
         context.check()?;
         let query = match crate::runtime::dispatch::parse_query(query) {
             Ok(query) => query,
             Err(row) => return Ok(*row),
         };
+        // A diff search walks a history clone: ghCloneRepo's store, pinned
+        // and fetched with this row's git, as a clone's is.
+        if let octocode_contract_types::GhSearchHistoryQuery::Diff(row) = &query {
+            if !self.persistent {
+                return Ok(clone_storage_refused());
+            }
+            let search = match gh_search_history::diff::Search::of(&query) {
+                Ok(search) => search,
+                Err(failure) => return Ok(tool_row(Err(failure))),
+            };
+            let setup = self.clone_setup_for(request_context, context, paths);
+            let history = gh_clone_repo::history::history_store(
+                &self.provider,
+                (row.owner.as_str(), row.repo.as_str()),
+                row.ref_.as_ref().map(|reference| reference.as_str()),
+                request_context,
+                &setup,
+            )
+            .await;
+            let result = match history {
+                Ok(history) => search.run(&query, &history, &setup, security).await,
+                Err(CloneFailure::Provider(error)) => {
+                    Err(gh_search_history::diff::DiffFailure::provider(error))
+                }
+                Err(CloneFailure::Clone(error)) => Err(error.into()),
+            };
+            context.check()?;
+            return Ok(match result {
+                Ok(data) => crate::runtime::dispatch::value_result(data),
+                Err(gh_search_history::diff::DiffFailure::Provider(failure)) => {
+                    tool_row(Err(failure))
+                }
+                Err(gh_search_history::diff::DiffFailure::Git(error)) => git_failure(error),
+            });
+        }
         let result =
             gh_search_history::execute(&self.provider, query, request_context, security).await;
         context.check()?;
@@ -231,6 +275,35 @@ impl GitHubServices {
             Err(failure) => tool_row(Err(failure)),
         })
     }
+}
+
+/// A clone's or a diff search's git failure as its row: only a timed-out git
+/// transfer can succeed unchanged.
+fn git_failure(error: gh_git::GitError) -> DomainResult {
+    let upstream = Upstream {
+        retryable: error.code == ErrorCode::Timeout,
+        http_status: error.http_status,
+        ..Upstream::default()
+    };
+    DomainResult::provider(
+        error.code,
+        error.message,
+        error.hints,
+        error.calls.map(|calls| *calls),
+        upstream,
+    )
+}
+
+/// A diff search needs the clone storage ghCloneRepo writes, refused before
+/// any provider or git work, as a clone is.
+fn clone_storage_refused() -> DomainResult {
+    DomainResult::provider(
+        ErrorCode::PersistentStorageDisabled,
+        "operation diff walks a history clone under the home, and storage.mode is memory. Set storage.mode=\"persistent\" or OCTOCODE_STORAGE_MODE=persistent; ghSearchHistory commit with path lists a file's commits without it.".to_owned(),
+        Vec::new(),
+        None,
+        Upstream::default(),
+    )
 }
 
 /// Whether a listing asks to write its files under the home.

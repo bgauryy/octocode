@@ -1,4 +1,4 @@
-//! Continuations: default-view fields, unsized pages, the row envelope and unknown windows.
+//! Continuations: default-view fields, unsized pages, the published row and unknown windows.
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -79,13 +79,13 @@ async fn unsized_page_continuations_stay_unsized() {
     assert!(pages > 2, "the file spans several pages");
 }
 
-/// The shared read is cut to the row's window less what a GitHub row adds
-/// around it ([`row_envelope_chars`]: the repository and commit beside the
-/// content and on each rewritten continuation), so the whole row fits the
-/// window its read was given and no response stage reads it again. A
-/// whole file just under the window, but over it with the envelope, pages.
+/// A GitHub row is cut in the unit the response page counts: the row as
+/// published (the repository, commit and rewritten continuations beside the
+/// shared read, measured, never estimated). A row whose published size is
+/// its window arrives whole; one char less pages, and every page of the walk
+/// publishes within its window.
 #[tokio::test]
-async fn the_shared_read_leaves_room_for_the_github_row_envelope() {
+async fn a_github_row_that_fits_its_window_as_published_arrives_whole() {
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let body: String = (1..=200)
@@ -106,55 +106,61 @@ async fn the_shared_read_leaves_room_for_the_github_row_envelope() {
         }
         serde_json::from_value(row).expect("query")
     };
-    let envelope = row_envelope_chars(&query(json!({})), sha);
-    let window = body.len() + envelope / 2;
-    let whole = execute_default_regex(
-        &provider,
-        &query(json!({})),
-        &default_context(),
-        Some(window),
-    )
-    .await
-    .expect("whole read");
-    assert!(
-        whole
-            .file
+    let published = |row: &GhGetFileContentResult| {
+        octocode_runtime_base::response::read_share::published_chars(
+            &serde_json::to_value(row).expect("row"),
+        )
+        .row
+    };
+    let pages_on = |row: &GhGetFileContentResult| {
+        row.file
             .calls
             .as_ref()
-            .is_some_and(|next| next.get("nextPage").is_some()),
-        "a whole file within the window but not its envelope pages: {:?}",
+            .and_then(|next| next.get("nextPage"))
+            .cloned()
+    };
+    let read = |query: GhGetFileContentQuery, window: usize| {
+        let provider = &provider;
+        async move {
+            execute_default_regex(provider, &query, &default_context(), Some(window))
+                .await
+                .expect("read")
+        }
+    };
+    let whole = read(query(json!({})), 1 << 20).await;
+    assert!(
+        pages_on(&whole).is_none(),
+        "one page: {:?}",
         whole.file.calls
     );
-    // The envelope covers what the GitHub row adds to the shared read's row.
-    let page = query(json_fixture(
-        r#"{"ranges": [{"startLine": 1, "endLine": 20}]}"#,
-    ));
-    let github = execute_default_regex(&provider, &page, &default_context(), Some(1 << 20))
-        .await
-        .expect("line page");
-    let shared = process_fetched_content(
-        &local_query(&page).expect("local query"),
-        body.as_bytes(),
-        Path::new("src/lib.rs"),
-        &octocode_tools_shared::source_view::SourceFacts {
-            window: Some(1 << 20),
-            beside: 0,
-            interior: false,
-            byte_origin: None,
-            file_lines: None,
-            local_file: false,
-        },
-        &Safe,
-        &NeverCancel,
-    );
-    let github_chars =
-        octocode_engine::json_size::utf16_units(&serde_json::to_value(&github).expect("row"))
-            .expect("size");
-    let shared_chars = octocode_engine::json_size::utf16_units(&shared).expect("size");
+    let size = published(&whole);
+    let fitted = read(query(json!({})), size).await;
     assert!(
-        github_chars <= shared_chars + envelope,
-        "{github_chars} > {shared_chars} + {envelope}"
+        pages_on(&fitted).is_none(),
+        "a {size}-char row at a {size}-char window pages: {:?}",
+        fitted.file.content.pagination
     );
+    assert_eq!(fitted.file.content.content, whole.file.content.content);
+    // One char less: the row pages, and each page fits its window.
+    let window = size - 1;
+    let mut page = query(json!({}));
+    let mut walked = String::new();
+    for pages in 1.. {
+        let row = read(page.clone(), window).await;
+        assert!(
+            published(&row) <= window,
+            "page {pages}: {} > {window}",
+            published(&row)
+        );
+        walked.push_str(row.file.content.content.as_deref().unwrap_or_default());
+        let Some(next) = pages_on(&row) else {
+            assert!(pages > 1, "the row over its window pages");
+            break;
+        };
+        page = serde_json::from_value(next["input"]["queries"][0].clone()).expect("next page");
+        assert!(pages < 100, "the walk ends");
+    }
+    assert_eq!(walked, body);
 }
 
 /// A minified read of a comment-only range is empty because the view

@@ -22,41 +22,49 @@ const USAGE = `usage: ${cli} build <file-or-directory> [--out <dir>] [--whole] [
   bypasses it, --explain-cache prints each chunk and probe group as hit or miss with the first key part that changed.
   Then: ${cli} query <out> "search <name>"; after edits, ${cli} query <out> "<query>" --refresh or ${cli} refresh <out>.`;
 
-const argv = process.argv.slice(2);
-if (argv.includes('--help')) {
-  console.log(USAGE);
-  process.exit(0);
-}
-let options;
-try {
-  options = runOptions(argv);
-} catch (error) {
-  console.error(errorMessage(error), `\n${USAGE}`);
-  process.exit(2);
-}
-const { root, out, opts, progress, cache } = options;
 const isProgress = (event: RunEvent): event is ProgressEvent =>
   ['phase', 'chunk'].includes(event.type);
-const t0 = Date.now();
-try {
-  // A build always has a project root (--replay is a viewer flag).
-  const summary = await buildGraph(opts.file ? join(root!, opts.file) : root!, {
-    ...opts,
-    out,
-    cache: cache.enabled,
-    onEvent: event => {
-      if (cache.explain && event.type === 'cache')
-        console.error(explainCacheEvent(event as unknown as CacheEvent));
-      if (progress && isProgress(event))
-        console.error(
-          `${((Date.now() - t0) / 1000).toFixed(1)}s ${event.type} ${event.id} ${event.state}${event.build ? ` ${event.build}` : ''}${event.error ? `: ${event.error}` : ''}`
-        );
-    },
-  });
-  console.log(JSON.stringify(summary));
-  for (const w of summary.workspaceExternals ?? [])
-    console.error(`octocode-graph build: ${workspaceNote(w)}`);
-} catch (error) {
-  console.error(errorMessage(error));
-  process.exit(1);
+
+async function main(argv: string[]): Promise<number> {
+  if (argv.includes('--help')) {
+    console.log(USAGE);
+    return 0;
+  }
+  let options;
+  try {
+    options = runOptions(argv);
+  } catch (error) {
+    console.error(errorMessage(error), `\n${USAGE}`);
+    return 2;
+  }
+  const { root, out, opts, progress, cache } = options;
+  const t0 = Date.now();
+  try {
+    // A build always has a project root (--replay is a viewer flag).
+    const summary = await buildGraph(
+      opts.file ? join(root!, opts.file) : root!,
+      {
+        ...opts,
+        out,
+        cache: cache.enabled,
+        onEvent: event => {
+          if (cache.explain && event.type === 'cache')
+            console.error(explainCacheEvent(event as unknown as CacheEvent));
+          if (progress && isProgress(event))
+            console.error(
+              `${((Date.now() - t0) / 1000).toFixed(1)}s ${event.type} ${event.id} ${event.state}${event.build ? ` ${event.build}` : ''}${event.error ? `: ${event.error}` : ''}`
+            );
+        },
+      }
+    );
+    console.log(JSON.stringify(summary));
+    for (const w of summary.workspaceExternals ?? [])
+      console.error(`octocode-graph build: ${workspaceNote(w)}`);
+    return 0;
+  } catch (error) {
+    console.error(errorMessage(error));
+    return 1;
+  }
 }
+
+process.exitCode = await main(process.argv.slice(2));

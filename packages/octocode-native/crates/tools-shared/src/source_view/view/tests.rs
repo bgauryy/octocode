@@ -175,6 +175,43 @@ fn a_compact_read_served_whole_states_no_warning_on_any_page() {
 }
 
 mod fit;
+mod hit_index;
+mod overview;
 mod pages;
+mod published_units;
 mod scan_memo;
 mod scan_refusal;
+
+/// A source whose every line ends in `\r\n` marks each raw line page for
+/// numbering without the `\r` and states the line ending on its first page
+/// only; a source with one bare `\n` keeps every byte and states nothing.
+#[test]
+fn a_crlf_source_marks_its_line_pages_and_states_the_ending_once() {
+    let crlf: String = (1..=40).map(|i| format!("const v{i} = {i};\r\n")).collect();
+    let q = query(json!({}));
+    let first = fetch_window(&crlf, &q, 200);
+    assert!(first.crlf, "{first:?}");
+    let note = |result: &LocalFetchResult| {
+        result
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains("CRLF"))
+            .count()
+    };
+    assert_eq!(note(&first), 1, "{:?}", first.warnings);
+    let wire = serde_json::to_value(&first).expect("row");
+    assert_eq!(
+        wire[octocode_runtime_base::response::numbered::CRLF],
+        json!(true)
+    );
+    let next = first
+        .next
+        .as_ref()
+        .and_then(|next| next.continue_window.clone())
+        .expect("a second page");
+    let second = fetch_window(&crlf, &next.query, 200);
+    assert!(second.crlf && note(&second) == 0, "{:?}", second.warnings);
+    let mixed = format!("{crlf}tail\n");
+    let plain = fetch_window(&mixed, &q, 200);
+    assert!(!plain.crlf && note(&plain) == 0, "{:?}", plain.warnings);
+}

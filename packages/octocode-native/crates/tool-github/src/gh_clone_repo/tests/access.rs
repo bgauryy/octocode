@@ -47,8 +47,8 @@ async fn repeated_clone_reuses_the_checkout_and_writes_no_cache_metadata() {
             .exists()
     );
     let row = serde_json::to_value(second).unwrap();
-    assert!(row["location"].get("cached").is_none());
-    assert!(row["location"].get("expiresAt").is_none());
+    assert!(row.get("cached").is_none());
+    assert!(row.get("expiresAt").is_none());
 }
 
 /// The pinning `commits/{ref}` answer refuses a row before git runs: a
@@ -95,7 +95,7 @@ fn api_refusals_name_what_is_missing() {
             assert_eq!(error.code, ErrorCode::NotFound);
             assert_eq!(
                 error.message,
-                octocode_tools_shared::gh_shared::repository_not_found_message("o", "r")
+                crate::gh_shared::repository_not_found_message("o", "r")
             );
             assert_eq!(
                 error.calls.as_ref().expect("search lead")["findRepository"]["tool"],
@@ -155,10 +155,7 @@ async fn existing_checkout_is_not_served_to_a_caller_without_access() {
             assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
             assert_eq!(
                 error.message,
-                octocode_tools_shared::gh_shared::repository_not_found_message(
-                    "fixture-owner",
-                    "fixture-repo"
-                )
+                crate::gh_shared::repository_not_found_message("fixture-owner", "fixture-repo")
             );
             test_support::checks::assert_absent(&serde_json::json!(error), &alice.location.path);
         }

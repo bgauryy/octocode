@@ -2,7 +2,6 @@
 // Do not edit; run `yarn workspace @octocodeai/config generate:config-contract`.
 
 export type ToolPreset = "default" | "full" | "local" | "github";
-export type CredentialFilesPolicy = "withhold" | "allow";
 export type StorageMode = "persistent" | "memory";
 
 export interface RequiredGitHubConfig {
@@ -38,14 +37,12 @@ export interface RequiredLspConfig {
 export interface RequiredOutputConfig {
   redactEmails: boolean;
   redactUuid: boolean;
-  mcpResult: "json" | "text";
-}
-
-export interface RequiredSecurityConfig {
-  credentialFiles: CredentialFilesPolicy;
+  minifyDefault: boolean;
+  mcpResult: "json" | "text" | "yaml";
 }
 
 export interface RequiredStorageConfig {
+  cache: boolean;
   mode: StorageMode;
   cloneCacheLimit: string;
 }
@@ -62,7 +59,6 @@ export interface ResolvedConfigData {
   network: RequiredNetworkConfig;
   lsp: RequiredLspConfig;
   output: RequiredOutputConfig;
-  security: RequiredSecurityConfig;
   storage: RequiredStorageConfig;
   classification: RequiredClassificationConfig;
 }
@@ -160,7 +156,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "path",
     "resolved": true,
     "credential": false,
-    "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and may scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
+    "description": "Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused.",
     "notes": "Home-only, so a repository cannot choose where Octocode writes.",
     "env": {
       "name": "OCTOCODE_GRAPH_HOME",
@@ -239,7 +235,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
+    "description": "Expose securityCheck through MCP: it asks OSV (api.osv.dev, operated by Google) about packages, sending each public package name and version it checks, and deps.dev (api.deps.dev, operated by Google) for the OpenSSF Scorecard of a repository GitHub reports as public, sending its github.com/<owner>/<repo> name. Off, MCP leaves it out and sends nothing. The CLI always offers it, and a CLI call sends the package name to OSV only when you run it. Restart MCP after changing this setting.",
     "notes": "Home-only, so a repository can turn it off for MCP but cannot turn it on.",
     "env": {
       "name": "OCTOCODE_ENABLE_SECURITY",
@@ -270,7 +266,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Whether `octocode-mcp lsp-server install` may download a managed language server: prompt (ask), off, or auto.",
+    "description": "Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto.",
     "env": {
       "name": "OCTOCODE_LSP_AUTO_INSTALL",
       "dotenv": "home",
@@ -290,7 +286,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project config can launch server binaries.",
+    "description": "Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries.",
     "env": {
       "name": "OCTOCODE_TRUST_PROJECT_LSP_CONFIG",
       "dotenv": "home"
@@ -320,7 +316,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Language-server prewarm: targeted warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. Only languages with a configured server start, and each start indexes a whole project: targeted avoids unrelated server starts, but a lookup before any read or search can take seconds.",
+    "description": "Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold.",
     "env": {
       "name": "OCTOCODE_LSP_PREWARM",
       "normalize": "lower"
@@ -363,13 +359,26 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "defaultValue": false
   },
   {
+    "path": "output.minifyDefault",
+    "section": "output",
+    "key": "minifyDefault",
+    "type": "boolean",
+    "resolved": true,
+    "credential": false,
+    "description": "false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins.",
+    "env": {
+      "name": "OCTOCODE_MINIFY_DEFAULT"
+    },
+    "defaultValue": false
+  },
+  {
     "path": "output.mcpResult",
     "section": "output",
     "key": "mcpResult",
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON.",
+    "description": "Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{\"tool\",\"input\"}` call), which a client must not parse as JSON; yaml sends the JSON result's same tree as YAML, multi-line text as literal blocks without escapes.",
     "env": {
       "name": "OCTOCODE_MCP_RESULT",
       "normalize": "lower",
@@ -378,29 +387,24 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "defaultValue": "json",
     "values": [
       "json",
-      "text"
+      "text",
+      "yaml"
     ]
   },
   {
-    "path": "security.credentialFiles",
-    "section": "security",
-    "key": "credentialFiles",
-    "type": "enum",
+    "path": "storage.cache",
+    "section": "storage",
+    "key": "cache",
+    "type": "boolean",
     "resolved": true,
     "credential": false,
-    "description": "Whether local read and search tools may read the known credential files (.env and .env.*, credentials.json, .netrc, .npmrc, id_rsa*, *.pem and the like): withhold them, or allow them in the workspace and allowed paths so results match ripgrep. Known secret formats stay redacted. Credential directories such as .ssh, .aws and .git, the Octocode home, and known credential files directly in your home or in its dot directories (~/.npmrc, ~/.codex/auth.json) stay withheld; every other file, such as ~/.zshrc or a shell history, follows the allowed roots like any file. Graph snapshots, clasify and classification never read these files, and allow keeps saved local results in memory, so a cursor ends with its process.",
-    "notes": "Security-sensitive: redaction recognizes known secret formats only, so a secret in no known format can appear in results. Home-only, so a repository cannot turn it on.",
+    "description": "Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working.",
     "env": {
-      "name": "OCTOCODE_CREDENTIAL_FILES",
+      "name": "OCTOCODE_CACHE",
       "dotenv": "home",
-      "normalize": "lower",
-      "workspaceNarrowsTo": "withhold"
+      "workspaceNarrowsTo": "false"
     },
-    "defaultValue": "withhold",
-    "values": [
-      "withhold",
-      "allow"
-    ]
+    "defaultValue": true
   },
   {
     "path": "storage.mode",
@@ -429,7 +433,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     "type": "string",
     "resolved": true,
     "credential": false,
-    "description": "Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): \"5GiB\", \"512MiB\", \"1073741824\". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the one just published stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.",
+    "description": "Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): \"5GiB\", \"512MiB\", \"1073741824\". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted.",
     "notes": "Home-only, so a repository cannot make Octocode discard your checkouts.",
     "env": {
       "name": "OCTOCODE_CLONE_CACHE_LIMIT",
@@ -558,8 +562,8 @@ export const API_KEYS: readonly ApiKeySpec[] = [
 /** The tools each non-default preset lists on MCP, in tool-contract order. */
 export const TOOL_PRESETS: Readonly<Record<"full" | "local" | "github", readonly string[]>> = {"full":["clasify","ghSearchRepo","ghSearchCode","ghStructure","ghGetFileContent","ghSearchHistory","ghGetHistoryItem","artifactSearch","ghCloneRepo","localSearch","structureSearch","astSearch","localFetch","lspSearch","securityCheck"],"local":["localSearch","structureSearch","astSearch","localFetch","lspSearch"],"github":["ghSearchRepo","ghSearchCode","ghStructure","ghGetFileContent","ghSearchHistory","ghGetHistoryItem"]};
 export const ENV_CREDENTIAL_VARS = ["ALL_PROXY","DEEPSEEK_API_KEY","EXA_API_KEY","GH_TOKEN","GITHUB_TOKEN","HTTPS_PROXY","HTTP_PROXY","OCTOCODE_TYPESAFE_KEY","SCRAPING_ANT","SERPER_API_KEY","TAVILY_API_KEY"] as const;
-export const PROTECTED_KEY_NAMES = ["PATH","HOME","SHELL","USER","LOGNAME","PWD","TMPDIR","NODE_OPTIONS","PYTHON","TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR","GIT_SSL_CAINFO","GIT_SSL_CAPATH","CURL_CA_BUNDLE","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_HOME","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
-export const HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CREDENTIAL_FILES","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
+export const PROTECTED_KEY_NAMES = ["PATH","HOME","SHELL","USER","LOGNAME","PWD","TMPDIR","NODE_OPTIONS","PYTHON","TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR","GIT_SSL_CAINFO","GIT_SSL_CAPATH","CURL_CA_BUNDLE","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_HOME","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CACHE","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
+export const HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL","EXA_BASE_URL","SERPER_BASE_URL","DEEPSEEK_BASE_URL","OCTOCODE_GITHUB_CLIENT_ID","OCTOCODE_CARGO","GITHUB_API_URL","OCTOCODE_ENABLE_LOCAL","ALLOWED_PATHS","WORKSPACE_ROOT","OCTOCODE_GRAPH_HOME","OCTOCODE_TOOLS_PRESET","OCTOCODE_ENABLE_CLONE","OCTOCODE_ENABLE_SECURITY","OCTOCODE_ALLOW_PRIVATE_REGISTRY","OCTOCODE_LSP_AUTO_INSTALL","OCTOCODE_TRUST_PROJECT_LSP_CONFIG","OCTOCODE_LSP_TRUST_FETCHED_CODE","OCTOCODE_REDACT_EMAILS","OCTOCODE_REDACT_UUID","OCTOCODE_MCP_RESULT","OCTOCODE_CACHE","OCTOCODE_STORAGE_MODE","OCTOCODE_CLONE_CACHE_LIMIT","OCTOCODE_TYPESAFE_KEY","OCTOCODE_TYPESAFE_HOST"] as const;
 /** Home-trusted switches a workspace may set only to this narrowing value. */
-export const WORKSPACE_NARROW_ONLY_ENV: Readonly<Record<string, string>> = {"OCTOCODE_ENABLE_LOCAL":"false","OCTOCODE_ENABLE_CLONE":"false","OCTOCODE_ENABLE_SECURITY":"false","OCTOCODE_LSP_TRUST_FETCHED_CODE":"false","OCTOCODE_REDACT_EMAILS":"true","OCTOCODE_REDACT_UUID":"true","OCTOCODE_CREDENTIAL_FILES":"withhold","OCTOCODE_STORAGE_MODE":"memory"};
-export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "mcpResult": "json" }, "security": { "credentialFiles": "withhold" }, "storage": { "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };
+export const WORKSPACE_NARROW_ONLY_ENV: Readonly<Record<string, string>> = {"OCTOCODE_ENABLE_LOCAL":"false","OCTOCODE_ENABLE_CLONE":"false","OCTOCODE_ENABLE_SECURITY":"false","OCTOCODE_LSP_TRUST_FETCHED_CODE":"false","OCTOCODE_REDACT_EMAILS":"true","OCTOCODE_REDACT_UUID":"true","OCTOCODE_CACHE":"false","OCTOCODE_STORAGE_MODE":"memory"};
+export const DEFAULT_CONFIG_VALUE: ResolvedConfigData = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": undefined, "graphHome": undefined }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false, "mcpResult": "json" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": undefined, "model": undefined } };

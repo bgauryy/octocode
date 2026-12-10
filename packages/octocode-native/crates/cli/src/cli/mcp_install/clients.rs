@@ -75,7 +75,7 @@ pub(super) fn client_status(client: &'static ClientSpec, scope: Scope, cwd: &Pat
     }
     let target = match mcp_manage::target(client.id, scope.name(), cwd) {
         Ok(target) => target,
-        Err(error) => return unsupported(Some(error)),
+        Err(error) => return unsupported(Some(error.into())),
     };
     let inspected = mcp_manage::inspect(&target);
     let status = match inspected["status"].as_str() {

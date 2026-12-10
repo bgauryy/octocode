@@ -65,7 +65,7 @@ impl<'a> Projector<'a> {
         externals: &[External],
         package_nodes: &BTreeMap<String, u32>,
     ) {
-        let mut externals_by_file = HashMap::<&str, Vec<&External>>::new();
+        let mut externals_by_file = HashMap::<&str, Vec<&External>>::default();
         for external in externals {
             externals_by_file
                 .entry(external.file)
@@ -270,7 +270,7 @@ impl<'a> Projector<'a> {
     /// Each Rust function's declared return types by declaration node (see
     /// [`Linker::return_types`]).
     fn return_types<'s>(&'s self, symbols: &Symbols) -> HashMap<u32, ReturnTypes<'s>> {
-        let mut return_types = HashMap::new();
+        let mut return_types = HashMap::default();
         for (file, facts) in &self.built.facts {
             let Some(index) = symbols.indexes.get(file.as_str()) else {
                 continue;
@@ -427,8 +427,8 @@ impl<'a> Projector<'a> {
                 .or_default();
         }
         let mut linked = Vec::<PendingEdge>::new();
-        let mut unresolved_bases = HashSet::new();
-        let mut scala_bases = HashMap::new();
+        let mut unresolved_bases = HashSet::default();
+        let mut scala_bases = HashMap::default();
         let mut units = Vec::new();
         for (file, facts) in &self.built.facts {
             let (Some(index), Some(&file_id)) = (
@@ -476,9 +476,9 @@ impl<'a> Projector<'a> {
         let reference = accepts(REFERENCE_TARGET);
         let lexical_scope = accepts(LEXICAL_SCOPE);
         let empty_index = FileIndex {
-            decl_nodes: HashMap::new(),
-            by_name: HashMap::new(),
-            exports: HashMap::new(),
+            decl_nodes: HashMap::default(),
+            by_name: HashMap::default(),
+            exports: HashMap::default(),
         };
         let mut arguments = Vec::new();
         for (file, facts) in &self.built.facts {
@@ -514,7 +514,7 @@ impl<'a> Projector<'a> {
 
     /// Writes linked call edges (with their witnesses) and unresolved call sites.
     fn push_calls(&mut self, symbols: &Symbols, call_output: CallOutput) {
-        let mut redirected = HashSet::new();
+        let mut redirected = HashSet::default();
         for call in call_output.edges {
             let (src, dst, kind, confidence, detail, line) = call.edge;
             // A C-family prototype stands for its one definition; a site

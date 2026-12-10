@@ -39,7 +39,9 @@ fn asked(row: &Value) -> (Vec<String>, Vec<Value>) {
     (keys, questions)
 }
 
-fn parse(row: &Value) -> Row {
+/// `row` as its judge reads it, under the call's `goal` (its `mainGoal`,
+/// stated once beside `queries`), which every row of the call serves.
+fn parse(row: &Value, goal: Option<&str>) -> Row {
     let (keys, questions) = asked(row);
     let input = if row["operation"] == "sections" {
         Input::Sections(row.clone())
@@ -58,7 +60,10 @@ fn parse(row: &Value) -> Row {
             .filter(|text| !text.trim().is_empty())
             .map(str::to_owned)
     };
-    let (goal, background) = (text("mainGoal"), text("background"));
+    let goal = goal
+        .filter(|goal| !goal.trim().is_empty())
+        .map(str::to_owned);
+    let background = text("background");
     Row {
         context: judge_context(goal.as_deref(), background.as_deref()),
         goal,
@@ -90,12 +95,16 @@ fn parse(row: &Value) -> Row {
     }
 }
 
-pub(super) fn parse_rows<R: std::borrow::Borrow<Value>>(rows: &[R]) -> Vec<Row> {
-    rows.iter().map(|row| parse(row.borrow())).collect()
+/// The call's rows under its `goal` ([`parse`]).
+pub(super) fn parse_rows<R: std::borrow::Borrow<Value>>(
+    rows: &[R],
+    goal: Option<&str>,
+) -> Vec<Row> {
+    rows.iter().map(|row| parse(row.borrow(), goal)).collect()
 }
 
-/// What the judge reads beside every unit: the row's `mainGoal` as the goal
-/// its questions serve, then its `background`. `reasoning` never goes: it is
+/// What the judge reads beside every unit: the call's `mainGoal` as the
+/// goal its questions serve, then the row's `background`. `reasoning` never goes: it is
 /// the caller's belief about the answer, and a stated belief moved the
 /// judge's answers toward it (measured 2026-11-21: a wrong belief raised a
 /// false unit from 0.05 to 0.21 and lowered the true one from 0.91 to 0.86,
@@ -109,12 +118,10 @@ pub(super) fn judge_context(goal: Option<&str>, background: Option<&str>) -> Opt
     }
 }
 
-/// `row`'s `mainGoal` and `background` on a `call` emitted for it, so the
-/// call it leads to judges with the same context.
-pub(super) fn carry_brief(row: &Row, call: &mut Value) {
-    if let Some(goal) = &row.goal {
-        call["mainGoal"] = serde_json::json!(goal);
-    }
+/// `row`'s `background` on a `call` emitted for it. The goal is the call's,
+/// never a row's: a continued call keeps it with the saved call, and a
+/// related one is fresh work whose caller states its own.
+pub(super) fn carry_background(row: &Row, call: &mut Value) {
     if let Some(background) = &row.background {
         call["background"] = serde_json::json!(background);
     }
@@ -141,10 +148,9 @@ pub(super) fn contextual_state<'a>(
 /// so a saved plan gets it too.
 pub(super) fn scoped(state: std::borrow::Cow<'_, Value>) -> Value {
     let mut state = state.into_owned();
-    if let (Some(question), Some(fields)) = (
-        octocode_tools_shared::selection::section_question(),
-        state.as_object_mut(),
-    ) {
+    if let (Some(question), Some(fields)) =
+        (crate::selection::section_question(), state.as_object_mut())
+    {
         fields.insert("question".into(), question.clone());
     }
     state

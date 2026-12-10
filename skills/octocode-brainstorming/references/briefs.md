@@ -4,7 +4,7 @@ Load when dispatching a diverger or a critic. Other briefs: [gatherer](brief-gat
 
 ## Diverger brief
 
-One pass of [step 3](../SKILL.md#steps): its own lens, persona or constraint, in a fresh context ([why](method-evidence.md#independent-passes)).
+One pass of [step 3](../SKILL.md#steps): its own lens, persona or constraint, in a fresh context containing only the shared frame and its assignment ([why](method-evidence.md#independent-passes)). A same-context fallback is a separate perspective, not an independent pass.
 
 ```text
 Objective: generate options for <decision>; you do not research, rank or choose.
@@ -25,6 +25,6 @@ Dispatch when the [workers](workers.md) table says to; one critic may cover seve
 
 ```text
 Review <conclusion and verified ledger> before reading others' verdicts.
-Try to break it: overclaim, incentives, applicability, independence, baseline, counterevidence, and a claim marked proven that does not meet the proof bar.
+Try to break it: overclaim, incentives, applicability, independence, baseline, counterevidence, and a claim marked supported that does not meet the evidence bar. For a hypothesis, check the locked predictions, controls, uncertainty, amendments and surviving rivals; for a formal proof, check premises and proof obligations. Agreement among reviewers is not independent empirical evidence.
 Return material issues with claim references, consequence and repair, plus the strongest objection and earned confidence. New evidence needs an opened URL and a verified quote; label unchecked gaps.
 ```

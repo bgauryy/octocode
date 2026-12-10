@@ -25,7 +25,7 @@ For how existing code works or why it changed, use `octocode-research`. For a ru
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-engineer --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-engineer --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

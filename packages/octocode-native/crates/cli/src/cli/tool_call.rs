@@ -4,7 +4,7 @@ use super::output::Printed;
 use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{Channel, HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 
@@ -46,17 +46,22 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
 /// The runtime a call runs on in this process, with `loaded` when the
 /// config files were read already. Progress (a build's stages, a
 /// rate-limit wait) goes to a terminal's stderr as notes; stdout keeps only
-/// the result.
+/// the result. It ends with the command ([`HostLifetime::OneCall`]): it
+/// starts no language server in the background and writes what it saves
+/// before it answers.
 pub(super) fn in_process_runtime(
     loaded: Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Result<ToolRuntime, RuntimeError> {
     if let Some(print) = progress_printer(stderr_is_terminal()) {
         octocode_io::notice::report_progress_to(print);
     }
-    ToolRuntime::from_host(HostOptions {
+    let runtime = ToolRuntime::from_host(HostOptions {
         loaded,
+        lifetime: HostLifetime::OneCall,
         ..cli_host()
-    })
+    })?;
+    super::keep_facts_for(&runtime);
+    Ok(runtime)
 }
 
 /// Where a CLI call's progress lines (a build's stages, a rate-limit wait, a
@@ -189,7 +194,7 @@ pub(in crate::cli) async fn drain_after_interrupt<T>(
 /// A tool call that ended: as printed, or with an exit code and nothing to
 /// print (an interrupt).
 pub(in crate::cli) enum Answered {
-    Printed(Printed),
+    Printed(Box<Printed>),
     Exit(u8),
 }
 
@@ -197,7 +202,7 @@ pub(in crate::cli) enum Answered {
 /// runtime's [`ExitClass`](octocode_runtime_base::response::exit::ExitClass).
 async fn execute(runtime: &ToolRuntime, tool: &str, input: Value, mode: OutputMode) -> u8 {
     match answer(runtime, tool, input, mode.json).await {
-        Answered::Printed(printed) => printed.print(mode),
+        Answered::Printed(printed) => (*printed).print(mode),
         Answered::Exit(code) => code,
     }
 }
@@ -214,7 +219,13 @@ pub(super) async fn answer(
     let admission = match runtime.admit(REQUEST.into()) {
         Ok(admission) => admission.requiring_persistent_continuations(),
         Err(error) => {
-            return Answered::Printed(Printed::finish(tool, Err(error), json_out, &input, None));
+            return Answered::Printed(Box::new(Printed::finish(
+                tool,
+                Err(error),
+                json_out,
+                &input,
+                None,
+            )));
         }
     };
     let query = input.clone();
@@ -242,11 +253,11 @@ pub(super) async fn answer(
         }
     };
     let cwd = std::env::current_dir().ok();
-    Answered::Printed(Printed::finish(
+    Answered::Printed(Box::new(Printed::finish(
         tool,
         result,
         json_out,
         &query,
         cwd.as_deref(),
-    ))
+    )))
 }

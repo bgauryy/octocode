@@ -342,6 +342,8 @@ mod projection;
 
 mod drift;
 
+mod reply_shape;
+
 /// The stats lead of a build names the scope as the caller wrote it; the
 /// workspace's absolute location never appears in the output.
 #[test]

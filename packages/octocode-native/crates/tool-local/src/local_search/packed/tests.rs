@@ -227,8 +227,7 @@ fn small_entries_share_deflate_streams() {
             .expect("entry");
     }
     let index = PageIndex {
-        pages: (0..rows).map(|page| page..page + 1).collect(),
-        starts: (0..rows).collect(),
+        starts: (0..rows).collect::<Vec<_>>().into_boxed_slice(),
         total_files: 1,
         total_rows: rows,
     };

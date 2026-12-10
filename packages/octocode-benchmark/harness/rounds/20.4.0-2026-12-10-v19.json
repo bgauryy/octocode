@@ -1,0 +1,130 @@
+{
+  "round": "20.4.0-2026-12-10-v19",
+  "passes": 1,
+  "jobs": 1,
+  "campaign": "~/octocode-bench-20261210/campaign-v19",
+  "scratch": "~/octocode-bench-20261210/scratch-v19",
+  "neutralCwd": "~/octocode-bench-20261210/neutral-v19",
+  "clones": "~/octocode-bench-20261208/clones",
+  "models": {
+    "runner": "claude-sonnet-5-5",
+    "judge": "claude-opus-5-5"
+  },
+  "timeouts": {
+    "runSeconds": 900,
+    "judgeSeconds": 1500
+  },
+  "pins": {
+    "v19": {
+      "path": "~/octocode-bench-20261208/v19/node_modules/octocode-mcp/dist/index.js",
+      "sha256": "89d8d7b1a9e5533affa65ea0a722883586ff92ae33dd2b9f27440854c8fd5574"
+    },
+    "v20": {
+      "path": "~/octocode-bench-20261210/v20/node_modules/@octocodeai/octocode-native-darwin-arm64/octocode-mcp",
+      "sha256": "e88722bbbc7e70fafd0348b2eac9b665473a9b8ce15d1e66b16a19c57d9b203a"
+    }
+  },
+  "arms": {
+    "v19": {
+      "kind": "mcp",
+      "pin": "v19",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim. Your last message is the graded answer: write it out in full. A line saying you are about to write it counts as no answer.",
+      "server": {
+        "command": "/Users/bgaryy/octocode-bench-20261208/v19/node_modules/.bin/octocode-mcp",
+        "args": [],
+        "env": {
+          "HOME": "{home}",
+          "ENABLE_LOCAL": "true",
+          "ENABLE_CLONE": "true",
+          "DISABLE_TOOLS": "localAnalyzeGraph,npmSearch",
+          "ALLOWED_PATHS": "{clones}",
+          "WORKSPACE_ROOT": "{clones}",
+          "RUSTUP_HOME": "/Users/bgaryy/.rustup",
+          "CARGO_HOME": "/Users/bgaryy/.cargo",
+          "GOPATH": "/Users/bgaryy/go",
+          "GOMODCACHE": "/Users/bgaryy/go/pkg/mod",
+          "GOCACHE": "/Users/bgaryy/Library/Caches/go-build"
+        }
+      }
+    },
+    "v20": {
+      "kind": "mcp",
+      "pin": "v20",
+      "instruction": "Answer using only your Octocode tools. Cite the repository, file, line and commit SHA behind each claim. Your last message is the graded answer: write it out in full. A line saying you are about to write it counts as no answer.",
+      "server": {
+        "command": "/Users/bgaryy/octocode-bench-20261210/v20/node_modules/.bin/octocode-mcp",
+        "args": [
+          "mcp"
+        ],
+        "env": {
+          "HOME": "{home}",
+          "OCTOCODE_ENABLE_LOCAL": "true",
+          "OCTOCODE_ENABLE_CLONE": "true",
+          "DISABLE_TOOLS": "artifactSearch",
+          "ALLOWED_PATHS": "{clones}",
+          "WORKSPACE_ROOT": "{clones}",
+          "RUSTUP_HOME": "/Users/bgaryy/.rustup",
+          "CARGO_HOME": "/Users/bgaryy/.cargo",
+          "GOPATH": "/Users/bgaryy/go",
+          "GOMODCACHE": "/Users/bgaryy/go/pkg/mod",
+          "GOCACHE": "/Users/bgaryy/Library/Caches/go-build"
+        }
+      }
+    }
+  },
+  "sets": {
+    "gh": {
+      "questions": "packages/octocode-benchmark/questions/github",
+      "ids": "Q1-Q30",
+      "arms": {
+        "v19": "all",
+        "v20": "all"
+      }
+    },
+    "lc": {
+      "questions": "packages/octocode-benchmark/questions/local-core",
+      "ids": "Q1-Q30",
+      "arms": {
+        "v19": "all",
+        "v20": "all"
+      }
+    },
+    "wf": {
+      "questions": "packages/octocode-benchmark/questions/workflows",
+      "ids": "W2-W5,W7-W10",
+      "arms": {
+        "v19": "all",
+        "v20": "all"
+      }
+    }
+  },
+  "groups": {
+    "github": {
+      "set": "gh"
+    },
+    "local": {
+      "set": "lc"
+    },
+    "workflows-github": {
+      "set": "wf",
+      "ids": "W2-W5"
+    },
+    "workflows-local": {
+      "set": "wf",
+      "ids": "W7-W10"
+    }
+  },
+  "compare": [
+    [
+      "v20",
+      "v19"
+    ]
+  ],
+  "judge": {
+    "arms": [
+      "v19",
+      "v20"
+    ]
+  },
+  "warmup": true
+}

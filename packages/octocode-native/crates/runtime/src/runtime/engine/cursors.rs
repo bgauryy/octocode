@@ -3,7 +3,7 @@
 //! never contains caller-editable progress.
 use super::page_replay::{Refusal, ReplayScope};
 use crate::runtime::row_indices::RowOrigin;
-use octocode_runtime_base::cache::{CacheConfig, CacheKey, Disk, Store};
+use octocode_runtime_base::cache::{CacheConfig, CacheKey, CompressedCodec, Disk, Store};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError, StorageFault};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::cursor::{Cursor, issued};
@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 pub(super) struct PageShape {
     pub beside_rows: usize,
     pub repairs: Vec<String>,
+    /// The response answers a fresh request, whose first page drops the
+    /// fields that repeat its queries: its rows share that room too.
+    pub echoes_dropped: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,7 +42,8 @@ pub(super) enum SavedWork {
     /// ([`Cursor::key`] checks both).
     ResponsePage {
         cursor: Cursor,
-        shape: PageShape,
+        /// Boxed: the other kinds of saved work are a few words.
+        shape: Box<PageShape>,
         index: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<Vec<usize>>,
@@ -88,16 +92,25 @@ pub(super) struct Issued {
 }
 
 pub(super) struct Registry {
-    store: Store<Issued>,
+    store: Store<Issued, CompressedCodec>,
     /// What issued tool continuations own, beside the handles (same
     /// directory and retention).
-    evidence: Store<evidence::Sealed>,
+    evidence: Store<evidence::Sealed, CompressedCodec>,
     /// The saved answers' directory, whose body files evidence links.
     answers: Option<Disk>,
+    /// The saved answers themselves: their writes run off the request path,
+    /// so evidence waits for them ([`KeptAnswers::settle`]) before linking a
+    /// body file that may not be written yet.
+    ///
+    /// [`KeptAnswers::settle`]: octocode_providers::saved_answers::KeptAnswers::settle
+    settled_by: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     /// What they own that may not be stored
-    /// ([`octocode_runtime_base::providers::saved_answers::gate_keeps`]): this process's
+    /// ([`octocode_providers::saved_answers::gate_keeps`]): this process's
     /// memory only ([`evidence`]).
     held_evidence: Store<octocode_github::ProviderEvidence>,
+    /// Retained evidence this process opened whole, its linked bodies read
+    /// back and checked once ([`evidence::open`]).
+    opened_evidence: Store<octocode_github::ProviderEvidence>,
     policy: ReplayScope,
     disk: Option<PathBuf>,
     /// Taken before the sidecar file lock, so that lock is contended across
@@ -143,7 +156,9 @@ impl Registry {
             store: Store::new(config.clone(), disk.clone()),
             evidence: Store::new(config.clone(), disk.clone()),
             answers: None,
-            held_evidence: Store::new(config, None),
+            settled_by: None,
+            held_evidence: Store::new(config.clone(), None),
+            opened_evidence: Store::new(config, None),
             policy,
             disk,
             mutation: octocode_io::lock::Turnstile::new(),
@@ -167,6 +182,15 @@ impl Registry {
         self
     }
 
+    /// Evidence links bodies only after `answers` wrote what it holds.
+    pub(super) fn settling(
+        mut self,
+        answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+    ) -> Self {
+        self.settled_by = answers;
+        self
+    }
+
     /// Where a handle is kept: under the scope of the tool it was issued to.
     fn key(scope: &str, token: &str) -> CacheKey {
         CacheKey {
@@ -180,12 +204,13 @@ impl Registry {
         self.store.clear_memory();
         self.evidence.clear_memory();
         self.held_evidence.clear_memory();
+        self.opened_evidence.clear_memory();
     }
 
     /// Every handle in one output becomes reachable atomically, before
     /// publication. A handle names its content ([`handle`]), so one an
     /// earlier output issued is the same continuation: retaining it again
-    /// refreshes its retention.
+    /// refreshes its retention and writes nothing.
     pub(super) fn retain(
         &self,
         pending: Pending,
@@ -203,6 +228,13 @@ impl Registry {
                 .values()
                 .any(|member| member.evidence.as_ref() == Some(&owned.digest))
         {
+            // A body saved during this call may still wait for its write;
+            // linking needs its file.
+            if self.answers.is_some()
+                && let Some(answers) = &self.settled_by
+            {
+                answers.settle();
+            }
             let key = evidence::key(
                 pending.policy.of(owner),
                 pending.github_identity.as_deref(),
@@ -223,12 +255,21 @@ impl Registry {
                 })
                 .to_owned();
             let key = Self::key(&scope, &token);
-            if self
-                .store
-                .get(&key)
-                .is_some_and(|current| current.value.access != pending.access)
-            {
-                return Err(ExecutionError::WorkerFailed);
+            if let Some(current) = self.store.get(&key) {
+                if current.value.access != pending.access {
+                    return Err(ExecutionError::WorkerFailed);
+                }
+                // The handle names the tool, input and work ([`handle`]); the
+                // GitHub identity and the evidence it owns are the rest of what
+                // it retains. The same continuation is already kept: the read
+                // restarted its lifetime, as a rewrite would, without encoding
+                // and writing it again.
+                if current.value.github_identity == pending.github_identity
+                    && current.value.member.evidence == member.evidence
+                    && current.value.member.tool == member.tool
+                {
+                    continue;
+                }
             }
             // A clasify cursor names a plan kept that long: it must not die first.
             let retention = super::page_replay::retention_of(&member.tool);
@@ -346,6 +387,7 @@ impl Registry {
         let evidence = evidence::open(
             &self.evidence,
             &self.held_evidence,
+            &self.opened_evidence,
             &evidence::key(&opened.issued.scope, opened.github_identity(), digest),
         )?;
         Some((digest.to_owned(), evidence))
@@ -449,18 +491,17 @@ fn handle(
     input: &Value,
     work: &SavedWork,
 ) -> String {
-    use octocode_engine::digest::{Nulls, canonical_json};
-    // `SavedWork` derives `Serialize` over integers, byte arrays and a
-    // `Cursor` of the same, with no map keys or custom impls, so
-    // `to_value` cannot fail and the default never stands in for a work.
-    let identity = serde_json::json!([
+    let mut access_hex = [0_u8; 64];
+    let _ = hex::encode_to_slice(access, &mut access_hex);
+    let access_str = std::str::from_utf8(&access_hex).unwrap_or_default();
+    let identity = (
         "issued-continuation",
         policy,
-        hex::encode(access),
+        access_str,
         tool.as_str(),
-        canonical_json(input.clone(), Nulls::Keep),
-        canonical_json(serde_json::to_value(work).unwrap_or_default(), Nulls::Keep),
-    ]);
+        CanonicalValue(input),
+        CanonicalWork(work),
+    );
     let digest = octocode_engine::digest::json_sha256(&identity)
         .unwrap_or_else(|| octocode_engine::digest::sha256_digest(&[]));
     let (set, member) = digest.split_at(issued::ID_BYTES);
@@ -470,6 +511,164 @@ fn handle(
         issued::encode(&id)
     };
     issued::format(&part(set), &part(member))
+}
+
+/// Borrowed canonical JSON wrapper over [`Value`] (`Nulls::Keep`) that sorts
+/// object keys alphabetically during serialization without cloning `input`.
+struct CanonicalValue<'a>(&'a Value);
+
+impl Serialize for CanonicalValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                self.0.serialize(serializer)
+            }
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Self(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) => {
+                let mut out = serializer.serialize_map(Some(map.len()))?;
+                if map.keys().is_sorted() {
+                    for (key, value) in map {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                } else {
+                    let mut entries: Vec<(&str, &Value)> =
+                        map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    entries.sort_unstable_by_key(|&(k, _)| k);
+                    for (key, value) in entries {
+                        out.serialize_entry(key, &Self(value))?;
+                    }
+                }
+                out.end()
+            }
+        }
+    }
+}
+
+/// Borrowed canonical JSON wrapper over [`SavedWork`] (`Nulls::Keep`) that
+/// emits every struct/variant map in alphabetical key order without allocating
+/// an intermediate `serde_json::Value`.
+struct CanonicalWork<'a>(&'a SavedWork);
+
+impl Serialize for CanonicalWork<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        struct ToolResumePayload {
+            index: Option<usize>,
+        }
+        impl Serialize for ToolResumePayload {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("index", &self.index)?;
+                map.end()
+            }
+        }
+
+        struct RowsPayload<'a> {
+            indices: &'a [usize],
+        }
+        impl Serialize for RowsPayload<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("indices", &self.indices)?;
+                map.end()
+            }
+        }
+
+        struct CanonicalCursor<'a>(&'a Cursor);
+        impl Serialize for CanonicalCursor<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "digest", "key", "length", "offset".
+                let mut map = serializer.serialize_map(Some(4))?;
+                map.serialize_entry("digest", &self.0.digest)?;
+                map.serialize_entry("key", &self.0.key)?;
+                map.serialize_entry("length", &self.0.length)?;
+                map.serialize_entry("offset", &self.0.offset)?;
+                map.end()
+            }
+        }
+
+        struct CanonicalPageShape<'a>(&'a PageShape);
+        impl Serialize for CanonicalPageShape<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "beside_rows", "echoes_dropped", "repairs".
+                let mut map = serializer.serialize_map(Some(3))?;
+                map.serialize_entry("beside_rows", &self.0.beside_rows)?;
+                map.serialize_entry("echoes_dropped", &self.0.echoes_dropped)?;
+                map.serialize_entry("repairs", &self.0.repairs)?;
+                map.end()
+            }
+        }
+
+        struct ResponsePagePayload<'a> {
+            cursor: &'a Cursor,
+            shape: &'a PageShape,
+            index: Option<usize>,
+            rows: Option<&'a [usize]>,
+        }
+        impl Serialize for ResponsePagePayload<'_> {
+            fn serialize<S2: serde::Serializer>(
+                &self,
+                serializer: S2,
+            ) -> Result<S2::Ok, S2::Error> {
+                // Alphabetical order: "cursor", "index", ["rows", ] "shape".
+                let count = if self.rows.is_some() { 4 } else { 3 };
+                let mut map = serializer.serialize_map(Some(count))?;
+                map.serialize_entry("cursor", &CanonicalCursor(self.cursor))?;
+                map.serialize_entry("index", &self.index)?;
+                if let Some(rows) = self.rows {
+                    map.serialize_entry("rows", &rows)?;
+                }
+                map.serialize_entry("shape", &CanonicalPageShape(self.shape))?;
+                map.end()
+            }
+        }
+
+        let mut outer = serializer.serialize_map(Some(1))?;
+        match self.0 {
+            SavedWork::ToolResume { index } => {
+                outer.serialize_entry("ToolResume", &ToolResumePayload { index: *index })?;
+            }
+            SavedWork::Rows { indices } => {
+                outer.serialize_entry("Rows", &RowsPayload { indices })?;
+            }
+            SavedWork::ResponsePage {
+                cursor,
+                shape,
+                index,
+                rows,
+            } => {
+                outer.serialize_entry(
+                    "ResponsePage",
+                    &ResponsePagePayload {
+                        cursor,
+                        shape,
+                        index: *index,
+                        rows: rows.as_deref(),
+                    },
+                )?;
+            }
+        }
+        outer.end()
+    }
 }
 
 #[cfg(test)]

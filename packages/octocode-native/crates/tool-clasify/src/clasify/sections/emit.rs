@@ -3,13 +3,13 @@
 //! repeated on a later batch only when it gains sections or its coverage or
 //! status changed: unchanged rows are duplicate metadata, not evidence.
 use super::{Outcome, Resource, Runtime, Session};
+use crate::judgment::stats::ClassificationUsage;
 use octocode_contract_types::{
     ClasifyChannel, ClasifyQuery, ClasifyQuerySectionsAssessment,
     ClasifyQuerySectionsAssessmentOperation,
 };
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::response::result::{Continuation, insert_next};
-use octocode_tools_shared::judgment::stats::ClassificationUsage;
 use serde_json::{Value, json};
 
 pub(super) fn terminal_saved(
@@ -99,18 +99,15 @@ pub(super) fn attach_continuations(output: &mut Value, session: &Session) -> Hel
     // Reads first, over every section this batch emitted, quiet ones too.
     attach_hit_reads(output, session);
     let held = hold_back_quiet(output, session);
-    if !held.0.is_empty() {
-        let batch = session.batches.len();
-        let Ok(assessment) = super::quiet_token(&session.id, batch).try_into() else {
-            unreachable!("a quiet token is a valid assessment token");
-        };
+    if !held.0.is_empty()
+        && let Ok(assessment) = super::quiet_token(&session.id, session.batches.len()).try_into()
+    {
         let query = ClasifyQuery {
             subtype_0: None,
             subtype_1: None,
             subtype_2: None,
             subtype_3: Some(ClasifyQuerySectionsAssessment {
                 assessment,
-                main_goal: None,
                 operation: ClasifyQuerySectionsAssessmentOperation::Sections,
                 view: None,
             }),
@@ -351,7 +348,9 @@ fn is_hit(section: &Value) -> bool {
     section["answers"].as_object().is_some_and(|answers| {
         answers.values().any(|cell| {
             cell["status"] == "answered"
-                && cell["answer"]["noul"].as_f64().is_some_and(|p| p >= 0.5)
+                && cell["answer"]["noul"]
+                    .as_f64()
+                    .is_some_and(|p| p >= super::super::combined::YES)
         })
     })
 }
@@ -387,7 +386,7 @@ fn attach_hit_reads(output: &mut Value, session: &Session) {
 /// resource's own `read` returns. When those lines are the lines that `read`
 /// names, the two are one read and the resource's own states it. A URL capture's section lines are lines of
 /// its saved file: its read is that file's own `read` narrowed to them
-/// ([`octocode_tools_shared::source_capture::narrowed_read`]). `pin` names
+/// ([`crate::source_capture::narrowed_read`]). `pin` names
 /// the snapshot or commit each resource key was judged at.
 fn hit_reads<'a>(
     resources: &serde_json::Map<String, Value>,
@@ -444,23 +443,16 @@ fn hit_reads<'a>(
                 return None;
             }
             let Some(tool) = tool else {
-                return octocode_tools_shared::source_capture::narrowed_read(
-                    &resource["read"],
-                    &merged,
-                );
+                return crate::source_capture::narrowed_read(&resource["read"], &merged);
             };
             let mut query = resource["source"]["query"].clone();
             query["ranges"] = ranges;
-            Some(octocode_tools_shared::source_capture::read_lead(
-                tool,
-                &query,
-                pin(key),
-            ))
+            Some(crate::source_capture::read_lead(tool, &query, pin(key)))
         })
         .collect()
 }
 
-pub(super) fn answered_cell(mut answer: Value) -> Value {
+pub(in crate::clasify) fn answered_cell(mut answer: Value) -> Value {
     if let Some(fields) = answer.as_object_mut() {
         if fields.get("type").and_then(Value::as_str) == Some("score") {
             fields.remove("legend");

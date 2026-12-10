@@ -4,7 +4,7 @@ Load when questioning or re-checking the evidence behind the rules on self-evalu
 
 ## Self-evaluation
 
-`self-evaluation` · **proven** for judging reasoning and ranking ideas · rule: [your own judgment](proof-bar.md#your-own-judgment-is-not-evidence), [workers](workers.md#workers)
+`self-evaluation` · **supported** for judging reasoning and ranking ideas · rule: [your own judgment](proof-bar.md#your-own-judgment-is-not-evidence), [workers](workers.md#workers)
 
 Without outside feedback, an LLM's self-correction of reasoning fails and can degrade answers, and its ranking of its own ideas is unreliable. LLM ideas were judged more novel but slightly less feasible than experts' ideas.
 
@@ -14,7 +14,7 @@ Without outside feedback, an LLM's self-correction of reasoning fails and can de
 
 ## Debate
 
-`debate` · **proven** · rule: [debate gate](judging.md#debate-when-and-how)
+`debate` · **supported** · rule: [debate gate](judging.md#debate-when-and-how)
 
 Multi-agent debate does not reliably beat cheaper single-agent methods such as self-consistency and chain-of-thought, even with more compute.
 

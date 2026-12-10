@@ -141,7 +141,7 @@ fn the_walk_identity_is_the_listing_fields_and_no_window_field() {
         }
     }
     for (field, value) in [
-        ("page", json!(2)),
+        ("rowOffset", json!(2)),
         ("snapshot", json!("a".repeat(64))),
         ("scanOffset", json!(3)),
         ("walkOffset", json!(4)),

@@ -3,12 +3,12 @@
 //! answer; stderr carries the rest as `# key: value` notes. No field is
 //! dropped.
 //!
-//! A row's content: `localSearch`, `astSearch` and `lspSearch` print the
-//! line formats of rg and ast-grep, a file's rows under its path once
-//! (`path`, then `line:text` hits and `line-text` context, `--` between
-//! groups; `line: kind name` declarations), a lone row as `path:line:text` or
-//! `path:line: kind name`, sites as `path:line,line`, and a file without rows
-//! as its path. `path:N` is always a line. A file's other fields (counts, its
+//! A row's content: `localSearch`, `astSearch`, `lspSearch` and
+//! `ghSearchCode` print the line formats of rg and ast-grep, a file's rows
+//! under its path once (`path`, then `line:text` hits and `line-text` context,
+//! `--` between groups; `line: kind name` declarations), a lone row as
+//! `path:line:text` or `path:line: kind name`, sites as `path:line,line`, and
+//! a file without rows as its path. `path:N` is always a line. A file's other fields (counts, its
 //! page) follow its path in `[ … ]`. Paths that share a directory (the
 //! files', a listing's and those the walk skipped) print relative to it,
 //! stated once before them as `# root: dir` ([`once::relative_paths`]): the
@@ -171,7 +171,16 @@ pub(super) fn render_as(
     } else {
         rounded(display)
     };
-    hit_objects(&mut display);
+    hit_objects(tool, &mut display);
+    hits::folder_groups(&mut display);
+    hits::summary_objects(
+        tool,
+        query
+            .pointer("/queries/0/view")
+            .or_else(|| query.get("view"))
+            .and_then(Value::as_str),
+        &mut display,
+    );
     let rows = display.get("results")?.as_array()?;
     let batch = is_batch(rows, query);
     let (mut envelope, envelope_notes) = envelope_tail(&display, cwd);
@@ -321,20 +330,32 @@ fn location_rows(data: &Map<String, Value>) -> Option<Vec<Value>> {
 /// `enclosing` may be one index per `matchedLines` entry, and its
 /// `declaration` one per declaring hit; each resolves to its own
 /// declaration.
-fn with_declarations(matches: Value, declarations: Option<&Value>) -> Value {
+fn with_declarations(
+    matches: Value,
+    declarations: Option<&Value>,
+    file_matched: Option<&[u64]>,
+) -> (Value, Option<Value>) {
     let Value::Array(mut rows) = matches else {
-        return matches;
+        return (matches, declarations.cloned());
     };
-    let declaration = |index: &Value| {
+    let listed = match declarations {
+        Some(Value::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let mut referenced = vec![false; listed];
+    let mut declaration = |index: &Value| {
         let index = usize::try_from(index.as_u64()?).ok()?;
-        declarations?.get(index).cloned()
+        let named = declarations?.get(index).cloned()?;
+        referenced[index] = true;
+        Some(named)
     };
+    let mut indexed = false;
     for row in &mut rows {
         for field in ["enclosing", "declaration"] {
             let named = match row.get(field) {
                 Some(Value::Array(indexes)) => indexes
                     .iter()
-                    .map(&declaration)
+                    .map(&mut declaration)
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Array),
                 Some(index) => declaration(index),
@@ -342,10 +363,24 @@ fn with_declarations(matches: Value, declarations: Option<&Value>) -> Value {
             };
             if let (Some(named), Some(row)) = (named, row.as_object_mut()) {
                 row.insert(field.into(), named);
+                indexed = true;
             }
         }
     }
-    Value::Array(rows)
+    if indexed
+        || rows
+            .iter()
+            .any(|row| row.get("enclosing").is_some() || row.get("declaration").is_some())
+    {
+        // The rows name their enclosing declarations by index; a hit on a
+        // declaration's first line declares it by that line alone, and a
+        // declaration neither claims is still printed: none is lost.
+        let leftover =
+            hits::attach_declared_lines(&mut rows, declarations, file_matched, referenced);
+        return (Value::Array(rows), leftover);
+    }
+    let leftover = hits::attach_span_declarations(&mut rows, declarations, file_matched);
+    (Value::Array(rows), leftover)
 }
 
 /// A row in its line format: a listing of any tool, or the hits, sites and
@@ -372,7 +407,7 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     }
     if !matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch | ToolId::GhSearchCode
     ) || (tool == ToolId::LocalSearch && query.get("cursor").is_some())
     {
         return None;
@@ -474,13 +509,39 @@ fn file_rows(
     let declarations_of_file = rest.shift_remove("declarations");
     match with_term(rest.shift_remove("matches"), term) {
         Some(Value::Array(matches)) if matches.iter().all(|item| item.get("value").is_some()) => {
-            let Value::Array(mut matches) =
-                with_declarations(Value::Array(matches), declarations_of_file.as_ref())
-            else {
+            let file_matched = rest
+                .get("matchedLines")
+                .and_then(|lines| serde_json::from_value::<Vec<u64>>(lines.clone()).ok())
+                .filter(|lines| {
+                    !lines.is_empty()
+                        && lines.iter().all(|line| {
+                            matches
+                                .iter()
+                                .any(|item| item.get("line").and_then(Value::as_u64) == Some(*line))
+                        })
+                });
+            if file_matched.is_some() {
+                rest.shift_remove("matchedLines");
+            }
+            let (Value::Array(mut matches), leftover) = with_declarations(
+                Value::Array(matches),
+                declarations_of_file.as_ref(),
+                file_matched.as_deref(),
+            ) else {
                 return None;
             };
+            if let Some(leftover) = leftover {
+                rest.insert("declarations".into(), leftover);
+            }
             hits::attach_match_keys(&mut rest, &mut matches);
-            return hits(path, &matches, numbered, annotation(&rest).as_deref(), out);
+            return hits(
+                path,
+                &matches,
+                numbered,
+                file_matched.as_deref(),
+                annotation(&rest).as_deref(),
+                out,
+            );
         }
         // `lspSearch` call rows (`callers`, `callees`): the calling or
         // called declaration, its call sites in `[ … ]`.

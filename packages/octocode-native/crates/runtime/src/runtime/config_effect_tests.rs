@@ -202,11 +202,9 @@ async fn redact_uuid_masks_uuids_in_local_rows() {
 }
 
 /// A GitHub read of a credential-named file follows the local rule: refused
-/// with `pathPolicyDenied` before any request by default; `security.
-/// credentialFiles: allow` opens it with its values redacted and nothing of
-/// it written under the home. A sensitive directory never opens.
+/// with `pathPolicyDenied` before any request. No credential text reaches disk.
 #[tokio::test]
-async fn credential_files_setting_governs_github_file_reads() {
+async fn credential_files_are_denied_before_github_reads() {
     use base64::Engine as _;
     let server = MockServer::builder().start().await;
     let sha = "2222222222222222222222222222222222222222";
@@ -225,11 +223,8 @@ async fn credential_files_setting_governs_github_file_reads() {
     let home = tempfile::tempdir().expect("home");
     let cwd = tempfile::tempdir().expect("cwd");
     let api = format!("{}/api/v3", server.uri());
-    let read = |allow: bool, file: &'static str| {
-        let mut rc = json!({"github":{"apiUrl":api}});
-        if allow {
-            rc["security"] = json_fixture(r#"{"credentialFiles": "allow"}"#);
-        }
+    let read = |file: &'static str| {
+        let rc = json!({"github":{"apiUrl":api}});
         let runtime = runtime(home.path(), cwd.path(), &rc);
         async move {
             let outcome = call(
@@ -242,7 +237,7 @@ async fn credential_files_setting_governs_github_file_reads() {
         }
     };
     for file in [".env", ".ssh/id_rsa"] {
-        let refused = read(false, file).await;
+        let refused = read(file).await;
         assert_eq!(refused["errorCode"], "pathPolicyDenied", "{refused}");
         assert!(
             refused
@@ -262,24 +257,10 @@ async fn credential_files_setting_governs_github_file_reads() {
         0,
         "refused before any request"
     );
-    let opened = read(true, ".env").await;
-    let shown = opened.to_string();
-    // A dotenv file is a known credential store: every value goes, each name
-    // stays.
-    assert!(shown.contains("needle_line="), "{opened}");
-    for (what, secret) in [
-        ("the TOKEN value", token.as_str()),
-        ("the DB_PASS value", "CowSaysMoo"),
-    ] {
-        assert!(!shown.contains(secret), "{what} leaked: {opened}");
-    }
-    assert!(shown.contains("DB_PASS="), "{opened}");
-    let still = read(true, ".ssh/id_rsa").await;
-    assert_eq!(still["errorCode"], "pathPolicyDenied", "{still}");
     let on_disk = walkdir_text(home.path());
     assert!(
         !on_disk.contains("needle_line="),
-        "an opened credential file is kept in memory only"
+        "a denied credential file leaves no content on disk"
     );
 }
 
@@ -293,7 +274,9 @@ fn walkdir_text(root: &Path) -> String {
             if path.is_dir() {
                 stack.push(path);
             } else if let Ok(bytes) = std::fs::read(&path) {
-                text.push_str(&String::from_utf8_lossy(&bytes));
+                text.push_str(&String::from_utf8_lossy(
+                    &octocode_runtime_base::test_support::stored_bytes(bytes),
+                ));
             }
         }
     }
@@ -397,18 +380,16 @@ fn fetched_code_roots_stay_light_load_roots_when_trusted() {
         for root in [
             octocode_tool_github::gh_clone_repo::storage::clones_root(home.path()),
             octocode_tool_github::gh_structure::materialize::materialize_root(home.path()),
-            octocode_tools_shared::source_capture::url::capture_root(home.path()),
+            octocode_tool_clasify::source_capture::url::capture_root(home.path()),
         ] {
             assert!(roots.contains(&root), "{root:?} in {roots:?}");
         }
     }
 }
 
-/// `security.credentialFiles: allow` opens credential-named files to local
-/// reads and searches, with secret values still redacted, and keeps saved work
-/// off disk. Graphs and classifier reads never read them.
+/// Local reads, searches and graph builds all enforce the credential denylist.
 #[tokio::test]
-async fn credential_files_setting_opens_local_reads_only() {
+async fn credential_files_are_denied_by_local_read_search_and_graph() {
     let home = tempfile::tempdir().expect("home");
     let cwd = tempfile::tempdir().expect("cwd");
     let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
@@ -442,12 +423,12 @@ async fn credential_files_setting_opens_local_reads_only() {
             )
         }
     };
-    let (fetched, found, _) = run(json_fixture(r#"{}"#)).await;
+    let (fetched, found, built) = run(json_fixture(r#"{}"#)).await;
     assert_eq!(
         fetched["data"]["errorCode"], "pathPolicyDenied",
         "{fetched}"
     );
-    // Withheld by default: an empty row with no files, the credential file
+    // Withheld unconditionally: an empty row with no files, the credential file
     // disclosed in skippedPaths.
     assert_eq!(found["status"], "empty", "{found}");
     assert_eq!(found["data"]["files"], json!([]), "{found}");
@@ -456,20 +437,6 @@ async fn credential_files_setting_opens_local_reads_only() {
         "{found}"
     );
 
-    let (fetched, found, built) = run(json_fixture(
-        r#"{
-            "security": {"credentialFiles": "allow"}
-        }"#,
-    ))
-    .await;
-    let content = fetched["data"]["content"].as_str().unwrap_or_default();
-    // A dotenv file's every value goes; its names stay.
-    assert!(content.contains("needle=[REDACTED-"), "{fetched}");
-    assert!(
-        !content.contains(&token),
-        "the value stays redacted: {fetched}"
-    );
-    assert_eq!(found["data"]["matchCount"], 1, "{found}");
     assert_eq!(
         built["data"]["diagnostics"]["path-policy-withheld"], 1,
         "a graph never reads them: {built}"
@@ -477,3 +444,78 @@ async fn credential_files_setting_opens_local_reads_only() {
 }
 
 mod graph_home;
+
+/// A Rust file with a comment line and spare spaces: minified, the comment
+/// and the spaces after commas go, and a match in the comment is served
+/// exact.
+const MINIFY_SOURCE: &str = "// TODO: tidy\nfn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+
+/// `output.minifyDefault` states the view of a localFetch read that leaves
+/// it out: on, the row is minified and says so; off, it is exact. A stated
+/// view wins either way, and a matchString read whose match minifying would
+/// drop is exact.
+#[tokio::test]
+async fn minify_default_states_the_view_of_local_reads_that_leave_it_out() {
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    std::fs::write(cwd.path().join("lib.rs"), MINIFY_SOURCE).expect("file");
+    let read = |minify: bool, row: Value| {
+        let rc = json!({"output":{"minifyDefault":minify}});
+        let runtime = runtime(home.path(), cwd.path(), &rc);
+        async move { data(&call(&runtime, "localFetch", row).await).clone() }
+    };
+    let on = read(true, json!({"path": "lib.rs"})).await;
+    assert_eq!(on["minified"], json!(true), "{on}");
+    assert!(!on.to_string().contains("TODO"), "{on}");
+    let off = read(false, json!({"path": "lib.rs"})).await;
+    assert!(off.get("minified").is_none(), "{off}");
+    assert_eq!(
+        off["content"],
+        json!(octocode_runtime_base::response::numbered::fixture_rows(
+            "1\t// TODO: tidy\n2\tfn add(a: i32, b: i32) -> i32 {\n3\t    a + b\n4\t}\n"
+        )),
+        "{off}"
+    );
+    let stated = read(true, json!({"path": "lib.rs", "view": "content"})).await;
+    assert!(stated.get("minified").is_none(), "{stated}");
+    let stated = read(false, json!({"path": "lib.rs", "view": "compact"})).await;
+    assert_eq!(stated["minified"], json!(true), "{stated}");
+    let code = read(true, json!({"path": "lib.rs", "matchString": ["a + b"]})).await;
+    assert_eq!(code["minified"], json!(true), "{code}");
+    let comment = read(true, json!({"path": "lib.rs", "matchString": ["TODO"]})).await;
+    assert!(comment.get("minified").is_none(), "{comment}");
+    assert!(comment.to_string().contains("// TODO: tidy"), "{comment}");
+}
+
+/// The same setting states the view of a ghGetFileContent read.
+#[tokio::test]
+async fn minify_default_states_the_view_of_github_reads_that_leave_it_out() {
+    use base64::Engine as _;
+    let server = MockServer::builder().start().await;
+    let sha = "2222222222222222222222222222222222222222";
+    octocode_test_support::mock_http::list_in_trees(&server, "o", "r", "lib.rs").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/contents/lib.rs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type":"file","encoding":"base64","sha":"3333333333333333333333333333333333333333",
+            "content":base64::engine::general_purpose::STANDARD.encode(MINIFY_SOURCE)})))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let api = format!("{}/api/v3", server.uri());
+    let read = |minify: bool| {
+        let rc = json!({"github":{"apiUrl":api},"output":{"minifyDefault":minify}});
+        let runtime = runtime(home.path(), cwd.path(), &rc);
+        async move {
+            let row = json!({"owner":"o","repo":"r","path":"lib.rs","ref":sha});
+            data(&call(&runtime, "ghGetFileContent", row).await).clone()
+        }
+    };
+    let on = read(true).await;
+    assert_eq!(on["minified"], json!(true), "{on}");
+    assert!(!on.to_string().contains("TODO"), "{on}");
+    let off = read(false).await;
+    assert!(off.get("minified").is_none(), "{off}");
+    assert!(off.to_string().contains("// TODO: tidy"), "{off}");
+}

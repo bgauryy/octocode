@@ -572,7 +572,7 @@ pub(super) async fn list(
         .collect::<Vec<_>>();
     groups.sort_by_key(|(brief, _)| record::severity_rank(brief));
     let mut records = match view {
-        View::Brief => Vec::new(),
+        View::Brief | View::CommitBrief => Vec::new(),
         View::Whole => groups
             .iter()
             .flat_map(|(_, group)| group)

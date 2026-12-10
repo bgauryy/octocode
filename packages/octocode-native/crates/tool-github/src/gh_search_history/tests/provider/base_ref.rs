@@ -54,10 +54,8 @@ async fn search(server: &MockServer, fields: Value) -> Value {
 }
 
 fn column(data: &Value, key: &str) -> Vec<Value> {
-    data["pullRequests"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::gh_search_history::lines::parse::rows(data, "pullRequests")
+        .iter()
         .map(|row| row[key].clone())
         .collect()
 }
@@ -199,10 +197,69 @@ async fn a_listing_states_a_target_branch_other_than_the_default() {
         [Value::Null, json!("v7")],
         "{data}"
     );
+    // A pick of `baseRef` states it by the same rule: only a target that
+    // is not the default branch.
     let picked = list(json!(["number", "baseRef"])).await;
     assert_eq!(
         column(&picked, "baseRef"),
-        [json!("main"), json!("v7")],
+        [Value::Null, json!("v7")],
         "{picked}"
+    );
+}
+
+/// GraphQL's answer naming each node's repository default branch beside its
+/// target branch: one pull request into it, one into a backport branch.
+async fn mount_nodes_with_default(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"nodes": [
+                {"id": "PR_a", "baseRefName": "main",
+                    "baseRepository": {"defaultBranchRef": {"name": "main"}}},
+                {"id": "PR_b", "baseRefName": "v4",
+                    "baseRepository": {"defaultBranchRef": {"name": "main"}}}
+            ]}})),
+        )
+        .mount(server)
+        .await;
+}
+
+/// A picked `baseRef` is stated only where it is not the repository's
+/// default branch, as a listing states it: the backport's stays, the one
+/// into the default branch is left out (the description states the rule).
+#[tokio::test]
+async fn a_picked_base_ref_into_the_default_branch_is_left_out() {
+    let server = MockServer::builder().start().await;
+    mount_search(&server).await;
+    mount_nodes_with_default(&server).await;
+    let data = search(&server, json!(["number", "baseRef"])).await;
+    assert_eq!(
+        column(&data, "baseRef"),
+        [Value::Null, json!("v4")],
+        "{data}"
+    );
+    assert_eq!(graphql_requests(&server).await, 1);
+}
+
+/// A `fields` pick keeps every row a line: the slots it leaves out are
+/// `-`, and each picked value reads back from the line.
+#[tokio::test]
+async fn a_pick_keeps_each_row_a_line() {
+    let server = MockServer::builder().start().await;
+    mount_search(&server).await;
+    mount_nodes(&server).await;
+    let data = search(&server, json!(["title", "mergedAt"])).await;
+    let rows = data["pullRequests"].as_array().expect("rows");
+    assert!(!rows.is_empty(), "{data}");
+    assert!(rows.iter().all(Value::is_string), "{data}");
+    assert_eq!(
+        column(&data, "mergedAt"),
+        [json!("2024-03-01T00:00:00Z"), json!("2024-03-01T00:00:00Z")],
+        "{data}"
+    );
+    assert_eq!(
+        column(&data, "title"),
+        [json!("pr 14291"), json!("pr 14693")],
+        "{data}"
     );
 }

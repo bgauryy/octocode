@@ -319,6 +319,69 @@ fn a_due_write_finishes_the_expired_backlog_in_one_scan() {
     }
 }
 
+/// Accounting older than the rescan interval still bounds the budget, so a
+/// write admits on it and the rescan runs after the write releases the lock:
+/// no request waits on a whole-directory scan the budget does not need.
+#[test]
+fn a_due_rescan_runs_after_the_write_not_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()));
+    for index in 0..64 {
+        store.put_confirmed(
+            key(&format!("old{index}"), "x"),
+            "v".into(),
+            1,
+            volatile(60),
+        );
+    }
+    store.put_confirmed(key("live", "x"), "v".into(), 1, volatile(600));
+    age_disk_entries(dir.path(), 120);
+    let record = |dir: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.join(".capacity")).unwrap()).unwrap()
+    };
+    let mut stale = record(dir.path());
+    let scanned_at = crate::cache::disk::now_unix() - 3600;
+    stale["scanned_at"] = scanned_at.into();
+    fs::write(
+        dir.path().join(".capacity"),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    let scans = crate::cache::disk::SCANS.with(std::cell::Cell::get);
+    assert!(
+        store
+            .put_confirmed(key("new", "x"), "v".into(), 1, volatile(600))
+            .1
+    );
+    assert_eq!(
+        crate::cache::disk::SCANS.with(std::cell::Cell::get),
+        scans,
+        "the write admitted on the recorded total"
+    );
+    let rescans = crate::cache::disk::RESCANS.with(std::cell::RefCell::take);
+    assert_eq!(rescans.len(), 1, "one rescan follows the write");
+    for rescan in rescans {
+        rescan.join().unwrap();
+    }
+    let rescanned = record(dir.path());
+    assert!(rescanned["scanned_at"].as_u64().unwrap() > scanned_at);
+    assert_eq!(
+        rescanned["used"].as_u64().unwrap(),
+        bytes(dir.path()),
+        "the rescan reconciled the total with the files left"
+    );
+    assert!(store.get(&key("live", "x")).is_some());
+    assert!(store.get(&key("new", "x")).is_some());
+    assert!(store.get(&key("old0", "x")).is_none());
+    // Fresh accounting starts no other rescan.
+    assert!(
+        store
+            .put_confirmed(key("next", "x"), "v".into(), 1, volatile(600))
+            .1
+    );
+    assert!(crate::cache::disk::RESCANS.with(|rescans| rescans.borrow().is_empty()));
+}
+
 /// Expiration is enforced on reads even before maintenance has run.
 #[test]
 fn an_expired_entry_is_never_served_before_a_sweep() {
@@ -537,4 +600,52 @@ fn a_write_the_filesystem_refuses_reports_its_kind() {
             volatile(60),
         );
     assert_eq!(too_big, Err(crate::cache::NotStored::Refused));
+}
+
+#[test]
+fn trim_with_min_ttl_skips_opening_headers_for_one_thousand_fresh_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let min_ttl = Duration::from_secs(3_600);
+    let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()))
+        .with_min_ttl(Some(min_ttl));
+    for idx in 0..1_000usize {
+        assert!(
+            store
+                .put_confirmed(
+                    key(&format!("fresh-{idx}"), "x"),
+                    "payload".into(),
+                    7,
+                    CacheClass::Idle { ttl: min_ttl },
+                )
+                .1
+        );
+    }
+    assert_eq!(entry_files(dir.path()).len(), 1_000);
+
+    let disk = Disk::with_min_ttl(dir.path().into(), Some(min_ttl));
+    let before = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get);
+    disk.prune_expired();
+    let opens = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get) - before;
+    assert_eq!(
+        opens, 0,
+        "fresh .entry files younger than min_ttl must perform 0 open_no_follow header reads"
+    );
+    assert_eq!(entry_files(dir.path()).len(), 1_000);
+
+    // Entries whose mtime exceeds min_ttl still open their header and prune when expired.
+    let expired_file = disk.file(&key("fresh-0", "x"));
+    fs::File::options()
+        .write(true)
+        .open(&expired_file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - min_ttl * 2)
+        .unwrap();
+    let before_aged = crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get);
+    disk.prune_expired();
+    assert_eq!(
+        crate::cache::disk::HEADER_OPENS.with(std::cell::Cell::get) - before_aged,
+        1,
+        "only the 1 entry older than min_ttl opens its header"
+    );
+    assert_eq!(entry_files(dir.path()).len(), 999);
 }

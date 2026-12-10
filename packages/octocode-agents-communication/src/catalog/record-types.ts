@@ -142,18 +142,6 @@ export const recordTypes: readonly RecordTypeDefinition[] = [
     fetch: {"type":"delivery.created"},
   },
   {
-    type: "delivery.claimed",
-    writer: "delivery owner",
-    description: "A delivery owner claims one recipient/message for external delivery. owner is a dispatcher claim token, not an agent ID.",
-    dataSchema: z.strictObject({
-      messageId: z.int().min(1),
-      owner: z.string(),
-    }),
-    example: {"messageId":17,"owner":"dispatcher-claim-1"},
-    routing: "recipient → original sender; visible to fixed message participants",
-    fetch: {"type":"delivery.claimed"},
-  },
-  {
     type: "delivery.acknowledged",
     writer: "complete",
     description: "Recipient completes handling; from is recipient, to original sender. This receipt is not proof of correctness or approval.",
@@ -278,7 +266,7 @@ export const recordTypes: readonly RecordTypeDefinition[] = [
       openQuestions: z.array(z.string()).optional(),
       files: z.array(z.string()).optional(),
     }),
-    example: {"goal":"Typed message protocols","done":["schema v7"],"inProgress":["catalog"],"next":"Wire store.send","files":["assets/catalog.json"]},
+    example: {"goal":"Typed message protocols","done":["schema v1"],"inProgress":["catalog"],"next":"Wire store.send","files":["assets/catalog.json"]},
     routing: "author → optional agent/*; default repository-shared",
     fetch: {"type":"checkpoint"},
   },

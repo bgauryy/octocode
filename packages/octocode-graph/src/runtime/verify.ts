@@ -1,7 +1,8 @@
 // Every graph node checked against its file on disk: the file exists, every declaration and edge line falls
 // inside it, and it has not changed since its chunk's snapshot (graphQuery `stale`). Results stream in batches.
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute } from 'node:path';
+import { safeContainedFile } from './contain.ts';
 import { readGraphs } from './graph-pages.ts';
 import type { GraphAnswer, GraphRun } from './graph-pages.ts';
 import { errorMessage, isInteger, nativeWorkspaceRoot, pool } from './lib.ts';
@@ -159,7 +160,10 @@ async function checkFile(
     };
   let text;
   try {
-    text = await readFile(join(root, path), 'utf8');
+    if (path.includes('\0') || isAbsolute(path))
+      throw new Error('path must be relative to the repository root');
+    const { abs } = safeContainedFile(root, path, 'graph file');
+    text = await readFile(abs, 'utf8');
   } catch (error) {
     const code =
       error instanceof Error &&

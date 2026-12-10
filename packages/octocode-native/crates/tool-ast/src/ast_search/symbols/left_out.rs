@@ -44,7 +44,7 @@ impl Suppressed {
     pub(super) fn notice(&self) -> String {
         let one = self.count == 1;
         format!(
-            "symbolName {} equals a declaration, so {} declaration{} that only contain{} it {} not listed: {}. Pass {} to list {}.",
+            "symbolFilter.terms {} equals a declaration, so {} declaration{} that only contain{} it {} not listed: {}. Pass {} to list {}.",
             self.exact.join(", "),
             self.count,
             if one { "" } else { "s" },
@@ -119,7 +119,7 @@ impl KindsLeftOut {
         let one = self.count == 1;
         let kinds = self.kinds.join(", ");
         format!(
-            "kinds {} leaves out every declaration named {}: {} of kind{} {kinds}. Add {kinds} to kinds to list {}.",
+            "symbolKinds {} leaves out every declaration named {}: {} of kind{} {kinds}. Add {kinds} to symbolKinds to list {}.",
             q.symbol_kinds
                 .iter()
                 .map(ToString::to_string)

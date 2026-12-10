@@ -1,54 +1,62 @@
 use super::{Resource, Row, Session, Unit, error_value, new_id};
+use crate::judgment::{ClassificationError, LongContext};
+use crate::source_capture::SourceReader;
+use crate::{source_capture::resource, source_sections};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::ExecutionContext;
 use octocode_runtime_base::security::scan::ContentScan as _;
-use octocode_tools_shared::judgment::{ClassificationError, LongContext};
-use octocode_tools_shared::source_capture::SourceReader;
-use octocode_tools_shared::{source_capture::resource, source_sections};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A `sections` plan's target text in the default window.
 const SECTION_CHARS: usize = 8_000;
 /// A `sections` plan's target text with `longContext:true`.
 const LONG_CONTEXT_SECTION_CHARS: usize = 64_000;
 
-/// How large a plan's sections are.
-#[derive(Clone)]
-pub(super) enum Grain {
-    /// A `sections` plan, read a section at a time: each section with its
-    /// supporting context, in pages an answer can point into.
-    Plan,
-    /// A source judged whole ([`super::whole`]): each section alone, with
-    /// every question, fills one request of `bytes`; the plan covers the
-    /// selected source bytes within `span`.
-    Request {
-        bytes: usize,
-        span: std::ops::Range<usize>,
-    },
-}
+type RawCapture = Result<Arc<resource::TextResource>, ClassificationError>;
 
 #[derive(Default)]
 pub(super) struct Pool {
+    raw: Mutex<HashMap<String, Arc<OnceLock<RawCapture>>>>,
     inner: Mutex<Captures>,
 }
 
 #[derive(Default)]
 struct Captures {
-    sources: HashMap<String, Result<Arc<resource::TextResource>, ClassificationError>>,
+    sources: HashMap<String, RawCapture>,
     bytes: usize,
 }
 
 impl Pool {
-    fn get(
+    fn fetch_raw(
         &self,
+        key: &str,
         source: &Value,
         dispatcher: &dyn SourceReader,
         context: &ExecutionContext,
-        max_bytes: usize,
-    ) -> Result<Arc<resource::TextResource>, ClassificationError> {
-        let key = resource::acquisition_key(source, dispatcher)?;
+    ) -> RawCapture {
+        {
+            let captures = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(saved) = captures.sources.get(key) {
+                return saved.clone();
+            }
+        }
+        let cell = {
+            let mut raw = self
+                .raw
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(raw.entry(key.to_owned()).or_default())
+        };
+        cell.get_or_init(|| resource::capture(source, dispatcher, context).map(Arc::new))
+            .clone()
+    }
+
+    fn admit(&self, key: String, raw: RawCapture, max_bytes: usize) -> RawCapture {
         let mut captures = self
             .inner
             .lock()
@@ -56,16 +64,33 @@ impl Pool {
         if let Some(saved) = captures.sources.get(&key) {
             return saved.clone();
         }
-        let captured = resource::capture(source, dispatcher, context).and_then(|captured| {
+        let admitted = raw.and_then(|captured| {
             if captures.bytes.saturating_add(captured.text.len()) > max_bytes {
-                return Err(ClassificationError::new(ErrorCode::ClassificationContextTooLarge, "The complete source would exceed the aggregate capture budget; no source was truncated.", "Use raw readers or a smaller resource set."));
+                return Err(ClassificationError::new(
+                    ErrorCode::ClassificationContextTooLarge,
+                    "The complete source would exceed the aggregate capture budget; no source was truncated.",
+                    "Use raw readers or a smaller resource set.",
+                ));
             }
             captures.bytes += captured.text.len();
-            Ok(Arc::new(captured))
+            Ok(captured)
         });
-        captures.sources.insert(key, captured.clone());
-        captured
+        captures.sources.insert(key, admitted.clone());
+        admitted
     }
+}
+
+fn worker_width(dispatcher: &dyn SourceReader, items: usize) -> usize {
+    let gate_cap =
+        octocode_providers::classification::gate::call_cap(dispatcher.evaluator().max_concurrency);
+    // The host's cores, read once per process ([`octocode_engine::cpu::host_cores`]).
+    let cpu = octocode_engine::cpu::host_cores();
+    gate_cap.max(cpu.min(8)).min(items.max(1))
+}
+
+enum CaptureStep<T> {
+    Stopped(ClassificationError),
+    Done(T),
 }
 
 pub(super) fn create(
@@ -75,7 +100,6 @@ pub(super) fn create(
     context: &ExecutionContext,
     max_bytes: usize,
     pool: &Pool,
-    grain: Grain,
 ) -> Result<(Session, Vec<String>, Vec<Value>), ClassificationError> {
     let mut resources = Vec::new();
     let mut retained = 0usize;
@@ -84,34 +108,85 @@ pub(super) fn create(
     if let Some(requested) = input["resources"].as_object() {
         // A glob is one resource per matching file; one that cannot be
         // expanded is its resource's error.
-        let expanded =
-            octocode_tools_shared::source_capture::glob::expand(requested, dispatcher, context);
+        let expanded = crate::source_capture::glob::expand(requested, dispatcher, context);
         notices = expanded.notices;
         related = expanded.related;
-        for (key, expanded) in expanded.resources {
-            context.check().map_err(|_| {
-                super::unavailable(
+        let width = worker_width(dispatcher, expanded.resources.len());
+        let raw_step = |(key, expanded_source): (String, Result<Value, ClassificationError>)| {
+            let _enter = dispatcher.handle().enter();
+            if context.check().is_err() {
+                return CaptureStep::Stopped(super::unavailable(
                     "The call stopped while acquiring resource identities; no inference ran.",
-                )
-            })?;
-            let (source, acquired) = match expanded {
+                ));
+            }
+            let outcome = match expanded_source {
                 Ok(source) => {
-                    let acquired =
-                        pool.get(&source, dispatcher, context, max_bytes)
-                            .and_then(|captured| {
-                                prepare(
-                                    &captured,
-                                    &source,
-                                    row,
-                                    dispatcher,
-                                    context,
-                                    max_bytes.saturating_sub(retained),
-                                    grain.clone(),
-                                )
-                            });
-                    (source, acquired)
+                    let raw = resource::acquisition_key(&source, dispatcher).map(|acq_key| {
+                        let raw = pool.fetch_raw(&acq_key, &source, dispatcher, context);
+                        (acq_key, raw)
+                    });
+                    (key, source, raw, true)
                 }
-                Err(error) => (requested[&key].clone(), Err(error)),
+                Err(error) => {
+                    let fallback = requested.get(&key).cloned().unwrap_or(Value::Null);
+                    (key, fallback, Err(error), false)
+                }
+            };
+            CaptureStep::Done(outcome)
+        };
+        let raw_items = if expanded.resources.len() <= 1 {
+            expanded.resources.into_iter().map(raw_step).collect()
+        } else {
+            super::super::evaluate::each(expanded.resources, width, raw_step)
+        };
+
+        let mut admitted_items = Vec::with_capacity(raw_items.len());
+        for step in raw_items {
+            let (key, source, raw, was_expanded) = match step {
+                CaptureStep::Stopped(err) => return Err(err),
+                CaptureStep::Done(done) => done,
+            };
+            let acquired = if was_expanded {
+                raw.and_then(|(acq_key, raw_res)| pool.admit(acq_key, raw_res, max_bytes))
+            } else {
+                Err(raw.err().unwrap_or_else(|| {
+                    super::unavailable("Resource expansion failed without error detail.")
+                }))
+            };
+            admitted_items.push((key, source, acquired));
+        }
+
+        let prep_step = |(key, source, acquired): (
+            String,
+            Value,
+            Result<Arc<resource::TextResource>, ClassificationError>,
+        )| {
+            let _enter = dispatcher.handle().enter();
+            let prepared = acquired.and_then(|captured| {
+                prepare(&captured, &source, row, dispatcher, context, max_bytes)
+            });
+            if matches!(
+                &prepared,
+                Err(err) if err.code == ErrorCode::ClassificationContextUnavailable && context.check().is_err()
+            ) {
+                return CaptureStep::Stopped(prepared.err().unwrap_or_else(|| {
+                    super::unavailable(
+                        "The call stopped while planning sections; no inference ran.",
+                    )
+                }));
+            }
+            CaptureStep::Done((key, source, prepared))
+        };
+        let prepared_items = if admitted_items.len() <= 1 {
+            admitted_items.into_iter().map(prep_step).collect()
+        } else {
+            super::super::evaluate::each(admitted_items, width, prep_step)
+        };
+
+        for step in prepared_items {
+            let (key, source, acquired) = match step {
+                CaptureStep::Stopped(err) => return Err(err),
+                CaptureStep::Done(done) => done,
             };
             let source = &source;
             let (metadata, units, local_check) = match acquired {
@@ -124,8 +199,8 @@ pub(super) fn create(
                         metadata["status"] = json!("unsupported");
                         metadata["error"] = error_value(&ClassificationError::new(
                             ErrorCode::ClassificationContextTooLarge,
-                            "This resource would exceed the aggregate retained-plan budget; none of its sections were assessed.",
-                            "Use its pinned raw reader or assess a narrower resource set.",
+                            "The complete section/question plan exceeds the remaining retained-plan budget; its sections were not assessed.",
+                            "Use the pinned raw reader or a smaller resource selection.",
                         ));
                         (metadata, Vec::new(), None)
                     } else {
@@ -145,11 +220,8 @@ pub(super) fn create(
                         .and_then(octocode_runtime_base::id::ToolId::from_name)
                         .filter(|_| super::super::recovery::rereadable(&metadata["error"]))
                     {
-                        metadata["read"] = octocode_tools_shared::source_capture::read_lead(
-                            tool,
-                            &source["query"],
-                            None,
-                        );
+                        metadata["read"] =
+                            crate::source_capture::read_lead(tool, &source["query"], None);
                     }
                     (metadata, Vec::new(), None)
                 }
@@ -193,44 +265,19 @@ fn prepare(
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     remaining_bytes: usize,
-    grain: Grain,
 ) -> Result<(Value, Vec<Unit>, Option<Value>), ClassificationError> {
-    let mut selected = resource::selected_ranges(&captured.text, &source["query"])?;
+    let selected = resource::selected_ranges(&captured.text, &source["query"])?;
     let mut metadata = resource::selection_metadata(captured, source);
     // How much text a section holds: its grain, not a limit. Every original
     // byte remains in a target even when it needs a fragment. A plan's
     // section sits well inside the provider's 32k-token (262k long-context)
-    // window, leaving room for its context and questions; a source judged
-    // whole fills each request.
-    let (target_chars, pages) = match grain {
-        Grain::Plan => (
-            if LongContext::from_field(row.long_context) == LongContext::Always {
-                LONG_CONTEXT_SECTION_CHARS
-            } else {
-                SECTION_CHARS
-            },
-            source_sections::Pages::Share,
-        ),
-        Grain::Request { bytes, ref span } => {
-            selected = selected
-                .into_iter()
-                .map(|range| range.start.max(span.start)..range.end.min(span.end))
-                .filter(|range| !range.is_empty())
-                .collect();
-            (
-                request_chars(&captured.text, &selected, row, dispatcher, bytes)?,
-                source_sections::Pages::Grain,
-            )
-        }
+    // window, leaving room for its context and questions; a section is
+    // read one at a time, so it keeps its supporting context.
+    let target_chars = if LongContext::from_field(row.long_context) == LongContext::Always {
+        LONG_CONTEXT_SECTION_CHARS
+    } else {
+        SECTION_CHARS
     };
-    // A source judged whole in sections sends each section alone: every
-    // section is judged, so the page before it is some other request's
-    // target, and repeating it as context doubled the input for the same
-    // answers (measured 2026-11-11 on a 294,466-char source, three
-    // planted-fact questions, 19 sections: 184,677 input tokens with it,
-    // 97,679 without, the same answers and deciding lines). A `sections`
-    // plan keeps it: its sections are read one at a time.
-    let with_context = matches!(grain, Grain::Plan);
     let safe = SafeSource::new(&captured.text, &captured.path, dispatcher)?;
     // A local source is named by the text a read shows of it: a digest of
     // its own bytes would test a guess of a value the read hides. The pin a
@@ -252,15 +299,13 @@ fn prepare(
         &captured.path,
         &selected,
         target_chars,
-        pages,
         |section| -> Result<bool, ClassificationError> {
             let ordinal = units.len();
             context.check().map_err(|_| {
                 super::unavailable("The call stopped while planning sections; no inference ran.")
             })?;
             let target = location(&section.target);
-            let supporting: &[std::ops::Range<usize>] =
-                if with_context { &section.context } else { &[] };
+            let supporting: &[std::ops::Range<usize>] = &section.context;
             let context_ranges = supporting.iter().map(&location).collect::<Vec<_>>();
             let context_text = supporting
                 .iter()
@@ -292,7 +337,7 @@ fn prepare(
             let unit = Unit {
                 metadata,
                 source_target: [section.target.start, section.target.end],
-                chars: octocode_tools_shared::selection::serialized_chars(&state),
+                chars: crate::selection::serialized_chars(&state),
                 state,
                 cells,
                 emitted: false,
@@ -322,96 +367,6 @@ fn prepare(
         check["query"]["path"] = source["query"]["path"].clone();
     }
     Ok((metadata, units, local_check))
-}
-
-/// The target characters one request of `bytes` holds beside every
-/// question of `row`: the bytes the request with an empty target leaves, at
-/// the selected text's own JSON-escaped bytes per character.
-fn request_chars(
-    text: &str,
-    selected: &[std::ops::Range<usize>],
-    row: &Row,
-    dispatcher: &dyn SourceReader,
-    bytes: usize,
-) -> Result<usize, ClassificationError> {
-    let evaluator = dispatcher.evaluator();
-    let model = row.model.as_deref().unwrap_or(&evaluator.model);
-    // The widest location any section of this source states.
-    let (end, lines) = (text.len(), octocode_engine::text::line_starts(text).len());
-    let empty = json!({"target":{"range":{"bytes":[end,end],"lines":{"startLine":lines,"endLine":lines}},"text":""},"context":[]});
-    let state = super::super::rows::scoped(super::super::rows::contextual_state(
-        &empty,
-        row.context.as_deref(),
-    ));
-    let questions: Vec<&Value> = row.questions.iter().collect();
-    let overhead = serde_json::to_vec(&evaluator.provider.build(&state, &questions, model, None))
-        .map_or(usize::MAX, |body| body.len());
-    let room = bytes.saturating_sub(overhead);
-    if room == 0 {
-        return Err(ClassificationError::new(
-            ErrorCode::ClassificationStateTooLarge,
-            "The questions alone fill the provider's window: no section of the source fits beside them.",
-            "Ask fewer or shorter questions in one row.",
-        ));
-    }
-    // Selected ranges start and end at line or section boundaries, which are
-    // character boundaries; `get` keeps a misplaced one from panicking.
-    let parts: Vec<&str> = selected
-        .iter()
-        .filter_map(|range| text.get(range.clone()))
-        .collect();
-    Ok(chars_within(&parts, room))
-}
-
-/// How many characters one section may hold so that its JSON-escaped bytes
-/// stay within `room`: the largest `n` for which no stretch of `n`
-/// consecutive characters of any part costs more, measured on the text
-/// itself. An average over the source would let a stretch dense in quotes,
-/// newlines or control characters overshoot the provider's window.
-pub(super) fn chars_within(parts: &[&str], room: usize) -> usize {
-    // The JSON-escaped bytes of each character, as `serde_json` writes it.
-    let cost = |c: char| -> u8 {
-        match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            c if u32::from(c) < 0x20 => 6,
-            c => u8::try_from(c.len_utf8()).unwrap_or(4),
-        }
-    };
-    let costs: Vec<Vec<u8>> = parts
-        .iter()
-        .map(|part| part.chars().map(cost).collect())
-        .collect();
-    // The costliest stretch of `n` characters in any part.
-    let worst = |n: usize| -> usize {
-        costs
-            .iter()
-            .map(|part| {
-                let mut sum: usize = part.iter().take(n).map(|c| usize::from(*c)).sum();
-                let mut widest = sum;
-                for at in n..part.len() {
-                    sum = sum + usize::from(part[at]) - usize::from(part[at - n]);
-                    widest = widest.max(sum);
-                }
-                widest
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    // A stretch of `n` characters costs at least `n` bytes, so `room` bounds
-    // the answer; the cost grows with `n`, so the fit is found by halving.
-    let (mut low, mut high) = (1, room.max(1));
-    if worst(high) <= room {
-        return high;
-    }
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if worst(mid) <= room {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    low
 }
 
 fn unit_weight(unit: &Unit) -> usize {
@@ -547,11 +502,25 @@ impl<'a> SafeSource<'a> {
                     "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
                 ));
             }
-            output.push_str(&self.raw[offset..line.start]);
+            let Some(prefix) = self.raw.get(offset..line.start) else {
+                return Err(ClassificationError::new(
+                    ErrorCode::ClassificationContextUnavailable,
+                    "This section's target or supporting context crosses an interior UTF-8 boundary of a redacted line. Its original coordinates remain available, but no partial secret-bearing text was submitted.",
+                    "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
+                ));
+            };
+            output.push_str(prefix);
             output.push_str(clean);
             offset = line.end;
         }
-        output.push_str(&self.raw[offset..range.end]);
+        let Some(tail) = self.raw.get(offset..range.end) else {
+            return Err(ClassificationError::new(
+                ErrorCode::ClassificationContextUnavailable,
+                "This section's target or supporting context crosses an interior UTF-8 boundary. Its original coordinates remain available, but no partial text was submitted.",
+                "Use the resource's read call to inspect the sanitized source; for a new evaluation, select complete lines.",
+            ));
+        };
+        output.push_str(tail);
         Ok(output)
     }
 }

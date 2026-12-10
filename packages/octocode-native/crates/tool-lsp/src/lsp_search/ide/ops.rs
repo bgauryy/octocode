@@ -92,7 +92,7 @@ impl Question<'_, '_> {
                     .map(|source| source.content.clone());
                 crate::lsp_search::render::name_type_aliases_in(
                     &mut symbols,
-                    octocode_engine::lsp::config::detect_language_id(self.path).as_deref(),
+                    octocode_lsp::config::detect_language_id(self.path).as_deref(),
                     content.as_deref(),
                 );
                 Ok(items_payload(
@@ -228,6 +228,8 @@ impl Question<'_, '_> {
             None,
             self.budget,
             self.security,
+            None,
+            self.cancel,
         )
         .await
     }

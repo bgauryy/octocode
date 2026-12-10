@@ -19,12 +19,12 @@ use super::scope::scope_extension;
 use super::types::{Scan, Scope};
 use crate::ast_search::RowPaths;
 use octocode_contract_types::AstSearchQueryMatch0;
-use octocode_engine::structural::{
-    FileMatches, QualifiedPattern, Rebuilt, StructuralDetailedMatch, pattern_qualifiers,
-};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_syntax::structural::{
+    FileMatches, QualifiedPattern, Rebuilt, StructuralDetailedMatch, pattern_qualifiers,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,7 +95,7 @@ pub(super) fn qualified_miss(
     (paths, row_paths): (&PathPolicy, RowPaths<'_>),
     cancel: &dyn CancellationCheck,
 ) -> Option<QualifiedMiss> {
-    if q.page() > 1 || (scan.truncated && !scan.filled) {
+    if q.continues() || (scan.truncated && !scan.filled) {
         return None;
     }
     let rule = q.rule()?;
@@ -217,8 +217,8 @@ fn lead_rule(rule: &Value, spelled: &[Spelled]) -> Option<Value> {
 
 /// The parser ID of the grammar that reads `extension`.
 fn extension_grammar(extension: &str) -> String {
-    octocode_engine::signatures::languages::find_entry(extension)
-        .map(octocode_engine::signatures::languages::label)
+    octocode_syntax::signatures::languages::find_entry(extension)
+        .map(octocode_syntax::signatures::languages::label)
         .unwrap_or_default()
 }
 
@@ -499,7 +499,7 @@ fn directory_probe(
                 let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source as u64;
                 let text = source_text(source);
                 let judge = super::super::source::judge();
-                let matches = |rule: &Value| match octocode_engine::structural::file_matches(
+                let matches = |rule: &Value| match octocode_syntax::structural::file_matches(
                     source,
                     extension,
                     None,
@@ -531,7 +531,7 @@ fn directory_probe(
 /// again, probes only files whose bytes moved. A probe that did not finish
 /// is not kept.
 static SPELLINGS: octocode_tools_shared::page_memo::PageMemo<Option<FileSpellings>> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// [`file_spellings`] of the file at `source` (`digest`, read as
 /// `extension`) under `rule`: the kept answer, else `probe`'s.

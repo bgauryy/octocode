@@ -1,4 +1,5 @@
 //! ghSearchRepo against the mock server: picked rows, owner listings, leads.
+use super::listed;
 use crate::test_support::backed::run_repo as run;
 use crate::test_support::backed::*;
 use octocode_test_support::json_fixture;
@@ -34,7 +35,7 @@ async fn picked_rows_keep_the_repository_id() {
     .await
     .expect("search");
     assert_eq!(
-        out.data["repositories"][0]
+        listed(&out.data)[0]
             .as_object()
             .map(|row| row.keys().cloned().collect::<Vec<_>>()),
         Some(vec![
@@ -78,7 +79,8 @@ async fn an_archived_pick_on_an_active_repository_passes_the_output_contract() {
     )
     .await
     .expect("search");
-    let archived = out.data["repositories"]
+    let archived_listed = listed(&out.data);
+    let archived = archived_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -113,9 +115,19 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
         })))
         .mount(&server)
         .await;
-    let query = json_fixture(r#"{"operation": "search", "keywords": ["http client"]}"#);
+    // Past its first page the index serves nothing: the results end there,
+    // whatever GitHub's count.
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 75, "incomplete_results": false, "items": []
+        })))
+        .mount(&server)
+        .await;
+    let query = json_fixture(r#"{"operation": "search", "keywords": ["http client"], "limit": 1}"#);
     let out = run(&server, query.clone()).await.expect("search");
-    let row = &out.data["repositories"][0];
+    let row_listed = listed(&out.data);
+    let row = &row_listed[0];
     // Topics are opt-in through `fields`: a page of rows leaves them out.
     assert!(row.get("topics").is_none(), "{row}");
     let default_row = row.clone();
@@ -131,7 +143,8 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
     )
     .await
     .expect("search");
-    let picked = &with.data["repositories"][0];
+    let picked_listed = listed(&with.data);
+    let picked = &picked_listed[0];
     assert_eq!(default_row["repo"], "cli", "{default_row}");
     assert_eq!(default_row["owner"], "httpie", "{default_row}");
     assert_eq!(default_row["stars"], 38602);
@@ -154,8 +167,8 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
     }
 
     assert_eq!(
-        out.data["next"]["nextPage"]["input"]["queries"][0]["page"],
-        2
+        out.data["next"]["nextPage"]["input"]["queries"][0]["rowOffset"],
+        1
     );
 
     let facts = run(
@@ -170,9 +183,10 @@ async fn repository_rows_are_compact_and_paging_is_not_duplicated() {
     )
     .await
     .expect("search");
-    let row = &facts.data["repositories"][0];
+    let row_listed = listed(&facts.data);
+    let row = &row_listed[0];
     assert_eq!(row["forks"], 4012, "{row}");
-    assert_eq!(row["createdAt"], "2012-02-25");
+    assert_eq!(row["createdAt"], "2012-02-25T00:00:00Z");
 }
 
 /// ghSearchRepo: `qualifiers` alone is a search, not an owner
@@ -184,7 +198,9 @@ async fn qualifiers_reach_the_search_query() {
         .and(path("/api/v3/search/repositories"))
         .and(query_param(
             "q",
-            "user:o fork:true forks:>=51 good-first-issues:>=3 archived:false",
+            octocode_github::canonical_terms(
+                "user:o fork:true forks:>=51 good-first-issues:>=3 archived:false",
+            ),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":1,"incomplete_results":false,"items":[repo_item("r", false)]
@@ -203,7 +219,7 @@ async fn qualifiers_reach_the_search_query() {
     )
     .await
     .expect("qualified search");
-    assert_eq!(out.data["repositories"][0]["repo"], "r", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "r", "{}", out.data);
     assert!(out.data.get("order").is_none(), "a search, not a listing");
 }
 

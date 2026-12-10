@@ -291,8 +291,9 @@ pub(super) fn resolve_python(
     if !matches!(hint, Some("python-relative") | Some("python-absolute")) {
         return None;
     }
-    let dots = spec.chars().take_while(|c| *c == '.').count();
-    let module = spec[dots..].replace('.', "/");
+    let trimmed = spec.trim_start_matches('.');
+    let dots = spec.len() - trimmed.len();
+    let module = trimmed.replace('.', "/");
     let bases = if dots > 0 {
         let mut base = dirname(importer);
         for _ in 1..dots {

@@ -31,6 +31,8 @@ by canonical URL. DeepSeek serves only --kind web.
 Results seen by more providers or queries rank first; "related" lists Google's related searches and questions
 (Google omits them when --since is set). --limit (default 8) applies per query per provider, so two queries can
 return up to 16 rows from each provider before merging.
+Options accept --name value or --name=value. Query values are literal, including CLI flags such as --no-install
+or --lang=ts; --query --help searches for that text, while --help in option position prints this help.
 A key comes from the first place that sets it: the process environment, then <home>/.env (OCTOCODE_HOME, default
 ~/.octocode), then <workspace>/.octocode/.env (the current directory). Check them with: node ${KEYS_CLI} get TAVILY_API_KEY EXA_API_KEY SERPER_API_KEY DEEPSEEK_API_KEY
 Exit 0 with results, 1 when nothing was found or no provider could run, 2 for invalid input.`;
@@ -48,12 +50,13 @@ function setOption(opts, flag, value) {
 function parseArgs(argv) {
   const opts = { queries: [], kind: 'web', providers: /** @type {string[] | null} */ (null), limit: 8, since: null, include: [], exclude: [] };
   for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    if (flag === '--help' || flag === '-h') { console.log(USAGE); process.exit(0); }
-    const value = argv[i + 1];
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') { console.log(USAGE); process.exit(0); }
+    const equals = arg.indexOf('=');
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
     if (!['--query', '--kind', '--providers', '--limit', '--since', '--include-domain', '--exclude-domain'].includes(flag)) fail('invalidArguments', `Unknown option: ${flag} (see --help)`, 2);
-    if (value == null || value.startsWith('--')) fail('invalidArguments', `missing value for ${flag}`, 2);
-    i += 1;
+    const value = equals < 0 ? argv[++i] : arg.slice(equals + 1);
+    if (value == null) fail('invalidArguments', `missing value for ${flag}`, 2);
     setOption(opts, flag, value);
   }
   return validateOptions(opts);

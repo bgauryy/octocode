@@ -1,7 +1,7 @@
 {
   "name": "octocode-monorepo",
   "description": "Monorepo for Octocode MCP and related packages - Model Context Protocol server for advanced GitHub repository analysis and code discovery.",
-  "version": "20.2.0",
+  "version": "20.0.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "devDependencies": {
@@ -24,5 +24,16 @@
     "skills/common",
     "skills/octocode-brainstorming",
     "skills/octocode-scraping"
-  ]
+  ],
+  "resolutions": {
+    "@octocodeai/octocode-core": "file:../octocode-mcp-host/packages/octocode-core",
+    "@octocodeai/octocode-native-darwin-arm64": "portal:./packages/octocode-native/npm/darwin-arm64",
+    "@octocodeai/octocode-native-darwin-x64": "portal:./packages/octocode-native/npm/darwin-x64",
+    "@octocodeai/octocode-native-linux-arm64-gnu": "portal:./packages/octocode-native/npm/linux-arm64-gnu",
+    "@octocodeai/octocode-native-linux-arm64-musl": "portal:./packages/octocode-native/npm/linux-arm64-musl",
+    "@octocodeai/octocode-native-linux-x64-gnu": "portal:./packages/octocode-native/npm/linux-x64-gnu",
+    "@octocodeai/octocode-native-linux-x64-musl": "portal:./packages/octocode-native/npm/linux-x64-musl",
+    "@octocodeai/octocode-native-win32-arm64-msvc": "portal:./packages/octocode-native/npm/win32-arm64-msvc",
+    "@octocodeai/octocode-native-win32-x64-msvc": "portal:./packages/octocode-native/npm/win32-x64-msvc"
+  }
 }

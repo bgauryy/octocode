@@ -169,15 +169,15 @@ fn one_hint_wording_is_written_at_one_site() {
 }
 
 #[test]
-fn hints_partial_and_continue_are_written_only_by_their_owners() {
+fn hints_partial_terminal_and_continue_are_written_only_by_their_owners() {
     let raw = source_roots()
         .iter()
         .flat_map(|root| scan::raw_writes(root))
         .collect::<Vec<_>>();
     assert!(
         raw.is_empty(),
-        "hints, isPartial and \"kind\":\"continue\" are written by their owners in response/ \
-         (add_hints/prepend_hints/set_hints, mark_partial/terminal_limit, Continuation): route \
-         these writes there: {raw:#?}"
+        "hints, isPartial, terminalLimit and \"kind\":\"continue\" are written by their owners \
+         in response/ (add_hints/prepend_hints/set_hints, set_partial/mark_partial, \
+         set_terminal/terminal_limit, Continuation): route these writes there: {raw:#?}"
     );
 }

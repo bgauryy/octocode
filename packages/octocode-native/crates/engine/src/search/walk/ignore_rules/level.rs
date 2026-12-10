@@ -2,8 +2,11 @@
 //! with stats or as its listing shows them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::Gitignore;
+
+use super::super::rule_files::{RuleFile, empty, rule_file};
 
 /// A rule file that exists but could not be read: it applies no rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,11 +22,11 @@ use super::git_dir::{checkout_git_dir, common_git_dir};
 /// The ignore rules of one directory.
 pub(super) struct Level {
     /// `.ignore`: applies with or without a repository.
-    pub(super) dot_ignore: Gitignore,
+    pub(super) dot_ignore: Arc<Gitignore>,
     /// `.gitignore`: applies inside a git repository only.
-    pub(super) gitignore: Gitignore,
+    pub(super) gitignore: Arc<Gitignore>,
     /// The repository's `info/exclude`, for a directory holding `.git`.
-    pub(super) exclude: Gitignore,
+    pub(super) exclude: Arc<Gitignore>,
     /// The directory is a repository root ([`crate::search::repository`]).
     pub(super) has_git: bool,
     /// Rule files that exist but could not be read: they count as no rules.
@@ -43,9 +46,8 @@ impl Level {
         let mut unreadable = Vec::new();
         let [gitignore, dot_ignore] =
             IGNORE_FILES.map(|name| rules_file(dir, &dir.join(name), &mut unreadable));
-        let exclude = git_exclude_file(dir).map_or_else(Gitignore::empty, |file| {
-            rules_file(dir, &file, &mut unreadable)
-        });
+        let exclude = git_exclude_file(dir)
+            .map_or_else(empty, |file| rules_file(dir, &file, &mut unreadable));
         Self {
             dot_ignore,
             gitignore,
@@ -63,15 +65,13 @@ impl Level {
             if present {
                 rules_file(dir, &dir.join(name), &mut unreadable)
             } else {
-                Gitignore::empty()
+                empty()
             }
         };
         let dot_ignore = rules(listed.ignore, ".ignore");
         let gitignore = rules(listed.gitignore, ".gitignore");
         let exclude = git_exclude_file_when(listed.git, dir)
-            .map_or_else(Gitignore::empty, |file| {
-                rules_file(dir, &file, &mut unreadable)
-            });
+            .map_or_else(empty, |file| rules_file(dir, &file, &mut unreadable));
         Self {
             dot_ignore,
             gitignore,
@@ -100,21 +100,21 @@ pub struct ListedRules {
 /// The rules of `file`, rooted at `dir`; empty when it is absent. A
 /// malformed line is skipped and the remaining rules still apply. A file that
 /// exists but cannot be read (permissions, a race) has no rules and is pushed
-/// to `unreadable`, so the caller can say the walk ran without them.
-fn rules_file(dir: &Path, file: &Path, unreadable: &mut Vec<UnreadableRule>) -> Gitignore {
-    if !file.is_file() {
-        return Gitignore::empty();
+/// to `unreadable`, so the caller can say the walk ran without them. A file
+/// compiled under its current settled stamp is not read again
+/// ([`rule_file`]).
+fn rules_file(dir: &Path, file: &Path, unreadable: &mut Vec<UnreadableRule>) -> Arc<Gitignore> {
+    match rule_file(dir, file) {
+        RuleFile::Absent => empty(),
+        RuleFile::Read(rules) => rules,
+        RuleFile::Unreadable(rules, kind) => {
+            unreadable.push(UnreadableRule {
+                path: file.to_path_buf(),
+                kind,
+            });
+            rules
+        }
     }
-    let mut builder = GitignoreBuilder::new(dir);
-    if let Some(error) = builder.add(file)
-        && let Some(io) = error.io_error()
-    {
-        unreadable.push(UnreadableRule {
-            path: file.to_path_buf(),
-            kind: io.kind(),
-        });
-    }
-    builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
 /// `info/exclude` of the repository whose `.git` sits in `dir`: a `.git`

@@ -76,9 +76,21 @@ process.stdin.on('data', chunk => {
         let row = &payload["results"][0]["data"];
         // The row's path is the request's own: stated by the request, not the row.
         assert!(row.get("path").is_none(), "{output}");
-        let items = row["files"].as_array().expect("locations");
+        // A files view states each file as its entry string
+        // (`"src/lib.ts (lines 1|2)"`), read back as its row.
+        let items = row["files"]
+            .as_array()
+            .expect("locations")
+            .iter()
+            .flat_map(|item| match item {
+                serde_json::Value::Object(file) if file.contains_key("path") => vec![item.clone()],
+                _ => octocode_runtime_base::response::groups::rows_of_summaries(
+                    std::slice::from_ref(item),
+                ),
+            })
+            .collect::<Vec<_>>();
         assert!(
-            items.iter().all(|item| item["path"] == "src/lib.ts"),
+            !items.is_empty() && items.iter().all(|item| item["path"] == "src/lib.ts"),
             "{output}"
         );
     }
@@ -96,7 +108,7 @@ process.stdin.on('data', chunk => {
                     assert_eq!(file["path"], "src/lib.ts");
                     file["matches"].as_array().expect("locations")
                 })
-                .map(|location| format!("{}", location["line"]))
+                .map(|location| format!("{}", crate::support::hit_object(location)["line"]))
                 .collect()
         },
     )

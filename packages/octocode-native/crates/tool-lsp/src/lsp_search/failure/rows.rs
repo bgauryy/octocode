@@ -79,7 +79,7 @@ pub(in super::super) const NAMED_WORK: usize = 3;
 /// further on.
 pub(in super::super) fn still_working(
     server: &str,
-    work: &[octocode_engine::lsp::client::OpenWork],
+    work: &[octocode_lsp::client::OpenWork],
     waited: std::time::Duration,
 ) -> String {
     const RETRY: &str = "The work continues in the background; retry this call.";
@@ -139,12 +139,12 @@ const NO_PROJECT: octocode_runtime_base::response::paging::PartialReason =
 const NO_PROJECT_REASON: &str = "No Cargo.toml or rust-project.json is above this file, and rust-analyzer analyzes no file outside one; empty is not absence.";
 
 /// Whether the query's file lies outside the project its language server
-/// needs ([`octocode_engine::lsp::workspace::outside_required_project`]).
+/// needs ([`octocode_lsp::workspace::outside_required_project`]).
 fn without_project(query: &LspSearchQuery) -> bool {
     lsp_search_query::path(query)
         .map(uri_to_path)
         .is_some_and(|path| {
-            octocode_engine::lsp::workspace::outside_required_project(std::path::Path::new(&path))
+            octocode_lsp::workspace::outside_required_project(std::path::Path::new(&path))
         })
 }
 
@@ -264,6 +264,11 @@ pub(in super::super) fn stamp_coverage(row: &mut Value) {
         "error"
     } else if row.get("isPartial").and_then(Value::as_bool) == Some(true)
         || row.pointer("/coverage/reason").is_some()
+        // A scan that did not complete has windows left or failed.
+        || matches!(
+            row.pointer("/coverage/importerScan").and_then(Value::as_str),
+            Some("capped" | "failed")
+        )
     {
         "partial"
     } else {
@@ -369,10 +374,6 @@ pub(in super::super) fn mark_anchor_line_errors(row: &mut Value, diagnostics: &V
         1 => ", plus 1 more error".to_owned(),
         n => format!(", plus {n} more errors"),
     };
-    let (message, source) = (
-        octocode_runtime_base::security::quoted(message),
-        octocode_runtime_base::security::quoted(&source),
-    );
     let warning = format!(
         "The language server reports an error on line {line}: {message}{source}{more}. Its analysis of this line is incomplete, so empty is not absence."
     );

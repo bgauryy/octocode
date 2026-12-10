@@ -20,9 +20,9 @@
 //!   the cursor alone.
 //!
 //! A call says, in one warning, each reading that changed what a value means
-//! (a regex bracket read as text, a page size not applied) and bare fields
-//! read as one row (the next call can batch); the other readings change no
-//! value or meaning and are made silently. A row that
+//! (a regex bracket read as text, a page size not applied); the other
+//! readings, bare fields as one row among them, change no value or meaning
+//! and are made silently. A row that
 //! still fails is refused as read, for what is still wrong with it. None is applied to a call that bills. No field is
 //! read under another name, moved into another object or inferred: an
 //! undeclared field is refused, and the refusal names the declared one.
@@ -44,9 +44,10 @@ type Note = (Option<usize>, String);
 
 /// `input` as the contract takes it, with one warning naming the readings
 /// that changed what a value means (a regex bracket read as text, a page size
-/// not applied) and bare fields read as one row; a reading that changes no
-/// value or meaning (a bare list or a `queries` object or text, JSON text, a one-item list, an integral float, a letter case, an
-/// ordered pair, a cursor in its row) is made silently. Otherwise unchanged,
+/// not applied); a reading that changes no value or meaning (bare fields as
+/// one row, a bare list or a `queries` object or text, JSON text, a one-item
+/// list, an integral float, a letter case, an ordered pair, a cursor in its
+/// row) is made silently. Otherwise unchanged,
 /// so validation names what is wrong with what was sent.
 pub fn normalized_input(tool_name: &str, input: Value) -> (Value, Vec<String>) {
     let (input, said, _quiet) = normalize(tool_name, input);
@@ -78,24 +79,20 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     }
     let (mut said, mut quiet) = (Vec::new(), Vec::new());
     let mut input = input;
-    let mut dropped = Vec::new();
-    if id == ToolId::Clasify {
-        ignored::drop_reasoning(&mut input, &mut dropped);
-    } else {
-        drop_brief(&mut input, &mut said);
-    }
-    let request = shaped(id, input.clone(), &mut said, &mut quiet);
     // Nothing turns an invalid request into a billed one: a request that
     // bills in the shape it means runs only as sent.
     if bills(id) {
+        let mut dropped = Vec::new();
+        drop_row_brief(id, &mut input, &mut dropped);
         return (input, dropped, Vec::new());
     }
-    let mut request = request;
+    let mut request = shaped(id, input, &mut quiet);
+    drop_row_brief(id, &mut request, &mut said);
     ignored::drop_ignored(tool_name, &mut request, &mut said);
     ignored::read_extension_dots(tool_name, &mut request, &mut said);
     ignored::drop_empty_optionals(tool_name, &mut request);
     let mut request = if request.get("queries").is_some_and(Value::is_array) {
-        read_values(tool_name, id, request, &mut quiet)
+        read_values(tool_name, id, request, (&mut said, &mut quiet))
     } else {
         request
     };
@@ -105,30 +102,34 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     (request, said, quiet)
 }
 
-/// The brief fields ([`BRIEF_FIELDS`](super::BRIEF_FIELDS)) a tool other
-/// than clasify does not declare, sent beside the request or in a row:
-/// dropped, since no form or result depends on them, and said, so a caller
-/// that still sends them stops.
-fn drop_brief(request: &mut Value, said: &mut Vec<Note>) {
-    let mut drop_from = |row: &mut Value, at: Option<usize>| {
+/// The brief ([`BRIEF_FIELDS`](super::BRIEF_FIELDS)) sent in a row: it is
+/// the call's, stated once beside `queries`, so a row's is dropped and said,
+/// and the note names where it goes. Nothing is moved: a call holds one
+/// brief. A tool that bills keeps a row's `mainGoal`, which its judge reads,
+/// for validation to refuse, so a billed call never runs without the goal it
+/// was sent with; its row's `reasoning`, read by nothing, is dropped.
+fn drop_row_brief(id: ToolId, request: &mut Value, said: &mut Vec<Note>) {
+    let Some(rows) = request.get_mut("queries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for (index, row) in rows.iter_mut().enumerate() {
         let Some(fields) = row.as_object_mut() else {
-            return;
+            continue;
         };
         let gone: Vec<&str> = super::BRIEF_FIELDS
             .into_iter()
+            .filter(|field| !(bills(id) && *field == "mainGoal"))
             .filter(|field| fields.shift_remove(*field).is_some())
             .collect();
+        let them = if gone.len() == 1 { "it" } else { "them" };
         if !gone.is_empty() {
             said.push((
-                at,
-                format!("{} dropped: only clasify takes them", gone.join(", ")),
+                Some(index),
+                format!(
+                    "{} dropped: state {them} once per call, beside queries",
+                    gone.join(", ")
+                ),
             ));
-        }
-    };
-    drop_from(request, None);
-    if let Some(rows) = request.get_mut("queries").and_then(Value::as_array_mut) {
-        for (index, row) in rows.iter_mut().enumerate() {
-            drop_from(row, Some(index));
         }
     }
 }
@@ -193,7 +194,7 @@ fn bills(id: ToolId) -> bool {
 /// row or a text holding the rows for `queries` read as the list. Anything
 /// else leaves the shape to validation: a row field beside `queries` is
 /// refused, and the refusal says it goes in the rows.
-fn shaped(id: ToolId, input: Value, said: &mut Vec<Note>, notes: &mut Vec<Note>) -> Value {
+fn shaped(id: ToolId, input: Value, notes: &mut Vec<Note>) -> Value {
     let mut request = match input {
         Value::Array(rows) if !rows.is_empty() && rows.iter().all(Value::is_object) => {
             let mut request = Map::new();
@@ -251,13 +252,11 @@ fn shaped(id: ToolId, input: Value, said: &mut Vec<Note>, notes: &mut Vec<Note>)
         }
         request = envelope;
         request.insert("queries".to_owned(), Value::Array(vec![Value::Object(row)]));
-        // Said, unlike the other envelope readings: bare fields hold one row,
-        // so a caller that keeps sending them never batches (2026-11-24: 81%
-        // of ghSearchCode calls were bare once this went silent, 31% before).
-        said.push((
-            None,
-            "bare fields as {\"queries\":[{…}]}, one row: queries batches several".to_owned(),
-        ));
+        // Silent like the other envelope readings. Saying it did not make
+        // callers batch: on 2026-12-02 agents sent bare fields again in 166 of
+        // the 176 calls they made after this warning, across two benchmark
+        // rounds, and it cost every one of those replies about 80 characters.
+        notes.push((None, "bare fields as {\"queries\":[{…}]}".to_owned()));
     }
     Value::Object(request)
 }
@@ -315,21 +314,29 @@ fn envelope_fields(id: ToolId) -> Vec<String> {
 /// wrong with it (a selector in another case would otherwise hide the field
 /// at fault behind the form it failed to select), and states no note. The
 /// whole request stays as sent when its envelope still fails.
-fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>) -> Value {
+fn read_values(
+    tool_name: &str,
+    id: ToolId,
+    input: Value,
+    (said, quiet): (&mut Vec<Note>, &mut Vec<Note>),
+) -> Value {
     let Ok((_, mut issues)) = validate_batch(tool_name, input.clone(), false) else {
         return input;
     };
     let Ok(tool) = super::tool_contract(id) else {
         return input;
     };
+    const MAX_READ_VALUE_ROUNDS: usize = 16;
     let query = &tool["querySchema"];
     let mut read = input.clone();
-    let mut made: Vec<Note> = Vec::new();
-    loop {
+    // Each note with whether it is said (a reading that may change what
+    // the caller meant) or made silently.
+    let mut made: Vec<(Note, bool)> = Vec::new();
+    for _ in 0..MAX_READ_VALUE_ROUNDS {
         let before = made.len();
         for issue in issues.rows.iter().flatten().chain(&issues.envelope) {
-            if let Some(note) = read_value(query, &mut read, issue) {
-                made.push((row_of(&issue.path), note));
+            if let Some((note, stated)) = read_value(query, &mut read, issue) {
+                made.push(((row_of(&issue.path), note), stated));
             }
         }
         if made.is_empty() {
@@ -353,9 +360,15 @@ fn read_values(tool_name: &str, id: ToolId, input: Value, notes: &mut Vec<Note>)
         .enumerate()
         .filter(|(_, issues)| !issues.is_empty())
     {
-        made.retain(|(row, _)| *row != Some(index));
+        made.retain(|((row, _), _)| *row != Some(index));
     }
-    notes.extend(made);
+    for (note, stated) in made {
+        if stated {
+            said.push(note);
+        } else {
+            quiet.push(note);
+        }
+    }
     read
 }
 
@@ -382,7 +395,7 @@ fn below_row(path: &[String]) -> &[String] {
 /// object requires is never filled from the object's default: that default
 /// says what omitting the whole object means, and the member can decide
 /// what the others mean (`sort:{"order":"desc"}` lacks the key it ranks by).
-fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Option<String> {
+fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Option<(String, bool)> {
     let (schema, received) = (issue.schema.as_ref()?, issue.received.as_ref()?);
     let meant = match issue.rule_id.as_str() {
         "schema.type" => super::validate::lenient_value(schema, &query["$defs"], received)?,
@@ -393,9 +406,28 @@ fn read_value(query: &Value, input: &mut Value, issue: &ValidationIssue) -> Opti
     if *slot != *received {
         return None;
     }
-    let note = notes::reading(&notes::label(below_row(&issue.path)), received, &meant);
+    let label = notes::label(below_row(&issue.path));
+    let note = match words_as_one_keyword(&issue.path, received, &meant) {
+        Some(words) => (notes::one_keyword(&label, &meant, &words), true),
+        None => (notes::reading(&label, received, &meant), false),
+    };
     *slot = meant;
     Some(note)
+}
+
+/// The words of a `keywords` text holding whitespace that is read as the
+/// one-item list holding it: one keyword, while the caller may have meant
+/// each word as its own, which searches differently.
+fn words_as_one_keyword(path: &[String], received: &Value, meant: &Value) -> Option<Vec<String>> {
+    let text = received.as_str()?;
+    let words = text
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    (path.last().is_some_and(|field| field == "keywords")
+        && words.len() > 1
+        && meant.as_array().is_some_and(|items| items.len() == 1))
+    .then_some(words)
 }
 
 /// The page size a request sets; a cursor carries the one its walk was cut at.
@@ -403,7 +435,7 @@ const PAGE_SIZE: &str = "responseChars";
 
 /// A cursor call sent as a row: the row's cursor lifted to the request. A
 /// page size beside a cursor is read once the cursor opens, against the walk
-/// it was issued for ([`beside_cursor::drop_lone_page_size`]). A query field
+/// it was issued for (`beside_cursor::drop_lone_page_size`). A query field
 /// beside a cursor is read against the query the cursor restores
 /// ([`read_beside_cursor`]); validation refuses any other.
 fn cursor_alone(input: Value) -> (Value, Option<(String, bool)>) {

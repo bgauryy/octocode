@@ -114,11 +114,12 @@ async fn gh_get_history_item_capped_file_scan_is_not_a_complete_count() {
     runtime.close().await;
 }
 
-/// A commit's patch view states the whole message: the issue and pull
-/// request references a body carries ("closes #2411") are evidence a
-/// headline drops, and the row needs no second read to reach them.
+/// A commit's section reads (patches, files) state what they ask for, not
+/// the message; the summary read (the commit without `sections`) states it
+/// whole: the issue and pull request references a body carries ("closes
+/// #2411") are evidence a headline drops.
 #[tokio::test]
-async fn commit_patch_view_keeps_the_whole_message() {
+async fn commit_section_reads_leave_the_whole_message_to_the_summary() {
     let server = MockServer::builder().start().await;
     let sha = "abc123def456abc123def456abc123def456abc1";
     let message = format!(
@@ -146,17 +147,18 @@ async fn commit_patch_view_keeps_the_whole_message() {
         .await
         .expect("commit section read");
         let data = row_data(&outcome);
-        assert_eq!(data["message"], message, "{sections}: {data}");
+        assert_eq!(data["commitSha"], sha, "{sections}: {data}");
+        assert!(data.get("message").is_none(), "{sections}: {data}");
         assert!(data.get("messageHeadline").is_none(), "{sections}: {data}");
-        assert!(
-            data["related"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .all(|call| call["input"]["queries"][0]["operation"] != "commit"),
-            "the message is whole, no read restates it: {data}"
-        );
     }
+    let summary = call(
+        &runtime,
+        "ghGetHistoryItem",
+        json!({"operation":"commit","owner":"a","repo":"b","ref":sha}),
+    )
+    .await
+    .expect("commit summary");
+    assert_eq!(row_data(&summary)["message"], message);
     runtime.close().await;
 }
 

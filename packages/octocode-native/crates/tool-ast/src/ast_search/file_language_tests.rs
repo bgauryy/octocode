@@ -432,9 +432,12 @@ fn an_overridden_outline_uses_the_requested_parser() {
     for parser in ["typescript", "javascript"] {
         let extension =
             octocode_tools_shared::ast_rule::primary_extension(parser).expect("extension");
-        let actual =
-            octocode_tools_shared::declarations::document(SCRIPT, &canonical, Some(&extension));
-        let expected = octocode_engine::signatures::extract_declarations_document_with_extension(
+        let actual = octocode_tools_shared::declarations::document(
+            &octocode_engine::text::analysis::AdmittedSource::from_text(SCRIPT),
+            &canonical,
+            Some(&extension),
+        );
+        let expected = octocode_syntax::signatures::extract_declarations_document_with_extension(
             SCRIPT, &canonical, &extension,
         );
         assert_eq!(actual.as_deref(), expected.as_ref(), "{parser}");
@@ -461,8 +464,8 @@ fn a_directory_outline_accepts_parser_and_reads_each_file_by_its_extension() {
 #[test]
 fn directory_symbols_skip_a_source_too_dense_to_parse_within_the_budget() {
     let root = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     std::fs::write(
         root.0.join("dense.js"),
         format!("var a=[{}];\n", "f(1),".repeat(calls)),

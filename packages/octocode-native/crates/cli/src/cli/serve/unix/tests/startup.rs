@@ -175,11 +175,18 @@ fn stale_socket(path: &Path) {
     }
 }
 
+fn private_socket_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("0o700");
+    dir
+}
+
 /// A socket file nobody answers on (its server was killed) is replaced;
 /// one a server answers on is that server's.
 #[test]
 fn a_stale_socket_is_replaced_and_a_live_one_is_existing() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = private_socket_dir();
     let socket = dir.path().join("serve-s.sock");
     stale_socket(&socket);
     assert!(socket.exists(), "a stale file");
@@ -187,17 +194,17 @@ fn a_stale_socket_is_replaced_and_a_live_one_is_existing() {
         std::os::unix::net::UnixStream::connect(&socket).is_err(),
         "nobody answers on it"
     );
-    let (listener, ours) = claim(&socket).expect("replaced");
-    assert_eq!(socket_identity(&socket), ours);
+    let claimed = claim(&socket).expect("replaced");
+    assert_eq!(socket_identity(&socket), claimed.identity);
     assert!(matches!(claim(&socket), Err(Startup::Existing)));
-    drop(listener);
+    drop(claimed);
 }
 
 /// Servers that start at once for one socket: exactly one binds it, every
 /// other one finds it answering, and none replaces it.
 #[test]
 fn servers_starting_at_once_leave_one_owner() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = private_socket_dir();
     let socket = dir.path().join("serve-race.sock");
     let starters = 16;
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(starters));
@@ -226,7 +233,47 @@ fn servers_starting_at_once_leave_one_owner() {
             .all(|outcome| *outcome == Startup::Existing),
         "the others found it answering"
     );
-    assert_eq!(socket_identity(&socket), owners[0].1, "the owner's socket");
+    assert_eq!(
+        socket_identity(&socket),
+        owners[0].identity,
+        "the owner's socket"
+    );
+}
+
+#[test]
+fn socket_lock_protects_live_socket_and_non_socket_file_is_not_unlinked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = private_socket_dir();
+    let socket = dir.path().join("serve-locked.sock");
+    stale_socket(&socket);
+    let lock = SocketLock::try_acquire(&socket)
+        .expect("lock io")
+        .expect("acquired lock");
+    // Even though nobody answers on `socket`, holding `<socket>.lock` proves a
+    // live owner so neither `remove_stale_sockets` nor `claim` unlinks it.
+    remove_stale_sockets(&dir.path().join("serve-other.sock"));
+    assert!(socket.exists(), "locked socket must not be unlinked");
+    assert!(matches!(claim(&socket), Err(Startup::Existing)));
+    lock.cleanup();
+    drop(lock);
+
+    // A regular file at the socket path must never be unlinked by `claim`.
+    let regular = dir.path().join("serve-regular.sock");
+    std::fs::write(&regular, "important").expect("regular file");
+    assert!(matches!(claim(&regular), Err(Startup::Unavailable(_))));
+    assert_eq!(
+        std::fs::read_to_string(&regular).expect("preserved"),
+        "important"
+    );
+
+    // A world/group-readable directory (`0o755`) is refused by `claim`.
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).expect("shared");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).expect("0o755");
+    assert!(matches!(
+        claim(&shared.join("serve-shared.sock")),
+        Err(Startup::Unavailable(_))
+    ));
 }
 
 /// What a server announces decides its exit: 1 when it cannot serve, 0 when
@@ -235,7 +282,7 @@ fn servers_starting_at_once_leave_one_owner() {
 #[tokio::test]
 async fn a_server_announces_its_outcome_before_it_serves() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = private_socket_dir();
     let heard = std::cell::RefCell::new(Vec::new());
     let hear = |outcome: &Startup| {
         heard.borrow_mut().push(format!("{outcome:?}"));
@@ -263,4 +310,43 @@ async fn a_server_announces_its_outcome_before_it_serves() {
         "{heard:?}"
     );
     assert_eq!(heard[1..], ["Existing", "Ready"], "{heard:?}");
+}
+
+#[tokio::test]
+async fn call_mcp_aborts_immediately_when_cancelled_during_startup_lock_wait() {
+    let dir = private_socket_dir();
+    let cwd = dir.path().join("ws");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    std::fs::create_dir_all(&home).expect("home");
+    let (config, _) = identity(&home, &cwd, &[]);
+    let Some(remote) = Remote::resolve_mcp_with_config(&config) else {
+        return;
+    };
+    let held = remote.starting_mutex().lock().await;
+    let token = tokio_util::sync::CancellationToken::new();
+    let token_trigger = token.clone();
+    let args = json!({"queries": [{"path": "a.rs"}]});
+    let started = std::time::Instant::now();
+    let (outcome, ()) = tokio::join!(remote.call_mcp("localFetch", &args, &token), async move {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        token_trigger.cancel();
+    });
+    let elapsed = started.elapsed();
+    drop(held);
+    match outcome {
+        Warm::Ended(err) => {
+            assert_eq!(
+                err.code,
+                octocode_contract_types::ErrorCode::Cancelled,
+                "{err:?}"
+            );
+        }
+        Warm::Answered(_) => panic!("unexpected Answered on cancelled startup"),
+        Warm::InProcess(reason) => panic!("unexpected InProcess({reason:?}) on cancelled startup"),
+    }
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "startup cancellation took too long: {elapsed:?}"
+    );
 }

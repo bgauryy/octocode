@@ -52,6 +52,30 @@ pub(in super::super) fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+fn files_have_equal_bytes(left: &Path, right: &Path) -> bool {
+    use std::io::Read as _;
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(left), fs::File::open(right)) else {
+        return false;
+    };
+    let mut buf_a = [0_u8; 8192];
+    let mut buf_b = [0_u8; 8192];
+    loop {
+        let Ok(read_a) = a.read(&mut buf_a) else {
+            return false;
+        };
+        if read_a == 0 {
+            let mut extra = [0_u8; 1];
+            return b.read(&mut extra).is_ok_and(|n| n == 0);
+        }
+        let Some(slice_b) = buf_b.get_mut(..read_a) else {
+            return false;
+        };
+        if b.read_exact(slice_b).is_err() || buf_a.get(..read_a) != Some(slice_b) {
+            return false;
+        }
+    }
+}
+
 /// Whether two trees hold the same content: install skips and freshness
 /// checks (`skill check`).
 pub(in super::super) fn same_tree(left: &Path, right: &Path) -> bool {
@@ -72,10 +96,8 @@ pub(in super::super) fn same_tree(left: &Path, right: &Path) -> bool {
     if left_meta.is_file() || right_meta.is_file() {
         return left_meta.is_file()
             && right_meta.is_file()
-            && fs::read(left)
-                .ok()
-                .zip(fs::read(right).ok())
-                .is_some_and(|(a, b)| a == b);
+            && left_meta.len() == right_meta.len()
+            && files_have_equal_bytes(left, right);
     }
     if !left_meta.is_dir() || !right_meta.is_dir() {
         return false;

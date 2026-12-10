@@ -9,12 +9,13 @@ use support::Workspace;
 use wiremock::MockServer;
 
 /// A 115-file, ~560k-char pull request walked by following its leads
-/// only (the patch page, then the file page) at a 20k configured page reads
+/// only (the patch page, then the file page) at the default page reads
 /// every patch byte-identical (after the gutters) with no gap and no
 /// repeat, and never overflows its page. Every hop runs at the first call's
-/// page (no doubled `responseChars`, 2026-10-09): 21 → 44 calls, each the
-/// size of the first (the numbered view is ~10% larger than the raw
-/// patches).
+/// page (no doubled `responseChars`, 2026-10-09: 21 → 44 calls at a 20k
+/// page), each the size of the first (the numbered view is ~10% larger than
+/// the raw patches): the walk takes under two calls per page of raw patch
+/// text, where hops at half the page would take four.
 #[tokio::test]
 async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
     let server = MockServer::builder().start().await;
@@ -55,8 +56,9 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
     )
     .await;
     let workspace = Workspace::new();
-    // The constant 20k page: 15k patch windows on every call.
+    // The default page on every call.
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let max_calls = 2 * total.div_ceil(octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS);
     let mut envelope = json_fixture(
         r#"{
             "queries": [
@@ -74,7 +76,7 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
     let mut calls = 0;
     loop {
         calls += 1;
-        assert!(calls <= 60, "walk did not finish");
+        assert!(calls <= max_calls, "walk did not finish");
         let outcome = runtime
             .run(
                 format!("walk-{calls}"),
@@ -85,7 +87,7 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
             .expect("patch window");
         let content = &outcome.structured_content;
         assert!(
-            content["next"].is_null(),
+            content["results"][0].get("rowPart").is_none(),
             "call {calls}: a patch window overflowed the page it asked for"
         );
         let data = &content["results"][0]["data"];
@@ -107,11 +109,11 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
             );
             text.push_str(patch);
         }
-        let next = &data["pullRequests"][0]["next"];
-        let Some(lead) = ["patches", "files"].iter().find_map(|name| next.get(*name)) else {
+        // The patch walk is the reply's one exit.
+        let Some(next) = content.get("next") else {
             break;
         };
-        envelope = lead["input"].clone();
+        envelope = next["input"].clone();
     }
     for (i, patch) in patches.iter().enumerate() {
         let path = format!("src/m{i:03}.rs");
@@ -121,7 +123,7 @@ async fn history_b_large_pr_lead_walk_is_lossless_at_the_first_page_size() {
             "{path}"
         );
     }
-    assert!(calls <= 45, "{calls} calls");
+    assert!(calls <= max_calls, "{calls} calls");
     runtime.close().await;
 }
 

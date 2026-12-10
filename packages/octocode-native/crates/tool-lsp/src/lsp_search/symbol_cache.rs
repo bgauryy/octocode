@@ -1,5 +1,6 @@
-//! Saved `documentSymbols` and `workspaceSymbol` answers
-//! (`cache/lsp-symbols-v2` under the Octocode home).
+//! Saved `documentSymbols`, `workspaceSymbol` and `definition` answers
+//! (`cache/lsp-symbols` under the Octocode home), DEFLATE-framed by
+//! [`CompressedCodec`].
 //!
 //! A language server still loading its project answers late, and no server
 //! keeps its index across restarts. An outline depends on one file and a
@@ -13,7 +14,7 @@
 //! `lsp-servers.json`, is served alike:
 //!
 //! - the server ([`server_identity`]): its pool key
-//!   ([`canonical_lsp_key`](octocode_engine::lsp::pool::canonical_lsp_key):
+//!   ([`canonical_lsp_key`](octocode_lsp::pool::canonical_lsp_key):
 //!   workspace root, arguments, initialization options, the launch it
 //!   resolves to), with the size and modification time of its program and of
 //!   each argument naming a file (a script it runs): a new build or option
@@ -21,32 +22,39 @@
 //! - `documentSymbols`: the file's path and the digest of the text the
 //!   server is sent ([`outline_key`]);
 //! - `workspaceSymbol`: the query and the workspace fingerprint
-//!   ([`workspace_fingerprint`], [`workspace_key`]).
+//!   ([`workspace_fingerprint`], [`workspace_key`]);
+//! - `definition`: the anchor file and position and the workspace
+//!   fingerprint, which stamps the anchor file too ([`definition_key`]).
+//!   Only a complete answer of one hop (no failed hop, nothing withheld) is
+//!   saved.
 //!
 //! Nothing saved includes or depends on dependencies or generated files: the
 //! fingerprint walks under the scope walk's default prune, a file under a
 //! pruned directory or with a generated name is never saved
-//! ([`savable_file`]), and a workspace answer is saved only when every file it
-//! names is one the fingerprint covers. What is saved is the server's raw
+//! ([`savable_file`]), and a workspace or definition answer is saved only
+//! when every file it names is one the fingerprint covers. What is saved is the server's raw
 //! answer: a hit renders through the live answer's own path and filters, so it
 //! shows exactly what the live answer would.
 //!
-//! Persistent storage only: the runtime gives memory storage, and a run that
-//! keeps local results off disk (`security.credentialFiles: allow`), no
-//! directory, so nothing is read or written.
+//! Persistent storage only: memory storage supplies no directory, so nothing
+//! is read or written.
+//!
+//! A host that serves later calls (the MCP server, the warm server) writes a
+//! new answer after its reply ([`SavedSymbols::writing_after_reply`]); a
+//! one-shot run writes it before, since its process ends with the call. A
+//! write a closing process abandons is a later miss, never a torn entry.
 use super::*;
-use octocode_engine::lsp::types::LspLanguageServerConfig;
 use octocode_engine::search::walk::GlobalIgnore;
-use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, Store};
+use octocode_lsp::types::LspLanguageServerConfig;
+use octocode_runtime_base::cache::{CacheClass, CacheKey, CompressedCodec, Directory, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 /// The store's namespace; the layout's version is the directory's.
-const NAMESPACE: &str = "lsp-symbols-v2";
+const NAMESPACE: &str = "lsp-symbols";
 
 /// An entry unused this long is dropped by maintenance: a later live answer
 /// saves it again. The store's byte budget bounds it too.
@@ -58,17 +66,34 @@ pub(super) const OUTLINE_SAVED: &str = "Answered from the outline saved for this
 /// The warning of workspace symbols answered from the store.
 pub(super) const WORKSPACE_SAVED: &str = "Answered from the workspace symbols saved for this unchanged workspace; the language server is still loading.";
 
+/// The warning of a definition answered from the store.
+pub(super) const DEFINITION_SAVED: &str = "Answered from the definition saved for this unchanged workspace; the language server is still loading.";
+
 /// The store of saved symbol answers. The default keeps nothing.
 #[derive(Clone, Default)]
 pub struct SavedSymbols {
-    store: Option<Arc<Store<Saved>>>,
+    store: Option<Arc<Store<Saved, CompressedCodec>>>,
     dir: Option<PathBuf>,
+    /// A new answer is written after the reply instead of before it.
+    after_reply: bool,
+    /// Tests: a write waits until this opens ([`Self::gated`]).
+    #[cfg(test)]
+    gate: Option<Arc<WriteGate>>,
+}
+
+/// Tests: what a write waits for before it starts.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct WriteGate {
+    opened: Mutex<std::sync::mpsc::Receiver<()>>,
+    within: std::time::Duration,
 }
 
 impl std::fmt::Debug for SavedSymbols {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SavedSymbols")
             .field("dir", &self.dir)
+            .field("after_reply", &self.after_reply)
             .finish_non_exhaustive()
     }
 }
@@ -77,11 +102,26 @@ impl SavedSymbols {
     /// The store in `dir`; `None` keeps nothing (memory storage).
     #[must_use]
     pub fn new(dir: Option<PathBuf>) -> Self {
+        let budget = Directory::LspSymbols.budget();
         Self {
             store: dir
                 .clone()
-                .map(|dir| Arc::new(Store::new(CacheConfig::derived(), Some(dir)))),
+                .map(|dir| Arc::new(Store::new(budget, Some(dir)))),
             dir,
+            after_reply: false,
+            #[cfg(test)]
+            gate: None,
+        }
+    }
+
+    /// This store, writing a new answer after the reply that carries it when
+    /// `after_reply`: for a host that serves later calls, whose process
+    /// outlives the reply.
+    #[must_use]
+    pub fn writing_after_reply(self, after_reply: bool) -> Self {
+        Self {
+            after_reply,
+            ..self
         }
     }
 
@@ -96,11 +136,49 @@ impl SavedSymbols {
         Some(Arc::unwrap_or_clone(saved.value))
     }
 
-    /// Keep `saved` under `key`; false when nothing was kept.
+    /// Keep `saved` under `key`; false when nothing was kept. The answer
+    /// passes the redaction gate first ([`redacted`]). A key already stored
+    /// is only counted as used: it names all the answer depends on (the
+    /// server build and options, the text or the workspace fingerprint), so
+    /// the stored entry is this answer and is not encoded or written again.
+    #[cfg(test)]
     pub(super) fn save(&self, key: &Key, saved: Saved) -> bool {
+        self.save_with(key, || saved)
+    }
+
+    /// This store, each write waiting until the returned sender sends, or
+    /// `within` passes: a test sees a reply return before its write.
+    #[cfg(test)]
+    pub(super) fn gated(self, within: std::time::Duration) -> (std::sync::mpsc::Sender<()>, Self) {
+        let (open, opened) = std::sync::mpsc::channel();
+        let gate = WriteGate {
+            opened: Mutex::new(opened),
+            within,
+        };
+        (
+            open,
+            Self {
+                gate: Some(Arc::new(gate)),
+                ..self
+            },
+        )
+    }
+
+    /// Saves the answer `saved` builds, built only when the key is not
+    /// already stored.
+    fn save_with(&self, key: &Key, saved: impl FnOnce() -> Saved) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.gate {
+            let opened = gate.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = opened.recv_timeout(gate.within);
+        }
         let Some(store) = &self.store else {
             return false;
         };
+        if store.refresh(&key.0) {
+            return true;
+        }
+        let saved = redacted(saved());
         let bytes = octocode_engine::json_size::bytes(&saved).unwrap_or(usize::MAX);
         store
             .put_confirmed(key.0.clone(), saved, bytes, UNUSED_RETENTION)
@@ -119,6 +197,26 @@ pub(super) struct Saved {
     pub(super) capped_at: Option<(usize, String)>,
 }
 
+/// `saved` with every string the server answered (a symbol's name and
+/// detail, a location, the cap's advice) as a kept leaf shows it
+/// ([`ContentSecurity::sanitize_stored_leaf`](octocode_runtime_base::security::ContentSecurity::sanitize_stored_leaf)):
+/// a secret a server quotes (a constant's initializer in its detail) never
+/// reaches the disk. A hit renders through the live path, whose output gate
+/// would hide the same text, so a reply shows what the live answer shows.
+fn redacted(mut saved: Saved) -> Saved {
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+    let mut judge = |text: &str, _: Option<&str>| {
+        Ok::<_, std::convert::Infallible>(security.sanitize_stored_leaf(text, None))
+    };
+    let _ = octocode_runtime_base::security::sanitize_json(&mut saved.answer, &mut judge);
+    if let Some((_, advice)) = saved.capped_at.as_mut()
+        && let Some(clean) = security.sanitize_stored_leaf(advice, None)
+    {
+        *advice = clean;
+    }
+    saved
+}
+
 /// Whether `row` is a complete answer: not partial, not an error.
 fn complete(row: &Value) -> bool {
     row.get("isPartial").and_then(Value::as_bool) != Some(true)
@@ -126,14 +224,31 @@ fn complete(row: &Value) -> bool {
         && row.get("errorCode").is_none()
 }
 
+/// The raw answer a live operation received, shared with the operation (no
+/// copy is taken unless the store writes it), and the server's cap it
+/// reached.
+struct Noted {
+    answer: Arc<Value>,
+    capped_at: Option<(usize, String)>,
+}
+
+impl Noted {
+    fn saved(&self) -> Saved {
+        Saved {
+            answer: Value::clone(&self.answer),
+            capped_at: self.capped_at.clone(),
+        }
+    }
+}
+
 tokio::task_local! {
     /// Where a live operation leaves the raw answer it received.
-    static RECEIVED: Arc<Mutex<Option<Saved>>>;
+    static RECEIVED: Arc<Mutex<Option<Noted>>>;
 }
 
 /// The raw answer the live operation of one request received, for the store.
 #[derive(Clone, Default)]
-pub(super) struct Received(Arc<Mutex<Option<Saved>>>);
+pub(super) struct Received(Arc<Mutex<Option<Noted>>>);
 
 impl Received {
     /// Run `work`, keeping the answer it receives ([`received`]).
@@ -141,17 +256,18 @@ impl Received {
         RECEIVED.scope(Arc::clone(&self.0), work).await
     }
 
-    fn take(&self) -> Option<Saved> {
+    fn take(&self) -> Option<Noted> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
 /// Note the raw `answer` (with the server's cap it reached) a live operation
-/// received, inside [`Received::scope`]; the last one noted stands.
-pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
+/// received, inside [`Received::scope`]; the last one noted stands. The
+/// answer is shared, not copied: only a write to the store copies it.
+pub(super) fn received(answer: Arc<Value>, capped_at: Option<(usize, &str)>) {
     let _ = RECEIVED.try_with(|slot| {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Saved {
-            answer: answer.clone(),
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Noted {
+            answer,
             capped_at: capped_at.map(|(limit, advice)| (limit, advice.to_owned())),
         });
     });
@@ -160,7 +276,7 @@ pub(super) fn received(answer: &Value, capped_at: Option<(usize, &str)>) {
 /// A key and, for workspace symbols, the files its fingerprint covers.
 struct Keyed {
     key: Key,
-    covered: Option<HashSet<PathBuf>>,
+    covered: Option<Arc<rustc_hash::FxHashSet<PathBuf>>>,
 }
 
 /// The store's part in one `documentSymbols` or `workspaceSymbol` request:
@@ -189,6 +305,7 @@ impl Lookup {
         target: &Target,
         scope: &scope::Scope,
         document: Option<&Arc<source::Source>>,
+        at: (u32, u32),
     ) -> Option<Self> {
         store.store.as_ref()?;
         let config = target.config.clone();
@@ -196,7 +313,7 @@ impl Lookup {
             PathBuf::from(&scope.root),
             PathBuf::from(&config.workspace_root),
         ];
-        let global = scope.global_ignore;
+        let global = scope.global_ignore.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let work: Box<dyn FnOnce() -> Option<Keyed> + Send> = match lsp_search_query::op(query) {
@@ -205,7 +322,7 @@ impl Lookup {
                 let path = target.path.clone();
                 Box::new(move || {
                     let roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                    if !savable_file(Path::new(&path), &roots, global) {
+                    if !savable_file(Path::new(&path), &roots, &global) {
                         return None;
                     }
                     let identity = server_identity(&config)?;
@@ -221,16 +338,44 @@ impl Lookup {
                 Box::new(move || {
                     let root = Path::new(&config.workspace_root);
                     let [scope_root, _] = &roots;
-                    if !savable_dir(root, &[scope_root.as_path(), root], global) {
+                    if !savable_dir(root, &[scope_root.as_path(), root], &global) {
                         return None;
                     }
                     let identity = server_identity(&config)?;
-                    let fingerprint =
-                        workspace_fingerprint(root, &include, global, WALK_BOUND, &|| {
-                            stopped.load(Ordering::Relaxed)
-                        })?;
+                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
+                        stopped.load(Ordering::Relaxed)
+                    })?;
                     Some(Keyed {
                         key: workspace_key(&identity, &config, &name, &fingerprint.digest),
+                        covered: Some(fingerprint.covered),
+                    })
+                })
+            }
+            Op::Definition
+                if !target.root_only && lsp_search_query::page(query).unwrap_or(1) <= 1 =>
+            {
+                let include = scope.include.clone();
+                let path = target.path.clone();
+                Box::new(move || {
+                    let root = Path::new(&config.workspace_root);
+                    let [scope_root, _] = &roots;
+                    let roots = [scope_root.as_path(), root];
+                    if !savable_dir(root, &roots, &global)
+                        || !savable_file(Path::new(&path), &roots, &global)
+                    {
+                        return None;
+                    }
+                    let identity = server_identity(&config)?;
+                    let fingerprint = workspace_fingerprint(root, &include, global, &|| {
+                        stopped.load(Ordering::Relaxed)
+                    })?;
+                    // The anchor file's stamp is in the digest only when
+                    // the walk covered it.
+                    if !fingerprint.covered.contains(Path::new(&path)) {
+                        return None;
+                    }
+                    Some(Keyed {
+                        key: definition_key(&identity, &config, &path, at, &fingerprint.digest),
                         covered: Some(fingerprint.covered),
                     })
                 })
@@ -238,7 +383,11 @@ impl Lookup {
             _ => return None,
         };
         Some(Self {
-            pending: Some(tokio::task::spawn_blocking(work)),
+            // The key's walk reads through the request's observation: a path
+            // it stats is one stat for the whole request.
+            pending: Some(tokio::task::spawn_blocking(super::observation::carried(
+                work,
+            ))),
             keyed: None,
             stop,
         })
@@ -276,39 +425,45 @@ impl Lookup {
     /// Keep the answer `received` holds when `row`, its live row, is
     /// complete, `client` had no work open when it answered (a server still
     /// loading may answer with part of the project), and every file it names
-    /// is one the key covers.
+    /// is one the key covers. The write still running when this returns, if
+    /// the store writes after the reply ([`SavedSymbols::writing_after_reply`]);
+    /// dropping it leaves it running.
     pub(super) async fn keep(
         mut self,
         store: &SavedSymbols,
         row: &Value,
-        client: &octocode_engine::lsp::client::NativeLspClient,
+        client: &octocode_lsp::client::NativeLspClient,
         received: &Received,
         cancel: &dyn CancellationCheck,
-    ) -> Result<(), LspFailure> {
+    ) -> Result<Option<tokio::task::JoinHandle<bool>>, LspFailure> {
         if !complete(row) || client.answer_state().is_none() {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(saved) = received.take() else {
-            return Ok(());
+        let Some(noted) = received.take() else {
+            return Ok(None);
         };
         let Some(keyed) = self.keyed(cancel).await? else {
-            return Ok(());
+            return Ok(None);
         };
         // An empty workspace answer may be one from a project not yet
         // loaded: a later request would be answered with it as an absence.
-        if keyed.covered.is_some() && no_symbols(&saved.answer) {
-            return Ok(());
+        if keyed.covered.is_some() && no_symbols(&noted.answer) {
+            return Ok(None);
         }
         if keyed
             .covered
             .as_ref()
-            .is_some_and(|covered| !names_only(&saved.answer, covered))
+            .is_some_and(|covered| !names_only(&noted.answer, covered))
         {
-            return Ok(());
+            return Ok(None);
         }
-        let (store, key) = (store.clone(), keyed.key.clone());
-        let _ = tokio::task::spawn_blocking(move || store.save(&key, saved)).await;
-        Ok(())
+        let (saving, key) = (store.clone(), keyed.key.clone());
+        let write = tokio::task::spawn_blocking(move || saving.save_with(&key, || noted.saved()));
+        if store.after_reply {
+            return Ok(Some(write));
+        }
+        let _ = write.await;
+        Ok(None)
     }
 }
 
@@ -338,6 +493,7 @@ pub(super) struct Hit<'a, 'p> {
     pub(super) sources: &'a mut SourceCache<'p>,
     pub(super) anchor: anchor::Anchor,
     pub(super) budget: usize,
+    pub(super) security: &'a octocode_runtime_base::security::ContentSecurity,
     pub(super) started: SystemTime,
     pub(super) cancel: &'a dyn CancellationCheck,
 }
@@ -354,6 +510,7 @@ impl Hit<'_, '_> {
             sources,
             anchor,
             budget,
+            security,
             started,
             cancel,
         } = self;
@@ -361,7 +518,23 @@ impl Hit<'_, '_> {
             return Ok(locations::snapshot_changed(query));
         }
         let language_id = target.config.language_id.as_deref();
-        let (mut result, warning) = if lsp_search_query::op(query) == Op::WorkspaceSymbol {
+        let (mut result, warning) = if lsp_search_query::op(query) == Op::Definition {
+            let found =
+                serde_json::from_value::<Vec<octocode_lsp::types::LspCodeSnippet>>(saved.answer)
+                    .unwrap_or_default();
+            let row = locations::locations(
+                query,
+                sources,
+                "definition",
+                "definitionProvider",
+                found,
+                budget,
+                security,
+                cancel,
+            )
+            .await;
+            (row, DEFINITION_SAVED)
+        } else if lsp_search_query::op(query) == Op::WorkspaceSymbol {
             let name = lsp_search_query::symbol_fuzzy(query).unwrap_or_default();
             let row = ops::WorkspaceSymbols {
                 query,
@@ -370,9 +543,10 @@ impl Hit<'_, '_> {
                 path: &target.path,
                 root_only: target.root_only,
                 budget,
+                cancel,
             }
             .render(
-                saved.answer,
+                &saved.answer,
                 name,
                 saved
                     .capped_at
@@ -414,7 +588,8 @@ impl Hit<'_, '_> {
         if lsp_search_query::snapshot(query).is_none()
             && continuations::declares_continuation(&mut row)?
         {
-            seal_scope_revision(query, scope, document, started, cancel).await?;
+            // A saved answer was not read from this text.
+            seal_scope_revision(query, scope, document, None, started, cancel).await?;
         }
         Ok(row)
     }
@@ -423,8 +598,8 @@ impl Hit<'_, '_> {
 mod fingerprint;
 mod key;
 
-use fingerprint::{WALK_BOUND, names_only, savable_dir, savable_file, workspace_fingerprint};
-use key::{Key, outline_key, server_identity, workspace_key};
+use fingerprint::{names_only, savable_dir, savable_file, workspace_fingerprint};
+use key::{Key, definition_key, outline_key, server_identity, workspace_key};
 
 #[cfg(test)]
 mod tests;

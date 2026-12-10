@@ -94,7 +94,8 @@ pub(super) fn broaden_empty<Q: Listing>(
     if dropped.is_empty() {
         return Ok(());
     }
-    let mut changes = json!({"page": 1, "snapshot": null, "walkOffset": null, "scanOffset": null});
+    let mut changes =
+        json!({"rowOffset": null, "snapshot": null, "walkOffset": null, "scanOffset": null});
     for field in &dropped {
         changes[*field] = Value::Null;
     }
@@ -142,14 +143,19 @@ pub(super) fn deepen_empty<Q: Listing>(
     }
     let mut row = octocode_runtime_base::response::result::query_row(
         query,
-        &["maxDepth", "page", "snapshot", "scanOffset", "walkOffset"],
+        &[
+            "maxDepth",
+            "rowOffset",
+            "snapshot",
+            "scanOffset",
+            "walkOffset",
+        ],
     );
     let bound = octocode_runtime_base::response::result::query_value(query)["maxDepth"].clone();
     if !bound.is_u64() {
         return Ok(());
     }
     row["operation"] = json!("files");
-    row["page"] = json!(1);
     let deeper: octocode_contract_types::StructureSearchQueryFiles = serde_json::from_value(row)
         .map_err(|error| {
             ToolError::new(

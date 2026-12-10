@@ -620,3 +620,13 @@ async fn a_recorded_crate_directory_overrides_the_link() {
         );
     }
 }
+
+/// A crates.io search row states the crate's recent downloads (its last 90
+/// days), what a reader chooses among hits by, at no extra request.
+#[test]
+fn a_crate_row_carries_its_recent_downloads() {
+    let row = json!({"name": "tokio", "max_stable_version": "1.48.0",
+        "downloads": 400_000_000_u64, "recent_downloads": 60_000_000_u64});
+    let item = crate_item(row.as_object().expect("row")).expect("crate");
+    assert_eq!(item.recent_downloads, Some(60_000_000));
+}

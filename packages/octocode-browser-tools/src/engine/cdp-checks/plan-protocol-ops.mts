@@ -12,6 +12,11 @@ import { gateCdpCall, trySchema } from '../cdp-schema.mjs';
 import { BrowserHub, CdpRouter } from '../cdp-scope.mjs';
 import { connectCDP } from '../cdp-connection.mjs';
 import { cdpHttp } from '../engine-io.mjs';
+import {
+  isPipeOnlyMethod,
+  persistentAction,
+  sendChromeHostCommand,
+} from '../chrome-host-client.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type {
   EventStream,
@@ -316,18 +321,50 @@ async function cdpCommand(state: PlanState, current: StepContext) {
   if (typeof params !== 'object' || params === null || Array.isArray(params))
     throw new Error('CDP params must resolve to an object');
   const typedParams = params as Payload;
+  const hostAction = isPipeOnlyMethod(step.method)
+    ? 'cdpPipe'
+    : persistentAction(step.method, step.scope);
+  const schemaParams =
+    hostAction === 'screencast.start'
+      ? Object.fromEntries(
+          Object.entries(typedParams).filter(([k]) => k !== 'maxFrames')
+        )
+      : typedParams;
   const refusal = await gateCdpCall(
-    { method: step.method, params: typedParams, acknowledge: step.acknowledge },
+    {
+      method: step.method,
+      params: schemaParams,
+      acknowledge: step.acknowledge,
+    },
     portArgument(),
     state.log
   );
   if (refusal) throw new Error(refusal);
-  const router = await routerFor(state, target),
+  const router = hostAction ? undefined : await routerFor(state, target),
     scope = step.scope ?? 'auto';
-  const explicit = step.enable?.length
-    ? await router.enable(step.enable, scope)
-    : { enabled: [], notes: [] };
-  const outcome = await router.route(step.method, typedParams, scope);
+  const explicit =
+    router && step.enable?.length
+      ? await router.enable(step.enable, scope)
+      : { enabled: [], notes: [] };
+  const outcome = router
+    ? await router.route(step.method, typedParams, scope)
+    : {
+        result: await sendChromeHostCommand(
+          portArgument() ?? '9222',
+          hostAction ?? 'cdpPipe',
+          hostAction === 'cdpPipe'
+            ? { method: step.method, params: typedParams }
+            : {
+                ...typedParams,
+                ...(target.targetInfo.type === 'page' &&
+                typeof target.targetInfo.targetId === 'string'
+                  ? { targetId: target.targetInfo.targetId }
+                  : {}),
+              }
+        ),
+        scope: 'browser' as const,
+        enabled: [] as string[],
+      };
   const result = outcome.result;
   if (
     ['Target.attachToTarget', 'Target.attachToBrowserTarget'].includes(

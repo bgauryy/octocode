@@ -219,15 +219,44 @@ fn key_paths_read_back_into_their_steps() {
     }
 }
 
-/// Only JSON and TOML files can hold a kept line.
+/// Only JSON, TOML, and YAML files can hold a kept line.
 #[test]
 fn only_keyed_files_are_held() {
     let scope = line_scope("dependencies");
     for (path, keyed) in [
         ("Cargo.toml", true),
         ("package.json", true),
+        ("ci.yaml", true),
+        ("workflow.yml", true),
         ("a.rs", false),
     ] {
         assert_eq!((scope.holds)(Path::new(path)), keyed, "{path}");
     }
+}
+
+#[test]
+fn yaml_key_paths_cover_mappings_sequences_and_block_scalars() {
+    const WORKFLOW: &str = r#"name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: test
+        run: |
+          cargo test --locked
+          echo done
+  lint:
+    runs-on: ubuntu-latest
+"#;
+    let none: Vec<u32> = Vec::new();
+    assert_eq!(
+        kept("ci.yaml", WORKFLOW, "jobs.build.steps[1].run"),
+        (vec![9, 10, 11], none.clone())
+    );
+    assert_eq!(
+        kept("ci.yaml", WORKFLOW, "jobs.*.runs-on"),
+        (vec![4, 13], none)
+    );
 }

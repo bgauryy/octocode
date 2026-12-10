@@ -3,8 +3,8 @@ import {
   chromeDomActions,
   chromeExtractionFields,
   chromeHistoryDirections,
-} from './chromeCommands.js';
-import { chromeRecipeOptions } from './chromeOptions.js';
+} from './chromeCommands.ts';
+import { chromeRecipeOptions } from './chromeOptions.ts';
 
 /** Typed browser plans for `run`; the engine re-validates order, references and targets. */
 const text = z.string().min(1);
@@ -130,6 +130,16 @@ const extractFieldName = z
     /^[A-Za-z_:][A-Za-z0-9_.:-]{0,63}$/,
     `Use ${chromeExtractionFields.join(', ')} or a valid HTML attribute name`
   );
+export const dialogPolicy = z.union([
+  z.enum(['accept', 'dismiss']),
+  z.strictObject({
+    accept: z.boolean().describe('Accept (true) or dismiss (false) dialog.'),
+    promptText: z
+      .string()
+      .optional()
+      .describe('Text entered into a window.prompt() dialog.'),
+  }),
+]);
 const act = z
   .strictObject({
     op: z.literal('act'),
@@ -148,6 +158,18 @@ const act = z
       .describe('Hold duration in ms for click, rightclick or hover.'),
     toRef: text.optional().describe('Drag destination ref.'),
     toSelector: text.optional().describe('Drag destination selector.'),
+    cache: text.optional().describe('Label to remember the element.'),
+    dialog: dialogPolicy
+      .optional()
+      .describe(
+        'Per-step JS dialog policy ("accept", "dismiss" or {accept, promptText?}).'
+      ),
+    preview: z
+      .boolean()
+      .optional()
+      .describe(
+        'Locate target and return target + masked form preview without dispatching.'
+      ),
     after,
     frame,
     session,
@@ -407,8 +429,7 @@ export const chromePlan = z.strictObject({
     .describe('Delay after each step; prefer after conditions.'),
   traceEvents: z.boolean().optional().describe('Record input event trust.'),
   enable: cdpEnable,
-  dialog: z
-    .enum(['accept', 'dismiss'])
+  dialog: dialogPolicy
     .optional()
     .describe('Act-step dialogs; default dismiss.'),
   observe: z

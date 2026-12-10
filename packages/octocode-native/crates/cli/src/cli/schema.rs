@@ -111,7 +111,7 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
             "setup": {
                 "auth": format!(
                     "octocode-mcp auth status (login: {})",
-                    octocode_runtime_base::providers::github::GITHUB_LOGIN_COMMAND
+                    octocode_providers::github::GITHUB_LOGIN_COMMAND
                 ),
                 "mcp": "octocode-mcp install --ide <id> (ids: octocode-mcp install --list)",
                 "skills": "octocode-mcp skill install --all --platform <claude|codex|cursor|...> --global",
@@ -401,7 +401,7 @@ pub(super) fn strip_materialize_mode(value: &mut Value) {
         Value::String(text) => {
             *text = text
                 .replace(
-                    "; many searches over a few named paths: tree materialize:true, then local tools",
+                    "; many searches over a few named paths: tree materialize:true, then localSearch",
                     "",
                 )
                 .replace(", materialize", "")

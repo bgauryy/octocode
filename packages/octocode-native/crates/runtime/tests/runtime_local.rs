@@ -6,6 +6,7 @@ mod local_search;
 mod lsp_ast;
 mod lsp_rows;
 mod match_key_walks;
+mod path_rule;
 mod paths;
 mod real_limits;
 mod sandbox;

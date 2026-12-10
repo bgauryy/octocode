@@ -65,7 +65,7 @@ printf '%s' '{"queries":[{ … }]}' | NODE_ENV=development OCTOCODE_NATIVE_BIN=<
   node packages/octocode-mcp/dist/index.js <tool> --input -
 ```
 
-Add `mainGoal` to each `clasify` query. Continue a page only with the printed `{"cursor":"…"}`.
+Put `mainGoal` beside `queries`, once per `clasify` call. Continue a page only with the printed `{"cursor":"…"}`.
 
 ## Core tools
 
@@ -176,7 +176,12 @@ invented criticism. Apply the correctness/completeness cap in [RATINGS.md](RATIN
 
 ### End to end (before a release)
 
-Behavior, judged by reading, on both surfaces. The per-tool sections below list the calls.
+Run first: `dev e2e --tier all --bin <release pin>` ([e2e.mjs](../../skills-dev/octocode-dev/scripts/e2e.mjs)). It runs
+every tool's cases through the CLI and one MCP session, compares the two, walks every top-level `next`, checks answers
+against the fixture text, `gh api`, the npm registry and OSV, checks listing per preset and flag and the output
+contracts, and fails on any listed `operation` or `view` value no case sends. Exit 0 is required; exit 2 names a
+check this machine could not run. The items below are what it does not cover: behavior judged by reading, on both
+surfaces. The per-tool sections below list the calls.
 
 - [ ] Every `operation` and `view` value `schema <tool>` lists, at least once; a value without a visible
   effect is a defect.
@@ -209,7 +214,7 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 - [ ] ghCloneRepo: other `paths` give another checkout; a refresh over a local edit
   refuses (`checkoutDirty`) and keeps the edit.
 - [ ] Every workflow below, in its number of calls.
-- [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
+- [ ] The same calls on the published release (`npx -y @octocodeai/octocode-mcp@latest`): any answer that got worse names
   its call.
 - [ ] Settings: each of `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);

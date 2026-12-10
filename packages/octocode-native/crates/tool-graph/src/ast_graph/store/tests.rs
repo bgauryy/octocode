@@ -28,10 +28,12 @@ mod linking;
 mod navigation;
 mod nested_calls;
 mod pagination;
+mod provenance;
 mod queries;
 mod recursive_calls;
 mod reexport_users;
 mod reexports;
+mod repo_map;
 mod resolution_round2;
 mod rust_macros;
 mod rust_paths;
@@ -234,10 +236,8 @@ fn assert_fresh_build(output: &GraphOutput) {
 }
 
 fn impacted(out: &GraphOutput) -> Vec<(String, u64)> {
-    out.value["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::ast_graph::test_support::stated_rows(&out.value)
+        .iter()
         .map(|row| {
             (
                 row["id"].as_str().unwrap_or_default().to_owned(),

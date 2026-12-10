@@ -66,6 +66,7 @@ pub(in crate::gh_search_code) struct LinePlan {
     /// (it keeps its fragments).
     rows: Vec<Option<(usize, usize)>>,
     keywords: Vec<String>,
+    alternatives: Vec<String>,
     window: Window,
 }
 
@@ -117,6 +118,10 @@ impl LinePlan {
             groups,
             rows: at,
             keywords: query.keywords.iter().map(ToString::to_string).collect(),
+            alternatives: crate::gh_search_code::query::alternatives(query)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             window,
         }
     }
@@ -138,30 +143,42 @@ impl LinePlan {
         }
         let listing = Listing {
             keywords: &self.keywords,
+            alternatives: &self.alternatives,
             goal: "",
             window: self.window,
         };
-        // One GraphQL request reads a page's worth of these files, whatever
-        // their repositories, with their folders' trees, and keeps each file
-        // it vouches for as the answer its read below then finds: a page of
-        // N files in K folders costs one request, not N + K. A file it does
-        // not keep is read by REST as before.
-        let readable = self
+        // One GraphQL request reads the first of these files, whatever their
+        // repositories, with their folders' trees, and keeps each file it
+        // vouches for as the answer its read below then finds. GraphQL
+        // requests go one at a time (the transport's GraphQL lane), so the
+        // rest are read by REST at once, beside it, not in one more GraphQL
+        // request each (2026-12-04: a 100-file page took 34-47 s in ten
+        // serial requests).
+        let mut warmed = vec![Vec::new(); self.groups.len()];
+        let mut room = octocode_github::FILES_PER_REQUEST;
+        for (at, (group, files)) in self.groups.iter().zip(&wanted).enumerate() {
+            for &file in files {
+                if room > 0 && !withholds(&group.paths[file]) {
+                    warmed[at].push(file);
+                    room -= 1;
+                }
+            }
+        }
+        let warm_paths = self
             .groups
             .iter()
-            .zip(&wanted)
+            .zip(&warmed)
             .map(|(group, files)| {
                 files
                     .iter()
                     .map(|&file| group.paths[file].clone())
-                    .filter(|path| !withholds(path))
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
         let warm = self
             .groups
             .iter()
-            .zip(&readable)
+            .zip(&warm_paths)
             .filter(|(_, paths)| !paths.is_empty())
             .map(|(group, paths)| octocode_github::FilesAtCommit {
                 owner: &group.key.0,
@@ -170,36 +187,70 @@ impl LinePlan {
                 paths,
             })
             .collect::<Vec<_>>();
-        provider.warm_files_at_commits(&warm, context).await;
-        let batches = self
+        let listing = &listing;
+        // Each group's files in two parts: those the request warms, read once
+        // it answers, and the rest, read now.
+        let read_part = |group: &Group, files: Vec<usize>| {
+            let paths = files
+                .iter()
+                .map(|&file| group.paths[file].clone())
+                .collect::<Vec<_>>();
+            let (owner, repo, sha) = group.key.clone();
+            async move {
+                if paths.is_empty() {
+                    return Ok(Vec::new());
+                }
+                resolve_files(
+                    provider, &owner, &repo, &sha, &paths, listing, context, security, withholds,
+                )
+                .await
+            }
+        };
+        let parts = self
             .groups
             .iter()
             .zip(&wanted)
-            .filter(|(_, files)| !files.is_empty())
-            .map(|(group, files)| {
-                let paths = files
+            .zip(&warmed)
+            .map(|((group, files), warm)| {
+                let rest = files
                     .iter()
-                    .map(|&file| group.paths[file].clone())
+                    .copied()
+                    .filter(|file| !warm.contains(file))
                     .collect::<Vec<_>>();
-                let (owner, repo, sha) = &group.key;
-                let listing = &listing;
-                async move {
-                    resolve_files(
-                        provider, owner, repo, sha, &paths, listing, context, security, withholds,
-                    )
-                    .await
-                }
+                (group, warm.clone(), rest)
             })
             .collect::<Vec<_>>();
-        let resolved = futures_util::future::join_all(batches).await;
-        let groups = wanted
+        let warmed_reads = async {
+            provider.warm_files_at_commits(&warm, context).await;
+            futures_util::future::join_all(
+                parts
+                    .iter()
+                    .map(|(group, warm, _)| read_part(group, warm.clone())),
+            )
+            .await
+        };
+        let direct_reads = futures_util::future::join_all(
+            parts
+                .iter()
+                .map(|(group, _, rest)| read_part(group, rest.clone())),
+        );
+        let (warmed_results, direct_results) =
+            futures_util::future::join(warmed_reads, direct_reads).await;
+        let mut updates = Vec::new();
+        for ((at, (_, warm, rest)), (from_warm, direct)) in parts
             .iter()
             .enumerate()
-            .filter(|(_, files)| !files.is_empty());
-        for ((group, files), result) in groups.zip(resolved) {
-            for (&file, hits) in files.iter().zip(result?) {
-                self.groups[group].files[file] = Some(hits);
-            }
+            .zip(warmed_results.into_iter().zip(direct_results))
+        {
+            let files = warm.iter().chain(rest).copied();
+            updates.extend(
+                files
+                    .zip(from_warm?.into_iter().chain(direct?))
+                    .map(|(file, hits)| (at, file, hits)),
+            );
+        }
+        for (at, file, hits) in updates {
+            self.groups[at].files[file] = Some(hits);
         }
         Ok(())
     }

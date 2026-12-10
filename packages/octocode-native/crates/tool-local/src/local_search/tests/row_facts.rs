@@ -6,9 +6,14 @@ use super::*;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
+/// The published reply, each hit string read back as its row.
+fn served(root: &std::path::Path, fields: Value) -> Value {
+    crate::test_support::hit_objects(&served_published(root, fields))
+}
+
 /// One localSearch call over `root` with `fields`, as an agent receives it:
 /// the row staged as the runtime stages it, held to the output contract.
-fn served(root: &std::path::Path, fields: Value) -> Value {
+fn served_published(root: &std::path::Path, fields: Value) -> Value {
     let (policy, security) = policy_for(root);
     let result = search_in(&ls_query(fields, None), &policy, &security, None).expect("search");
     stage(&result)
@@ -153,9 +158,9 @@ fn a_two_term_count_view_states_term_counts_on_its_first_page() {
             &root,
             json!({"path": root, "matchString": terms, "view": view}),
         );
-        let files = data(&out)["files"].as_array().expect("files");
+        let files = crate::test_support::flat_files(&data(&out)["files"]);
         assert!(!files.is_empty(), "{view}: {out}");
-        for file in files {
+        for file in &files {
             let counts = file["termCounts"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{view}: each file states its term counts: {out}"));
@@ -180,7 +185,7 @@ fn overlapping_literal_terms_count_as_each_alone_counts() {
         &root,
         json!({"path": root, "matchString": ["\"snapshot\".into()", "insert(\"snapshot\""], "view": "countMatches"}),
     );
-    let files = data(&out)["files"].as_array().expect("files");
+    let files = crate::test_support::flat_files(&data(&out)["files"]);
     assert_eq!(files.len(), 1, "{out}");
     assert_eq!(files[0]["termCounts"], json!([1, 2]), "{out}");
 }
@@ -204,10 +209,11 @@ fn walk(root: &std::path::Path, fields: Value) -> (Vec<Value>, Value) {
     }
 }
 
-/// A walk over several pages states the files it walked so far on every
-/// page and, on its last, the search's totals: the same as one page that
-/// holds the whole walk states, whether its pages end between files or
-/// inside one.
+/// A walk over several pages states the search's totals on its last page
+/// (what the walk counted), the same as one page that holds the whole walk
+/// states, whether its pages end between files or inside one; the pages
+/// before it state the files walked so far, and its first offers the count
+/// of the whole scope as a call, whose totals are the same.
 #[test]
 fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
     let dir = tempfile::tempdir().expect("fixture");
@@ -246,6 +252,40 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
         fields["limit"] = json!(limit);
         let (pages, last) = walk(&root, fields);
         assert!(pages.len() > 2, "limit {limit}: {pages:?}");
+        assert!(
+            pages[0].get("matchCount").is_none(),
+            "limit {limit}: {}",
+            pages[0]
+        );
+        let count = pages[0]["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                pages[0]["next"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|calls| calls.values()),
+            )
+            .map(|call| call["input"]["queries"][0].clone())
+            .find(|query| query["view"] == "countMatches")
+            .expect("page 1 offers the whole-scope count");
+        let (policy, security) = policy_for(&root);
+        let counted = search_in(&ls_query(count, None), &policy, &security, None)
+            .expect("count")
+            .to_row()
+            .expect("row");
+        assert_eq!(
+            (
+                counted["matchCount"].clone(),
+                counted["matchedFiles"].clone()
+            ),
+            (
+                whole[0]["matchCount"].clone(),
+                whole[0]["matchedFiles"].clone()
+            ),
+            "limit {limit}: the offered count states the scope's totals: {counted}"
+        );
         let mut walked = 0;
         for page in &pages[..pages.len() - 1] {
             let scanned = page["filesScanned"].as_u64().expect("filesScanned");
@@ -303,7 +343,7 @@ fn a_ranked_or_count_search_states_its_scope_facts_on_page_one_only() {
     let rows = |pages: &[Value]| {
         pages
             .iter()
-            .flat_map(|page| page["files"].as_array().cloned().unwrap_or_default())
+            .flat_map(|page| crate::test_support::flat_files(&page["files"]))
             .flat_map(|file| match file["matches"].as_array() {
                 Some(matches) => matches
                     .iter()
@@ -389,7 +429,16 @@ fn declared(file: &Value, row: &Value) -> Vec<Value> {
     };
     match &row["declaration"] {
         Value::Array(indexes) => indexes.iter().map(listed).collect(),
-        Value::Null => Vec::new(),
+        // A hit on the line its declaration opens on leaves `declares` out:
+        // the declaration row stating that line is the one it declares.
+        Value::Null => file["declarations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, _)| listed(&Value::from(index)))
+            .filter(|declaration| declaration["line"] == row["line"])
+            .collect(),
         index => vec![listed(index)],
     }
 }
@@ -527,7 +576,7 @@ fn a_declaration_search_names_the_declaration_it_found() {
 /// the name names the declaration the one-literal search names, with the
 /// same extent: a regex, one term of several, a case-insensitive pattern,
 /// PCRE2, the head up to its brace, part of the name, with context lines.
-/// A hit on the keyword alone ends before the name and declares nothing.
+/// A hit on the head before the name (the keyword alone) declares it too.
 #[test]
 fn any_hit_covering_a_declarations_name_states_its_extent() {
     let dir = tempfile::tempdir().expect("fixture");
@@ -569,9 +618,14 @@ fn any_hit_covering_a_declarations_name_states_its_extent() {
     let both = named(json!({"matchString": ["fn alpha() {", "fn beta"]}));
     assert_eq!(both.len(), 2, "{both:?}");
     assert_eq!(both[1], literal[0], "{both:?}");
-    // The keyword alone ends before every name.
+    // The keyword alone heads each declaration on its line: it declares it.
     let keyword = named(json!({"matchString": ["fn"], "wholeWord": true}));
-    assert_eq!(keyword, [], "{keyword:?}");
+    assert!(keyword.contains(&literal[0]), "{keyword:?}");
+    assert_eq!(
+        keyword.len(),
+        THREE_FNS.matches("fn ").count(),
+        "{keyword:?}"
+    );
 }
 
 /// A guide whose sections nest: hits in an intro, a section, a subsection,
@@ -639,7 +693,18 @@ fn a_markdown_hit_names_its_innermost_section_alone() {
             ("enclosing", "declaration")
         };
         assert!(row.get(other).is_none(), "line {line}: {out}");
-        let (kind, name, first, last) = listed(&row[field]);
+        // A heading hit is on its section's own line: the section row states
+        // that line, so the hit leaves its `declares` index out.
+        let index = match row.get(field) {
+            Some(index) => index.clone(),
+            None if field == "declaration" => Value::from(
+                (0..file["declarations"].as_array().map_or(0, Vec::len))
+                    .find(|at| listed(&Value::from(*at)).2 == line as u64)
+                    .expect("a section opening on the heading's line"),
+            ),
+            None => panic!("line {line}: {out}"),
+        };
+        let (kind, name, first, last) = listed(&index);
         assert_eq!(kind, "section", "line {line}: {out}");
         assert_eq!(
             (name.as_str(), first, last),
@@ -678,4 +743,32 @@ fn the_files_view_states_how_many_files_hold_a_hit() {
     )["results"][0]["data"];
     assert_eq!(row["matchedFiles"], 3, "{row}");
     assert_eq!(row["filesScanned"], 4, "{row}");
+}
+
+/// Under invertMatch a counted line holds no term, so a count view states
+/// no per-term counts.
+#[test]
+fn an_inverted_count_states_no_term_counts() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    fs::write(root.join("a.txt"), "alpha\nbeta\ngamma\n").expect("fixture");
+    let (policy, security) = policy_for(&root);
+    let row = search_in(
+        &ls_query(
+            json!({"path": root, "matchString": ["alpha", "beta"], "view": "countLines", "invertMatch": true}),
+            None,
+        ),
+        &policy,
+        &security,
+        None,
+    )
+    .expect("count")
+    .to_row()
+    .expect("row");
+    let files = crate::test_support::flat_files(&row["files"]);
+    assert!(!files.is_empty(), "{row}");
+    assert!(
+        files.iter().all(|file| file.get("termCounts").is_none()),
+        "{row}"
+    );
 }

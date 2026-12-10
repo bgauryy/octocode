@@ -38,7 +38,23 @@ fn objects<'a>(node: &'a Value, defs: &[&'a Value]) -> Vec<&'a Value> {
     found
 }
 
-/// The property names declared where `path` reaches (`[]` steps into items).
+/// The record value schemas `node` is or combines (`additionalProperties`).
+fn record_values<'a>(node: &'a Value, defs: &[&'a Value]) -> Vec<&'a Value> {
+    let at = resolved(node, defs);
+    let mut found = Vec::new();
+    if at["additionalProperties"].is_object() {
+        found.push(resolved(&at["additionalProperties"], defs));
+    }
+    for key in ["anyOf", "allOf", "oneOf"] {
+        for part in at[key].as_array().into_iter().flatten() {
+            found.extend(record_values(part, defs));
+        }
+    }
+    found
+}
+
+/// The property names declared where `path` reaches (`[]` steps into items,
+/// `*` into a record's values).
 fn declared(path: &[&str]) -> std::collections::BTreeSet<String> {
     let contract = octocode_runtime_base::contracts::tool_contract(
         octocode_runtime_base::id::ToolId::LocalSearch,
@@ -54,6 +70,8 @@ fn declared(path: &[&str]) -> std::collections::BTreeSet<String> {
             .flat_map(|node| {
                 if *step == "[]" {
                     vec![resolved(&resolved(node, &defs)["items"], &defs)]
+                } else if *step == "*" {
+                    record_values(node, &defs)
                 } else {
                     objects(node, &defs)
                         .into_iter()
@@ -103,14 +121,44 @@ fn every_emitted_local_search_field_is_declared() {
         serde_json::json!({"matchString": ["beacon"], "keyPath": "name"}),
         serde_json::json!({"matchString": ["beacon"], "limit": 1}),
     ];
+    // Each body's files as the response publishes them: a `{dir, files}`
+    // group the tool emits is a folder group (`{"<dir>/": [entries]}`).
     let bodies = queries
         .iter()
-        .map(|fields| search_fixture(&files, ls_query(fields.clone(), None)))
+        .map(|fields| {
+            let mut body = search_fixture(&files, ls_query(fields.clone(), None));
+            if let Some(files) = body["files"].as_array_mut() {
+                octocode_runtime_base::response::groups::folder_groups(files);
+            }
+            body
+        })
         .collect::<Vec<_>>();
+    let is_folder_group = |item: &&Value| {
+        item.as_object()
+            .is_some_and(|group| group.len() == 1 && group.keys().all(|key| key.ends_with('/')))
+    };
     let file_rows = bodies
         .iter()
         .flat_map(|body| body["files"].as_array().into_iter().flatten())
+        .filter(|item| !is_folder_group(item))
         .collect::<Vec<_>>();
+    let group_entries = bodies
+        .iter()
+        .flat_map(|body| body["files"].as_array().into_iter().flatten())
+        .filter(is_folder_group)
+        .flat_map(|group| group.as_object().into_iter().flatten())
+        .flat_map(|(_, entries)| entries.as_array().into_iter().flatten())
+        .flat_map(|entry| entry.as_object().into_iter().flatten())
+        .map(|(key, _)| key.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let declared_entry = declared(&["results", "[]", "data", "files", "[]", "*", "[]"]);
+    let undeclared_entry = group_entries
+        .difference(&declared_entry)
+        .collect::<Vec<_>>();
+    assert!(
+        undeclared_entry.is_empty(),
+        "folder group entry fields {undeclared_entry:?} of {declared_entry:?}"
+    );
     assert!(!file_rows.is_empty(), "{bodies:?}");
     let file = ["results", "[]", "data", "files", "[]"];
     let declared_file = declared(&file);

@@ -12,7 +12,7 @@ use std::path::Path;
 /// In-memory read guard: what the scanner judges at once, so every source read
 /// whole is judged whole. Larger sources use bounded streaming windows up to
 /// `MAX_STREAM_SOURCE_BYTES`; a growing small-file read stops at this guard.
-pub const MAX_SOURCE_BYTES: u64 = octocode_engine::security::MAX_CONTENT_SIZE as u64;
+pub const MAX_SOURCE_BYTES: u64 = octocode_security::MAX_CONTENT_SIZE as u64;
 
 #[derive(Clone, Copy)]
 pub(super) enum SourceSizeLimit {
@@ -26,7 +26,7 @@ pub(super) fn source_too_large(path: &str, len: u64, limit: SourceSizeLimit) -> 
         SourceSizeLimit::Streaming => (
             format!(
                 "File too large: {len} bytes (streaming ceiling: {} bytes / 1 GiB). localFetch cannot read this path, even in ranges.",
-                octocode_tools_shared::large_source::MAX_STREAM_SOURCE_BYTES
+                crate::large_source::MAX_STREAM_SOURCE_BYTES
             ),
             "No selection lifts this source-size ceiling; choose a smaller text source or split it outside localFetch.".to_owned(),
         ),
@@ -301,9 +301,8 @@ pub(super) fn fetch_streamed(
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
     let path = &file.canonical;
-    let mut result = octocode_tools_shared::large_source::fetch_window(
-        q, path, source, meta, share, security, cancel,
-    );
+    let mut result =
+        crate::large_source::fetch_window(q, path, source, meta, share, security, cancel);
     if let Err(error) = name_read_file(&mut result, q, file) {
         return LocalFetchResult::error(
             local_fetch_query::path(q).to_owned(),
@@ -358,8 +357,8 @@ fn directory_tree(path: &str) -> Option<serde_json::Value> {
         limit: None,
         max_depth: std::num::NonZeroU64::MIN,
         operation: StructureSearchQueryTreeOperation::Tree,
-        page: std::num::NonZeroU64::MIN,
         path: path.try_into().ok()?,
+        row_offset: None,
         scan_offset: None,
         snapshot: None,
         view: StructureSearchView::Details,
@@ -369,6 +368,28 @@ fn directory_tree(path: &str) -> Option<serde_json::Value> {
 }
 
 /// The row for a path the policy refused or could not resolve.
+/// The base a missing relative `display` was resolved against, as the path
+/// policy words it ([`PathPolicy::resolved_against`]): a path the policy
+/// joined to the workspace root (`resolved`, that root then `display`), so a
+/// path named from another base (a listed directory, a row's `root`) reads
+/// as such; nothing for an absolute or home path, which names its own base.
+///
+/// [`PathPolicy::resolved_against`]: octocode_runtime_base::policy::path::PathPolicy::resolved_against
+fn resolved_against(display: &str, resolved: Option<&Path>) -> &'static str {
+    let joined = !Path::new(display).is_absolute()
+        && !display.starts_with('~')
+        && resolved.is_some_and(|resolved| {
+            resolved
+                .to_string_lossy()
+                .ends_with(display.trim_start_matches("./"))
+        });
+    if joined {
+        octocode_runtime_base::policy::path::RESOLVED_AGAINST_WORKSPACE
+    } else {
+        ""
+    }
+}
+
 fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
     if let Some(kind) = failure.not_a_file {
         return not_a_file(q, kind);
@@ -405,7 +426,8 @@ fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
             .as_deref()
             .map(octocode_runtime_base::policy::path::repeated_folder_note);
         format!(
-            "Path does not exist: {display}{}",
+            "Path does not exist: {display}{}{}",
+            resolved_against(display, failure.resolved.as_deref()),
             meant.unwrap_or_default()
         )
     } else {

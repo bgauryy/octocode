@@ -4,7 +4,7 @@
 import { checkRunHeaders } from './lib/run-output.ts';
 import { writeGraph } from './lib/write-graph.ts';
 import { gunzipSync } from 'node:zlib';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -14,9 +14,14 @@ import {
   rmSync,
 } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { safeContainedFile } from './contain.ts';
+import { writeFileAtomicSync } from './out-lock.ts';
 import {
+  closeStdioWorker,
   errorMessage,
+  octocode,
   withToolHook,
   prepareGraphRun,
   answerBase,
@@ -186,8 +191,18 @@ export function reportTools<T>(emit: Emit, task: () => T) {
   }, task);
 }
 
+const execFileAsync = promisify(execFile);
+const GIT_LS_TIMEOUT_MS = 10_000;
+const GIT_LS_MAX_BUFFER = 64 * 1024 * 1024;
+
 // File skeleton from structureSearch, page by page; paths come back workspace-relative.
-export async function listFiles(root: string, emit: Emit, file?: string) {
+export async function listFiles(
+  root: string,
+  emit: Emit,
+  file?: string,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
   if (file) {
     const files = statSync(join(root, file), {
       throwIfNoEntry: false,
@@ -208,7 +223,15 @@ export async function listFiles(root: string, emit: Emit, file?: string) {
         ],
       },
       {
+        ...(signal && {
+          run: (tool, input) =>
+            octocode([tool, '--json', JSON.stringify(input)], {
+              partial: true,
+              signal,
+            }),
+        }),
         onPage: (page, n) => {
+          signal?.throwIfAborted();
           const from = answerBase(page.results?.[0]?.data, base);
           const rows = rowsOf<StructureGroup>([page], 'files').flatMap(g =>
             (g.files ?? []).map(f => relative(root, resolve(from, g.dir, f)))
@@ -224,6 +247,7 @@ export async function listFiles(root: string, emit: Emit, file?: string) {
       }
     );
   } catch (error) {
+    signal?.throwIfAborted();
     if (
       error instanceof Error &&
       'errorClass' in error &&
@@ -236,13 +260,28 @@ export async function listFiles(root: string, emit: Emit, file?: string) {
       level: 'warn',
       text: `structureSearch listing failed, using git ls-files: ${errorMessage(error)}`,
     });
-    const rows = execFileSync(
-      'git',
-      ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'],
-      { encoding: 'utf8', maxBuffer: Infinity }
-    )
-      .split('\n')
-      .filter(p => p && existsSync(join(root, p)));
+    let raw: string;
+    try {
+      const res = await execFileAsync(
+        'git',
+        ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'],
+        {
+          encoding: 'utf8',
+          timeout: GIT_LS_TIMEOUT_MS,
+          maxBuffer: GIT_LS_MAX_BUFFER,
+          ...(signal && { signal }),
+          env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        }
+      );
+      raw = res.stdout;
+    } catch (gitError) {
+      signal?.throwIfAborted();
+      throw new Error(
+        `structureSearch failed (${errorMessage(error)}) and git ls-files fallback failed (${errorMessage(gitError)})`,
+        { cause: gitError }
+      );
+    }
+    const rows = raw.split('\n').filter(p => p && existsSync(join(root, p)));
     files.push(...rows);
     emit({ type: 'skeleton', files: rows, page: 1, total: rows.length });
   }
@@ -290,7 +329,7 @@ function rebase(kind: string, rows: unknown[], prefix: string) {
     file: p(w.path),
     line: w.line,
     confidence: w.confidence,
-    detail: w.detail,
+    via: w.via,
     test: !!w.test,
   }));
 }
@@ -465,8 +504,10 @@ async function buildAll(ctx: RunContext) {
   const queue = [...ctx.chunks].toSorted(bySize);
   const running = new Set<Chunk>();
   let done = 0;
-  await new Promise<void>(finish => {
+  let failed = false;
+  await new Promise<void>((finish, fail) => {
     const next = () => {
+      if (failed) return;
       if (ctx.signal?.aborted) queue.length = 0;
       if (!queue.length && !running.size) return finish();
       while (running.size < ctx.opts.ingestJobs && queue.length) {
@@ -474,19 +515,27 @@ async function buildAll(ctx: RunContext) {
         // The loop runs only while the queue holds a chunk.
         const c = (holdsLargest ? queue.pop() : queue.shift())!;
         running.add(c);
-        void buildChunk(c, ctx).then(parts => {
-          queue.push(...parts);
-          queue.sort(bySize);
-          running.delete(c);
-          done += parts.length ? 0 : 1;
-          ctx.emit({
-            type: 'progress',
-            phase: 'graph',
-            done,
-            total: ctx.chunks.length,
-          });
-          next();
-        });
+        void buildChunk(c, ctx).then(
+          parts => {
+            queue.push(...parts);
+            queue.sort(bySize);
+            running.delete(c);
+            done += parts.length ? 0 : 1;
+            ctx.emit({
+              type: 'progress',
+              phase: 'graph',
+              done,
+              total: ctx.chunks.length,
+            });
+            next();
+          },
+          (error: unknown) => {
+            failed = true;
+            queue.length = 0;
+            running.delete(c);
+            fail(error);
+          }
+        );
       }
     };
     next();
@@ -794,9 +843,12 @@ export interface PipelineOptions {
 // reads the workspace setting would otherwise be logged ahead of it. A CLI that cannot answer it keeps the default
 // root: the run's own contract check (prepareGraphRun) then reports the real cause after the header.
 export async function runPipeline(options: PipelineOptions) {
+  options.signal?.throwIfAborted();
   const engineRoot = await engineRootFor(options.root).catch(() => null);
+  options.signal?.throwIfAborted();
   return withEngineRoot(engineRoot, async () => {
     const workspace = await nativeWorkspaceRoot().catch(() => undefined);
+    options.signal?.throwIfAborted();
     return reportTools(options.emit, () =>
       buildPipeline({ ...options, workspace })
     );
@@ -813,6 +865,7 @@ async function buildPipeline({
   workspace,
   cache = { enabled: true },
 }: PipelineOptions & { workspace: string | undefined }) {
+  signal?.throwIfAborted();
   const t0 = Date.now();
   const phase: Phase = (id, state, extra = {}) =>
     emit({ type: 'phase', id, state, ms: Date.now() - t0, ...extra });
@@ -829,17 +882,20 @@ async function buildPipeline({
   // The per-user registry finds this result for `query <root>` wherever --out put it (registry.ts).
   recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
+  signal?.throwIfAborted();
   phase('list', 'start');
   // --exclude prunes directory names everywhere, as ingest does, so excluded trees are never planned.
   const excluded = new Set(opts.exclude);
-  const files = (await listFiles(root, emit, opts.file)).filter(
+  const files = (await listFiles(root, emit, opts.file, signal)).filter(
     p =>
       !p
         .split('/')
         .slice(0, -1)
         .some(d => excluded.has(d))
   );
+  writeFileAtomicSync(join(out, 'listing.json'), JSON.stringify(files));
   phase('list', 'done', { files: files.length });
+  signal?.throwIfAborted();
   phase('plan', 'start');
   const { snapshots: chunks, partitions } = planBuild(files, {
     whole: opts.whole,
@@ -877,39 +933,51 @@ async function buildPipeline({
     used: new Set(chunks.map(c => c.id)),
     cache: new RunCache(cache, emit),
   };
-  // The language servers start while the graph is read; the LSP phase then finds them ready.
-  if (opts.lsp !== 'off' && contract.lspBatch !== null && !signal?.aborted)
-    void warmLanguageServers(
-      root,
-      chunks.map(c => c.path),
-      files
-    );
-  phase('graph', 'start', { total: chunks.length });
-  await buildAll(ctx);
-  phase('graph', 'done', { built: ctx.datas.size, total: chunks.length });
-  if (chunks.length && !ctx.datas.size)
-    throw new Error(
-      `No chunk was built: ${chunks.map(c => `${c.id}: ${c.error}`).join('; ')}`
-    );
-  phase('stitch', 'start');
-  const D = stitchPhase(ctx);
-  phase('stitch', 'done', {
-    crossImports: D.coverage.crossChunkImports,
-    crossCalls: D.coverage.crossChunkCalls,
-  });
-  const briefs = await finishRun(D, ctx, phase, {
-    run: opts.lsp !== 'off',
-    note: '--lsp off',
-  });
-  emit({
-    type: 'done',
-    ms: Date.now() - t0,
-    data: join(out, 'data.json'),
-    brief: briefs.brief,
-    coverage: D.coverage,
-    cache: ctx.cache!.summary(),
-  });
-  return D;
+  let warmup: Promise<void> | undefined;
+  try {
+    // The language servers start while the graph is read; the LSP phase then finds them ready.
+    if (opts.lsp !== 'off' && contract.lspBatch !== null && !signal?.aborted)
+      warmup = warmLanguageServers(
+        root,
+        chunks.map(c => c.path),
+        files
+      ).catch(() => undefined);
+    phase('graph', 'start', { total: chunks.length });
+    await buildAll(ctx);
+    signal?.throwIfAborted();
+    phase('graph', 'done', { built: ctx.datas.size, total: chunks.length });
+    if (chunks.length && !ctx.datas.size)
+      throw new Error(
+        `No chunk was built: ${chunks.map(c => `${c.id}: ${c.error}`).join('; ')}`
+      );
+    phase('stitch', 'start');
+    const D = stitchPhase(ctx);
+    phase('stitch', 'done', {
+      crossImports: D.coverage.crossChunkImports,
+      crossCalls: D.coverage.crossChunkCalls,
+    });
+    signal?.throwIfAborted();
+    const briefs = await finishRun(D, ctx, phase, {
+      run: opts.lsp !== 'off',
+      note: '--lsp off',
+    });
+    emit({
+      type: 'done',
+      ms: Date.now() - t0,
+      data: join(out, 'data.json'),
+      brief: briefs.brief,
+      coverage: D.coverage,
+      cache: ctx.cache!.summary(),
+    });
+    return D;
+  } finally {
+    if (signal?.aborted) {
+      await closeStdioWorker().catch(() => undefined);
+    }
+    if (warmup) {
+      await warmup;
+    }
+  }
 }
 
 // Per-file metrics as columns aligned to one id list, weighted edges as index columns: compact for the stream.
@@ -954,10 +1022,18 @@ export function metricsEvent(D: MeasuredGraph) {
   };
 }
 
+/** Validates that `file` is a root-relative path inside `root` without parent-directory or symlink escape. */
+export function safeRelativeFile(root: string, file: string): string {
+  if (!file || file.includes('\0') || isAbsolute(file))
+    throw new Error('file must be a relative path inside the run root');
+  return safeContainedFile(root, file, 'file').rel;
+}
+
 // On-demand AST outline of one file (astSearch symbols, every page).
 export async function astOutline(root: string, file: string) {
+  const safe = safeRelativeFile(root, file);
   const pages = await pagedTool('astSearch', {
-    queries: [{ operation: 'symbols', path: join(root, file) }],
+    queries: [{ operation: 'symbols', path: join(root, safe) }],
   });
   const error = pages
     .flatMap(p => p.results ?? [])
@@ -981,9 +1057,10 @@ export async function lspQuery(
   root: string,
   { file, symbolName, line, operation }: LspQuestion
 ) {
+  const safe = safeRelativeFile(root, file);
   const base = await nativeWorkspaceRoot();
   const pages = await pagedTool('lspSearch', {
-    queries: [{ operation, path: join(root, file), symbolName, line }],
+    queries: [{ operation, path: join(root, safe), symbolName, line }],
   });
   const rows = rowsOf<NonNullable<LspData['files']>[number]>(
     pages,

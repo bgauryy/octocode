@@ -139,3 +139,31 @@ test('concurrent exact host initialization resolves one identity and only one li
   await clients[borrower].close();assert.ok(f.cli('peers').items.some((x:JsonRecord)=>x.id===bindings[owner].session));
   await clients[owner].close();assert.equal(f.cli('peers').items.length,1);
 });
+
+test('--auto-session bootstraps deterministic (workspace, ppid) session and exposes all 5 grouped tools on first tools/list', {timeout:30000}, async t => {
+  const f=fixture(t), client=await connect(t,f,['--auto-session']);
+  const listed=await client.request('tools/list');
+  assert.deepEqual(
+    listed.tools.map((x:JsonRecord)=>x.name),
+    ['agents','messages','leases','documents','records'],
+  );
+  const peers=value(await client.call('agents',{type:'list',input:{}}));
+  assert.equal(peers.items.length,1);
+  assert.match(peers.items[0].name,/^agent-\d+$/);
+  await client.close();
+});
+
+test('join emits 60s TTL hint and path-lease conflicts report holder agentId, task, and expiresAt', t => {
+  const f=fixture(t);
+  const alice=f.cli('join',{name:'alice',vendor:'claude',task:'refactoring leases.ts'});
+  assert.ok(Array.isArray(alice.hints) && alice.hints.some((h:string)=>h.includes('60s') && h.includes('--auto-session')));
+  const bob=f.cli('join',{name:'bob',vendor:'codex',task:'waiting on leases.ts'});
+  const locked=f.cli('lock',{path:'src/leases.ts',reasoning:'owning lease refactor'},alice.id);
+  assert.equal(locked.ok,true);
+  const conflict=f.cli('lock',{path:'src/leases.ts',reasoning:'concurrent edit check'},bob.id);
+  assert.equal(conflict.ok,false);
+  assert.equal(conflict.owner.id,alice.id);
+  assert.equal(conflict.owner.agentId,alice.id);
+  assert.equal(conflict.owner.task,'refactoring leases.ts');
+  assert.equal(typeof conflict.owner.expiresAt,'number');
+});

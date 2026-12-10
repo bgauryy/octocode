@@ -295,11 +295,12 @@ fn match_string_defaults_to_the_contract_context_and_one_page_of_hit_files() {
     assert_eq!(file_page_size(&explicit, true), 5);
 }
 
-/// A `matchString` file row counts the hits its window shows
-/// (`matchCount`), so "every hit shown" is checkable; a row the needle
-/// matched by path only carries none.
+/// A `matchString` file row counts its file's hits (`matchCount`) on the
+/// window that starts its patch, even when that window is cut: a reader of
+/// page 1 knows how many hits the walk holds. A row the needle matched by
+/// path only carries none, and a window that continues a file states none.
 #[test]
-fn history_b_match_string_rows_count_the_hits_they_show() {
+fn history_b_match_string_rows_count_the_files_hits_where_the_patch_starts() {
     let patch =
         "@@ -1,9 +1,9 @@ fn f\n a\n-old needle\n+new needle\n b\n c\n d\n e\n f\n+NEEDLE again\n";
     let query = patch_request(json_fixture(
@@ -317,7 +318,6 @@ fn history_b_match_string_rows_count_the_hits_they_show() {
     );
     assert_eq!(page.rows[0]["matchCount"], 3, "{}", page.rows[0]);
     assert!(page.rows[1].get("matchCount").is_none(), "{}", page.rows[1]);
-    // A window cut between hits counts only the hits it shows.
     let shown = |offset: usize| {
         let query = with_budget(
             patch_request(
@@ -326,21 +326,21 @@ fn history_b_match_string_rows_count_the_hits_they_show() {
             75,
         );
         let page = shape_patch_page(vec![file("hit.rs", patch)], &query);
-        (
-            page.rows[0]["matchCount"].as_u64().unwrap_or(0),
-            page.cursor,
-        )
+        (page.rows[0].get("matchCount").cloned(), page.cursor)
     };
     let (first, cursor) = shown(0);
-    let mut total = first;
+    assert_eq!(
+        first,
+        Some(json!(3)),
+        "the cut first window states every hit"
+    );
     let mut offset = cursor;
+    assert!(offset.is_some(), "the first window is cut");
     while let Some(at) = offset {
         let (count, next) = shown(at);
-        total += count;
+        assert_eq!(count, None, "a continuing window restates no count");
         offset = next;
     }
-    assert!(first < 3, "the first window is cut: {first}");
-    assert_eq!(total, 3);
 }
 
 /// A long patch line keeps every keyword window at the keyword itself,

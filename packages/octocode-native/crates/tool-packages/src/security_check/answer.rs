@@ -951,11 +951,7 @@ fn withdrawn_clause(withdrawn: &[(String, String)]) -> String {
 /// dispute warning says to read its ranges, and the row does not hold it. A
 /// listed record needs none: the `details` view states each one whole, and
 /// the summary names the view that does.
-pub(super) fn read_disputing(
-    data: &mut Value,
-    results: &[SourceResult],
-    brief: &Map<String, Value>,
-) {
+pub(super) fn read_disputing(data: &mut Value, results: &[SourceResult]) {
     let listed = results
         .iter()
         .flat_map(|result| &result.advisories)
@@ -971,7 +967,7 @@ pub(super) fn read_disputing(
             ids.push(id);
         }
     }
-    advisory_calls(data, "readDisputing", &ids, brief, false);
+    advisory_calls(data, "readDisputing", &ids, false);
 }
 
 /// Ready `advisory` calls under `{key}{index}`, one row per id the published
@@ -980,18 +976,12 @@ pub(super) fn read_disputing(
 /// call could carry it. `needed`: the row names these records and states
 /// nothing else of them, so their reads stay on an answer
 /// ([`Continuation::required`]).
-pub(super) fn advisory_calls(
-    data: &mut Value,
-    key: &str,
-    ids: &[&str],
-    brief: &Map<String, Value>,
-    needed: bool,
-) {
+pub(super) fn advisory_calls(data: &mut Value, key: &str, ids: &[&str], needed: bool) {
     let rows = ids
         .iter()
         .map(|id| {
             // The read of a record whole: the advisory operation's `details`.
-            let mut row = super::summary::with_details(brief.clone());
+            let mut row = super::summary::with_details(Map::new());
             row.insert("operation".into(), json!("advisory"));
             row.insert("id".into(), json!(id));
             Value::Object(row)

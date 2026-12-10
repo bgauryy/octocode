@@ -163,3 +163,62 @@ fn several_terms_without_case_judge_only_files_whose_bytes_match() {
     assert!(files.is_empty(), "{files:?}");
     assert_eq!(judged, ["other.rs", "plain.txt"], "{judged:?}");
 }
+
+/// Page 1 of a traversal walk over a large scope reads only the files its
+/// page needs, each once: no count of the whole scope runs beside it. It
+/// states what it read (no totals, a floor of rows) and offers the count of
+/// the whole scope as a call.
+#[test]
+fn page_one_of_a_large_scope_reads_only_its_page() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    let root = root.path().canonicalize().expect("root");
+    let files = 600;
+    for file in 0..files {
+        fs::write(
+            root.join(format!("f{file:04}.rs")),
+            format!("pub fn needle_{file}() {{}}\n"),
+        )
+        .expect("fixture");
+    }
+    let judged = || {
+        crate::local_search::executor::JUDGED_PATHS
+            .lock()
+            .expect("judged log")
+            .iter()
+            .filter(|path| path.starts_with(&root))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let before = judged().len();
+    let (policy, _) = policy_for(&root);
+    let request = ls_query(
+        json!({"path": root.to_string_lossy().into_owned(), "matchString": ["needle"]}),
+        None,
+    );
+    let row = search_in(&request, &policy, &ContentSecurity::new(), Some(6_000))
+        .expect("page 1")
+        .to_row()
+        .expect("row");
+    let read = judged().len() - before;
+    let listed = row["files"].as_array().expect("files").len();
+    assert!(listed > 0 && listed < files, "{row}");
+    // The walk's workers read ahead of its commit by a few files: never the
+    // scope, which a count of it beside the page would read whole.
+    assert!(
+        read < files / 4,
+        "page 1 read {read} files to list {listed}: {row}"
+    );
+    assert!(row.get("matchCount").is_none(), "{row}");
+    let calls = row["next"]
+        .as_object()
+        .into_iter()
+        .flat_map(|calls| calls.values())
+        .chain(row["related"].as_array().into_iter().flatten())
+        .collect::<Vec<_>>();
+    let count = calls
+        .iter()
+        .find(|call| call["input"]["queries"][0]["view"] == "countMatches")
+        .map(|call| call["input"]["queries"][0].clone())
+        .expect("the whole-scope count is offered");
+    assert!(count.get("snapshot").is_none(), "{count}");
+}

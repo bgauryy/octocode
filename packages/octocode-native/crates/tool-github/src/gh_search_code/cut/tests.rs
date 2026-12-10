@@ -32,11 +32,17 @@ fn numbers(lines: &[String]) -> BTreeSet<u32> {
     lines.iter().map(|line| number(line)).collect()
 }
 
-/// The lines `read` (a ghGetFileContent continuation) lists of `text`, as
-/// the shared source view serves it, and the hit lines among them.
-fn read_lines(read: &serde_json::Value, text: &str) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let row = read["input"]["queries"][0].clone();
-    let query: GhGetFileContentQuery = serde_json::from_value(row).expect("an executable read");
+/// The lines `read` (a ghGetFileContent read) lists of `text`, as the
+/// shared source view serves it, and the hit lines among them.
+fn read_lines(read: &GhGetFileContentQuery, text: &str) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let read = &serde_json::to_value(read).expect("a read row");
+    octocode_runtime_base::contracts::validate_saved(
+        "ghGetFileContent",
+        json!({"queries": [read]}),
+    )
+    .unwrap_or_else(|error| panic!("an executable read: {error:?}: {read}"));
+    let query: GhGetFileContentQuery =
+        serde_json::from_value(read.clone()).expect("an executable read");
     let page = process_fetched_content(
         &local_query(&query).expect("local query"),
         text.as_bytes(),
@@ -109,10 +115,13 @@ fn every_run_and_its_read_list_each_line_once() {
             let listing = numbers(lines);
             for start in 0..hits.len() {
                 for end in start + 1..=hits.len() {
-                    let cut = Cut { start, end };
+                    let cut = Cut::run(start, end);
                     let label = format!("{hits:?} {window:?} {start}..{end}");
                     let Some((listed, unlisted)) = cut.apply(&whole, window) else {
-                        assert!(cut.whole(matched), "{label}: only a whole run lists all");
+                        assert!(
+                            start == 0 && end == hits.len(),
+                            "{label}: only a whole run lists all"
+                        );
                         continue;
                     };
                     let FileHits::Lines {
@@ -125,7 +134,11 @@ fn every_run_and_its_read_list_each_line_once() {
                     };
                     assert_eq!(shown_hits.as_slice(), &hits[start..end], "{label}");
                     let read = unlisted_read(&query, row, SHA, &unlisted).expect("read");
-                    assert_eq!(read["input"]["queries"][0]["ref"], SHA, "{label}");
+                    assert_eq!(
+                        serde_json::to_value(&read).expect("row")["ref"],
+                        SHA,
+                        "{label}"
+                    );
                     let (rest, rest_hits) = read_lines(&read, &text);
                     let shown = numbers(shown);
                     assert!(shown.is_disjoint(&rest), "{label}: {shown:?} and {rest:?}");
@@ -162,6 +175,170 @@ fn a_run_holds_its_count_and_the_anchor() {
             let anchor = matched.iter().position(|&hit| hit == best).unwrap_or(0);
             if anchor < count {
                 assert_eq!(cut.start, 0, "{best} {count}");
+            }
+        }
+    }
+}
+
+/// With several keywords, a cut of any size lists the hits holding every
+/// keyword before any holding only some (a run of them around the anchor,
+/// then all of them and some of the rest), and its read lists every other
+/// line of the file's listing once, whatever the context.
+#[test]
+fn a_ranked_cut_lists_every_term_hits_first_and_its_read_the_rest_once() {
+    let line_count = 60;
+    // Each hit's line, and whether it holds both keywords.
+    let layouts: [&[(u32, bool)]; 4] = [
+        &[
+            (3, false),
+            (6, true),
+            (9, false),
+            (12, false),
+            (30, true),
+            (31, false),
+            (32, true),
+            (50, false),
+            (58, true),
+        ],
+        &[
+            (1, false),
+            (2, true),
+            (3, false),
+            (4, true),
+            (5, false),
+            (6, false),
+        ],
+        &[
+            (10, true),
+            (20, false),
+            (30, false),
+            (40, false),
+            (50, false),
+            (60, true),
+        ],
+        &[
+            (2, true),
+            (4, false),
+            (5, true),
+            (9, false),
+            (15, true),
+            (16, false),
+            (22, true),
+            (59, false),
+            (60, true),
+        ],
+    ];
+    let keywords = ["Alpha".to_owned(), "Beta".to_owned()];
+    let row = json!({"owner": "a", "repo": "b", "path": "src/hits.rs"});
+    let row = row.as_object().expect("row");
+    for layout in layouts {
+        let text = (1..=line_count)
+            .map(|line| match layout.iter().find(|(hit, _)| *hit == line) {
+                Some((_, true)) => format!("let at_{line} = Alpha(Beta({line}));\n"),
+                Some(_) if line % 2 == 0 => format!("let at_{line} = Alpha({line});\n"),
+                Some(_) => format!("let at_{line} = Beta({line});\n"),
+                None => format!("let other_{line} = {line};\n"),
+            })
+            .collect::<String>();
+        let hits = layout.iter().map(|(hit, _)| *hit).collect::<Vec<_>>();
+        let all_every = layout
+            .iter()
+            .filter(|(_, every)| *every)
+            .map(|(hit, _)| *hit)
+            .collect::<BTreeSet<_>>();
+        for (before, after) in [(0, 0), (1, 1), (2, 0), (0, 3), (5, 5)] {
+            let window = Window { before, after };
+            let query: GhSearchCodeQuery = serde_json::from_value(json!({
+                "owner": "a", "repo": "b", "keywords": keywords,
+                "contextLines": {"before": before, "after": after}
+            }))
+            .expect("query");
+            let whole = scan(
+                text.as_bytes(),
+                "src/hits.rs",
+                &keywords,
+                "",
+                window,
+                &Passthrough,
+            );
+            let FileHits::Lines {
+                lines,
+                matched,
+                subsets,
+                best,
+                ..
+            } = &whole
+            else {
+                panic!("hits: {whole:?}");
+            };
+            let partial = &subsets.partial;
+            assert_eq!(matched, &hits);
+            assert_eq!(
+                partial.iter().copied().collect::<BTreeSet<_>>(),
+                hits.iter()
+                    .copied()
+                    .filter(|hit| !all_every.contains(hit))
+                    .collect::<BTreeSet<_>>(),
+                "{layout:?}: the hits holding only some keywords"
+            );
+            assert!(all_every.contains(best), "{layout:?}: anchored on {best}");
+            let listing = numbers(lines);
+            let ranked = Ranked::new(matched, partial, *best);
+            for count in 1..hits.len() {
+                let label = format!("{layout:?} {window:?} {count}");
+                let cut = ranked.cut(count);
+                let (listed, unlisted) = cut
+                    .apply(&whole, window)
+                    .unwrap_or_else(|| panic!("{label}: a cut lists part"));
+                let FileHits::Lines {
+                    lines: shown,
+                    matched: shown_hits,
+                    subsets: shown_subsets,
+                    ..
+                } = &listed
+                else {
+                    panic!("{label}: a cut lists lines");
+                };
+                let shown_partial = &shown_subsets.partial;
+                assert_eq!(shown_hits.len(), count, "{label}: {cut:?}");
+                let shown_every = shown_hits
+                    .iter()
+                    .copied()
+                    .filter(|hit| all_every.contains(hit))
+                    .collect::<BTreeSet<_>>();
+                if count <= all_every.len() {
+                    assert_eq!(shown_every.len(), count, "{label}: every-term hits only");
+                } else {
+                    assert_eq!(shown_every, all_every, "{label}: every-term hits first");
+                }
+                assert!(
+                    shown_hits.contains(best),
+                    "{label}: the anchor stays listed"
+                );
+                assert_eq!(
+                    shown_partial,
+                    &shown_hits
+                        .iter()
+                        .copied()
+                        .filter(|hit| partial.contains(hit))
+                        .collect::<Vec<_>>(),
+                    "{label}"
+                );
+                let read = unlisted_read(&query, row, SHA, &unlisted).expect("read");
+                let (rest, rest_hits) = read_lines(&read, &text);
+                let shown = numbers(shown);
+                assert!(shown.is_disjoint(&rest), "{label}: {shown:?} and {rest:?}");
+                assert_eq!(
+                    shown.union(&rest).copied().collect::<BTreeSet<_>>(),
+                    listing,
+                    "{label}: every listed line, once"
+                );
+                let unlisted_hits = hits
+                    .iter()
+                    .filter(|hit| !shown_hits.contains(hit))
+                    .copied()
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(rest_hits, unlisted_hits, "{label}: the read's hits");
             }
         }
     }

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { HARNESS, HarnessError, checkManifest, checkPins, codePoints, expandIds, fill, loadManifest, pool, questionText, removeTree, seeded, shuffled } from './lib.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { HARNESS, HarnessError, REPO, checkManifest, checkPins, codePoints, expandIds, fill, loadManifest, pool, questionText, realGh, removeTree, seeded, sessionEnv, shuffled, stopSessionProcesses, wrapperBin } from './lib.mjs';
 import { roundIn, scratch } from './testing.mjs';
 
 test('expandIds expands ranges, lists and "all"', () => {
@@ -11,6 +12,31 @@ test('expandIds expands ranges, lists and "all"', () => {
   assert.deepEqual(expandIds('all', ['A', 'B']), ['A', 'B']);
   assert.throws(() => expandIds('all'), HarnessError);
   assert.throws(() => expandIds('Q5-Q1'), HarnessError);
+});
+
+test('a session env names no folder of this repository and no Octocode, GitHub or host setting', () => {
+  const outside = path.join(path.dirname(REPO), 'elsewhere');
+  const base = {
+    HOME: '/home/u',
+    PWD: REPO,
+    OLDPWD: path.join(REPO, 'packages'),
+    IDE_WORKSPACE_PATH: REPO,
+    PATH: [path.join(REPO, 'node_modules', '.bin'), '/usr/bin', outside].join(path.delimiter),
+    OCTOCODE_HOME: '/x',
+    GITHUB_TOKEN: 't',
+    CLAUDECODE: '1',
+  };
+  const env = sessionEnv(base);
+  assert.deepEqual(Object.keys(env).toSorted(), ['HOME', 'PATH']);
+  assert.deepEqual(env.PATH.split(path.delimiter), ['/usr/bin', outside]);
+  assert.ok(Object.values(env).every(value => !value.includes(REPO)));
+});
+
+test('"scratch" moves session homes and configs out of the repository', () => {
+  const base = { round: 'r', neutralCwd: '~/n', arms: { a: { kind: 'shell', instruction: 'x' } }, sets: { s: { questions: 'q', ids: 'Q1', arms: { a: 'all' } } } };
+  assert.equal(checkManifest(base).scratch, path.join(REPO, '.octocode', 'tmp', 'r'));
+  assert.equal(checkManifest({ ...base, scratch: '/bench/scratch' }).scratch, '/bench/scratch');
+  assert.throws(() => checkManifest({ ...base, scratch: '' }), /"scratch"/);
 });
 
 test('codePoints counts a character outside the BMP once', () => {
@@ -100,6 +126,57 @@ test('removeTree removes a tree whose directories are read-only (a Go module cac
     removeTree(path.join(dir, 'home'));
     assert.equal(fs.existsSync(path.join(dir, 'home')), false);
   } finally {
+    cleanup();
+  }
+});
+
+test('the gh wrapper is a runnable copy beside its own package.json, and realGh skips it on PATH', () => {
+  const { dir, cleanup } = scratch('wrapper-bin');
+  try {
+    const bin = wrapperBin({ scratch: dir });
+    const gh = path.join(bin, 'gh');
+    assert.equal(fs.lstatSync(gh).isSymbolicLink(), false);
+    assert.deepEqual(fs.readFileSync(gh), fs.readFileSync(path.join(HARNESS, 'gh-readonly')));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bin, 'package.json'), 'utf8')), { type: 'module' });
+    const real = path.join(dir, 'real', 'gh');
+    fs.mkdirSync(path.dirname(real));
+    fs.writeFileSync(real, '#!/bin/sh\necho real\n');
+    fs.chmodSync(real, 0o755);
+    assert.equal(realGh({ PATH: [bin, path.dirname(real)].join(path.delimiter) }), real);
+    const refused = spawnSync(gh, ['repo', 'delete', 'o/r'], { encoding: 'utf8', env: { ...process.env, BENCH_GH_REAL: real } });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /refused/);
+    const read = spawnSync(gh, ['api', 'repos/o/r'], { encoding: 'utf8', env: { ...process.env, BENCH_GH_REAL: real } });
+    assert.equal(read.stdout, 'real\n');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a session\'s leftovers under its own HOME are stopped, and only they', async () => {
+  // v20's daemon idles for minutes after its session and its language servers keep writing under the session's
+  // HOME: removing that folder under a live writer failed a round (2026-12-02, ENOTEMPTY).
+  const { dir, cleanup } = scratch('leftovers');
+  const keep = ['-e', 'setInterval(() => {}, 1000)'];
+  const mine = spawn(process.execPath, keep, { env: { ...process.env, HOME: path.join(dir, 'home') }, stdio: 'ignore', detached: true });
+  const other = spawn(process.execPath, keep, { env: { ...process.env, HOME: path.join(dir, 'home-other') }, stdio: 'ignore', detached: true });
+  await Promise.all([mine, other].map(child => new Promise(resolve => child.once('spawn', resolve))));
+  const alive = pid => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const stopped = await stopSessionProcesses({ HOME: path.join(dir, 'home') });
+    assert.deepEqual(stopped, [mine.pid]);
+    assert.equal(alive(mine.pid), false);
+    assert.equal(alive(other.pid), true);
+    assert.deepEqual(await stopSessionProcesses({ HOME: path.join(dir, 'home') }), []);
+  } finally {
+    for (const child of [mine, other]) if (alive(child.pid)) process.kill(child.pid, 'SIGKILL');
     cleanup();
   }
 });

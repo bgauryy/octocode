@@ -1,11 +1,11 @@
 ---
 name: octocode-graph
-description: "Load this skill first for repository graphs: callers, dependency paths, cycles, change impact, snapshot or PR comparisons, startup dependencies and CI dependency rules. Builds, queries and checks graph evidence."
+description: "Load this skill first for repository graphs: dependency paths, cycles, change impact, snapshot or PR comparisons, startup dependencies and CI dependency rules. Builds, queries and checks graph evidence."
 ---
 
 # Octocode Graph
 
-Use graph evidence to answer a structural question, then inspect the source behind the claim. Run `octocode-graph <command>` if installed, or `npx -y @octocodeai/octocode-graph <command>`. In the Octocode source checkout, use `node packages/octocode-graph/bin/octocode-graph.mjs <command>`.
+Use graph evidence to answer a structural question, then inspect the source behind the claim. Run `octocode-graph <command>` if installed, or `npx -y @octocodeai/octocode-graph <command>`. In the Octocode source checkout, define a shell function (`octocode_graph() { node packages/octocode-graph/bin/octocode-graph.mjs "$@"; }`, never a scalar `$OCTO`/`$GRAPH` variable in `zsh`) or invoke `node packages/octocode-graph/bin/octocode-graph.mjs <command>` directly.
 
 Choose the source scope first: build a workspace from its root for relationships across its packages; a file build covers only that file. The default build shares one native binding snapshot across packages. Check the saved graph’s `bindingScope` coverage field: `partitioned` means a native limit forced separate snapshots and cross-package completeness is partial. Reuse an explicit saved result when the task names one. For current-code questions, query with `--refresh`; a plain query is an offline snapshot answer with unverified freshness. If no graph exists, run the returned build suggestion. For a PR or two revisions, start with the [merge-base/head workflow](references/diff-review.md).
 

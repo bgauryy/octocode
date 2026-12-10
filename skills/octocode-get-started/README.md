@@ -25,14 +25,14 @@ For research once set up, use `octocode-research`.
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-get-started --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-get-started --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
 - `--global` installs for every project, and `--dry-run` previews the install.
 - See the [skills overview](https://github.com/bgauryy/octocode/blob/main/skills/README.md) and the [CLI guide](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_CLI.md).
 
-To try Octocode without the skill: `npx -y octocode-mcp --version`. For a global CLI, run `npm install -g octocode-mcp` and drop `npx -y`.
+To try Octocode without the skill: `npx -y @octocodeai/octocode-mcp --version`. For a global CLI, run `npm install -g @octocodeai/octocode-mcp` and drop `npx -y`.
 
 ## Requirements
 
@@ -52,7 +52,7 @@ The agent walks you through these settings. Full list: [configuration](https://g
 |---|---|---|
 | `OCTOCODE_ENABLE_LOCAL` (`local.enabled`) | Lists the tools that search and read code on this machine. Install writes it with `--enable-local true`. | `false` |
 | `OCTOCODE_TOOLS_PRESET` (`tools.preset`) | Picks a whole tool set: `default`, `full`, `local` or `github`. It overrides the other tool settings. Install takes `--preset full\|local\|github`. | `default` |
-| `WORKSPACE_ROOT` (`local.workspaceRoot`) | Absolute project path for local reads when the client starts the server elsewhere. Project settings still come from the launch directory. | the working directory |
+| `WORKSPACE_ROOT` (`local.workspaceRoot`) | Absolute project path for local reads when the client starts the server elsewhere. Workspace settings are still loaded from the server's launch folder. | the working directory |
 | `OCTOCODE_ENABLE_CLONE` (`tools.enableClone`) | Lists `ghCloneRepo` in MCP; needs local tools, Git and persistent storage. | `false` |
 | `OCTOCODE_ENABLE_SECURITY` (`tools.enableSecurity`) | Lists `securityCheck` in MCP. It sends each public package name and version to OSV (api.osv.dev). | `false` |
 | `OCTOCODE_TYPESAFE_KEY` (`classification.api`) | Turns on `clasify` and read-tool classifiers in the CLI and MCP. A classification call sends evidence to the provider and can cost money. | not set |
@@ -67,17 +67,17 @@ Graphs are not an `octocode-mcp` setting. Add the separate server as its own MCP
 
 Settings, highest priority first: process environment or the `env` block of your MCP entry → project `<project>/.octocode/.env` → home `~/.octocode/.env` (or `$OCTOCODE_HOME/.env`) → project `.octocoderc` → home `.octocoderc` → default.
 
-API keys (`GH_TOKEN`, `GITHUB_TOKEN`, and the skills' search and scraping keys) use another order: process environment → home `.env` → project `.env`, so a repository cannot replace your key. Some values are home-only, so a cloned repository cannot set them at all; `OCTOCODE_TYPESAFE_KEY` is one. Run `npx -y octocode-mcp config list` to see each effective value and its source, and `config home` to find the active home. Details: [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md).
+API keys (`GH_TOKEN`, `GITHUB_TOKEN`, and the skills' search and scraping keys) use another order: process environment → home `.env` → project `.env`, so a repository cannot replace your key. Some values are home-only, so a cloned repository cannot set them at all; `OCTOCODE_TYPESAFE_KEY` is one. Run `npx -y @octocodeai/octocode-mcp config list` to see each effective value and its source, and `config home` to find the active home. Details: [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md).
 
 For GitHub credentials, Octocode checks process tokens, home `.env`, project `.env`, the saved device login, the OS credential store, then the `gh` login. Run `auth status --json` to see the `tokenSource`. Details: [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md).
 
 ### Set a value
 
 ```sh
-npx -y octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin   # you enter the secret; saved to the home .env
-npx -y octocode-mcp config set tools.enableClone true          # a non-secret setting
-npx -y octocode-mcp config check OCTOCODE_TYPESAFE_KEY         # exit 0 when set; never prints the value
-npx -y octocode-mcp config unset OCTOCODE_TYPESAFE_KEY         # remove it
+npx -y @octocodeai/octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin   # you enter the secret; saved to the home .env
+npx -y @octocodeai/octocode-mcp config set tools.enableClone true          # a non-secret setting
+npx -y @octocodeai/octocode-mcp config check OCTOCODE_TYPESAFE_KEY         # exit 0 when set; never prints the value
+npx -y @octocodeai/octocode-mcp config unset OCTOCODE_TYPESAFE_KEY         # remove it
 ```
 
 `config check` shows a key is present, not that it works. Get a classification key from [TypeSafe](https://docs.typesafe.ai/introduction). A saved `GH_TOKEN` sits in plain text in the home `.env`; `auth login` avoids that.
@@ -88,9 +88,9 @@ A working setup, then a short report. It names the interface, the project and th
 
 | Step | Command | Pass when |
 |---|---|---|
-| CLI | `npx -y octocode-mcp --version` | A version prints. |
-| Sign-in | `npx -y octocode-mcp auth login`, then `auth status --json` | `verification` is `verified`, with the expected `hostname` and `username`. |
-| MCP entry | `npx -y octocode-mcp install --list`, then `install --ide <client-id> --check` | The client shows an Octocode entry. |
+| CLI | `npx -y @octocodeai/octocode-mcp --version` | A version prints. |
+| Sign-in | `npx -y @octocodeai/octocode-mcp auth login`, then `auth status --json` | `verification` is `verified`, with the expected `hostname` and `username`. |
+| MCP entry | `npx -y @octocodeai/octocode-mcp install --list`, then `install --ide <client-id> --check` | The client shows an Octocode entry. |
 | End to end | Ask the client: "Use Octocode to read the first line of README.md." | It calls `localFetch` and returns the line. |
 
 Add `--scope workspace` to `install` for a project entry where the client supports it, and `--dry-run` to preview. If your client has no ID, use the [stdio configuration](references/configure.md#manual-mcp-configuration):
@@ -120,9 +120,9 @@ This skill writes no reports.
 ### Add skills
 
 ```sh
-npx -y octocode-mcp skill list
-npx -y octocode-mcp skill install <name> --platform <platform> --project-dir .   # or --global
-npx -y octocode-mcp skill check <name>
+npx -y @octocodeai/octocode-mcp skill list
+npx -y @octocodeai/octocode-mcp skill install <name> --platform <platform> --project-dir .   # or --global
+npx -y @octocodeai/octocode-mcp skill check <name>
 ```
 
 Use `skill info <name>` to see a skill's requirements before you add keys.

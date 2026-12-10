@@ -178,7 +178,7 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
                         "files": [
                             {
                                 "path": "a.rs",
-                                "matches": [{"line": 26, "value": "25\tuse a;\n26\tuse b;"}]
+                                "matches": [{"line": 26, "value": "25-\tuse a;\n26\tuse b;"}]
                             }
                         ]
                     }
@@ -186,6 +186,12 @@ fn a_continuation_prints_in_the_line_format_of_the_request_it_continued() {
             ]
         }"#,
     );
+    // The value as the tool publishes it: its hit `N:`, its context `N-`.
+    let mut page = page;
+    let value = &mut page["results"][0]["data"]["files"][0]["matches"][0]["value"];
+    *value =
+        octocode_runtime_base::response::numbered::fixture_rows(value.as_str().expect("value"))
+            .into();
     let printed = |continued: Option<serde_json::Value>| {
         Printed::finish(
             "localSearch",
@@ -688,4 +694,40 @@ fn root_help_names_every_request_field_of_the_contract() {
             super::ROOT_HELP_HEAD
         );
     }
+}
+
+#[test]
+fn missing_subcommand_under_json_produces_structured_invalid_input_envelope() {
+    let err = clap::Command::new("octocode-mcp")
+        .arg(
+            clap::Arg::new("json")
+                .long("json")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .subcommand(clap::Command::new("sub").arg_required_else_help(true))
+        .try_get_matches_from(["octocode-mcp", "--json", "sub"])
+        .expect_err("subcommand with arg_required_else_help and --json");
+    assert_eq!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let envelope = super::parse::clap_error_envelope(&err);
+    assert_eq!(envelope["errorCode"], "invalidInput", "{envelope}");
+    assert!(
+        envelope["error"]
+            .as_str()
+            .is_some_and(|msg| !msg.is_empty()),
+        "{envelope}"
+    );
+    assert_eq!(
+        super::parse::parse_args_on(
+            ["octocode-mcp", "--json"],
+            super::parse::Terminals {
+                stdin: true,
+                stdout: true,
+            },
+        )
+        .err(),
+        Some(2)
+    );
 }

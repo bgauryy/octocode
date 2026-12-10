@@ -57,7 +57,7 @@ impl Scope {
         if let Some(known) = self.dependents.get() {
             return Ok(known);
         }
-        let global = self.global_ignore;
+        let global = self.global_ignore.clone();
         let (root, server_root, anchor, extension, discovery) = (
             PathBuf::from(&self.root),
             super::paths::canonical_root(server_root),
@@ -93,7 +93,7 @@ impl Scope {
 
 /// Reads kept by scope root, server root, anchor directory and extension;
 /// each says what it read, so a later request serves it while that holds.
-static KEPT: PageMemo<Proven<Dependents>> = PageMemo::new();
+static KEPT: PageMemo<Proven<Dependents>> = PageMemo::reusable();
 
 /// The key already says what a read depends on.
 const ANY_POLICY: &str = "";
@@ -105,7 +105,7 @@ fn kept_or_read(
     server_root: &Path,
     anchor: &Path,
     extension: &str,
-    discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: &octocode_lsp::config::LspDiscoveryOptions,
     global: octocode_engine::search::walk::GlobalIgnore,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Option<Dependents> {
@@ -133,7 +133,7 @@ fn kept_or_read(
         server_root,
         anchor,
         extension,
-        (discovery, global),
+        (discovery, global.clone()),
         stopped,
     )?;
     if let Some(proof) = read.and_then(|read| read.proof(root, global, started)) {
@@ -226,7 +226,7 @@ fn read_dependents(
     anchor: &Path,
     extension: &str,
     (discovery, global): (
-        &octocode_engine::lsp::config::LspDiscoveryOptions,
+        &octocode_lsp::config::LspDiscoveryOptions,
         octocode_engine::search::walk::GlobalIgnore,
     ),
     stopped: &(dyn Fn() -> bool + Sync),
@@ -240,7 +240,7 @@ fn read_dependents(
     let mut by_root = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
     // The one walk policy of every local tool: dependency and build output
     // and credential stores are never entered.
-    for entry in octocode_tools_shared::pruned_walk(root, std::iter::empty(), global)
+    for entry in octocode_tools_shared::pruned_walk(root, std::iter::empty(), global.clone())
         .build()
         .flatten()
     {
@@ -248,7 +248,7 @@ fn read_dependents(
             return None;
         }
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
-            read.enter(entry.path(), root, global);
+            read.enter(entry.path(), root, global.clone());
             continue;
         }
         let name = entry.file_name().to_string_lossy();
@@ -260,14 +260,12 @@ fn read_dependents(
             continue;
         };
         let probe = dir.join(format!("probe.{extension}"));
-        let own = octocode_engine::lsp::config::workspace_root_for_file(
-            &probe.to_string_lossy(),
-            discovery,
-        )
-        .map_or_else(
-            |_| dir.to_path_buf(),
-            |own| super::paths::canonical_root(&own),
-        );
+        let own =
+            octocode_lsp::config::workspace_root_for_file(&probe.to_string_lossy(), discovery)
+                .map_or_else(
+                    |_| dir.to_path_buf(),
+                    |own| super::paths::canonical_root(&own),
+                );
         read.watched.push(entry.path().to_path_buf());
         if own != server_root {
             by_root.entry(own).or_default().push(entry.into_path());

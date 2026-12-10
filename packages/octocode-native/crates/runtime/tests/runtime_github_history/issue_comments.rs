@@ -456,9 +456,9 @@ async fn issue_comment_pages_after_an_uneven_cut_still_fill_the_budget() {
         sizes.push(serde_json::to_string(&shown).expect("json").len());
         let page = &issue["sectionPagination"]["comments"];
         pages.push(page["offset"].as_u64().expect("page offset"));
-        input = issue["next"]["comments"]["input"]
+        input = output["next"]["input"]
             .is_object()
-            .then(|| issue["next"]["comments"]["input"].clone());
+            .then(|| output["next"]["input"].clone());
     }
     ids.sort_unstable();
     assert_eq!(ids, (0..TOTAL).collect::<Vec<_>>());

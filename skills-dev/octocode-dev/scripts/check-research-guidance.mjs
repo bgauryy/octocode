@@ -85,7 +85,7 @@ function validateSchema(schema, value, root, path = '$', errors = []) {
 
 /**
  * One documented CLI call on a line, as [match, tool, json]: `octocode-mcp <tool> '<json>'`, also run as
- * `npx -y octocode-mcp…` or the workspace build `node packages/octocode-mcp/dist/index.js`. A longer
+ * `npx -y @octocodeai/octocode-mcp…` or the workspace build `node packages/octocode-mcp/dist/index.js`. A longer
  * name such as `octocode-mcp-vscode` (the VS Code extension) is a different package.
  */
 function cliExample(line) {
@@ -199,7 +199,7 @@ if (args.includes('--self-test')) {
   ]) selfChecks.push({ name: `example validator: ${name}`, pass: (validateSchema(schema, value, schema).length === 0) === ok });
   for (const [name, line, tool] of [
     ['installed command', `octocode-mcp localSearch '{"queries":[]}'`, 'localSearch'],
-    ['npx command', `npx -y octocode-mcp ghSearchCode '{"queries":[]}'`, 'ghSearchCode'],
+    ['npx command', `npx -y @octocodeai/octocode-mcp ghSearchCode '{"queries":[]}'`, 'ghSearchCode'],
     ['workspace build', `node packages/octocode-mcp/dist/index.js lspSearch '{"queries":[]}'`, 'lspSearch'],
     ['a longer octocode-mcp-* name is not the command', `octocode-mcp-vscode localSearch '{"queries":[]}'`, undefined],
     ['a template slot is not a request', `octocode-mcp <tool> '{"cursor":"..."}'`, undefined],

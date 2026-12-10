@@ -17,10 +17,9 @@
 use octocode_github::{
     GitHubProvider, ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext,
 };
+use octocode_providers::scan::{sanitize_provider_json, sanitize_provider_text};
 use octocode_runtime_base::response::result::{ToolData, remove_nulls};
-use octocode_runtime_base::security::scan::{
-    ContentScan, sanitize_provider_json, sanitize_provider_text,
-};
+use octocode_runtime_base::security::scan::ContentScan;
 use serde::Deserialize as _;
 use serde_json::Value;
 use std::path::Path;
@@ -34,6 +33,7 @@ mod axis;
 mod body_match;
 mod commit;
 mod compare;
+mod exit;
 mod file_page;
 mod filter;
 mod graphql;
@@ -59,6 +59,7 @@ mod tests;
 mod text;
 mod util;
 mod window;
+mod workflow_run;
 
 /// Items per provider collection page when saved cursor state has no
 /// `pageSize`. Fresh patch-free inventory pages instead size themselves to
@@ -73,6 +74,53 @@ const DEFAULT_TEXT_WINDOW: usize =
 pub use graphql::{PullRequestWarm, warm_pull_requests};
 use octocode_contract_types::GhGetHistoryItemQuery;
 pub use output::Output;
+
+/// Movable ref `query` resolves unconditionally before its history read: a
+/// `compare` row's same-repo non-SHA `headRef`, or a `commit` row's non-SHA
+/// `ref` when filters or later pages span provider batches.
+pub fn warm_ref_target(query: &Value) -> Option<crate::gh_shared::WarmTarget> {
+    let item = GhGetHistoryItemQuery::deserialize(query).ok()?;
+    let owner = gh_get_history_item_query::owner(&item);
+    let repo = gh_get_history_item_query::repo(&item);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    match gh_get_history_item_query::operation(&item) {
+        ItemOperation::Compare => {
+            let head = gh_get_history_item_query::head(&item)?;
+            if head.contains(':') || octocode_github::is_full_sha(head) {
+                return None;
+            }
+            let target = crate::gh_shared::WarmTarget {
+                owner: owner.to_owned(),
+                repo: repo.to_owned(),
+                reference: Some(head.to_owned()),
+                path: String::new(),
+            };
+            target.resolves().then_some(target)
+        }
+        ItemOperation::Commit => {
+            let reference = gh_get_history_item_query::reference(&item)?;
+            if octocode_github::is_full_sha(reference) {
+                return None;
+            }
+            let spans = gh_get_history_item_query::page(&item).unwrap_or(1) > 1
+                || gh_get_history_item_query::has_file_filter(&item)
+                || gh_get_history_item_query::match_strings(&item).is_some();
+            if !spans {
+                return None;
+            }
+            let target = crate::gh_shared::WarmTarget {
+                owner: owner.to_owned(),
+                repo: repo.to_owned(),
+                reference: Some(reference.to_owned()),
+                path: String::new(),
+            };
+            target.resolves().then_some(target)
+        }
+        _ => None,
+    }
+}
 use sections::Section;
 use source::Source;
 
@@ -83,6 +131,7 @@ enum ItemOperation {
     Issue,
     Commit,
     Compare,
+    WorkflowRun,
 }
 
 /// A validated wire query plus runtime-only execution settings.
@@ -96,6 +145,10 @@ pub struct HistoryItemRequest {
     /// (`responseChars`) or the configured automatic page, shared by the
     /// rows of one call.
     pub auto_page_chars: Option<usize>,
+    /// Response chars the row's patch window may fill, as
+    /// [`window::fit_patches`] measured the rest of the row; `None`: the
+    /// row's whole share ([`window::patch_room`]).
+    pub(crate) patch_room: Option<usize>,
     /// File text at the pull request's head that widens `matchString` hunks
     /// past GitHub's diff context (read once per file and call).
     head_sources: Option<std::sync::Arc<patch::hunks::HeadSources>>,
@@ -119,6 +172,7 @@ impl HistoryItemRequest {
             public: serde_json::to_value(&query)?,
             query,
             auto_page_chars: None,
+            patch_room: None,
             head_sources: None,
             paths: None,
         })
@@ -167,6 +221,7 @@ impl HistoryItemRequest {
         row["headRef"] = serde_json::json!(head);
         let mut pinned = Self::from_row(row).map_err(|error| validation(&error.to_string()))?;
         pinned.auto_page_chars = self.auto_page_chars;
+        pinned.patch_room = self.patch_room;
         pinned.head_sources = self.head_sources.clone();
         pinned.paths = self.paths.clone();
         Ok(pinned)
@@ -261,37 +316,13 @@ pub async fn execute(
         gh_get_history_item_query::owner(query),
         gh_get_history_item_query::repo(query),
     );
-    let renamed = octocode_tools_shared::gh_shared::name_canonically(
-        provider,
-        &mut output.data,
-        asked.0,
-        asked.1,
-        context,
-    )
-    .await?;
+    let renamed =
+        crate::gh_shared::name_canonically(provider, &mut output.data, asked.0, asked.1, context)
+            .await?;
     let (owner, repo) = renamed
         .as_ref()
         .map_or(asked, |(owner, repo)| (owner.as_str(), repo.as_str()));
-    let identify = |row: &mut Value| {
-        row["owner"] = Value::from(owner);
-        row["repo"] = Value::from(repo);
-    };
-    let collection = match gh_get_history_item_query::operation(query) {
-        ItemOperation::PullRequest => Some("pullRequests"),
-        ItemOperation::Issue => Some("issues"),
-        ItemOperation::Commit | ItemOperation::Compare => None,
-    };
-    if let Some(collection) = collection {
-        if let Some(rows) = output
-            .data
-            .get_mut(collection)
-            .and_then(Value::as_array_mut)
-        {
-            rows.iter_mut().for_each(identify);
-        }
-    } else {
-        identify(&mut output.data);
-    }
+    identify(query, &mut output.data, (owner, repo));
     // The row is redacted here, before the output gate sees it: mark it,
     // as the gate marks what it redacts.
     let added = sanitize_provider_json(security, &mut output.data, Path::new(SCAN_PATH))?;
@@ -300,16 +331,65 @@ pub async fn execute(
     {
         octocode_runtime_base::security::mark_redacted(&mut output.data);
     }
-    publish_section_pages(&mut output.data);
-    remove_nulls(&mut output.data);
-    octocode_runtime_base::response::result::finish_calls(&mut output.data);
+    finish_row(query, &mut output.data);
     enforce_response_limit(&output.data, context.budget.max_body_bytes)?;
     Ok(output)
 }
 
+/// Name each item of the read's row by its repository (`owner`, `repo`).
+fn identify(query: &HistoryItemRequest, data: &mut Value, (owner, repo): (&str, &str)) {
+    let identify = |row: &mut Value| {
+        row["owner"] = Value::from(owner);
+        row["repo"] = Value::from(repo);
+    };
+    let collection = match gh_get_history_item_query::operation(query) {
+        ItemOperation::PullRequest => Some("pullRequests"),
+        ItemOperation::Issue => Some("issues"),
+        ItemOperation::Commit | ItemOperation::Compare | ItemOperation::WorkflowRun => None,
+    };
+    if let Some(collection) = collection {
+        if let Some(rows) = data.get_mut(collection).and_then(Value::as_array_mut) {
+            rows.iter_mut().for_each(identify);
+        }
+    } else {
+        identify(data);
+    }
+}
+
+/// The read's row as it leaves the tool: its section pages published, no
+/// null left, its calls finished, and the walks of the sections it asked for
+/// joined into its one exit ([`exit::one_exit`]).
+fn finish_row(query: &HistoryItemRequest, data: &mut Value) {
+    publish_section_pages(data);
+    remove_nulls(data);
+    octocode_runtime_base::response::result::finish_calls(data);
+    exit::one_exit(query, data);
+}
+
+/// Response chars `row`, an operation's shaped row of `query`, takes once
+/// this read names and finishes it ([`execute`]) and the response publishes
+/// it ([`octocode_runtime_base::response::read_share::published_row_chars`]):
+/// the unit a row's windows fit its share of the response page in.
+pub(crate) fn published_chars(query: &HistoryItemRequest, row: &Value) -> usize {
+    let mut row = row.clone();
+    identify(
+        query,
+        &mut row,
+        (
+            gh_get_history_item_query::owner(query),
+            gh_get_history_item_query::repo(query),
+        ),
+    );
+    finish_row(query, &mut row);
+    octocode_runtime_base::response::read_share::published_row_chars(
+        octocode_runtime_base::id::ToolId::GhGetHistoryItem,
+        &row,
+    )
+}
+
 /// Every row's `sectionPagination` as the caller reads it: each block states
 /// where its section's page stands, and the call that reads on rides the
-/// row's `next.<section>`. What shaping kept in a block (its cursor, a
+/// row's `next.<section>` until [`exit::one_exit`] joins the asked ones. What shaping kept in a block (its cursor, a
 /// provider limit, a terminal mark) leaves it: a terminal mark is restated
 /// on the row ([`window::lift_page_limits`]). Rows: the commit or comparison
 /// itself, each pull request and its commits, each issue.
@@ -354,14 +434,14 @@ fn publish_row_pages(row: &mut Value) {
         }
         let limit = fields.remove("providerLimit");
         if fields.remove("terminalLimit") == Some(Value::Bool(true)) {
-            limited.push(serde_json::json!({"terminalLimit": true, "providerLimit": limit}));
+            limited.push(limit);
         }
         for cursor in ["nextPage", "nextOffset"] {
             fields.remove(cursor);
         }
     }
-    for mut page in limited {
-        window::lift_page_limits(row, &mut page);
+    for limit in limited {
+        window::restate_limit(row, limit.as_ref());
     }
     for (section, call) in calls {
         octocode_runtime_base::response::collection::relocate_walk(
@@ -383,7 +463,7 @@ pub async fn run(
     row: &Value,
     context: &RequestContext,
     security: &(impl ContentScan + Sync),
-) -> Result<ToolData, octocode_tools_shared::gh_shared::GhFailure> {
+) -> Result<ToolData, crate::gh_shared::GhFailure> {
     // A `matchString` the engine rejects fails before any read.
     if let Some(matcher) = &query.matcher
         && let Err(error) = matcher.result()
@@ -443,6 +523,9 @@ fn not_found_message(
         Subject::Compare { base, head } => format!(
             "Cannot compare {base}...{head} in {owner}/{repo}: a ref (branch, tag, or SHA) was not found"
         ),
+        Subject::WorkflowRun(run) => {
+            format!("Workflow run {run} not found in {owner}/{repo}")
+        }
     };
     if repository_proved {
         item
@@ -481,6 +564,7 @@ async fn execute_inner(
         ItemOperation::Issue => issue::issue(source, query, context).await,
         ItemOperation::Commit => commit::commit(provider, source, query, context).await,
         ItemOperation::Compare => compare::compare(provider, source, query, context).await,
+        ItemOperation::WorkflowRun => workflow_run::workflow_run(source, query, context).await,
     }
 }
 

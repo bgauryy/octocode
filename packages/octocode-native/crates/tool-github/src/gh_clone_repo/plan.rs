@@ -5,9 +5,9 @@ use super::{
     CloneLocation, CloneResult, GhCloneRepoQuery, GitContext, GitError, Sparse, check_control,
     control, policy_denied, storage,
 };
+use crate::gh_git::endpoint::{repository_url, web_root};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::PolicyErrorCode;
-use octocode_tools_shared::gh_git::endpoint::{repository_url, web_root};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -58,20 +58,30 @@ impl Plan<'_> {
     /// The served row of the checkout at `clone_dir`: where it is and what it
     /// holds. Requested sparse paths the commit lacks are named in a warning
     /// with their recovery lead; the checkout holds the others. A sparse
-    /// scope is stated by `location.paths`: the row searches nothing, so the
-    /// local tools that search the checkout state its coverage, not this row.
+    /// scope that holds fewer than the requested paths is stated by `paths`
+    /// (every one held: the request states it): the row searches nothing, so
+    /// the local tools that search the checkout state its coverage, not this
+    /// row.
     pub(super) fn result(&self, clone_dir: &Path, checkout: Checkout) -> CloneResult {
         let bytes = checkout.size;
         let on_disk = self.missing_paths(clone_dir, &checkout.withheld);
         // The row names what is on disk: a withheld credential file is in
         // `skipped` alone. The scope record keeps it ([`Self::held_paths`]),
         // so a local read of it is no path outside the scope to re-clone.
-        let paths = self.held_paths(clone_dir, &checkout.withheld).map(|paths| {
-            paths
-                .into_iter()
-                .filter(|path| super::checkout::checked_out(clone_dir, path))
-                .collect()
-        });
+        let requested = self
+            .sparse
+            .as_ref()
+            .map_or(0, |sparse| sparse.paths().len())
+            + self.absent.len();
+        let paths = self
+            .held_paths(clone_dir, &checkout.withheld)
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| super::checkout::checked_out(clone_dir, path))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|held| held.len() != requested);
         let missing = self
             .absent
             .iter()
@@ -82,7 +92,7 @@ impl Plan<'_> {
         let mut calls = Map::new();
         let mut warnings = Vec::new();
         if !missing.is_empty() {
-            // `location.commitSha` names the commit and the request the
+            // `commitSha` names the commit and the request the
             // repository: the warning names only the paths.
             warnings.push(format!(
                 "Path does not exist at this commit: {}; the checkout holds the other paths.",
@@ -130,14 +140,14 @@ impl Plan<'_> {
 
     /// What the checkout of `commit` holding the sparse `paths` (`None`:
     /// all of it) records for the local tools
-    /// ([`octocode_tools_shared::gh_git::clone_scope`]).
+    /// ([`octocode_tools_shared::clone_scope`]).
     pub(super) fn record(
         &self,
         commit: &str,
         paths: Option<Vec<String>>,
         root_files: bool,
-    ) -> octocode_tools_shared::gh_git::clone_scope::CloneRecord {
-        octocode_tools_shared::gh_git::clone_scope::CloneRecord {
+    ) -> octocode_tools_shared::clone_scope::CloneRecord {
+        octocode_tools_shared::clone_scope::CloneRecord {
             owner: self.query.owner.to_string(),
             repo: self.query.repo.to_string(),
             commit_sha: commit.to_ascii_lowercase(),
@@ -206,9 +216,9 @@ pub(super) fn execute_clone(
 }
 
 /// What a clone needs whatever commit it checks out: the clones root
-/// passes the path policy and exists, and git runs. None of it reads the
-/// pin, so `run` does it while the API still answers the pin.
-pub(super) fn prepare_clone(context: &GitContext<'_>) -> Result<(), GitError> {
+/// passes the path policy and exists, and git runs (its version). None of
+/// it reads the pin, so `run` does it while the API still answers the pin.
+pub(super) fn prepare_clone(context: &GitContext<'_>) -> Result<(u64, u64), GitError> {
     check_control(context)?;
     super::require_persistent_storage(context.config.persistent)?;
     authorize_home(context)?;

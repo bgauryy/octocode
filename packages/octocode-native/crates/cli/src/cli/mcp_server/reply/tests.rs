@@ -1,10 +1,12 @@
 //! `output.mcpResult` end to end on a real runtime: the same calls an MCP
 //! session runs (`Channel::Mcp`), answered through [`reply`] in each format.
-//! Unset, the reply is the JSON projection; `text` holds the same evidence
-//! once, and its continuation lines run unchanged.
+//! Unset, the reply is the JSON projection; `yaml` is that same tree as
+//! YAML; `text` holds the same evidence once, and its continuation lines run
+//! unchanged.
 use super::*;
 use octocode_native::runtime::{Channel, HostOptions, ToolRuntime};
 use octocode_runtime_base::response::wire::wire_json;
+use octocode_runtime_base::response::yaml::yaml;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -182,10 +184,10 @@ fn next_in_text(text: &str) -> Option<Value> {
     Some(serde_json::from_str(value).unwrap_or_else(|error| panic!("{error}: {value}")))
 }
 
-/// `N<TAB>text` as `(N, text)`.
+/// A numbered row (`N:text`, `N-text`) as `(N, text)`, by the shared reader.
 fn numbered(line: &str) -> Option<(usize, String)> {
-    let (number, text) = line.split_once('\t')?;
-    Some((number.parse().ok()?, text.to_owned()))
+    let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+    Some((usize::try_from(row.line).ok()?, row.text.to_owned()))
 }
 
 /// The source lines of a JSON `localFetch` reply.
@@ -221,6 +223,11 @@ fn hits_in_json(text: &str) -> Vec<Hit> {
     for file in files.into_iter().flatten() {
         let path = file["path"].as_str().expect("path");
         for hit in file["matches"].as_array().into_iter().flatten() {
+            // A hit string reads back as its row (`line`, `value`, tags).
+            let hit = &hit
+                .as_str()
+                .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                .unwrap_or_else(|| hit.clone());
             let line = usize::try_from(hit["line"].as_u64().expect("line")).expect("line");
             let value = hit["value"].as_str().expect("value");
             hits.push((path.to_owned(), line, value.to_owned()));
@@ -284,6 +291,48 @@ async fn the_default_reply_is_the_json_projection() {
         assert_eq!(answer.text.as_bytes(), answer.json.as_bytes());
     }
     session.close().await;
+}
+
+/// `yaml`: every reply, a page, a search, a rejected input and a missing
+/// file, is the YAML of the JSON projection of the same outcome, with the
+/// JSON reply's error flag.
+#[tokio::test]
+async fn a_yaml_reply_is_the_json_tree_as_yaml() {
+    let calls = [
+        (
+            "localFetch",
+            json!({"queries": [{"path": "src/big.txt"}], "responseChars": PAGE_CHARS}),
+        ),
+        (
+            "localSearch",
+            json!({"queries": [{"path": "src", "matchString": ["needle"]}], "responseChars": PAGE_CHARS}),
+        ),
+        (
+            "localFetch",
+            json!({"queries": [{"path": "src/absent.txt"}]}),
+        ),
+        (
+            "localFetch",
+            json!({"queries": [{"path": "src/big.txt", "notAField": 1}]}),
+        ),
+    ];
+    let mut json_session = Session::new(None);
+    let mut yaml_session = Session::new(Some("yaml"));
+    assert_eq!(yaml_session.format(), OutputMcpResult::Yaml);
+    for (tool, input) in calls {
+        let as_json = json_session.call(tool, input.clone()).await;
+        let as_yaml = yaml_session.call(tool, input).await;
+        let tree: Value = serde_json::from_str(&as_yaml.json).expect("JSON");
+        assert_eq!(as_yaml.text, yaml(&tree));
+        assert_eq!(as_yaml.is_error, as_json.is_error, "{}", as_yaml.text);
+        assert!(!as_yaml.text.starts_with('{'), "{}", as_yaml.text);
+        assert_eq!(
+            tree.get("next").is_some(),
+            as_yaml.text.contains("\nnext:\n")
+        );
+    }
+    json_session.close().await;
+    yaml_session.close().await;
 }
 
 /// V2: the value on the `# next` line of a paged text reply is the
@@ -385,7 +434,7 @@ async fn a_search_walks_to_the_same_hits_in_both_formats() {
 /// reads the sealed outcome, never the file.
 #[tokio::test]
 async fn redacted_content_stays_redacted_in_text() {
-    for format in [None, Some("text")] {
+    for format in [None, Some("text"), Some("yaml")] {
         let mut session = Session::new(format);
         let input = json!({"queries": [{"path": "src/secret.txt"}]});
         let answer = session.call("localFetch", input).await;
@@ -541,9 +590,26 @@ fn text_falls_back_to_json_and_keeps_protocol_errors() {
             payload: None,
             validation_issues: None,
         };
-        for format in [OutputMcpResult::Json, OutputMcpResult::Text] {
+        for format in [
+            OutputMcpResult::Json,
+            OutputMcpResult::Text,
+            OutputMcpResult::Yaml,
+        ] {
             let ended = reply("localFetch", Err(error()), format, &Value::Null);
             assert_eq!(ended.err().map(|error| error.code), Some(code));
         }
     }
+}
+
+/// A reply renders on a pool thread, never on the reactor's own.
+#[test]
+fn a_reply_renders_off_the_reactor() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let (reactor, rendered) = runtime.block_on(async {
+        let reactor = std::thread::current().id();
+        (reactor, off_reactor(|| std::thread::current().id()).await)
+    });
+    assert_ne!(rendered.expect("rendered"), reactor);
 }

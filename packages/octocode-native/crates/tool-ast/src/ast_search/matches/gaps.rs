@@ -65,7 +65,7 @@ pub(super) fn skipped_walk(
     scan: &Scan,
     states_absence: bool,
 ) -> Option<SkippedWalk> {
-    let later = q.page() > 1 || q.scan_offset() > 0;
+    let later = q.continues() || q.scan_offset() > 0;
     if later && !states_absence {
         return None;
     }

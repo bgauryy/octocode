@@ -497,17 +497,17 @@ async fn a_missing_repository_labels_its_name_search_and_lists_the_owner() {
     assert_eq!(
         calls["findRepository"]["input"]["queries"][0],
         json!({"operation":"search","keywords":["missing"],
-            "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+            "limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         calls["findRepository2"]["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 
@@ -555,8 +555,9 @@ async fn a_scoped_empty_search_does_not_restate_the_description() {
 /// GitHub's index holds nothing of an archived repository: its empty search
 /// is partial coverage whose reason names the cause, never `complete`, and
 /// its recovery is the root listing, with no hint restating either (nor the
-/// default-branch note of a ref). A live repository's empty search says what
-/// `complete` covers.
+/// default-branch note of a ref). A live repository's empty search states
+/// `complete` alone: the coverage note says once what it covers (the
+/// default branch's index), so no row restates that sentence.
 #[tokio::test]
 async fn an_empty_search_of_an_archived_repo_proves_no_absence() {
     let row = json_fixture(r#"{"owner": "a", "repo": "b", "keywords": ["zzqq"]}"#);
@@ -588,9 +589,7 @@ async fn an_empty_search_of_an_archived_repo_proves_no_absence() {
     let live = run_empty(row).await;
     assert_eq!(live.data["coverage"]["state"], "complete", "{}", live.data);
     assert!(
-        live.data["coverage"]["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("does not index")),
+        live.data["coverage"].get("reason").is_none(),
         "{}",
         live.data
     );

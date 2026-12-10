@@ -450,7 +450,7 @@ fn graphql_commits_keep_the_full_message_and_labels_report_truncation() {
     );
     // A GraphQL commit dates its row like a REST one: by its committer.
     assert_eq!(
-        octocode_tools_shared::gh_shared::commit::commit_date(&commits[0]),
+        crate::gh_shared::commit::commit_date(&commits[0]),
         "2026-01-02T00:00:00Z"
     );
     let metadata = map_graphql_pr_metadata(&pr);

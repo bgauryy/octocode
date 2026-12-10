@@ -24,7 +24,7 @@ For dependency paths, cycles or graph-wide impact, use `octocode-graph`. For a r
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-research --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-research --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -37,7 +37,7 @@ npx -y octocode-mcp skill install octocode-research --platform codex --project-d
 |---|---|---|
 | Octocode MCP server or CLI | Yes | The skill's search, read, symbol and history tools come from Octocode. See [Octocode MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md). |
 | Node.js | For the scripts | `render-report.mjs` and `residue-scan.mjs` run on Node. |
-| GitHub sign-in | For GitHub sources | Use `npx -y octocode-mcp auth login`. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). Local code needs no sign-in. |
+| GitHub sign-in | For GitHub sources | Use `npx -y @octocodeai/octocode-mcp auth login`. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). Local code needs no sign-in. |
 
 ## Configuration
 
@@ -56,14 +56,14 @@ API keys (GitHub tokens, Tavily, Exa, Serper, DeepSeek, ScrapingAnt) are read in
 Check and change values with the Octocode CLI:
 
 ```sh
-npx -y octocode-mcp config home            # the Octocode home folder
-npx -y octocode-mcp config check KEY       # exit 0 if set, 1 if not; never prints the value
-npx -y octocode-mcp config list            # every setting: value, source, default
-npx -y octocode-mcp config set KEY --stdin # a secret; keeps it out of shell history
-npx -y octocode-mcp config unset KEY       # fall back to the next source
+npx -y @octocodeai/octocode-mcp config home            # the Octocode home folder
+npx -y @octocodeai/octocode-mcp config check KEY       # exit 0 if set, 1 if not; never prints the value
+npx -y @octocodeai/octocode-mcp config list            # every setting: value, source, default
+npx -y @octocodeai/octocode-mcp config set KEY --stdin # a secret; keeps it out of shell history
+npx -y @octocodeai/octocode-mcp config unset KEY       # fall back to the next source
 ```
 
-`set` and `unset` write the home `.env`. Details: [configuration reference](references/configuration.md).
+Both `config set` and `config unset` update your home `.env`; full rules: [configuration reference](references/configuration.md).
 
 ## What you get
 
@@ -72,7 +72,7 @@ The answer leads with the conclusion and its confidence. Each claim sits beside 
 | Result | Also includes |
 |---|---|
 | Decision | Verdict, risk, verification |
-| Root cause | Cause, affected contract, fix, verification |
+| Root cause | Underlying cause, broken contract, fix and verification |
 | Refactor | Scope, preserved invariants, changes, verification commands with exit codes |
 
 A saved report uses the status `Confirmed`, `Likely`, `Refuted` or `Open`, with the sections Answer, Scope, Evidence, Gaps and Checks.
@@ -102,7 +102,7 @@ Each takes `--help`.
 | A tool reply says a credential or capability is missing | Treat it as a gap. Set the key with `config set KEY --stdin` if you want it filled. |
 | `lspSearch` refuses fetched code with `errorCode: "policy"` | Language servers can run repository code, so Octocode blocks them on fetched trees. Search the text or AST, or check out the code locally. See [carry across sources](references/tool-flow-carry.md). |
 | A reply has `next` | The result has more pages. In the CLI, add `--all-pages` to follow every page. |
-| A GitHub tool fails to authenticate | Run `npx -y octocode-mcp auth status`, then `auth login`. |
+| A GitHub tool fails to authenticate | Run `npx -y @octocodeai/octocode-mcp auth status`, then `auth login`. |
 
 ## Learn more
 

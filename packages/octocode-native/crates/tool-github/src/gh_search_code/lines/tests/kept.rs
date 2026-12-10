@@ -64,6 +64,7 @@ fn a_page_scanned_again_equals_fresh_scans_in_page_order() {
     let keywords = vec!["kept_page".to_owned()];
     let listing = Listing {
         keywords: &keywords,
+        alternatives: &[],
         goal: "",
         window: Window::default(),
     };

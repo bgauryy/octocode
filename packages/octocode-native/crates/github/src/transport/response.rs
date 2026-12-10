@@ -14,6 +14,8 @@ use super::RequestContext;
 use crate::{ProviderError, ProviderErrorKind, ProviderErrorReason};
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod pagination_tests;
 
 /// An error response's body, and why it is empty when it could not be read.
@@ -33,15 +35,25 @@ pub(super) async fn read_error_body(
     }
 }
 
+/// `body` holding no allocation past its end: a retained answer shares
+/// this buffer for as long as it lives. A body read into a buffer sized to
+/// it is kept as read; one whose buffer grew in steps is copied out once.
+pub(crate) fn without_headroom(body: Bytes) -> Bytes {
+    match body.try_into_mut() {
+        Ok(read) if read.capacity() == read.len() => read.freeze(),
+        Ok(read) => Bytes::copy_from_slice(&read),
+        Err(shared) => shared,
+    }
+}
+
 /// A response body within the request budget and its body limit.
 pub(super) async fn read_bounded(
     response: reqwest::Response,
     context: &RequestContext,
 ) -> Result<Bytes, ProviderError> {
-    // A retained answer shares this buffer, so it holds no growth headroom.
     octocode_io::retry::read_bounded(response, &context.budget, context.budget.max_body_bytes)
         .await
-        .map(|body| Bytes::copy_from_slice(&body))
+        .map(without_headroom)
         .map_err(|error| match error {
             // A body that stalls after the headers is bounded by the
             // request deadline too, not only by the outer runtime timeout.

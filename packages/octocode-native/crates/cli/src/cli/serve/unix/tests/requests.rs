@@ -252,9 +252,11 @@ async fn ctrl_c_ends_a_reply_wait_that_has_no_deadline() {
     );
 }
 
-/// A tool the MCP listing marks read-only runs on the warm server; one that
-/// writes the workspace (`readOnlyHint: false`) stays in the invoking
-/// process. Both follow the contract's `mutatesWorkspace`.
+/// A tool that writes the workspace (the contract's `mutatesWorkspace`)
+/// stays in the invoking process; every other tool runs on the warm server.
+/// The MCP hint follows in one direction only: a read-only tool writes
+/// nothing, while a tool can be not read-only (clasify retains what it
+/// answers) and still write no workspace.
 #[test]
 fn tool_transport_keeps_writing_tools_in_the_invoking_process() {
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
@@ -263,6 +265,9 @@ fn tool_transport_keeps_writing_tools_in_the_invoking_process() {
         .expect("presentation tools");
     let mut writers = 0;
     for tool in ToolId::ALL {
+        let contract = octocode_runtime_base::contracts::tool_contract(tool).expect("contract");
+        let writes = contract["mutatesWorkspace"] == serde_json::Value::Bool(true);
+        assert_eq!(runs_on_server(tool), !writes, "{tool}");
         let entry = listed
             .iter()
             .find(|entry| entry["name"] == tool.as_str())
@@ -270,8 +275,8 @@ fn tool_transport_keeps_writing_tools_in_the_invoking_process() {
         let read_only = entry["mcp"]["annotations"]["readOnlyHint"]
             .as_bool()
             .unwrap_or_else(|| panic!("{tool} declares readOnlyHint"));
-        assert_eq!(runs_on_server(tool), read_only, "{tool}");
-        writers += usize::from(!read_only);
+        assert!(!read_only || runs_on_server(tool), "{tool}");
+        writers += usize::from(writes);
     }
     assert!(writers > 0, "some tool writes the workspace");
 }

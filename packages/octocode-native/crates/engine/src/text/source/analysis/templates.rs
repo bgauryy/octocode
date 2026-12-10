@@ -77,8 +77,23 @@ impl SourceTemplates {
         adapter: Producer,
         operation: AnalysisOperation,
     ) -> Result<Self, SourceError> {
+        Self::with_digest(
+            text,
+            &crate::digest::sha256(text.as_bytes()),
+            adapter,
+            operation,
+        )
+    }
+    /// [`Self::new`] for a text whose SHA-256 the caller already holds (an
+    /// [`super::AdmittedSource::text_digest`]), so the text is hashed once.
+    pub fn with_digest(
+        text: &str,
+        digest: &str,
+        adapter: Producer,
+        operation: AnalysisOperation,
+    ) -> Result<Self, SourceError> {
         let mut result = Self::default();
-        let representation = result.add_root(text, 0)?;
+        let representation = result.add_root_with_digest(text, digest, 0)?;
         result.add_unit(
             adapter,
             operation,
@@ -95,13 +110,22 @@ impl SourceTemplates {
         text: &str,
         source_index: u32,
     ) -> Result<RepresentationHandle, SourceError> {
+        self.add_root_with_digest(text, &crate::digest::sha256(text.as_bytes()), source_index)
+    }
+    /// The root representation of `text`, whose SHA-256 is `digest`.
+    fn add_root_with_digest(
+        &mut self,
+        text: &str,
+        digest: &str,
+        source_index: u32,
+    ) -> Result<RepresentationHandle, SourceError> {
         let byte_length =
             u32::try_from(text.len()).map_err(|_| SourceError::LimitExceeded("text length"))?;
         self.add_representation(
             Producer::new("unicode-source", "1"),
             RepresentationContent::Root {
                 source_index,
-                source_digest: crate::digest::sha256(text.as_bytes()),
+                source_digest: digest.to_owned(),
                 byte_length,
             },
         )

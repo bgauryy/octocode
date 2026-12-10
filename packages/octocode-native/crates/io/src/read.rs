@@ -5,17 +5,54 @@
 //! the engine, which depends on this crate, keeps its own cancellable source
 //! read.)
 use std::io::{self, Read};
+use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Read at most `limit` bytes from `reader`; `Ok(None)` when it holds more.
 /// The read stops one byte past `limit`, so an endless reader cannot grow
 /// the buffer beyond it.
 pub fn read_limited(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
+    read_limited_sized(reader, limit, 0)
+}
+
+/// [`read_limited`] of an input expected to hold about `expected` bytes (a
+/// file's length): the buffer is allocated once at that size, plus the byte
+/// that tells an input over `limit` apart, instead of regrowing while it
+/// reads. The hint only sizes the buffer; `limit` alone bounds the read.
+pub fn read_limited_sized(
+    reader: impl Read,
+    limit: u64,
+    expected: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let capacity = usize::try_from(expected.min(limit).saturating_add(1)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(if expected == 0 { 0 } else { capacity });
     reader
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     Ok(within(bytes, limit))
+}
+
+/// Open the regular file at `path` and read at most `limit` bytes from it in a
+/// single file-descriptor pass (no `stat`-then-`read` TOCTOU); returns
+/// `Ok(None)` when it is not a regular file or holds more than `limit` bytes.
+pub fn read_file_limited(path: impl AsRef<Path>, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = std::fs::File::open(path.as_ref())?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    read_limited_sized(file, limit, meta.len())
+}
+
+/// UTF-8 form of [`read_file_limited`]: returns `Err(InvalidData)` on invalid
+/// UTF-8 and `Ok(None)` when the file exceeds `limit` or is not a regular file.
+pub fn read_string_limited(path: impl AsRef<Path>, limit: u64) -> io::Result<Option<String>> {
+    match read_file_limited(path, limit)? {
+        Some(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+        None => Ok(None),
+    }
 }
 
 /// [`read_limited`] for an async reader.

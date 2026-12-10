@@ -1,9 +1,11 @@
-//! A first search page asks GitHub for what its `limit` needs, and so does a
-//! second; a longer walk reads provider pages that double in size up to
-//! GitHub's largest, so a walk at a small `limit` costs a request each time it
-//! doubles and then one per 100 results, no page asks for more than the walk
-//! already read, and every result arrives once, in the provider's order, with
-//! the same totals as one large read.
+//! A repository or history search's first page asks GitHub for what its
+//! `limit` needs, and so does a second; a longer walk reads provider pages
+//! that double in size up to GitHub's largest, so a walk at a small `limit`
+//! costs a request each time it doubles and then one per 100 results. A code
+//! search reads GitHub's largest page whatever its `limit`, each one once.
+//! A smaller repeat of a search already read asks nothing, and every result
+//! arrives once, in the provider's order, with the same totals as one large
+//! read.
 use crate::support::{self, Run as _, Workspace};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -60,8 +62,31 @@ fn data_rows(output: &Value, field: &str, id: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|row| row["data"][field].as_array().cloned().unwrap_or_default())
-        .map(|row| row[id].to_string())
+        // A ghSearchHistory or ghSearchRepo row is one line led by its id
+        // (a repository's as JSON text, as an object row's id reads).
+        .map(|row| match row.as_str() {
+            Some(line) if field == "repositories" => {
+                let id = line.split([' ', ':']).next().unwrap_or_default();
+                Value::from(id.rsplit('/').next().unwrap_or(id)).to_string()
+            }
+            Some(line) => line.split(' ').next().unwrap_or_default().to_owned(),
+            None => row[id].to_string(),
+        })
         .collect()
+}
+
+/// That `sizes` (the `per_page` of each search request a walk sent) are one
+/// provider page size, each page asked once over `RESULTS` results.
+fn each_provider_page_once(sizes: &[usize]) {
+    assert!(
+        sizes.iter().all(|size| *size == sizes[0]),
+        "one provider page size: {sizes:?}"
+    );
+    assert_eq!(
+        sizes.len(),
+        RESULTS.div_ceil(sizes[0]),
+        "each provider page once: {sizes:?}"
+    );
 }
 
 /// The `per_page` of each search request the server received on `route`.
@@ -121,6 +146,48 @@ async fn a_small_limit_repository_walk_reads_pages_that_double() {
         page_sizes(&server, "/api/v3/search/repositories").await,
         [3, 3, 6, 12, 24, 48, 96]
     );
+    runtime.close().await;
+}
+
+/// A repository search's `limit` sizes every page of its walk, a cursor page
+/// as its first (as a history or code search's does): no page lists more
+/// than `limit` repositories, and the walk still lists every one once.
+#[tokio::test]
+async fn every_page_of_a_repository_walk_keeps_its_limit() {
+    const LIMIT: usize = 5;
+    let server = MockServer::builder().start().await;
+    let index = (0..RESULTS)
+        .map(|n| {
+            let name = format!("r{n:03}");
+            json!({
+                "name": name, "full_name": format!("o/{name}"),
+                "html_url": format!("https://github.com/o/{name}"), "default_branch": "main",
+                "stargazers_count": 1, "pushed_at": "2024-01-01T00:00:00Z"
+            })
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(SearchIndex(index))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&support::github_api(&server));
+    let start = json!({"queries": [{"operation": "search", "keywords": ["x"], "limit": LIMIT}]});
+    let pages = std::cell::RefCell::new(Vec::new());
+    let walked = support::walk(&runtime, "ghSearchRepo", start, |output| {
+        let rows = data_rows(output, "repositories", "repo");
+        pages.borrow_mut().push(rows.len());
+        rows
+    })
+    .await;
+    assert_eq!(walked.rows.len(), RESULTS);
+    let pages = pages.into_inner();
+    assert!(
+        pages.iter().all(|rows| *rows <= LIMIT),
+        "rows per page: {pages:?}"
+    );
+    assert_eq!(pages.len(), RESULTS.div_ceil(LIMIT), "{pages:?}");
     runtime.close().await;
 }
 
@@ -185,8 +252,8 @@ fn code_hit(n: usize) -> Value {
     })
 }
 
-/// A limit-7 code search walk over 139 files: pages that double, then the
-/// provider page that holds the rest, and every file once in the index's order.
+/// A limit-7 code search walk over 139 files: each provider page once, and
+/// every file once in the index's order.
 #[tokio::test]
 async fn a_small_limit_code_walk_lists_every_file_once() {
     let server = MockServer::builder().start().await;
@@ -218,14 +285,14 @@ async fn a_small_limit_code_walk_lists_every_file_once() {
         .map(|n| json!(format!("src/f{n:03}.rs")).to_string())
         .collect::<Vec<_>>();
     assert_eq!(walked.rows, expected);
-    let sizes = page_sizes(&server, "/api/v3/search/code").await;
-    assert_eq!(sizes, [7, 7, 14, 28, 56, PROVIDER_PAGE]);
+    each_provider_page_once(&page_sizes(&server, "/api/v3/search/code").await);
     runtime.close().await;
 }
 
 /// Every walk size tiles the same rows with the same totals as one read at the
-/// largest size: no row is lost or repeated by asking for less on page one, and
-/// a first page never asks for more than its `limit`.
+/// largest size: no row is lost or repeated. A repository or history search's
+/// first page asks for its `limit`; every `limit` of a code search asks for
+/// the same provider page.
 #[tokio::test]
 async fn walks_of_every_limit_equal_the_unbudgeted_answer() {
     let repositories = (0..RESULTS)
@@ -286,6 +353,7 @@ async fn walks_of_every_limit_equal_the_unbudgeted_answer() {
     ];
     for (tool, route, index, row, field, id) in cases {
         let mut unbudgeted = None;
+        let mut first_page = None;
         for limit in [100, 50, 7, 1] {
             let server = MockServer::builder().start().await;
             Mock::given(method("GET"))
@@ -319,18 +387,20 @@ async fn walks_of_every_limit_equal_the_unbudgeted_answer() {
                 None => unbudgeted = Some(walked.rows),
                 Some(rows) => assert_eq!(&walked.rows, rows, "{tool} at {limit}"),
             }
-            assert_eq!(
-                page_sizes(&server, route).await[0],
-                limit,
-                "{tool} first page at {limit}"
-            );
+            let size = page_sizes(&server, route).await[0];
+            let expected = if tool == "ghSearchCode" {
+                *first_page.get_or_insert(size)
+            } else {
+                limit
+            };
+            assert_eq!(size, expected, "{tool} first page at {limit}");
             runtime.close().await;
         }
     }
 }
 
-/// A first page whose rows a held 100-row answer already has reads them from it:
-/// a smaller repeat of a walked search costs nothing.
+/// A first page whose rows a held answer already has reads them from it: a
+/// smaller repeat of a search costs nothing.
 #[tokio::test]
 async fn a_first_page_reads_a_whole_page_already_held() {
     let server = MockServer::builder().start().await;
@@ -358,6 +428,7 @@ async fn a_first_page_reads_a_whole_page_already_held() {
         .run("whole".into(), "ghSearchRepo".into(), whole)
         .await
         .expect("whole page");
+    let asked = searches(&server, "/api/v3/search/repositories").await;
     let small = json_fixture(
         r#"{
             "queries": [{"operation": "search", "keywords": ["x"], "limit": 5}]
@@ -376,7 +447,7 @@ async fn a_first_page_reads_a_whole_page_already_held() {
     );
     assert_eq!(
         searches(&server, "/api/v3/search/repositories").await,
-        1,
+        asked,
         "the held answer was not read"
     );
     runtime.close().await;

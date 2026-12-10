@@ -382,6 +382,26 @@ session: string
 modelCalls: 0
 } | DispatchOutcome)
 /**
+ * Hook settings to merge into the host configuration.
+ *
+ * This interface was referenced by `CatalogTypes`'s JSON-Schema
+ * via the `definition` "HostConfigResult".
+ */
+export type HostConfigResult = ({
+version?: 1
+hooks: {
+[k: string]: {
+[k: string]: unknown | undefined
+}[] | undefined
+}
+} | {
+"octocode-agents-communication": {
+[k: string]: {
+[k: string]: unknown | undefined
+}[] | undefined
+}
+})
+/**
  * All leases acquired, or none and the conflict.
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
@@ -559,7 +579,6 @@ SubscriptionRemovedData: SubscriptionRemovedData
 AttachmentCreatedData: AttachmentUpdatedData
 AttachmentUpdatedData: AttachmentUpdatedData
 DeliveryCreatedData: DeliveryAcknowledgedData
-DeliveryClaimedData: DeliveryClaimedData
 DeliveryAcknowledgedData: DeliveryAcknowledgedData
 DispatchStagedData: DispatchReadyData
 DispatchSubmittedData: DispatchReadyData
@@ -583,7 +602,7 @@ export interface JoinInput {
  */
 name: string
 /**
- * Your provider/host label; preserve it in caller metadata on each tool call.
+ * Your provider/host label; any supplied caller metadata must match this binding.
  */
 vendor: string
 /**
@@ -1263,6 +1282,7 @@ name: string
 vendor: string
 vendorSession?: string
 expiresAt: number
+hints?: string[]
 }
 /**
  * Presence renewed.
@@ -1483,8 +1503,10 @@ path: string
 }
 owner: {
 id: string
+agentId: string
 name: string
 vendor: string
+task: string
 expiresAt: number
 }
 retryAfterMs: number
@@ -1816,20 +1838,12 @@ export interface HostHookResult {
 continue?: true
 additional_context?: string
 hookSpecificOutput?: HookSpecificOutput
+injectSteps?: {
+systemMessage: {
+systemMessage: string
 }
-/**
- * Hook settings to merge into the host configuration.
- *
- * This interface was referenced by `CatalogTypes`'s JSON-Schema
- * via the `definition` "HostConfigResult".
- */
-export interface HostConfigResult {
-version?: 1
-hooks: {
-[k: string]: {
-[k: string]: unknown | undefined
-}[] | undefined
-}
+}[]
+decision?: "allow"
 }
 /**
  * The registered document; created false for an identical retry.
@@ -2362,14 +2376,6 @@ messageId: number
 }
 /**
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
- * via the `definition` "DeliveryClaimedData".
- */
-export interface DeliveryClaimedData {
-messageId: number
-owner: string
-}
-/**
- * This interface was referenced by `CatalogTypes`'s JSON-Schema
  * via the `definition` "dispatchData".
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
@@ -2654,7 +2660,6 @@ export interface RecordData {
   'attachment.created': CatalogTypes['AttachmentCreatedData'];
   'attachment.updated': CatalogTypes['AttachmentUpdatedData'];
   'delivery.created': CatalogTypes['DeliveryCreatedData'];
-  'delivery.claimed': CatalogTypes['DeliveryClaimedData'];
   'delivery.acknowledged': CatalogTypes['DeliveryAcknowledgedData'];
   'dispatch.staged': CatalogTypes['DispatchStagedData'];
   'dispatch.submitted': CatalogTypes['DispatchSubmittedData'];

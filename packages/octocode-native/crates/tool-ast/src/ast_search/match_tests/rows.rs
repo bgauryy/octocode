@@ -88,6 +88,13 @@ fn match_rows_withhold_captures_by_default_and_state_every_end_with_captures() {
     let rows = &traced["files"][0]["matches"];
     assert_copied_row(&traced, &rows[0], first, 0..12, None);
     assert_copied_row(&traced, &rows[1], second, 14..30, None);
+    // A byte count is an integer, never `0.0`.
+    for snapshot in traced["sourceEvidence"]["snapshots"]
+        .as_array()
+        .expect("snapshots")
+    {
+        assert!(snapshot["bomBytes"].is_u64(), "{snapshot}");
+    }
     // Equal per-file counts repeat `matches.len()`.
     assert!(out["files"][0].get("totalMatchRows").is_none(), "{out}");
     // Both $A captures show in the values: nothing to expand.
@@ -111,17 +118,17 @@ fn match_rows_withhold_captures_by_default_and_state_every_end_with_captures() {
         single.get("metavars").is_none(),
         "duplicate capture map: {single}"
     );
-    // The capture lies inside `value`: its range is the text, stated once.
-    let capture = &single["metavarRanges"]["A"][0];
-    assert!(capture.get("text").is_none(), "{single}");
-    let value = single["value"].as_str().expect("value");
-    let column = usize::try_from(capture["column"].as_u64().expect("column")).expect("column");
-    let end = usize::try_from(capture["endColumn"].as_u64().expect("end")).expect("end");
-    let origin = usize::try_from(single["column"].as_u64().expect("column")).expect("column");
-    assert_eq!(&value[column - origin..end - origin], "one", "{single}");
-    assert!(
-        single["metavarRanges"]["A"][0].get("endLine").is_none(),
+    // Each capture states its text and line: a reader never slices
+    // `value` by a column.
+    assert_eq!(
+        single["metavarRanges"]["A"],
+        json!([{"text": "one", "line": 1}]),
         "{single}"
+    );
+    assert_eq!(
+        span["metavarRanges"]["A"],
+        json!([{"text": "two", "line": 3}]),
+        "{span}"
     );
     assert!(out["next"].get("expandCaptures").is_none(), "{out}");
 }
@@ -218,10 +225,20 @@ fn list_captures_are_withheld_by_default_and_expand_on_request() {
     let out = run(&root.0, expanded).expect("match");
     let m = &out["files"][0]["matches"][0];
     let body = m["metavarRanges"]["B"].as_array().expect("B ranges");
-    assert_eq!(body.len(), 3, "{out}");
-    assert!(body[0].get("text").is_none(), "inside value: {out}");
-    assert_eq!(body[0]["line"], 2, "{out}");
-    assert!(m["metavarRanges"]["N"][0].get("text").is_none(), "{m}");
+    assert_eq!(
+        *body,
+        [
+            json!({"text": "let x = 1;", "line": 2}),
+            json!({"text": "let y = 2;", "line": 3}),
+            json!({"text": "x + y", "line": 4}),
+        ],
+        "{out}"
+    );
+    assert_eq!(
+        m["metavarRanges"]["N"],
+        json!([{"text": "a", "line": 1}]),
+        "{m}"
+    );
 }
 
 /// A single-file match parses the file as a directory scan does: raw.
@@ -585,4 +602,78 @@ fn a_complete_answer_states_the_same_facts_whether_or_not_limit_pages_it() {
             }
         }
     }
+}
+
+/// A capture that spans lines is stated by its span, never by repeating the
+/// row's text: `line`, `column`, `endLine` and `endColumn` (one-based UTF-16,
+/// end exclusive) place it in the row's `value`, which holds it whole. A
+/// capture on one line keeps its text.
+#[test]
+fn a_capture_spanning_lines_is_stated_by_its_span_in_the_value() {
+    let root = Fixture::new();
+    let text = "fn f() {\n    call(\n        alpha,\n        beta(\n            1,\n        ),\n    );\n}\n";
+    let source = root.0.join("spans.rs");
+    std::fs::write(&source, text).expect("source");
+    let query = json!({"operation":"match","path":source,"includeCaptures":true,"rule":{"pattern":"call($$$A)"}});
+    let out = run(&root.0, query).expect("match");
+    let row = &out["files"][0]["matches"][0];
+    let value = row["value"].as_str().expect("value");
+    let lines = text.lines().collect::<Vec<_>>();
+    let at = |line: &serde_json::Value, column: &serde_json::Value| -> usize {
+        let line = usize::try_from(line.as_u64().expect("line")).expect("line");
+        let column = usize::try_from(column.as_u64().expect("column")).expect("column");
+        let before = lines[..line - 1].iter().map(|l| l.len() + 1).sum::<usize>();
+        let units = lines[line - 1]
+            .encode_utf16()
+            .take(column - 1)
+            .collect::<Vec<_>>();
+        before + String::from_utf16(&units).expect("prefix").len()
+    };
+    let mut spans = 0;
+    for capture in row["metavarRanges"]["A"].as_array().expect("captures") {
+        match capture.get("text").and_then(serde_json::Value::as_str) {
+            Some(single) => assert!(!single.contains('\n'), "{capture}"),
+            None => {
+                let start = at(&capture["line"], &capture["column"]);
+                let end = at(&capture["endLine"], &capture["endColumn"]);
+                let captured = &text[start..end];
+                assert!(
+                    captured.contains('\n') && value.contains(captured),
+                    "{capture}: {captured:?}"
+                );
+                assert!(captured.starts_with("beta("), "{captured:?}");
+                spans += 1;
+            }
+        }
+    }
+    assert_eq!(spans, 1, "{row}");
+}
+
+/// Every partial symbols page names why in `partialReasons`, a declared
+/// reason: a parse that recovered from errors is `parseRecovered`; no page
+/// says partial without one.
+#[test]
+fn a_partial_outline_states_its_reason() {
+    let root = Fixture::new();
+    root.write(
+        "broken.ts",
+        "export function ok() { return 1; }\nexport function bad( {\n",
+    );
+    let out = run(
+        &root.0,
+        json!({"operation":"symbols","path":root.0.join("broken.ts")}),
+    )
+    .expect("symbols");
+    let reasons = out["partialReasons"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        out["isPartial"] != true || !reasons.is_empty(),
+        "partial without a reason: {out}"
+    );
+    assert!(
+        reasons.iter().any(|reason| reason == "parseRecovered"),
+        "{out}"
+    );
 }

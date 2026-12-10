@@ -30,6 +30,7 @@ pub use key_state::AuthAdmission;
 pub(crate) use key_state::{Admission, KeyState};
 pub(crate) use slots::WaitLimit;
 pub(crate) use waits::ClientWaits;
+pub use waits::{ClientWait, ClientWaitKind};
 
 /// Admission of clone subprocesses (network `git`) under the shared
 /// host/token cooldown, circuit and `git` permits of one budget: the API
@@ -129,7 +130,7 @@ async fn acquire(
     deadline: Instant,
     cancellation: &Cancellation,
     waits: &ClientWaits,
-    kind: octocode_contract_base::ClientWaitKind,
+    kind: ClientWaitKind,
 ) -> Result<OwnedSemaphorePermit, ProviderError> {
     if let Ok(permit) = semaphore.clone().try_acquire_owned() {
         return Ok(permit);
@@ -148,16 +149,7 @@ async fn acquire(
         .await
 }
 
-/// How a runtime paces its GitHub requests. `Octokit` is production;
-/// `Unpaced` is the test seam (through the runtime's internal limits): the
-/// limits GitHub's headers report still hold, the client-side search pacing
-/// does not.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum GitHubPacing {
-    #[default]
-    Octokit,
-    Unpaced,
-}
+pub use octocode_io::budget::GitHubPacing;
 
 /// Process-wide registry of per-key executor state.
 /// Account keys kept before idle ones are dropped.
@@ -165,7 +157,17 @@ pub(crate) const KEY_RETENTION: usize = 256;
 
 pub struct GitHubBudget {
     config: ExecutorConfig,
-    keys: Mutex<HashMap<LimiterKey, Arc<KeyState>>>,
+    /// One state per key and state directory: a process serving several
+    /// homes (the CLI's warm server) mirrors each home's facts to that
+    /// home's own file, never to the first home that used the key.
+    keys: Mutex<HashMap<StateKey, Arc<KeyState>>>,
+}
+
+/// A key's state as one state directory (or none) mirrors it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StateKey {
+    pub(crate) key: LimiterKey,
+    pub(crate) dir: Option<std::path::PathBuf>,
 }
 
 impl GitHubBudget {
@@ -230,24 +232,39 @@ impl GitHubBudget {
 
     /// Wait until every rate-limit fact written without awaiting (an
     /// exhausted bucket, a cooldown, an observed quota, a pull request's
-    /// lifetime, a handed-back start), and every awaited write whose request
-    /// was dropped before it ended, is on disk, in every budget of this
-    /// process. A process that ends right after a call awaits this first:
+    /// lifetime, a handed-back start), every awaited write whose request
+    /// was dropped before it ended, and every write handed to
+    /// [`Self::detach_write`] (saved answers) is on disk, in every budget of
+    /// this process. A process that ends right after a call awaits this first:
     /// tokio drops a blocking write still queued at shutdown, and the next
     /// process must find the fact.
     pub async fn flush_detached_writes() {
         persist::flush_detached().await;
     }
 
+    /// Run `write` on the blocking pool without awaiting it, tracked until
+    /// [`Self::flush_detached_writes`] awaits it with the rate-limit writes:
+    /// a write a process must leave behind (a saved answer's file) that its
+    /// request need not wait for. With no runtime it runs here, now.
+    pub fn detach_write(write: impl FnOnce() + Send + 'static) {
+        persist::detach(write);
+    }
+
     /// State for `key`; attaches (and loads) the on-disk mirror when a
     /// state directory is supplied.
+    /// The call running this joins the state's audience: a notice about its
+    /// file raised outside every call reaches it, and no other home's call.
     pub(crate) fn key_state(&self, key: &LimiterKey, state_dir: Option<&Path>) -> Arc<KeyState> {
+        let state_key = StateKey {
+            key: key.clone(),
+            dir: state_dir.map(Path::to_path_buf),
+        };
         let state = {
             let mut keys = self
                 .keys
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if keys.len() >= KEY_RETENTION && !keys.contains_key(key) {
+            if keys.len() >= KEY_RETENTION && !keys.contains_key(&state_key) {
                 // Account churn must not grow the registry for the process
                 // lifetime; a held or still-throttled key keeps its state.
                 let now = now_ms();
@@ -255,10 +272,11 @@ impl GitHubBudget {
                     Arc::strong_count(state) > 1 || !state.is_idle(&self.config, now)
                 });
             }
-            keys.entry(key.clone())
+            keys.entry(state_key)
                 .or_insert_with(|| Arc::new(KeyState::new(key.clone(), &self.config)))
                 .clone()
         };
+        state.audience.join_current();
         if let Some(dir) = state_dir {
             state.attach_dir(dir);
             state.refresh_from_disk();

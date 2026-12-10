@@ -2,7 +2,7 @@
 use super::*;
 use crate::artifact::test_http::{RouteHttp, test_budget};
 use crate::security_check::github_double::Double;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use octocode_test_support::json_fixture;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -105,7 +105,6 @@ async fn row(read: RepoRead, repo: &str) -> Result<Value, ArtifactError> {
     run(
         repo.split_once('/').expect("owner/name"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &Net {
             http: &http,
@@ -115,6 +114,7 @@ async fn row(read: RepoRead, repo: &str) -> Result<Value, ArtifactError> {
             config: &config,
             github: Some(&fake),
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -144,7 +144,16 @@ async fn a_found_repository_states_facts_policy_and_the_day_read() {
     let read = RepoRead::Found(facts(policy.low_traction_stars - 1, 1, false));
     let data = row(read, "https://github.com/o/r").await.expect("row");
     assert_eq!(data["repository"]["owner"], "o");
-    assert!(data["repository"]["readOn"].is_string());
+    // When GitHub answered: one name on every tool (concept 12, `observedAt`).
+    assert!(data["repository"]["observedAt"].is_string(), "{data}");
+    assert!(!data.to_string().contains("readOn"), "{data}");
+    // The push time as GitHub states it, whole seconds in UTC.
+    assert!(
+        data["repository"]["pushedAt"]
+            .as_str()
+            .is_some_and(|at| at.len() == "2024-01-01T00:00:00Z".len() && at.ends_with('Z')),
+        "{data}"
+    );
     assert!(data.get("policy").is_none(), "{data}");
     assert_eq!(data["cautions"][0]["rule"], "lowTraction");
     // Described, with no advisory: none known, not "found".
@@ -229,7 +238,6 @@ async fn a_github_transport_that_could_not_be_built_says_why_on_the_row() {
     let data = run(
         ("o", "r"),
         None,
-        serde_json::Map::new(),
         octocode_contract_types::SecurityCheckView::Details,
         &Net {
             http: &http,
@@ -239,6 +247,7 @@ async fn a_github_transport_that_could_not_be_built_says_why_on_the_row() {
             config: &config,
             github: Some(&failed),
             osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+            deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
             share: &crate::artifact::CallShare::new(),
         },
     )
@@ -445,8 +454,18 @@ async fn a_repository_summary_counts_and_links_and_details_lists() {
     assert_eq!(summary["link"], worst["link"], "{summary}");
     for detail in ["repository", "sources"] {
         assert!(details.get(detail).is_some(), "{detail}: {details}");
-        assert!(summary.get(detail).is_none(), "{detail}: {summary}");
     }
+    assert!(summary.get("repository").is_none(), "{summary}");
+    // The summary keeps only a source that says why it did not answer whole:
+    // here deps.dev, not asked about a repository GitHub does not call public.
+    assert!(
+        summary["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|entry| entry["why"].is_string() && entry["source"] != "github"),
+        "{summary}"
+    );
     // The summary lists each counted advisory once, briefly.
     let brief = summary["advisories"].as_array().expect("brief rows");
     assert_eq!(brief.len(), counted.len(), "{summary}");
@@ -540,7 +559,7 @@ async fn repository_details_list_each_record_whole() {
 /// response, and each row's GitHub entry keeps its code and what it missed.
 #[tokio::test]
 async fn a_rate_limit_is_said_once_per_response() {
-    let cause = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `npx -y octocode-mcp auth login` for a higher quota.";
+    let cause = "GitHub rate limit reached (rateLimited); it resets at 2999-01-01T00:00:00Z. Run `npx -y @octocodeai/octocode-mcp auth login` for a higher quota.";
     let limited = || {
         RepoRead::Failed(RepoFailure {
             code: ErrorCode::RateLimited,

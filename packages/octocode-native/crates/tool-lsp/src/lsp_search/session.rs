@@ -10,7 +10,7 @@ pub(super) fn discover_server(
     paths: &PathPolicy,
     execution_config: &LspExecutionConfig,
 ) -> Result<Target, Exit> {
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path)
+    let uri = octocode_lsp::uri::path_to_uri(&path)
         .map_err(|error| LspFailure::invalid_query(error.to_string()))?;
     let fail =
         |code: ErrorCode, message: &str| Exit::Row(failure(query, &uri, code, message, false));
@@ -21,7 +21,7 @@ pub(super) fn discover_server(
     if discovery.opens_fetched_code(&path, &workspace) {
         return Err(fail(
             ErrorCode::Policy,
-            octocode_engine::lsp::config::FETCHED_CODE_REFUSAL,
+            octocode_lsp::config::FETCHED_CODE_REFUSAL,
         ));
     }
     let discovered = if root_only {
@@ -33,7 +33,7 @@ pub(super) fn discover_server(
         let message = if root_only {
             format!(
                 "No language server could be inferred for this directory: it holds no source file of a supported language, and neither it nor the workspace root has a project marker (none of {}).",
-                octocode_engine::lsp::config::workspace_root_marker_names()
+                octocode_lsp::config::workspace_root_marker_names()
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -48,12 +48,12 @@ pub(super) fn discover_server(
         };
         return Err(fail(ErrorCode::ServerUnavailable, &message));
     };
-    if let Some(refusal) = octocode_engine::lsp::config::repository_toolchain_refusal(&config) {
+    if let Some(refusal) = octocode_lsp::config::repository_toolchain_refusal(&config) {
         return Err(fail(ErrorCode::ServerUnavailable, &refusal));
     }
     receipt::validate_rust_options(&config).map_err(LspFailure::invalid_query)?;
     let config_notes =
-        octocode_engine::lsp::config::route_problems(&path, Some(&config), &workspace, &discovery);
+        octocode_lsp::config::route_problems(&path, Some(&config), &workspace, &discovery);
     let fallback = super::page::Fallback {
         path: path.clone(),
         workspace,
@@ -81,12 +81,12 @@ pub(super) fn resolve_workspace(
     query: &LspSearchQuery,
     path: &str,
     paths: &PathPolicy,
-    discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+    discovery: &octocode_lsp::config::LspDiscoveryOptions,
 ) -> Result<(String, Option<String>), String> {
     let root_only = Path::new(path).is_dir();
     let workspace_candidate = lsp_search_query::workspace_root(query)
         .map(str::to_owned)
-        .or_else(|| octocode_engine::lsp::config::workspace_root_for_file(path, discovery).ok())
+        .or_else(|| octocode_lsp::config::workspace_root_for_file(path, discovery).ok())
         .unwrap_or_else(|| {
             Path::new(path)
                 .parent()
@@ -162,10 +162,10 @@ pub(super) async fn read_anchor_document(
 
 /// A leased, ready client with the anchor document synchronized.
 pub(super) struct Session {
-    pub(super) client: octocode_engine::lsp::client::NativeLspClient,
-    pub(super) _lease: octocode_engine::lsp::client::LspLease,
+    pub(super) client: octocode_lsp::client::NativeLspClient,
+    pub(super) _lease: octocode_lsp::client::LspLease,
     /// The server that answers: the target's, or its fallback.
-    pub(super) config: octocode_engine::lsp::types::LspLanguageServerConfig,
+    pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
     /// Why the target's own server did not start, when `config` replaced it.
     pub(super) fell_back_from: Option<String>,
     /// The post-didOpen readiness (timeout when the project load was
@@ -309,9 +309,9 @@ async fn open_leased(
 /// server reports open ([`failure::still_working`]).
 fn still_working(
     query: &LspSearchQuery,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     waited: std::time::Duration,
-    work: &[octocode_engine::lsp::client::OpenWork],
+    work: &[octocode_lsp::client::OpenWork],
 ) -> Exit {
     let mut row = failure::still_indexing(query, waited);
     octocode_runtime_base::response::paging::push_warnings(
@@ -330,11 +330,11 @@ pub(in crate::lsp_search) const ASKING: &str = "Waiting for an answer from";
 
 /// A pooled client leased for one operation.
 pub(super) struct Leased {
-    pub(super) client: octocode_engine::lsp::client::NativeLspClient,
-    pub(super) lease: octocode_engine::lsp::client::LspLease,
+    pub(super) client: octocode_lsp::client::NativeLspClient,
+    pub(super) lease: octocode_lsp::client::LspLease,
     /// The configuration that actually started: `target.config`, or its
     /// fallback.
-    pub(super) config: octocode_engine::lsp::types::LspLanguageServerConfig,
+    pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
     /// Why `target.config` did not start, when `config` is the fallback.
     pub(super) fell_back_from: Option<String>,
 }
@@ -345,7 +345,7 @@ pub(super) struct Leased {
 /// token should hear it. Every wait of a request on its server runs here.
 pub(in crate::lsp_search) async fn reporting<F: Future>(
     what: &str,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     work: F,
 ) -> F::Output {
     let server = config.display_name();
@@ -376,7 +376,7 @@ pub(super) async fn acquire_leased_client(
     cancel: &dyn CancellationCheck,
 ) -> Result<Leased, Exit> {
     let began = tokio::time::Instant::now();
-    let deadline = octocode_engine::lsp::caller_wait_deadline();
+    let deadline = octocode_lsp::caller_wait_deadline();
     let acquired = reporting(
         STARTING,
         &target.config,
@@ -432,17 +432,17 @@ pub(super) async fn acquire_leased_client(
 /// caller's deadline with the work the server reports open.
 pub(super) enum Started {
     Leased(
-        octocode_engine::lsp::client::NativeLspClient,
-        octocode_engine::lsp::client::LspLease,
+        octocode_lsp::client::NativeLspClient,
+        octocode_lsp::client::LspLease,
     ),
-    Starting(Vec<octocode_engine::lsp::client::OpenWork>),
+    Starting(Vec<octocode_lsp::client::OpenWork>),
 }
 
 /// The failure code and message of a server that did not start.
 pub(super) fn start_failure(
-    acquired: octocode_engine::error::Result<octocode_engine::lsp::pool::Acquired>,
+    acquired: octocode_engine::error::Result<octocode_lsp::pool::Acquired>,
 ) -> Result<Started, (ErrorCode, String)> {
-    use octocode_engine::lsp::pool::Acquired;
+    use octocode_lsp::pool::Acquired;
     match acquired {
         Ok(Acquired::Leased(client, lease)) => Ok(Started::Leased(client, lease)),
         Ok(Acquired::Starting(work)) => Ok(Started::Starting(work)),

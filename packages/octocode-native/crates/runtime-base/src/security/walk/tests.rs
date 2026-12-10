@@ -7,7 +7,7 @@ fn mask(text: &str, _: Option<&str>) -> Result<String, ()> {
 }
 
 #[test]
-fn redacts_content_and_query_and_location_but_preserves_tool() {
+fn redacts_content_queries_locations_and_tool_named_data() {
     let mut value = json_fixture(
         r#"{
             "title": "secret",
@@ -26,25 +26,25 @@ fn redacts_content_and_query_and_location_but_preserves_tool() {
     sanitize_json(&mut value, &mut mask).expect("sanitize");
     assert_eq!(value["title"], "[MASKED]");
     assert_eq!(value["nested"][0]["body"], "a [MASKED] value");
-    // The executable tool identifier is preserved verbatim…
-    assert_eq!(value["next"]["nextPage"]["tool"], "secret-tool");
-    // …but query, why, and location string leaves are now scanned.
+    // A field name cannot exempt content from scanning.
+    assert_eq!(value["next"]["nextPage"]["tool"], "[MASKED]-tool");
+    // Query, why and location strings are scanned too.
     assert_eq!(value["next"]["nextPage"]["query"]["path"], "[MASKED].rs");
     assert_eq!(value["next"]["nextPage"]["why"], "because [MASKED]");
     assert_eq!(value["location"]["path"], "/tmp/[MASKED]/repo");
 }
 
 #[test]
-fn flat_next_preserves_tool_but_scans_query() {
+fn flat_next_scans_every_string() {
     let mut value = json_fixture(
         r#"{
             "next": {"tool": "secret-tool", "query": {"path": "secret.rs"}}
         }"#,
     );
     sanitize_json(&mut value, &mut mask).expect("sanitize");
-    // Tool preserved so the flat continuation stays executable…
-    assert_eq!(value["next"]["tool"], "secret-tool");
-    // …while the query leaf is scanned for secrets.
+    // Both tool-named data and query fields are scanned.
+    assert_eq!(value["next"]["tool"], "[MASKED]-tool");
+    // Known tool identifiers carry no secret and survive the real scanner.
     assert_eq!(value["next"]["query"]["path"], "[MASKED].rs");
 }
 
@@ -167,7 +167,39 @@ fn leaves_see_the_path_of_their_nearest_enclosing_object() {
     assert_eq!(path_of("c").as_deref(), Some("src/a.ts"));
     assert_eq!(path_of("m").as_deref(), Some("src/a.ts"));
     assert_eq!(path_of("e").as_deref(), Some("b.yaml"));
+    assert_eq!(
+        path_of("src/a.ts").as_deref(),
+        Some("src/a.ts"),
+        "a path is its own"
+    );
     assert_eq!(path_of("content"), None, "keys carry no path");
+    assert_eq!(value["files"][0]["path"], "src/a.ts");
+}
+
+/// An object's `path` is out of its slot while the leaves beside it are
+/// walked: a sibling that fails after it leaves it back in place, unchanged,
+/// with every key in its order.
+#[test]
+fn an_objects_path_is_back_in_place_when_a_sibling_fails() {
+    let mut value =
+        json_fixture(r#"{"rows": [{"line": "ok", "path": "src/a.rs", "after": "bad leaf"}]}"#);
+    let mut fail = |text: &str, _: Option<&str>| {
+        if text.contains("bad") {
+            Err(format!("refused {text}"))
+        } else {
+            Ok(text.to_owned())
+        }
+    };
+    assert_eq!(
+        sanitize_json(&mut value, &mut fail),
+        Err("refused bad leaf".to_owned())
+    );
+    let row = value["rows"][0].as_object().expect("row");
+    assert_eq!(row["path"], "src/a.rs");
+    assert_eq!(
+        row.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["line", "path", "after"]
+    );
 }
 
 /// A sanitizer's error stops the walk and reaches the caller unchanged,

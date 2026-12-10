@@ -208,12 +208,13 @@ export function writeBrief(
 export async function main() {
   if (process.argv.includes('--help')) {
     process.stdout.write(`${usage()}\n`);
-    process.exit(0);
+    return;
   }
   const f = flags(process.argv.slice(2), { data: '', model: '' });
   if (!f.data) {
     process.stderr.write(`${usage()}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const dataPath = resolve(f.data);
   const out = dirname(dataPath);

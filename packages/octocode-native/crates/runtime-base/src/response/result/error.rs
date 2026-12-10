@@ -18,7 +18,11 @@ pub struct ToolError {
     pub calls: Option<Box<Value>>,
 }
 
+const _: () = assert!(std::mem::size_of::<ToolError>() <= 64);
+
 impl ToolError {
+    #[cold]
+    #[inline(never)]
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -32,6 +36,8 @@ impl ToolError {
     /// text): the one mapping every local tool shares; a tool words only its
     /// own cases (a missing path's sentence, a held-past-budget refusal)
     /// before it.
+    #[cold]
+    #[inline(never)]
     pub fn engine(error: &octocode_engine::error::Error) -> Self {
         use octocode_engine::error::ErrorKind;
         let code = match error.kind() {
@@ -50,11 +56,13 @@ impl ToolError {
 
     /// A failed graph-facts scan: the engine's typed refusals keep their
     /// declared codes, and a walk stopped by `cancel` is a cancellation.
+    #[cold]
+    #[inline(never)]
     pub fn graph_scan(
-        error: &octocode_engine::fact_scan::GraphScanError,
+        error: &octocode_engine::error::GraphScanError,
         cancel: &dyn crate::execution::cancel::CancellationCheck,
     ) -> Self {
-        use octocode_engine::fact_scan::GraphScanError;
+        use octocode_engine::error::GraphScanError;
         let code = match error {
             GraphScanError::Source(error) => return Self::source(error.clone()),
             GraphScanError::UnsupportedLanguage(_) => ErrorCode::LanguageUnsupported,
@@ -65,6 +73,8 @@ impl ToolError {
         Self::new(code, error.to_string())
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn source(error: octocode_engine::text::analysis::SourceError) -> Self {
         use octocode_engine::text::{Refusal, analysis::SourceError};
         let code = match &error {
@@ -83,6 +93,8 @@ impl ToolError {
     /// text is the one shared sentence ([`STALE_SNAPSHOT_ERROR`]), and the
     /// runtime requires the restart of every such row
     /// (`response::rows::require_restart`); a tool never words it.
+    #[cold]
+    #[inline(never)]
     pub fn stale_snapshot(restart: Value) -> Self {
         Self {
             calls: Some(Box::new(serde_json::json!({ "restart": restart }))),
@@ -91,12 +103,16 @@ impl ToolError {
     }
 
     /// The call was cancelled or ran past its deadline.
+    #[cold]
+    #[inline(never)]
     pub fn cancelled(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Cancelled, message)
     }
 
     /// A path-policy refusal under the one code every local tool gives it
     /// ([`crate::policy::PolicyError::shared_code`]).
+    #[cold]
+    #[inline(never)]
     pub fn policy(error: crate::policy::PolicyError) -> Self {
         Self::new(error.shared_code(), error.message)
     }
@@ -104,6 +120,8 @@ impl ToolError {
     /// [`Self::policy`] for a search root; a missing root also leads to a
     /// tree of its nearest existing parent (`next.viewTree`), where a typo's
     /// siblings show.
+    #[cold]
+    #[inline(never)]
     pub fn root_policy(
         error: crate::policy::PolicyError,
         requested: &str,

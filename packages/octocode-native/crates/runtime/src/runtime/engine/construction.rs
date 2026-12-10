@@ -1,5 +1,5 @@
 use super::page_replay::PageReplayMemo;
-use super::{HostOptions, RuntimeError, ToolRuntime, runtime_execution_error};
+use super::{HostLifetime, HostOptions, RuntimeError, ToolRuntime, runtime_execution_error};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::config::{self, ConfigInput, ConfigOutput};
 use octocode_runtime_base::execution::{RequestLimits, RequestRuntime, RuntimeLimits};
@@ -33,7 +33,7 @@ impl ToolRuntime {
     /// this runtime leaves the pool running; the owner clears it.
     pub fn from_host_with_lsp_pool(
         options: HostOptions,
-        lsp_pool: Arc<octocode_engine::lsp::pool::LspClientPool>,
+        lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     ) -> Result<Self, RuntimeError> {
         Self::from_host_sharing(options, Some(lsp_pool))
     }
@@ -55,7 +55,7 @@ impl ToolRuntime {
 
     fn from_host_sharing(
         options: HostOptions,
-        lsp_pool: Option<Arc<octocode_engine::lsp::pool::LspClientPool>>,
+        lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
     ) -> Result<Self, RuntimeError> {
         // Reject a bad timeout before config acquisition or maintenance run.
         if let Some(secs) = options.timeout_secs {
@@ -86,13 +86,12 @@ impl ToolRuntime {
             },
             None => config::acquire_config_input(env, cwd, home, options.surface),
         };
-        let runtime = Self::build(input, RuntimeLimits::DEFAULT, lsp_pool)?;
+        let runtime = Self::build(input, RuntimeLimits::DEFAULT, lsp_pool, options.lifetime)?;
         // Misconfiguration never fails startup; say what was ignored and
         // where.
         Self::print_startup_diagnostics(&runtime.config);
         // storage.mode=memory must not touch the disk cache at all.
         if config::is_persistent_storage_enabled(&runtime.config.resolved) {
-            super::super::maintenance::run_if_due(&runtime.config.home, runtime.limits.capture_ttl);
             runtime
                 .maintenance
                 .start_default(runtime.config.home.clone(), runtime.limits.capture_ttl);
@@ -126,18 +125,20 @@ impl ToolRuntime {
     /// limits are `limits` instead of the code constants. Not configuration:
     /// nothing reads them from the environment or a file.
     pub fn with_limits(input: ConfigInput, limits: RuntimeLimits) -> Result<Self, RuntimeError> {
-        Self::build(input, limits, None)
+        Self::build(input, limits, None, HostLifetime::Serving)
     }
 
     /// A runtime for `input` whose language servers come from `lsp_pool`
-    /// when given, else from a pool of its own.
-    fn build(
+    /// when given, else from a pool of its own, for a host that lives
+    /// `lifetime`.
+    pub(crate) fn build(
         input: ConfigInput,
         limits: RuntimeLimits,
-        lsp_pool: Option<Arc<octocode_engine::lsp::pool::LspClientPool>>,
+        lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
+        lifetime: HostLifetime,
     ) -> Result<Self, RuntimeError> {
         let analysis_capabilities = serde_json::to_value(
-            octocode_engine::signatures::languages::analysis_capabilities(),
+            octocode_syntax::signatures::languages::analysis_capabilities(),
         )
         .and_then(serde_json::from_value)
         .map_err(|error| {
@@ -167,8 +168,8 @@ impl ToolRuntime {
                 octocode_tool_github::gh_structure::materialize::SNAPSHOT_DEPTH,
             ),
             (
-                octocode_tools_shared::source_capture::url::capture_root(&octocode_home),
-                octocode_tools_shared::source_capture::url::CAPTURE_DEPTH,
+                octocode_tool_clasify::source_capture::url::capture_root(&octocode_home),
+                octocode_tool_clasify::source_capture::url::CAPTURE_DEPTH,
             ),
         ];
         additional_roots.extend(fetched_code_roots.iter().map(|(root, _)| root.clone()));
@@ -192,6 +193,9 @@ impl ToolRuntime {
             .as_ref()
             .map(PathBuf::from)
             .unwrap_or_else(|| input.cwd.clone());
+        // Untrusted workspace `.octocode/.env` never steers global git ignore
+        // resolution or language-server toolchain / loader environment.
+        let credential_env = config.credential_env();
         let paths = PathPolicy::new(PathPolicyConfig {
             workspace_root: Some(workspace_root.clone()),
             additional_roots,
@@ -199,13 +203,11 @@ impl ToolRuntime {
             output_roots,
             include_home: false,
             home_dir: Some(input.os_home.clone()),
-            allow_credential_files: config.resolved.security.credential_files
-                == octocode_runtime_base::config::CredentialFilesPolicy::Allow,
             octocode_home: Some(octocode_home.clone()),
-            // The call's own environment names its global ignore file, so
-            // one server walks each caller's tree under that caller's rules.
+            // The caller's trusted environment (process + home `.env`) names its
+            // global ignore file, never a repository-controlled `.octocode/.env`.
             global_ignore: octocode_engine::search::walk::GlobalIgnore::resolve(
-                &config.effective_env,
+                &credential_env,
                 Some(&input.os_home),
             ),
         })
@@ -213,34 +215,42 @@ impl ToolRuntime {
         // The shared clone store holds git objects, not checkouts: local
         // tools read the worktrees under `clones/`, never the store, even
         // when the workspace contains the home.
-        .closing(&octocode_tools_shared::gh_git::store_root(&octocode_home));
+        .closing(&octocode_tool_github::gh_git::store_root(&octocode_home));
         let security = ContentSecurity::new();
         let requests =
             RequestRuntime::new(RequestLimits::default()).map_err(runtime_execution_error)?;
+        // `storage.mode` decides where what a call issues for the next one
+        // lives (continuations); `storage.cache` whether a call reuses what
+        // an earlier one computed. Off, no reuse store opens and every call
+        // runs in a cache-bypass scope ([`Self::execute`]).
         let persistent = config::is_persistent_storage_enabled(&config.resolved);
-        let saves_local = config::saves_local_results(&config.resolved);
+        let saves_local = persistent;
+        let cache_enabled = config::is_cache_enabled(&config.resolved);
+        let reuses_on_disk = persistent && cache_enabled;
+        let saves_cached_local = config::saves_cached_local_results(&config.resolved);
         // Outlines and workspace symbols are local results: on disk only
-        // where those are saved.
+        // where those are saved for reuse.
+        // A host that serves later calls writes a new answer after the reply.
+        let serving = lifetime == HostLifetime::Serving;
         let saved_symbols = octocode_tool_lsp::lsp_search::SavedSymbols::new(
-            saves_local
+            saves_cached_local
                 .then(|| octocode_runtime_base::cache::Directory::LspSymbols.path(&config.home)),
-        );
+        )
+        .writing_after_reply(serving);
         let lsp_execution_config = Arc::new(octocode_tool_lsp::lsp_search::LspExecutionConfig {
             trust_project_config: config.resolved.lsp.trust_project_config,
-            env: config
-                .effective_env
-                .iter()
-                // The settings and the environment a call carries to language
-                // server discovery and start (`PATH`, the toolchain variables).
+            env: credential_env
+                .into_iter()
+                // The settings and the trusted environment a call carries to
+                // language server discovery and start (`PATH`, toolchain vars).
                 .filter(|(key, _)| {
                     octocode_engine::process_env::carried(key)
                         || config::DECLARED_ENV_KEYS.contains(&key.as_str())
                 })
-                .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             octocode_home: Some(octocode_home),
             invocation_dir: Some(input.cwd.clone()),
-            index_on_disk: persistent,
+            index_on_disk: reuses_on_disk,
             fetched_code_roots: if config.resolved.lsp.trust_fetched_code {
                 Vec::new()
             } else {
@@ -255,11 +265,20 @@ impl ToolRuntime {
                 .map(|(root, _)| root.clone())
                 .collect(),
             security: security.clone(),
-            prewarm_state: std::sync::Arc::default(),
+            // `all` is the eager opt-in; `targeted` waits for the runtime's
+            // first lspSearch call (`prewarm::open`); a host that ends with
+            // its call starts nothing.
+            prewarm_state: std::sync::Arc::new(std::sync::Mutex::new(if !serving {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::ending_with_call()
+            } else if config.resolved.lsp.prewarm == config::LspPrewarm::All {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::eager()
+            } else {
+                octocode_tool_lsp::lsp_search::prewarm::WarmState::default()
+            })),
             saved_symbols,
         });
-        let classification = octocode_runtime_base::providers::classification::provider();
-        let evaluator = evaluator(&config, &limits, classification);
+        let classification = octocode_providers::classification::provider();
+        let evaluator = evaluator(&config, &limits, classification, reuses_on_disk);
         let availability = Arc::new(
             octocode_runtime_base::execution::availability::ToolAvailability::resolve(
                 &config,
@@ -268,27 +287,37 @@ impl ToolRuntime {
         );
         let clasify_available = clasify_available(&config, &availability);
         let page_replays = Arc::new(PageReplayMemo::new(&config, &input.cwd));
+        // Provider answers are reused results: none is kept or read with
+        // caching off.
+        let provider_answers = cache_enabled.then(|| {
+            Arc::new(octocode_providers::saved_answers::KeptAnswers::new(
+                persistent.then(|| {
+                    octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home)
+                }),
+            ))
+        });
         let cursors = Arc::new(
             super::cursors::Registry::scoped(
-                octocode_runtime_base::cache::CacheConfig::derived(),
+                octocode_runtime_base::cache::Directory::Continuations.budget(),
                 saves_local.then(|| {
                     octocode_runtime_base::cache::Directory::Continuations.path(&config.home)
                 }),
                 page_replays.scope(),
             )
-            .linking_answers(persistent.then(|| {
+            .linking_answers(reuses_on_disk.then(|| {
                 octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home)
-            })),
+            }))
+            .settling(provider_answers.clone()),
         );
         let section_sessions = Arc::new(octocode_tool_clasify::clasify::sections::Sessions::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::SectionAssessments.budget(),
             saves_local.then(|| {
                 octocode_runtime_base::cache::Directory::SectionAssessments.path(&config.home)
             }),
             page_replays.policy.clone(),
         ));
         let lsp_answers = Arc::new(octocode_tool_lsp::lsp_search::ContinuationAnswers::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::LspAnswers.budget(),
             saves_local
                 .then(|| octocode_runtime_base::cache::Directory::LspAnswers.path(&config.home)),
             page_replays.policy.clone(),
@@ -297,16 +326,24 @@ impl ToolRuntime {
             page_replays.policy.clone(),
         ));
         let graph_rows = Arc::new(octocode_tool_graph::ast_graph::store::SavedRows::new(
-            octocode_runtime_base::cache::CacheConfig::derived(),
+            octocode_runtime_base::cache::Directory::GraphRows.budget(),
             persistent
                 .then(|| octocode_runtime_base::cache::Directory::GraphRows.path(&config.home)),
             page_replays.policy.clone(),
         ));
-        let provider_answers = Arc::new(
-            octocode_runtime_base::providers::saved_answers::KeptAnswers::new(persistent.then(
-                || octocode_runtime_base::cache::Directory::ProviderAnswers.path(&config.home),
-            )),
-        );
+        let local_index = saves_cached_local.then(|| {
+            Arc::new(octocode_runtime_base::cache::LocalIndexStore::new(
+                octocode_runtime_base::cache::Directory::LocalIndex.path(&config.home),
+            ))
+        });
+        // Outlines are local results, saved for reuse: on disk only where
+        // those are saved and caching is on.
+        let saved_outlines = saves_cached_local.then(|| {
+            Arc::new(octocode_tool_local::local_search::SavedOutlines::new(
+                octocode_runtime_base::cache::Directory::StructuralOutlines.path(&config.home),
+                crate::build_identity::BUILD_IDENTITY,
+            ))
+        });
         // Notices reach stderr and the warm-server reply outside any
         // envelope: they pass the same secret scrub as error text.
         octocode_io::notice::set_scrubber(octocode_runtime_base::security::scrub_error_text);
@@ -332,8 +369,10 @@ impl ToolRuntime {
             lsp_answers,
             graph_rows,
             graph_snapshots,
+            local_index,
+            saved_outlines,
             workspace_root,
-            maintenance: super::super::maintenance::Periodic::default(),
+            maintenance: Arc::default(),
         })
     }
 }
@@ -344,9 +383,10 @@ impl ToolRuntime {
 fn evaluator(
     config: &ConfigOutput,
     limits: &RuntimeLimits,
-    provider: &'static dyn octocode_runtime_base::providers::classification::ClassificationProvider,
-) -> octocode_tools_shared::judgment::Evaluator {
-    octocode_tools_shared::judgment::Evaluator::new(
+    provider: &'static octocode_providers::classification::ClassificationProvider,
+    keeps_windows: bool,
+) -> octocode_tool_clasify::judgment::Evaluator {
+    octocode_tool_clasify::judgment::Evaluator::new(
         octocode_runtime_base::execution::availability::classification_key(config)
             .map(|value| SecretString::from(value.to_owned())),
         config
@@ -366,6 +406,10 @@ fn evaluator(
         limits.classification_timeout,
         u32::from(limits.max_retries),
         limits.classification_concurrency,
+    )
+    .with_windows_store(
+        keeps_windows
+            .then(|| octocode_runtime_base::cache::Directory::JudgmentWindows.path(&config.home)),
     )
 }
 

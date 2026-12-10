@@ -157,11 +157,14 @@ pub struct SearchFile {
     /// order.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub sorted_at: Option<SortedAt>,
+    /// `view: "relevance"`: the file's score and each word's share of it.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub ranked: Option<Ranked>,
     /// JSON and TOML files: each hit line's key path (`matchKeys`).
     #[serde(
         rename = "matchKeys",
         skip_serializing_if = "Vec::is_empty",
-        serialize_with = "octocode_tools_shared::match_keys::serialize_rows"
+        serialize_with = "octocode_tools_shared::match_keys::serialize_map"
     )]
     pub match_keys: Vec<(usize, String)>,
     /// The declarations around the shown hits and the ones they declare,
@@ -190,6 +193,14 @@ pub struct SearchFile {
     /// read of it ends. Never serialized.
     #[serde(skip)]
     pub(crate) lines: Option<u32>,
+}
+
+/// A ranked file's BM25 score (`score`) and each question word's share of it
+/// (`terms`, in question order), to three decimals.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ranked {
+    pub score: f64,
+    pub terms: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A file's time under the key its sort ranked it by: one member, the key
@@ -274,10 +285,6 @@ pub struct LocalSearchResult {
     pub status: SearchStatus,
     #[serde(flatten)]
     pub stats: SearchStats,
-    /// `unique: "countAll"`: each matched value once over the whole scan,
-    /// its occurrences and the files holding it, most frequent first.
-    #[serde(rename = "uniqueValues", skip_serializing_if = "Option::is_none")]
-    pub unique_values: Option<Vec<super::tally::UniqueValue>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SearchFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,6 +320,11 @@ pub struct LocalSearchResult {
     /// leaves them out of this page, which states its own rows.
     #[serde(skip)]
     pub(crate) scope_stated_on_page_one: bool,
+    /// A list or count view's files are listed as `{dir, files}` groups
+    /// where that is shorter, in this order ([`Self::to_row`]); `None`
+    /// lists them flat.
+    #[serde(skip)]
+    pub(crate) grouped: Option<octocode_runtime_base::response::groups::Order>,
 }
 
 /// The row fields that state a whole scope's totals and coverage, not a
@@ -377,6 +389,16 @@ impl LocalSearchResult {
         }
         if let Some(term) = self.derived_value.as_deref() {
             omit_derived_values(&mut row, term);
+        }
+        // A listing names each file's directory once per group of files
+        // in it, where that is shorter than every full path.
+        if let Some(order) = self.grouped
+            && let Some(files) = row
+                .get_mut("files")
+                .and_then(serde_json::Value::as_array_mut)
+            && let Some(groups) = octocode_runtime_base::response::groups::group_rows(files, order)
+        {
+            *files = groups;
         }
         for reason in &self.stats.partial_reasons {
             octocode_runtime_base::response::paging::mark_partial(&mut row, *reason, &[]);

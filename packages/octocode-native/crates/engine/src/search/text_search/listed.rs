@@ -95,7 +95,7 @@ pub fn count_listed(
             .zip(&gates)
             .map(|((opts, matcher), gate)| FileSearcher {
                 opts,
-                matcher,
+                matcher: matcher.clone(),
                 searcher: build_searcher(
                     opts,
                     SearchContext::default(),
@@ -109,7 +109,8 @@ pub fn count_listed(
                 held: &held,
                 cancelled: Some(cancelled),
                 copy: false,
-                terms: &[],
+                terms: Vec::new(),
+                term_set: None,
                 gate,
                 // Counting binds no digest to a file.
                 read: super::file_search::ReadDigest::new(false),
@@ -157,11 +158,14 @@ fn count_in(
     };
     let heap = SEARCH_HEAP_LIMIT_BYTES as u64;
     let shared = searchers.len() > 1 && meta.len() <= heap;
-    // What the file holds in memory is admitted until it is counted: its
-    // bytes, and the text its judge serves of them.
-    let _admitted = if shared {
+    // What the file holds in memory is admitted once up front until it is
+    // counted: its raw bytes (`1x`) plus the judge's peak working set (`3x`)
+    // when any matcher carries a judge, shrunk after judgment to what remains
+    // held (`held` + `served`). Acquiring one ticket per file avoids nested
+    // `WHOLE_FILES` admissions on the same worker thread.
+    let mut admitted = if shared {
         let copies = if searchers.iter().any(|s| s.opts.judge.is_some()) {
-            2
+            4
         } else {
             1
         };
@@ -192,12 +196,18 @@ fn count_in(
             continue;
         }
         let outcome = if shared {
-            held_outcome(searcher, (&file, path), held, &mut judged)
+            held_outcome(
+                searcher,
+                (&file, path),
+                held,
+                &mut judged,
+                admitted.as_mut(),
+            )
         } else {
             note_read();
             (&file)
                 .seek(SeekFrom::Start(0))
-                .and_then(|_| searcher.search(&file, path))
+                .and_then(|_| searcher.search(&file, &meta, path))
         };
         // Binary from its leading bytes is outside a text search, whatever
         // its bytes matched.
@@ -220,7 +230,7 @@ enum Judged {
     /// Judged, and the judge replaced nothing: the held bytes are its text.
     Unchanged,
     /// Judged: the text the judge serves in place of the held bytes.
-    Replaced(super::file_search::JudgedText),
+    Replaced(crate::types::ServedText),
 }
 
 /// `searcher`'s outcome over `held`, the bytes of `file` read once: the
@@ -231,6 +241,7 @@ fn held_outcome(
     (file, path): (&std::fs::File, &Path),
     held: &[u8],
     judged: &mut Judged,
+    admitted: Option<&mut crate::memory::Ticket<'static>>,
 ) -> std::io::Result<super::file_search::FileOutcome> {
     if matches!(judged, Judged::Pending) {
         if searcher.opts.judge.is_some() && searcher.gate.gates() {
@@ -242,13 +253,23 @@ fn held_outcome(
                 return Ok(own);
             }
         }
-        *judged = match searcher.judged(file, path)? {
-            Some(served) => Judged::Replaced(served),
-            None => Judged::Unchanged,
+        *judged = match searcher.serve_judged(file, path)? {
+            Some(served) => {
+                if let Some(ticket) = admitted {
+                    ticket.shrink_to(held.len().saturating_add(served.text.len()));
+                }
+                Judged::Replaced(served)
+            }
+            None => {
+                if let Some(ticket) = admitted {
+                    ticket.shrink_to(held.len());
+                }
+                Judged::Unchanged
+            }
         };
     }
     match judged {
-        Judged::Replaced(judged) => searcher.search_held((&judged.served).into()),
+        Judged::Replaced(served) => searcher.search_held((&*served).into()),
         Judged::Pending | Judged::Unchanged => searcher.search_held(Searched::own(held)),
     }
 }

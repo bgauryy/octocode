@@ -2,7 +2,7 @@ Load to pin an unfamiliar input or map code and tests before designing cases. Th
 
 # Map the code for a test plan
 
-Ask small first (paths, outlines, counts), then read the deciding spans. Batch independent queries; reuse observed paths, symbols and lines in the next call. For a diff's impact, documented claims and existing tests, continue with [change scope, claims and existing tests](code-map-scope.md).
+Follow the [research loop](research-loop.md): paths, outlines and counts before the deciding spans. For a diff's impact, documented claims and existing tests, continue with [change scope, claims and existing tests](code-map-scope.md).
 
 ## Pin by input
 

@@ -5,7 +5,7 @@ use super::filter::*;
 use super::patch::page::{shape_patch_page, shape_patch_page_reserving};
 use super::text::needle;
 use super::util::{str_at, string, usize_at};
-use super::window::{WindowState, auto_page, patch_window};
+use super::window::{WindowState, auto_page, patch_room};
 use super::{DEFAULT_PAGE_SIZE, HistoryItemRequest};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use octocode_github::MAX_PER_PAGE;
@@ -17,7 +17,9 @@ mod review;
 mod shaped;
 
 use missing_patch::inventory_patch_flag;
-pub(super) use missing_patch::{WITHHELD, missing_patch_reason, source_readable_without_patch};
+pub(super) use missing_patch::{
+    WITHHELD, has_patch_text, missing_patch_reason, source_readable_without_patch,
+};
 pub(super) use review::review_selection;
 pub(super) use shaped::ShapedFiles;
 
@@ -110,8 +112,8 @@ pub(super) fn change_counts(file: &Value) -> String {
 /// (GraphQL file nodes never carry a patch).
 fn is_omitted(file: &Value) -> bool {
     str_at(file, "/patchUnavailable") == Some("omitted")
-        || (file.get("patch").is_none()
-            && file.get("sha").is_some()
+        || (!has_patch_text(file)
+            && file.get("sha").and_then(Value::as_str).is_some()
             && missing_patch_reason(file) == Some("omitted"))
 }
 
@@ -140,6 +142,52 @@ pub(super) fn inventory_row(file: &Value, name: &str) -> String {
 pub(super) fn compact_inventory(files: &[Value]) -> Vec<Value> {
     let rows = files.iter().map(metadata_row).collect::<Vec<_>>();
     group_by_directory(&rows, inventory_row)
+}
+
+/// The private key of a metadata row's hunk headers ([`hunk_inventory`]).
+const HUNKS: &str = "hunks";
+
+/// [`compact_inventory`] for a `hunks` read: each row's later lines are its
+/// patch's hunk headers (`@@ -a,b +c,d @@ context`), in patch order, so a
+/// reader picks the patch to read without reading every patch. A file GitHub
+/// sent without a patch keeps its one line and says why.
+pub(super) fn hunk_inventory(files: &[Value]) -> Vec<Value> {
+    let rows = files
+        .iter()
+        .map(|file| {
+            let mut row = metadata_row(file);
+            let headers = str_at(file, "/patch")
+                .into_iter()
+                .flat_map(str::lines)
+                .filter(|line| line.starts_with("@@"))
+                .collect::<Vec<_>>();
+            if !headers.is_empty() {
+                row[HUNKS] = json!(headers);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    group_by_directory(&rows, |row, name| {
+        let mut text = inventory_row(row, name);
+        for header in row[HUNKS].as_array().into_iter().flatten() {
+            text.push('\n');
+            text.push_str(header.as_str().unwrap_or_default());
+        }
+        text
+    })
+}
+
+/// The inventory of a patch-free file page `query` reads: with each file's
+/// hunk headers when it asked for `hunks` ([`hunk_inventory`]).
+pub(super) fn file_inventory(files: &[Value], query: &HistoryItemRequest) -> Vec<Value> {
+    if query
+        .sections()
+        .has(crate::gh_get_history_item::sections::Section::Hunks)
+    {
+        hunk_inventory(files)
+    } else {
+        compact_inventory(files)
+    }
 }
 
 /// A provider file's metadata row (no patch), flagged when GitHub sent no
@@ -214,7 +262,7 @@ pub(super) fn group_by_directory(
                 .filter(|(_, other)| *other == dir)
                 .map(|(member, _)| {
                     let name = str_at(member, "/filename").unwrap_or("");
-                    json!(render(member, &name[dir.len() + 1..]))
+                    json!(render(member, name.get(dir.len() + 1..).unwrap_or(name)))
                 })
                 .collect::<Vec<_>>();
             let mut group = Map::new();
@@ -266,9 +314,9 @@ pub(super) fn shape_pr_files(
         && dropped > 0
         && kept > 0)
         .then_some((dropped, in_scope));
-    let review = review_selection(&slice, patch_window(query.auto_page_chars));
+    let review = review_selection(&slice, patch_room(query));
     if !patches {
-        let rows = compact_inventory(&slice);
+        let rows = file_inventory(&slice, query);
         if !rows.is_empty() {
             row["files"] = Value::Array(rows);
         }
@@ -310,13 +358,11 @@ pub(super) fn shape_pr_files(
     let patches = patches.compact();
     let mut shaped = patches.rows;
     // Beside the summary, a file row states its patch only: the summary row
-    // for its path already holds its status and change counts.
+    // for its path already holds its change (status letter and counts).
     if patches.cursor.is_some() && summary.as_ref().is_some_and(|summary| !summary.is_empty()) {
         for file in &mut shaped {
             if let Some(file) = file.as_object_mut() {
-                for repeated in ["status", "additions", "deletions"] {
-                    file.remove(repeated);
-                }
+                file.remove("change");
             }
         }
     }
@@ -353,32 +399,36 @@ pub(super) fn shape_pr_files(
     }
 }
 
-/// One patch-row header: `path` (renamed from `filename`) beside the file's
-/// `status`, `additions` and `deletions` (and `previousPath` for a rename).
-/// `path` names the file on every page of its patch; the rest is evidence
-/// the page that starts the patch carries once, so a later page of it
-/// (`patchPagination.offset` past 0) has `path` alone. An `omitted` file's
-/// 0/0 is not evidence: its status only.
+/// One patch-row header: `path` (renamed from `filename`), then the file's
+/// status letter and line counts as one `change` value, spelled as its
+/// inventory row spells them (`M +3 -1`; [`change_counts`]), and
+/// `previousPath` for a rename. `path` names the file on every page of its
+/// patch; the rest is evidence the page that starts the patch carries once,
+/// so a later page of it (`patchPagination.offset` past 0) has `path` alone.
+/// An `omitted` file's 0/0 is not evidence: its letter only.
 pub(super) fn compact_file_header(row: &mut Value) {
-    let Some(fields) = row.as_object_mut() else {
-        return;
-    };
-    let continued = fields
+    let continued = row
         .get("patchPagination")
         .and_then(|span| span.get("offset"))
         .and_then(Value::as_u64)
         .is_some_and(|offset| offset > 0);
-    let omitted = fields.get("patchUnavailable").and_then(Value::as_str) == Some("omitted");
+    let change = (!continued && str_at(row, "/status").is_some_and(|status| !status.is_empty()))
+        .then(|| change_counts(row));
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
     let rest = std::mem::take(fields);
     fields.insert(
         "path".into(),
         rest.get("filename").cloned().unwrap_or_default(),
     );
+    if let Some(change) = change {
+        fields.insert("change".into(), Value::String(change));
+    }
     for (key, value) in rest {
         match key.as_str() {
-            "filename" => {}
-            "status" | "previousFilename" if continued => {}
-            "additions" | "deletions" if continued || omitted => {}
+            "filename" | "status" | "additions" | "deletions" => {}
+            "previousFilename" if continued => {}
             "previousFilename" => {
                 fields.insert("previousPath".into(), value);
             }

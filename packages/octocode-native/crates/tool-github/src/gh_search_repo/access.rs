@@ -14,23 +14,28 @@ pub(super) fn repo(q: &GhSearchRepoQuery) -> Option<&str> {
         GhSearchRepoQuery::List(_) => None,
     }
 }
-pub(super) fn page(q: &GhSearchRepoQuery) -> usize {
-    match q {
-        GhSearchRepoQuery::Search(q) => octocode_engine::num::saturating_usize(q.page.get()),
-        GhSearchRepoQuery::List(q) => octocode_engine::num::saturating_usize(q.page.get()),
-        GhSearchRepoQuery::Get(_) => 1,
-    }
+/// Where the page starts in GitHub's order (rows the walk's earlier pages
+/// passed, an owner listing's archive-filtered rows included); 0 on a first
+/// page.
+pub(super) fn row_offset(q: &GhSearchRepoQuery) -> usize {
+    let offset = match q {
+        GhSearchRepoQuery::Search(q) => q.row_offset,
+        GhSearchRepoQuery::List(q) => q.row_offset,
+        GhSearchRepoQuery::Get(_) => None,
+    };
+    offset.map_or(0, |offset| {
+        octocode_engine::num::saturating_usize(offset.get())
+    })
 }
-/// Rows per page: the query's `limit`, its contract default when omitted. A
-/// `get` reads one repository and pages nothing.
-pub(super) fn limit(q: &GhSearchRepoQuery) -> usize {
-    match q {
-        GhSearchRepoQuery::Search(q) => octocode_engine::num::saturating_usize(q.limit.get()),
-        GhSearchRepoQuery::List(q) => octocode_engine::num::saturating_usize(q.limit.get()),
-        GhSearchRepoQuery::Get(_) => {
-            octocode_runtime_base::contracts::query_limits::gh_search_repo::LIMIT_DEFAULT
-        }
-    }
+/// The caller's `limit`: the rows each page holds at most, a cursor page as
+/// the first; without it a page fills the row's share of the response page.
+pub(super) fn limit(q: &GhSearchRepoQuery) -> Option<usize> {
+    let limit = match q {
+        GhSearchRepoQuery::Search(q) => q.limit,
+        GhSearchRepoQuery::List(q) => q.limit,
+        GhSearchRepoQuery::Get(_) => None,
+    };
+    limit.map(|limit| octocode_engine::num::saturating_usize(limit.get()))
 }
 pub(super) fn fields(q: &GhSearchRepoQuery) -> Vec<String> {
     match q {

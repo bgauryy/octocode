@@ -214,8 +214,8 @@ async fn credential_files_a_glob_sends_carry_no_secret_to_the_provider() {
     runtime.close().await;
 }
 
-/// A resource past the provider's windows is answered from its sections, as
-/// a `source` is; a sibling keeps its own answer and captured source read.
+/// A resource past the provider's windows is answered from its units, as a
+/// `source` is; a sibling keeps its own answer and captured source read.
 #[tokio::test]
 async fn a_resource_too_large_for_the_window_is_answered_from_its_sections() {
     let server = window_provider(100_000, 100_000).await;
@@ -238,7 +238,10 @@ async fn a_resource_too_large_for_the_window_is_answered_from_its_sections() {
     assert_eq!(map["big"]["answers"]["set"]["noul"], 0.9, "{out:#}");
     let sections = map["big"]["coverage"]["totalSections"].as_u64().unwrap();
     assert!(sections > 1, "{out:#}");
-    assert_eq!(map["big"]["usage"]["calls"], json!(sections + 1), "{out:#}");
+    // Its units ride packed: fewer requests than units, none refused.
+    let calls = map["big"]["usage"]["calls"].as_u64().expect("calls");
+    assert!(calls < sections, "{out:#}");
+    assert!(map["big"]["usage"].get("refused").is_none(), "{out:#}");
     assert_eq!(map["ok"]["answers"]["set"]["noul"], 0.9, "{out:#}");
     for key in ["big", "ok"] {
         assert_eq!(map[key]["next"]["read"]["tool"], "localFetch", "{out:#}");

@@ -15,7 +15,7 @@ const CORE_LAYERING = {
   '@octocodeai/octocode-native': [],
   // It bundles native's launcher scripts and installs only the binary of its
   // platform (`optionalDependencies` on the per-platform packages).
-  'octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
+  '@octocodeai/octocode-mcp': ['@octocodeai/config', '@octocodeai/octocode-native'],
 };
 // Fields npm installs for a consumer; a private workspace never reaches npm.
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
@@ -152,10 +152,10 @@ export function checkRequiredScripts(workspaces) {
 function nativeArtifactFailures(options) {
   const artifacts = stagedNativeArtifacts(path.join(ROOT, 'packages/octocode-native/npm'), options);
   if (artifacts.length === 0) return options.all ? [] : ['Host native binary is missing; run build:dev.'];
-  const { contractFingerprint } = readJson(path.join(ROOT, 'packages/octocode-config/contract/provenance.json'));
+  const { fingerprint } = readJson(path.join(ROOT, 'packages/octocode-config/contract/tool-contract.json'));
   const { version } = readJson(path.join(ROOT, 'packages/octocode-native/package.json'));
-  const stale = staleArtifacts(artifacts, contractFingerprint, version).map(
-    file => `${path.relative(ROOT, file)} is stale for ${version} / contract ${contractFingerprint.slice(0, 12)}; rebuild with ${options.all ? 'build:publish before publishing' : 'build:dev'}`
+  const stale = staleArtifacts(artifacts, fingerprint, version).map(
+    file => `${path.relative(ROOT, file)} is stale for ${version} / contract ${fingerprint.slice(0, 12)}; rebuild with ${options.all ? 'build:publish before publishing' : 'build:dev'}`
   );
   const debug = options.all ? debugArtifacts(artifacts).map(
     file => `${path.relative(ROOT, file)} is a debug build (build:dev stages one); rebuild with build:publish before publishing`

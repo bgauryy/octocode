@@ -233,10 +233,18 @@ async fn a_cargo_version_listed_with_build_metadata_is_the_one_a_pin_names() {
     let error = served(crates_wasi("0.10.0"), &two, None)
         .await
         .expect_err("two listings");
-    let mut nearest = repair_versions(&error);
-    nearest.truncate(2);
-    nearest.sort();
-    assert_eq!(nearest, ["0.10.0+a", "0.10.0+b"], "{:?}", error.calls);
+    // Both listings are the nearest: the error names them, the repair
+    // resolves one.
+    let repaired = repair_versions(&error);
+    assert_eq!(repaired.len(), 1, "{:?}", error.calls);
+    assert!(
+        ["0.10.0+a", "0.10.0+b"].contains(&repaired[0].as_str()),
+        "{:?}",
+        error.calls
+    );
+    for listed in ["0.10.0+a", "0.10.0+b"] {
+        assert!(error.message.contains(listed), "{}", error.message);
+    }
 }
 
 const SHA: &str = "825555f65f6e46e06a89d7cad2bc738adaf9344a";
@@ -255,7 +263,8 @@ fn go_resolve(module: &str, version: &str) -> Value {
 
 /// A `/v2` module whose files sit in the repository's `v2` directory at the
 /// release's commit is read there; one whose `go.mod` is at the tag prefix (a
-/// major branch) keeps it. The ref is the release tag's commit either way.
+/// major branch) keeps it. The release tag's commit is the row's
+/// `commitSha` either way, as every tool names a commit; no `ref` restates it.
 #[tokio::test]
 async fn a_major_version_module_is_read_in_its_vn_directory_when_it_has_one() {
     let in_v2 = KnownTags::new(vec!["o/r@v2.3.0=825555f65f6e46e06a89d7cad2bc738adaf9344a"])
@@ -269,10 +278,11 @@ async fn a_major_version_module_is_read_in_its_vn_directory_when_it_has_one() {
     .expect("module");
     let row = &data["artifacts"][0];
     assert_eq!(
-        (&row["ref"], &row["repositoryDirectory"]),
+        (&row["commitSha"], &row["repositoryDirectory"]),
         (&json!(SHA), &json!("v2")),
         "{data}"
     );
+    assert!(row.get("ref").is_none(), "{data}");
 
     let at_root = KnownTags::new(vec!["o/r@v2.3.0=825555f65f6e46e06a89d7cad2bc738adaf9344a"])
         .with_tree(SHA, vec!["go.mod", "call.go"]);
@@ -284,7 +294,8 @@ async fn a_major_version_module_is_read_in_its_vn_directory_when_it_has_one() {
     .await
     .expect("module");
     let row = &data["artifacts"][0];
-    assert_eq!(row["ref"], SHA, "{data}");
+    assert_eq!(row["commitSha"], SHA, "{data}");
+    assert!(row.get("ref").is_none(), "{data}");
     assert!(row.get("repositoryDirectory").is_none(), "{data}");
     assert!(
         !data["warnings"].to_string().contains("repositoryDirectory"),
@@ -341,7 +352,7 @@ async fn a_vanity_major_version_module_is_read_below_its_tag_prefix() {
     .expect("module");
     let row = &data["artifacts"][0];
     assert_eq!(
-        (&row["ref"], &row["repositoryDirectory"]),
+        (&row["commitSha"], &row["repositoryDirectory"]),
         (&json!(SHA), &json!("client/v3")),
         "{data}"
     );

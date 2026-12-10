@@ -218,7 +218,10 @@ async fn a_one_shot_fresh_read_larger_than_one_response_says_it_needs_saved_cont
         first.close().await;
         let data = &output["results"][0]["data"];
         assert_eq!(data["answers"]["q"]["noul"], 0.9, "{output:#}");
-        let read = json!({"input":{"queries":[source(path)["query"]]}});
+        // The read the hint is about: clasify's lead, the exact text it judged.
+        let mut query = source(path)["query"].clone();
+        query["view"] = json!("content");
+        let read = json!({"input":{"queries":[query]}});
         let hinted = data["warnings"]
             .as_array()
             .into_iter()

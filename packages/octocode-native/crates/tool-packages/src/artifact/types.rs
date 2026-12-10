@@ -78,6 +78,9 @@ pub struct ArtifactItem {
     /// npm discovery: downloads in the last month.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub downloads_monthly: Option<u64>,
+    /// crates.io: downloads in the last 90 days.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent_downloads: Option<u64>,
     /// Commit or tag this version was published from; it pins the
     /// `viewReleaseSource` lead. `verification` says how it was checked.
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
@@ -267,6 +270,7 @@ impl ArtifactItem {
             requires_python: None,
             rust_version: None,
             downloads_monthly: None,
+            recent_downloads: None,
             source_ref: None,
             verification: None,
             source_attested: false,
@@ -402,8 +406,8 @@ pub struct ArtifactError {
 /// The recovery of a version a known package does not publish.
 const VERSION_NOT_FOUND_HINT: &str = "Version not found: check the registry and manifest/lockfile version; discover published versions before choosing another version.";
 /// The recovery of a version a known package does not publish, when the
-/// repair already reads its nearest published versions.
-const NEAREST_VERSIONS_HINT: &str = "Correct version: the package resolves.";
+/// error names its nearest published versions and the repair resolves one.
+const NEAREST_VERSIONS_HINT: &str = "Set version to a published one; repair resolves the nearest.";
 
 impl ArtifactError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {

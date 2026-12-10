@@ -27,7 +27,11 @@ pub(super) struct View<'a> {
 impl<'a> View<'a> {
     /// The view of `t`; `entries` (file keys) replace the inferred
     /// entrypoints.
-    pub(super) fn new(t: &'a GraphTables, entries: Option<&[String]>) -> Self {
+    pub(super) fn new(
+        t: &'a GraphTables,
+        entries: Option<&[String]>,
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Self {
         let n = t.nodes.len();
         let files = t
             .node_ids()
@@ -102,7 +106,8 @@ impl<'a> View<'a> {
             rank: Vec::new(),
             rank_percentile: Vec::new(),
         };
-        view.rank = view.page_rank();
+        // A stopped run's report is not kept ([`super::detect`]).
+        view.rank = view.page_rank(stopped);
         view.rank_percentile = view.percentiles(&view.rank);
         view
     }
@@ -156,13 +161,13 @@ impl<'a> View<'a> {
     /// PageRank over runtime imports (importer → imported), every edge
     /// alike: a file many important files depend on ranks high
     /// ([`crate::ast_graph::algorithms::page_rank`]).
-    pub(super) fn page_rank(&self) -> Vec<f64> {
+    pub(super) fn page_rank(&self, stopped: &dyn Fn() -> bool) -> Vec<f64> {
         let out = self
             .out
             .iter()
             .map(|targets| targets.iter().map(|target| (*target, 1.0)).collect())
             .collect::<Vec<_>>();
-        crate::ast_graph::algorithms::page_rank(self.t.nodes.len(), &self.files, &out)
+        crate::ast_graph::algorithms::page_rank(self.t.nodes.len(), &self.files, &out, stopped)
     }
 
     /// Each file's position among the files ordered by `values`, in

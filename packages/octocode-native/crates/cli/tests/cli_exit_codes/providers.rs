@@ -177,7 +177,7 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
         );
     }
     // A one-shot memory runtime answers without an immutable source handle.
-    // Its answer lines and the known source identity form a fresh read.
+    // The known source identity forms a fresh read.
     let memory_server = classification_provider(std::time::Duration::ZERO).await;
     let command = clasify_command(workspace.cli(), &memory_server);
     let input = rows(vec![read(&file)]);
@@ -202,12 +202,10 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
     assert!(data.get("related").is_none(), "{answered}");
     assert!(data.get("next").is_none(), "{answered}");
     assert!(!answered.to_string().contains("cursor"), "{answered}");
-    let lines = data["answers"]["q"]["lines"].clone();
-    assert_eq!(
-        lines,
-        json_fixture(r#"{"startLine": 1, "endLine": 1}"#),
-        "{answered}"
-    );
+    // The file is judged as one part, the whole text: the answer names no
+    // lines, and the known source identity forms a fresh read of it.
+    assert!(data["answers"]["q"].get("lines").is_none(), "{answered}");
+    let lines = json_fixture(r#"{"startLine": 1, "endLine": 1}"#);
     let fresh = run_json(
         workspace.cli(),
         "localFetch",
@@ -221,7 +219,9 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
             .expect("fresh source")
             .lines()
             .collect::<Vec<_>>(),
-        ["1\tfn step() -> u32 {"]
+        [octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfn step() -> u32 {"
+        )]
     );
     let posts = memory_server.received_requests().await.unwrap();
     let posts = posts

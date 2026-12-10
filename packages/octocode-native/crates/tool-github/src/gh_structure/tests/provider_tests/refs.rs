@@ -7,7 +7,7 @@ use octocode_test_support::json_fixture;
 /// page silently duplicates some tags and loses others.
 #[tokio::test]
 async fn tag_listing_failure_never_emits_an_incompatible_order_cursor() {
-    use octocode_tools_shared::gh_shared::test_support::one_shot_provider;
+    use crate::gh_shared::test_support::one_shot_provider;
 
     let server = server().await;
     mount_json(
@@ -80,6 +80,7 @@ async fn a_missing_repository_named_with_a_clone_suffix_is_repaired() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing repository");
@@ -130,6 +131,7 @@ async fn a_missing_repository_leads_to_a_repository_search() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing repository");
@@ -146,14 +148,14 @@ async fn a_missing_repository_leads_to_a_repository_search() {
     assert_eq!(owner["tool"], "ghSearchRepo", "{owner}");
     assert_eq!(
         owner["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{owner}"
     );
     // The name search lists repositories named like it under any owner:
     // the shared hint labels both leads.
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 
@@ -299,14 +301,14 @@ async fn refs_pages_continue_at_the_read_size_and_lead_from_page_one() {
         ),
     )
     .await;
-    let refs = json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#);
+    let refs = json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs", "limit": 30}"#);
     let first = list(&server, refs.clone()).await.expect("refs page 1");
     let next = first
         .data
         .pointer("/next/nextPage/input/queries/0")
         .cloned()
         .expect("next page");
-    assert_eq!(next["page"], 2);
+    assert_eq!(next["rowOffset"], 30);
     assert!(next.get("pageSize").is_none());
     assert!(first.data.get("defaultBranch").is_some(), "{}", first.data);
 
@@ -327,8 +329,8 @@ async fn refs_pages_continue_at_the_read_size_and_lead_from_page_one() {
     );
 
     let mut past = refs.clone();
-    past["page"] = json!(50);
-    let past = list(&server, past).await.expect("refs page 50");
+    past["rowOffset"] = json!(50);
+    let past = list(&server, past).await.expect("refs past the end");
     assert_eq!(past.data["pagination"]["outOfRange"], true, "{}", past.data);
     assert!(
         past.data.pointer("/next/viewRefs").is_none(),
@@ -482,19 +484,6 @@ async fn a_glob_ref_lists_only_the_matching_tags_and_branches() {
     mount_matching_refs(&server, "tags", &tags).await;
     let branch_names = ["main", "release/4.x", "release/5.x"];
     mount_matching_refs(&server, "heads", &branch_names).await;
-    // The paged branch list stays mounted: a glob must never walk it.
-    mount_json(
-        &server,
-        "/api/v3/repos/a/b/branches",
-        200,
-        json!(
-            branch_names
-                .iter()
-                .map(|name| json!({"name": name, "commit": {"sha": SHA}}))
-                .collect::<Vec<_>>()
-        ),
-    )
-    .await;
     let line = list(
         &server,
         json_fixture(
@@ -615,7 +604,7 @@ async fn an_unfiltered_listing_names_the_default_branch_commit_when_it_resolves(
         )
         .await;
         mount_matching_refs(&server, "tags", &["v1.0.0"]).await;
-        mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+        mount_matching_refs(&server, "heads", &[]).await;
         let listing = list(
             &server,
             json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#),

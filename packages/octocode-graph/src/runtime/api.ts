@@ -20,6 +20,7 @@ import type { QueryData } from './query-index.ts';
 import { refreshRun } from './refresh.ts';
 import { graphInput, lspMode } from './lib/run-options.ts';
 import { beginRun, freshOut } from './lib/run-output.ts';
+import { withOutLock } from './out-lock.ts';
 import { postServer, serverOf, type ServerAnswer } from './lib/served.ts';
 import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
 import type { CacheEvent } from './graph-cache.ts';
@@ -29,6 +30,8 @@ export interface BuildOptions extends Partial<Omit<RunOptions, 'file'>> {
   out?: string;
   /** Each event as the build writes it to events.jsonl (phases, chunks, tool calls). */
   onEvent?: (event: RunEvent) => void;
+  /** Abort signal to stop scheduling new build work. */
+  signal?: AbortSignal;
   /** false: neither read nor write the shared graph cache (graph-cache.ts). Default true. */
   cache?: boolean;
 }
@@ -75,6 +78,7 @@ export async function buildGraph(
     exclude: options.exclude ?? [],
     ...(file && { file }),
   };
+  options.signal?.throwIfAborted();
   beginRun(out);
   const t0 = Date.now();
   let seq = 0;
@@ -93,6 +97,7 @@ export async function buildGraph(
     out,
     opts,
     emit,
+    ...(options.signal && { signal: options.signal }),
     cache: { enabled: options.cache !== false },
   });
   return {
@@ -159,35 +164,37 @@ export async function refreshGraph(
     )) as ServerAnswer & RefreshSummary;
     return { ...summary, out, ms: Date.now() - t0 };
   }
-  const events = readEvents(out, { rows: false });
-  const root = events.findLast(e => e.type === 'run')?.root;
-  if (typeof root !== 'string')
-    throw new Error(`the event log in ${out} names no run root`);
-  const last = events.at(-1);
-  let seq = (last?.seq ?? -1) + 1;
-  // Continue the saved timeline: `t` counts from the original run's start.
-  const start = Date.now() - (last?.t ?? 0);
-  let refreshed: RunEvent | undefined;
-  const emit = (event: RunEvent) => {
-    appendFileSync(
-      join(out, 'events.jsonl'),
-      `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
-    );
-    if (event.type === 'refreshed') refreshed = event;
-    options.onEvent?.(event);
-  };
-  const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
-  await refreshRun({
-    root,
-    out,
-    opts,
-    emit,
-    ...(options.signal && { signal: options.signal }),
-    cache: { enabled: options.cache !== false },
+  return withOutLock(out, async () => {
+    const events = readEvents(out, { rows: false });
+    const root = events.findLast(e => e.type === 'run')?.root;
+    if (typeof root !== 'string')
+      throw new Error(`the event log in ${out} names no run root`);
+    const last = events.at(-1);
+    let seq = (last?.seq ?? -1) + 1;
+    // Continue the saved timeline: `t` counts from the original run's start.
+    const start = Date.now() - (last?.t ?? 0);
+    let refreshed: RunEvent | undefined;
+    const emit = (event: RunEvent) => {
+      appendFileSync(
+        join(out, 'events.jsonl'),
+        `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
+      );
+      if (event.type === 'refreshed') refreshed = event;
+      options.onEvent?.(event);
+    };
+    const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
+    await refreshRun({
+      root,
+      out,
+      opts,
+      emit,
+      ...(options.signal && { signal: options.signal }),
+      cache: { enabled: options.cache !== false },
+    });
+    // refreshRun always ends with its `refreshed` event.
+    const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
+    return { ...summary, out, ms: Date.now() - t0 };
   });
-  // refreshRun always ends with its `refreshed` event.
-  const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
-  return { ...summary, out, ms: Date.now() - t0 };
 }
 
 export interface SavedGraph {

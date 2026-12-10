@@ -56,7 +56,9 @@ pub(crate) fn queries(received: &Value) -> String {
     )
 }
 
-/// For a string field: one value per query row, or the scalar quoted.
+/// For a string field: one value per query row, or a number quoted (`5` is
+/// the text `"5"`: a path, ref or version). A boolean is a switch the field
+/// is not: its quoted form is no value the field means, so none is offered.
 /// `row_field` says the field sits directly in a query row, where the other
 /// values of an array belong in rows of their own.
 pub(super) fn string(received: &Value, row_field: bool) -> String {
@@ -66,10 +68,11 @@ pub(super) fn string(received: &Value, row_field: bool) -> String {
                 .to_owned()
         }
         Value::Array(_) => "Expected string, not an array".to_owned(),
-        Value::Number(_) | Value::Bool(_) => {
+        Value::Number(_) => {
             let text = received.to_string();
             format!("Expected string; send \"{text}\", not {text}")
         }
+        Value::Bool(_) => "Expected string, not a boolean".to_owned(),
         _ => "Expected string".to_owned(),
     }
 }
@@ -155,19 +158,28 @@ fn fill<'a>(
 /// Several fields may take it (`rule: "identifier"` fits `pattern` and
 /// `kind`); the error line lists them all, and the example shows the first.
 fn in_first_taking_field(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
-    if !received.is_string() {
+    if !(received.is_string() || received.is_number() || received.is_boolean()) {
         return None;
     }
-    super::super::property_order(schema, defs)
+    let taking = super::super::property_order(schema, defs)
         .into_iter()
-        .find(|name| {
+        .filter(|name| {
             // Every part of a composed schema that declares the field must
             // take the value (a part may forbid the field: `{"not": {}}`).
             super::super::child_schemas(schema, defs, name)
                 .into_iter()
                 .all(|property| takes_scalar(property, defs, received, 0))
         })
-        .map(|name| serde_json::json!({ name: received }))
+        .collect::<Vec<_>>();
+    let chosen = if received.is_string() {
+        taking.first().copied()
+    } else {
+        match taking.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    };
+    chosen.map(|name| serde_json::json!({ name: received }))
 }
 
 /// Whether `schema`, through references and unions, takes the scalar

@@ -56,7 +56,7 @@ pub(super) fn judge_rows(data: &mut Value, sources: &RowSources<'_>, places: Nam
     judge_rows_with(data, sources, places, &Known::default());
 }
 
-/// [`judge_rows`], each judged source taken from `known` when it holds the
+/// `judge_rows`, each judged source taken from `known` when it holds the
 /// row's file, else read and judged now and kept in `known`.
 pub(super) fn judge_rows_with(
     data: &mut Value,
@@ -120,8 +120,10 @@ struct Judging<'a, 'b> {
     known: &'a Known,
 }
 
-/// Lean rows retain a start column when multiple matches start on their line.
-/// Expanded rows keep their ranges. The header text already marks clipping.
+/// Lean rows retain a start column when multiple matches start on their line,
+/// or their line is read in byte windows.
+/// Expanded rows keep their own range; each capture keeps its text and line
+/// ([`drop_capture_columns`]). The header text already marks clipping.
 pub(super) fn drop_judging_positions(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(drop_judging_positions),
@@ -140,10 +142,58 @@ pub(super) fn drop_judging_positions(value: &mut Value) {
                     }
                     row.remove("clipped");
                 }
+                drop_capture_columns(row);
             }
             fields.values_mut().for_each(drop_judging_positions);
         }
         _ => {}
+    }
+}
+
+/// A match row's captures as a reader reads them: one on a single line
+/// states its text and line, without the column that placed it for
+/// judging. One that spans lines repeats lines of the row's `value`, so it
+/// states its span there instead of its text: `line`, `column`, `endLine`
+/// and `endColumn` (one-based UTF-16, end exclusive). A capture whose text
+/// holds a withheld value keeps its text: a span read off a value judged
+/// as a whole could straddle the placeholder.
+pub(super) fn drop_capture_columns(row: &mut serde_json::Map<String, Value>) {
+    for capture in row
+        .get_mut("metavarRanges")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|ranges| ranges.values_mut())
+        .filter_map(Value::as_array_mut)
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let span = capture
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|text| {
+                text.contains('\n') && octocode_runtime_base::security::placeholders(text) == 0
+            })
+            .zip(capture.get("line").and_then(Value::as_u64))
+            .filter(|_| capture.get("column").is_some_and(Value::is_u64))
+            .map(|(text, line)| {
+                let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+                let breaks = count(text.matches('\n').count());
+                let last = text.rsplit('\n').next().unwrap_or_default();
+                (
+                    line.saturating_add(breaks),
+                    count(last.encode_utf16().count()).saturating_add(1),
+                )
+            });
+        match span {
+            Some((end_line, end_column)) => {
+                capture.remove("text");
+                capture.insert("endLine".into(), Value::from(end_line));
+                capture.insert("endColumn".into(), Value::from(end_column));
+            }
+            None => {
+                capture.remove("column");
+            }
+        }
     }
 }
 
@@ -206,9 +256,7 @@ fn judge_match(row: &mut Value, source: &JudgedText, sources: &RowSources<'_>) {
             .flat_map(|rows| rows.as_array_mut())
             .flatten()
         {
-            if let Some(at) = position(capture, "column")
-                && capture.get("text").is_some()
-            {
+            if let Some(at) = position(capture, "column") {
                 sources.judge_leaf(&mut capture["text"], source, at, "");
             }
         }

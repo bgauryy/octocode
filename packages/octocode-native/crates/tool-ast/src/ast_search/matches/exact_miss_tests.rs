@@ -261,11 +261,10 @@ fn an_exact_miss_and_a_qualified_note_both_attach_with_their_own_leads() {
         1,
         "{out}"
     );
+    // The rule the hint names is the one the row needs: it leads.
     assert_eq!(
         lead_rules(&out),
         [
-            json_fixture(r#"{"kind": "impl_item", "regex": "ToolOutput"}"#),
-            json_fixture(r#"{"kind": "impl_item"}"#),
             json_fixture(
                 r#"{
                     "any": [
@@ -273,7 +272,9 @@ fn an_exact_miss_and_a_qualified_note_both_attach_with_their_own_leads() {
                         {"pattern": "impl $QUALIFIER::ToolOutput for $T {}"}
                     ]
                 }"#
-            )
+            ),
+            json_fixture(r#"{"kind": "impl_item", "regex": "ToolOutput"}"#),
+            json_fixture(r#"{"kind": "impl_item"}"#),
         ],
         "{out}"
     );
@@ -616,7 +617,7 @@ fn a_census_that_missed_a_file_or_entry_proves_no_absence() {
     let root = Fixture::new();
     root.write("a.rs", "struct A;\n");
     std::fs::File::create(root.0.join("big.rs"))
-        .and_then(|big| big.set_len(octocode_engine::security::MAX_CONTENT_SIZE as u64 + 1))
+        .and_then(|big| big.set_len(octocode_security::MAX_CONTENT_SIZE as u64 + 1))
         .expect("big");
     let out = matched(&root, "fn $N($A: $T) {}");
     let text = message(exact_notes(&out)[0]);

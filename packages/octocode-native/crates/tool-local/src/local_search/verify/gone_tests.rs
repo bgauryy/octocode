@@ -14,9 +14,14 @@ fn eight_lines() -> String {
     (1..=8).map(|n| format!("needle line {n}\n")).collect()
 }
 
+/// The published reply, each hit string read back as its row.
+fn served(path: &Path, root: &Path, fields: &Value) -> Value {
+    crate::test_support::hit_objects(&served_published(path, root, fields))
+}
+
 /// One localSearch call over `path`, as an agent receives its result: the
 /// row staged as the runtime stages it (an empty one says so).
-fn served(path: &Path, root: &Path, fields: &Value) -> Value {
+fn served_published(path: &Path, root: &Path, fields: &Value) -> Value {
     let (paths, security) = octocode_runtime_base::test_support::simple_policy(root);
     let mut row = fields.clone();
     row["path"] = json!(path);
@@ -87,7 +92,8 @@ fn assert_no_empty_text(out: &Value) {
     for row in rows {
         let value = row["value"].as_str().unwrap_or_default();
         for line in value.split('\n') {
-            let text = line.split_once('\t').map_or(line, |(_, text)| text);
+            let text = octocode_runtime_base::response::numbered::numbered_row(line)
+                .map_or(line, |row| row.text);
             assert!(!text.is_empty(), "a row shows no text: {out}");
         }
     }

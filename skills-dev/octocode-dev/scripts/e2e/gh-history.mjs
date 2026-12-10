@@ -1,0 +1,436 @@
+// GitHub history tier, the history lane's operations: Actions runs (listing, a run read and a failed job's log walked
+// to its start), code-scanning and Dependabot alerts (rows, or a refusal that never reads as "no alerts"), and the diff
+// (pickaxe) search through a history clone. Each answer is checked against `gh api` at pinned targets.
+import { spawnSync } from 'node:child_process';
+import { data, errorOf } from './harness.mjs';
+import { ghApi, rowHead } from './github.mjs';
+
+const OWNER = 'BurntSushi';
+const REPO = 'ripgrep';
+/** A failed ci run of a pull request: its jobs and logs do not move (logs expire with GitHub's retention). */
+const FAILED_RUN = 46568515238;
+/** A closed window of failed runs: no new run lands in it. */
+const RUN_WINDOW = { from: '2026-11-20T00:00:00Z', to: '2026-12-02T00:00:00Z' };
+/** The commit a diff search is pinned at, and a string its history added and removed. */
+const PIN = '3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f';
+const NEEDLE = 'max_columns_preview';
+/** A repository whose alerts the e2e token may read (the project's own), and one it may not. */
+const ALERTS = { owner: 'bgauryy', repo: 'octocode' };
+const text = value => JSON.stringify(value);
+const repo = extra => ({ owner: OWNER, repo: REPO, ...extra });
+
+/** `gh api -i <endpoint>`: status, headers and parsed body, whatever the status. */
+function ghApiWithStatus(endpoint) {
+  const ran = spawnSync('gh', ['api', '-i', endpoint], {
+    encoding: 'utf8',
+    maxBuffer: 2 ** 28,
+  });
+  const [head, ...rest] = ran.stdout.split(/\r?\n\r?\n/);
+  const status = Number(head.match(/^HTTP\/\S+\s+(\d+)/)?.[1] ?? 0);
+  let body;
+  try {
+    body = JSON.parse(rest.join('\n\n'));
+  } catch {
+    body = undefined;
+  }
+  return { status, head, body };
+}
+
+/** A job's whole log text, as GitHub serves it. */
+function jobLog(jobId) {
+  const ran = spawnSync(
+    'gh',
+    ['api', `repos/${OWNER}/${REPO}/actions/jobs/${jobId}/logs`],
+    { encoding: 'utf8', maxBuffer: 2 ** 28 }
+  );
+  if (ran.status !== 0)
+    throw new Error(`gh api job ${jobId} logs: ${ran.stderr.slice(0, 300)}`);
+  return ran.stdout;
+}
+
+/** Every row of `key` over a walk's pages (a row split across replies is joined by the walk). */
+const rowsOf = (pages, key) => pages.flatMap(page => data(page)?.[key] ?? []);
+
+/** The value of a `name=value` fact of a row head, or undefined. */
+const factOf = (facts, name) =>
+  facts.find(fact => fact.startsWith(`${name}=`))?.slice(name.length + 1);
+
+/**
+ * Every workflow run row of a walk as `{runId, createdAt, conclusion, headCommitSha, runNumber, workflow}`. A row
+ * reads `<runId> <createdAt> <author> <conclusion> event= ref= sha= #<run> … [workflow=<path>]: <title>`; a page
+ * whose `workflows` map names one workflow leaves `workflow=` off its rows; a row that keeps its object form is read
+ * as it stands. A value the row does not state reads undefined.
+ */
+const workflowRunsOf = pages =>
+  pages.flatMap(page => {
+    const named = Object.keys(data(page)?.workflows ?? {});
+    return (data(page)?.workflowRuns ?? []).map(row => {
+      const head = rowHead(row);
+      if (!head) return row;
+      const [id, createdAt, , conclusion] = head.facts;
+      const number = head.facts.find(fact => /^#\d+$/.test(fact));
+      return {
+        runId: /^\d+$/.test(id ?? '') ? Number(id) : undefined,
+        createdAt,
+        conclusion,
+        headCommitSha: factOf(head.facts, 'sha'),
+        runNumber: number ? Number(number.slice(1)) : undefined,
+        workflow:
+          factOf(head.facts, 'workflow') ??
+          (named.length === 1 ? named[0] : undefined),
+      };
+    });
+  });
+
+/**
+ * A diff search row as `{commitSha, files}`: `<sha> <date> <author> ±N=<path> …: <subject>`, each path after its
+ * change in the string's count. A row that keeps its object form is read as it stands; a fact that is not a
+ * `±N=<path>` change leaves `files` undefined.
+ */
+const diffRowOf = row => {
+  const head = rowHead(row);
+  if (!head) return row;
+  const [sha, , , ...changes] = head.facts;
+  const files = changes.map(change => /^[+-]\d+=(.+)$/.exec(change)?.[1]);
+  return {
+    commitSha: /^[0-9a-f]{40}$/.test(sha ?? '') ? sha : undefined,
+    files: files.length > 0 && files.every(Boolean) ? files : undefined,
+  };
+};
+
+/**
+ * A job's log as ghGetHistoryItem shows it: GitHub's text less a leading byte-order mark, the timestamp each line
+ * starts with (`2026-12-04T04:40:01.1234567Z `) and every ANSI escape (CSI, OSC to BEL or ESC \ within its line,
+ * any other two-byte escape).
+ */
+export function shownLog(raw) {
+  const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  return (text.match(/[^\n]*\n|[^\n]+$/g) ?? [])
+    .map(line =>
+      line
+        .replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d*)?Z ?/, '')
+        .replace(
+          /\x1b(?:\[[\x20-\x3f]*[\x40-\x7e]?|\][^\x07\n]*?(?:\x07|\x1b\\|(?=\n)|$)|[\x20-\x7e]?)/g,
+          ''
+        )
+    )
+    .join('');
+}
+
+/** Where a shown log's failure ends: after its last `##[error]` line, else at its end. */
+function failureEnd(shown) {
+  let end = shown.length;
+  for (const mark of shown.matchAll(/^##\[error\].*(?:\n|$)/gm))
+    end = mark.index + mark[0].length;
+  return end;
+}
+
+export const ghHistoryCases = [
+  [
+    'ghSearchHistory',
+    'workflowRun: failed runs in a closed window, every page',
+    async run => {
+      const created = `${RUN_WINDOW.from}..${RUN_WINDOW.to}`;
+      const truth = ghApi(
+        `repos/${OWNER}/${REPO}/actions/runs?status=failure&created=${encodeURIComponent(created)}&per_page=100`
+      );
+      const input = {
+        queries: [
+          repo({
+            operation: 'workflowRun',
+            filters: { status: 'failure', createdAt: RUN_WINDOW },
+            limit: 5,
+          }),
+        ],
+      };
+      const pages = await run.pages('ghSearchHistory', input, {
+        label: 'failed runs',
+      });
+      const listed = workflowRunsOf(pages);
+      const seen = listed.map(row => row.runId);
+      const want = truth.workflow_runs.map(row => row.id);
+      run.check(
+        "the walk lists GitHub's failed runs of the window, newest first, each once",
+        want.length > 0 && text(seen) === text(want),
+        { seen: seen.slice(0, 8), want: want.slice(0, 8) }
+      );
+      run.check(
+        "page 1 states GitHub's total",
+        data(pages[0])?.pagination?.total === truth.total_count,
+        { got: data(pages[0])?.pagination, want: truth.total_count }
+      );
+      // Every row, not only the first: its commit, conclusion, run number, start and workflow file are GitHub's.
+      const misnamed = truth.workflow_runs.flatMap((fact, at) => {
+        const row = listed[at];
+        return row?.headCommitSha === fact.head_sha &&
+          row?.conclusion === fact.conclusion &&
+          row?.runNumber === fact.run_number &&
+          row?.createdAt === fact.created_at &&
+          row?.workflow === fact.path
+          ? []
+          : [
+              {
+                row,
+                want: { id: fact.id, head_sha: fact.head_sha, path: fact.path },
+              },
+            ];
+      });
+      run.check(
+        'a row names its run as GitHub does',
+        listed.length === want.length && misnamed.length === 0,
+        misnamed.slice(0, 3)
+      );
+      run.walkCli('ghSearchHistory', input, { label: 'failed runs' });
+      const missing = await run.call('ghSearchHistory', {
+        queries: [repo({ operation: 'workflowRun', workflow: 'no-such.yml' })],
+      });
+      run.check(
+        'a missing workflow is an error naming it, not an empty listing',
+        /no-such\.yml/.test(errorOf(missing) ?? '') &&
+          !data(missing)?.workflowRuns,
+        data(missing)
+      );
+    },
+  ],
+  [
+    'ghGetHistoryItem',
+    "workflowRun: jobs, steps and the failed job's log to its start",
+    async run => {
+      const jobs = ghApi(
+        `repos/${OWNER}/${REPO}/actions/runs/${FAILED_RUN}/jobs?per_page=100`
+      );
+      const input = {
+        queries: [repo({ operation: 'workflowRun', runId: FAILED_RUN })],
+      };
+      const pages = await run.pages('ghGetHistoryItem', input, {
+        label: 'run read',
+      });
+      const read = rowsOf(pages, 'jobs');
+      run.check(
+        "the read lists the run's jobs as GitHub does",
+        text(read.map(job => job.jobId).sort()) ===
+          text(jobs.jobs.map(job => job.id).sort()),
+        { got: read.length, want: jobs.total_count }
+      );
+      const failedTruth = jobs.jobs.filter(job => job.conclusion === 'failure');
+      const failed = read.filter(job => job.conclusion === 'failure');
+      // A failed job states each step GitHub failed (`<number> failure …`) and leads to its log with next.log; the
+      // read itself carries no log.
+      run.check(
+        'each failed job carries its failed step and a log lead',
+        failedTruth.length > 0 &&
+          text(failed.map(job => job.jobId).sort()) ===
+            text(failedTruth.map(job => job.id).sort()) &&
+          failed.every(job => {
+            const steps = failedTruth
+              .find(fact => fact.id === job.jobId)
+              .steps.filter(step => step.conclusion === 'failure');
+            return (
+              steps.length > 0 &&
+              steps.every(step =>
+                job.steps?.some(row =>
+                  String(row).startsWith(`${step.number} failure `)
+                )
+              ) &&
+              job.log === undefined &&
+              job.next?.log?.tool === 'ghGetHistoryItem'
+            );
+          }),
+        failed.map(job => ({
+          jobId: job.jobId,
+          steps: job.steps?.length,
+          lead: job.next?.log?.tool,
+        }))
+      );
+      const job = failed[0];
+      if (!job?.next?.log) return;
+      const truth = shownLog(jobLog(job.jobId));
+      // next.log reads the window that ends at the failure; each top-level next reads another window. Windows sit
+      // at their `sectionPagination.log` offsets and together hold every character of the shown log once.
+      const windows = [];
+      let lead = job.next.log;
+      for (let hop = 0; lead && hop < 1000; hop += 1) {
+        const page = await run.call(lead.tool, lead.input, {
+          cli: false,
+          label: `log window ${hop + 1}`,
+        });
+        const at = data(page)?.sectionPagination?.log;
+        windows.push({
+          text: data(page)?.log,
+          offset: at?.offset,
+          length: at?.length,
+          total: at?.total,
+        });
+        lead = page.next?.tool === lead.tool ? page.next : undefined;
+      }
+      const first = windows[0];
+      run.check(
+        'the first window ends at the failure',
+        typeof first?.text === 'string' &&
+          first.text.length > 0 &&
+          truth.slice(0, failureEnd(truth)).endsWith(first.text),
+        { tail: first?.text?.slice(-200), offset: first?.offset }
+      );
+      const placed = [...windows].sort((a, b) => a.offset - b.offset);
+      const tiled = placed.every(
+        (window, at) =>
+          typeof window.text === 'string' &&
+          Number.isInteger(window.offset) &&
+          Number.isInteger(window.length) &&
+          window.total === first.total &&
+          window.offset ===
+            (at === 0 ? 0 : placed[at - 1].offset + placed[at - 1].length)
+      );
+      const end = placed.at(-1);
+      run.check(
+        'walking next.log and next rebuilds the shown log, each character once',
+        !lead &&
+          tiled &&
+          end.offset + end.length === first.total &&
+          placed.map(window => window.text).join('') === truth,
+        {
+          windows: windows.map(({ offset, length }) => [offset, length]),
+          total: first?.total,
+          chars: placed.map(window => window.text ?? '').join('').length,
+          want: truth.length,
+        }
+      );
+      run.walkCli('ghGetHistoryItem', input, { label: 'run read' });
+    },
+  ],
+  [
+    'ghSearchHistory',
+    'codeScanningAlert, dependabotAlert: rows or a refusal naming the scope',
+    async run => {
+      for (const [operation, route] of [
+        ['codeScanningAlert', 'code-scanning'],
+        ['dependabotAlert', 'dependabot'],
+      ]) {
+        const truth = ghApiWithStatus(
+          `repos/${ALERTS.owner}/${ALERTS.repo}/${route}/alerts?state=open&per_page=5`
+        );
+        const reply = await run.call('ghSearchHistory', {
+          queries: [
+            { operation, ...ALERTS, filters: { state: 'open' }, limit: 5 },
+          ],
+        });
+        if (truth.status !== 200) {
+          run.check(
+            `${operation}: GitHub's refusal is an error naming security_events, never empty`,
+            /security_events/.test(errorOf(reply) ?? '') &&
+              !data(reply)?.alerts,
+            data(reply)
+          );
+          run.unverified(
+            `${operation} rows`,
+            `gh api answered ${truth.status}: this token cannot read ${ALERTS.owner}/${ALERTS.repo}'s ${route} alerts`
+          );
+          continue;
+        }
+        const seen = (data(reply)?.alerts ?? []).map(row => row.number);
+        run.check(
+          `${operation}: the first page's alerts equal GitHub's`,
+          text(seen) === text(truth.body.map(alert => alert.number)),
+          { seen, want: truth.body.map(alert => alert.number) }
+        );
+      }
+      // A repository whose alerts this token may not read: the row fails and
+      // says which scope and access it needs.
+      const refused = await run.call('ghSearchHistory', {
+        queries: [repo({ operation: 'codeScanningAlert' })],
+      });
+      const status = ghApiWithStatus(
+        `repos/${OWNER}/${REPO}/code-scanning/alerts?per_page=1`
+      ).status;
+      if (status === 200)
+        run.unverified(
+          'refusal wording',
+          `this token can read ${OWNER}/${REPO}'s code-scanning alerts`
+        );
+      else
+        run.check(
+          'a refused listing names the scope, the repository and "unknown, not zero"',
+          /security_events/.test(errorOf(refused) ?? '') &&
+            (errorOf(refused) ?? '').includes(`${OWNER}/${REPO}`) &&
+            /unknown, not zero/.test(errorOf(refused) ?? ''),
+          data(refused)
+        );
+    },
+  ],
+  [
+    'ghSearchHistory',
+    'diff: commits that added or removed a string, whole history',
+    async run => {
+      const input = {
+        queries: [
+          repo({
+            operation: 'diff',
+            matchString: [NEEDLE],
+            ref: PIN,
+            limit: 2,
+          }),
+        ],
+      };
+      const pages = await run.pages('ghSearchHistory', input, {
+        label: 'diff walk',
+      });
+      const rows = rowsOf(pages, 'commits').map(diffRowOf);
+      run.check(
+        'each row names its commit and changed files',
+        rows.every(
+          row =>
+            typeof row?.commitSha === 'string' &&
+            Array.isArray(row.files) &&
+            row.files.length > 0
+        ),
+        rowsOf(pages, 'commits').filter((_, at) => !rows[at]?.commitSha)
+      );
+      // Every match's own patch adds or removes the string in a file it names.
+      for (const row of rows.filter(row => row?.commitSha && row.files)) {
+        const commit = ghApi(`repos/${OWNER}/${REPO}/commits/${row.commitSha}`);
+        const touched = commit.files.filter(
+          file =>
+            row.files.includes(file.filename) &&
+            (file.patch ?? '')
+              .split('\n')
+              .some(line => /^[+-]/.test(line) && line.includes(NEEDLE))
+        );
+        run.check(
+          `${row.commitSha.slice(0, 12)} changes ${NEEDLE} in a file it names`,
+          touched.length > 0 ||
+            commit.files.some(file => file.patch === undefined),
+          { files: row.files }
+        );
+      }
+      const last = data(pages.at(-1));
+      // GitHub's count of the commits behind the pin: the last page of a
+      // one-row-a-page listing.
+      const listed = ghApiWithStatus(
+        `repos/${OWNER}/${REPO}/commits?sha=${PIN}&per_page=1`
+      ).head.match(/[?&]page=(\d+)>; rel="last"/);
+      run.check(
+        'the last page walked every commit behind the pin',
+        !pages.at(-1)?.next &&
+          last?.commitSha === PIN &&
+          (!listed || last?.searched?.commits === Number(listed[1])),
+        { searched: last?.searched, want: listed?.[1] }
+      );
+      run.check(
+        'matches are newest first and each once',
+        rows.every(row => row?.commitSha) &&
+          new Set(rows.map(row => row.commitSha)).size === rows.length &&
+          rows.length >= 2,
+        rows.map(row => row?.commitSha?.slice(0, 12))
+      );
+      run.walkCli('ghSearchHistory', input, { label: 'diff walk' });
+      const memory = run.cli('ghSearchHistory', input, {
+        env: { ...run.env, OCTOCODE_STORAGE_MODE: 'memory' },
+      });
+      run.check(
+        'without clone storage the diff search is refused naming the setting',
+        /storage\.mode/.test(errorOf(memory.reply) ?? text(memory.reply)),
+        memory.reply
+      );
+    },
+  ],
+];

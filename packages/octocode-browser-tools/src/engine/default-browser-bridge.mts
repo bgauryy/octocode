@@ -1,29 +1,34 @@
 #!/usr/bin/env node
-// Loopback HTTP + WebSocket CDP bridge for Chrome 144+ `DevToolsActivePort` (`chrome://inspect/#remote-debugging`).
-// Chrome's native default-profile remote debugging exposes ONLY a browser WebSocket (`/devtools/browser/<uuid>`),
-// with no `/json/version` or `/json/list` HTTP endpoints, and prompts the user on each new upstream WebSocket.
-// Holding one persistent upstream WebSocket here prompts the user ONCE, synthesizes `/json/*` and `/devtools/page/<id>`,
-// detaches per-call page sessions cleanly, and blocks `Browser.close` so personal Chrome is never quit by accident.
+// Loopback HTTP + WebSocket CDP bridge for `defaultBrowser: true`:
+// 1. Chrome 144+ `DevToolsActivePort` (`chrome://inspect/#remote-debugging`): one persistent upstream
+//    WebSocket prompts the user once, synthesizes `/json/*` and `/devtools/page/<token>/<id>`, hides
+//    personal tabs outside `'Octocode🐙'`, detaches per-call sessions cleanly, and blocks `Browser.close`.
+// 2. Bundled MV3 extension (`/octocode-extension`) or zero-setup macOS JXA (`macos-jxa://`) fallback.
 import {
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   createServer,
   type IncomingMessage,
+  type Server,
   type ServerResponse,
 } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { acceptWebSocket, type Peer } from './cdp-proxy-ws.mjs';
-import { hostAllowed, originAllowed } from './cdp-proxy-server.mjs';
+import { hostAllowed } from './cdp-proxy-server.mjs';
+import { getProcessCommand } from './browser-process.mjs';
 import {
   dataDirInUse,
   realProfileDataDir,
@@ -33,6 +38,12 @@ import { flagArgs } from './cli-flags.mjs';
 import { cdpHttp, packageTmpDir, octocodeOutputBase } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
 import { OCTOCODE_TAB_UX_SCRIPT } from './octocode-tab-ux.mjs';
+import {
+  redactRemoteUrl,
+  remoteIdentity,
+  resolveRemoteWebSocket,
+  scrubRemote,
+} from './remote-browser.mjs';
 
 export type DefaultBrowserDiscovery =
   | {
@@ -66,6 +77,9 @@ export type BridgeRecord = {
   listenPort: string;
   upstreamWsUrl: string;
   family: string;
+  /** Redacted `scheme://host/path` of a remote browser; its URL itself is never stored. */
+  remote?: string;
+  token?: string;
   startedAt: number;
 };
 
@@ -80,6 +94,94 @@ const FAMILIES: readonly BrowserFamily[] = [
 export const bridgeStateFile = (stateDir: string, port: string) =>
   join(stateDir, `cdp-default-bridge-${port}.json`);
 
+/** Only a real Chrome MV3 extension (or headerless local test client) can bind `/octocode-extension`. */
+export function extensionOriginAllowed(origin: string | undefined): boolean {
+  return (
+    origin === undefined || /^chrome-extension:\/\/[a-p]{32}$/.test(origin)
+  );
+}
+
+/** Rejects DNS rebinding and ANY browser-originated request (including localhost web pages) on `/json/*`. */
+export function bridgeHttpAllowed(
+  headers: IncomingMessage['headers']
+): boolean {
+  if (!hostAllowed(headers.host)) return false;
+  if (headers.origin !== undefined) return false;
+  if (headers['sec-fetch-site'] !== undefined) return false;
+  const mode =
+    typeof headers['sec-fetch-mode'] === 'string'
+      ? headers['sec-fetch-mode'].toLowerCase()
+      : headers['sec-fetch-mode'] !== undefined
+        ? String(headers['sec-fetch-mode']).toLowerCase()
+        : '';
+  // Node's built-in undici `fetch()` / `WebSocket` set `sec-fetch-mode: cors|websocket` + `user-agent: node`
+  // with no Origin or Sec-Fetch-Site. Real browsers always send Sec-Fetch-Site (and Origin on WS/CORS).
+  if (
+    mode &&
+    !(
+      (mode === 'cors' || mode === 'websocket') &&
+      headers['user-agent'] === 'node'
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Setup commands the runner sends before `goto`/`evaluate` that can safely no-op in JXA mode. */
+export function isPassiveJxaSetupMethod(method: string): boolean {
+  return (
+    method.endsWith('.enable') ||
+    method.endsWith('.disable') ||
+    method === 'Page.setLifecycleEventsEnabled' ||
+    method === 'Page.addScriptToEvaluateOnNewDocument' ||
+    method === 'Target.setAutoAttach' ||
+    method === 'Target.setDiscoverTargets' ||
+    method.startsWith('Emulation.')
+  );
+}
+
+/** Actionable error for active CDP domains unavailable in pure macOS Apple Events fallback. */
+export function unsupportedJxaMethodError(method: string): string {
+  return `${method} requires full CDP on defaultBrowser: enable chrome://inspect/#remote-debugging in Chrome (or load the Octocode Bridge extension), then re-run open.`;
+}
+
+/** Evaluates `expression` once inside an IIFE, resolving Promises and serializing `{ v }`. */
+export function buildJxaEvaluateWrapper(expression: string): string {
+  return `(() => { const __octoVal = (\n${expression}\n); return typeof __octoVal === 'object' && __octoVal !== null && typeof __octoVal.then === 'function' ? Promise.resolve(__octoVal).then(v => JSON.stringify({ v: v })) : JSON.stringify({ v: __octoVal }); })()`;
+}
+
+/** Minimal sanitized environment passed to `osascript` so process secrets never leak to JXA. */
+export function buildSanitizedJxaEnv(
+  reqJson: string,
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  const clean: Record<string, string> = {
+    PATH: sourceEnv.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin',
+    HOME: sourceEnv.HOME ?? '',
+    TMPDIR: sourceEnv.TMPDIR ?? '',
+    USER: sourceEnv.USER ?? '',
+    LANG: sourceEnv.LANG ?? 'en_US.UTF-8',
+    OCTO_JXA_REQ: reqJson,
+  };
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (key.startsWith('OCTO_JXA_') && typeof value === 'string') {
+      clean[key] = value;
+    }
+  }
+  clean.OCTO_JXA_REQ = reqJson;
+  return clean;
+}
+
+/** True only when `ps` confirms `pid` belongs to `default-browser-bridge` or an `octocode` daemon. */
+export function isBridgeProcessCommand(
+  command: string | null | undefined
+): boolean {
+  if (!command) return false;
+  const lower = command.toLowerCase();
+  return lower.includes('default-browser-bridge') || lower.includes('octocode');
+}
+
 function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -87,6 +189,21 @@ function pidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function tokensMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function resolveDaemonBridgeToken(): string {
+  const fromEnv = process.env.OCTO_BRIDGE_TOKEN?.trim() ?? '';
+  return /^[0-9a-f]{32,}$/i.test(fromEnv)
+    ? fromEnv
+    : randomBytes(24).toString('hex');
 }
 
 /** Discovers the user's default browser state (`DevToolsActivePort`, running lock, or unlocked profile). */
@@ -192,7 +309,29 @@ export function activateDefaultBrowserApp(
   }
 }
 
-/** Stops any local `DevToolsActivePort` bridge running on `port` without touching the user's Chrome. */
+/** True when a live `DevToolsActivePort` or remote bridge process is recorded on `port`. */
+export function hasLiveDefaultBrowserBridge(
+  port: string,
+  stateDir: string
+): boolean {
+  const file = bridgeStateFile(stateDir, port);
+  if (!existsSync(file)) return false;
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as BridgeRecord;
+    return Boolean(
+      record?.pid &&
+      Number.isSafeInteger(record.pid) &&
+      record.pid > 1 &&
+      record.pid !== process.pid &&
+      pidAlive(record.pid) &&
+      isBridgeProcessCommand(getProcessCommand(record.pid))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Stops any local `DevToolsActivePort` bridge running on `port` without touching unrelated PIDs or Chrome. */
 export async function stopDefaultBrowserBridge(
   port: string,
   stateDir: string
@@ -207,7 +346,18 @@ export async function stopDefaultBrowserBridge(
     return false;
   }
   rmSync(file, { force: true });
-  if (!record?.pid || !pidAlive(record.pid)) return false;
+  if (
+    !record?.pid ||
+    !Number.isSafeInteger(record.pid) ||
+    record.pid <= 1 ||
+    record.pid === process.pid ||
+    !pidAlive(record.pid)
+  ) {
+    return false;
+  }
+  if (!isBridgeProcessCommand(getProcessCommand(record.pid))) {
+    return false;
+  }
   try {
     process.kill(record.pid, 'SIGTERM');
   } catch {
@@ -217,7 +367,10 @@ export async function stopDefaultBrowserBridge(
   while (Date.now() < deadline && pidAlive(record.pid)) {
     await new Promise(r => setTimeout(r, 60));
   }
-  if (pidAlive(record.pid)) {
+  if (
+    pidAlive(record.pid) &&
+    isBridgeProcessCommand(getProcessCommand(record.pid))
+  ) {
     try {
       process.kill(record.pid, 'SIGKILL');
     } catch {
@@ -233,12 +386,16 @@ export async function ensureDefaultBrowserBridge({
   upstreamWsUrl,
   family,
   stateDir,
+  remoteUrl,
 }: {
   listenPort: string;
   upstreamWsUrl: string;
   family: string;
   stateDir: string;
+  /** A remote browser (secret URL): handed to the daemon on stdin, stored only as a hash. */
+  remoteUrl?: string;
 }): Promise<{ wsUrl: string; browser: string; reused: boolean; pid: number }> {
+  const identity = remoteUrl ? remoteIdentity(remoteUrl) : upstreamWsUrl;
   const file = bridgeStateFile(stateDir, listenPort);
   if (existsSync(file)) {
     try {
@@ -246,12 +403,16 @@ export async function ensureDefaultBrowserBridge({
       if (
         existing.pid &&
         pidAlive(existing.pid) &&
-        existing.upstreamWsUrl === upstreamWsUrl
+        isBridgeProcessCommand(getProcessCommand(existing.pid)) &&
+        existing.upstreamWsUrl === identity &&
+        typeof existing.token === 'string' &&
+        existing.token.length >= 32
       ) {
+        const expectedWsUrl = `ws://127.0.0.1:${listenPort}/devtools/browser/${existing.token}`;
         const v = await cdpHttp(listenPort, '/json/version');
-        if (v?.webSocketDebuggerUrl) {
+        if (v?.webSocketDebuggerUrl === expectedWsUrl) {
           return {
-            wsUrl: String(v.webSocketDebuggerUrl),
+            wsUrl: expectedWsUrl,
             browser: String(v.Browser ?? 'Chrome'),
             reused: true,
             pid: existing.pid,
@@ -265,6 +426,7 @@ export async function ensureDefaultBrowserBridge({
   }
 
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const bridgeToken = randomBytes(24).toString('hex');
   const selfPath = fileURLToPath(import.meta.url);
   const child = spawn(
     process.execPath,
@@ -273,17 +435,20 @@ export async function ensureDefaultBrowserBridge({
       '--daemon',
       '--listen-port',
       listenPort,
-      '--upstream-ws',
-      upstreamWsUrl,
+      ...(remoteUrl ? ['--remote'] : ['--upstream-ws', upstreamWsUrl]),
       '--family',
       family,
     ],
     {
       detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, OCTO_BRIDGE_TOKEN: bridgeToken },
     }
   );
 
+  // The secret URL rides stdin: argv is world-readable through ps.
+  child.stdin.on('error', () => {});
+  child.stdin.end(remoteUrl ?? '');
   const startup = await new Promise<{
     ok: boolean;
     browser?: string;
@@ -294,8 +459,9 @@ export async function ensureDefaultBrowserBridge({
     const timer = setTimeout(() => {
       resolveStart({
         ok: false,
-        error:
-          'Timed out waiting 60s for Chrome remote-debugging approval (click "Allow" in Chrome when prompted)',
+        error: remoteUrl
+          ? `Timed out waiting 60s for the remote browser at ${redactRemoteUrl(remoteUrl)}`
+          : 'Timed out waiting 60s for Chrome remote-debugging approval (click "Allow" in Chrome when prompted)',
       });
     }, 60000);
     child.stdout.on('data', chunk => {
@@ -317,7 +483,12 @@ export async function ensureDefaultBrowserBridge({
       clearTimeout(timer);
       resolveStart({
         ok: false,
-        error: err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
+        error: remoteUrl
+          ? scrubRemote(
+              err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
+              remoteUrl
+            )
+          : err.trim() || `Bridge exited with code ${code ?? 'unknown'}`,
       });
     });
   });
@@ -327,7 +498,11 @@ export async function ensureDefaultBrowserBridge({
   child.unref();
 
   if (!startup.ok || !child.pid) {
-    if (child.pid && pidAlive(child.pid)) {
+    if (
+      child.pid &&
+      pidAlive(child.pid) &&
+      isBridgeProcessCommand(getProcessCommand(child.pid))
+    ) {
       try {
         process.kill(child.pid, 'SIGKILL');
       } catch {
@@ -342,20 +517,22 @@ export async function ensureDefaultBrowserBridge({
   const record: BridgeRecord = {
     pid: child.pid,
     listenPort,
-    upstreamWsUrl,
+    upstreamWsUrl: identity,
     family,
+    ...(remoteUrl ? { remote: redactRemoteUrl(remoteUrl) } : {}),
+    token: bridgeToken,
     startedAt: Date.now(),
   };
   writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
   return {
-    wsUrl: `ws://127.0.0.1:${listenPort}/devtools/browser`,
+    wsUrl: `ws://127.0.0.1:${listenPort}/devtools/browser/${bridgeToken}`,
     browser: startup.browser ?? 'Chrome',
     reused: false,
     pid: child.pid,
   };
 }
 
-// ---------------- Daemon implementation ----------------
+// ---------------- Shared daemon infrastructure ----------------
 
 type UpstreamPending = {
   resolve: (result: Record<string, unknown>) => void;
@@ -363,7 +540,7 @@ type UpstreamPending = {
 };
 
 type ClientState = {
-  peer: Peer;
+  peer?: Peer;
   rootSessionId?: string;
   childSessions: Set<string>;
 };
@@ -383,9 +560,126 @@ type CdpWireMessage = {
   sessionId?: unknown;
 };
 
+const BROWSER_CLOSE_ERROR =
+  "Refusing Browser.close on the user's default Chrome; run cleanup to stop the local bridge instead.";
+const REMOTE_CLOSE_ERROR =
+  'Refusing Browser.close on a remote browser; run cleanup to stop the local bridge instead (the remote browser keeps running).';
+const PERSONAL_CLOSE_ERROR =
+  "Refusing to close a personal tab outside the 'Octocode🐙' group.";
+const PERSONAL_ACTIVATE_ERROR =
+  "Refusing to activate a personal tab outside the 'Octocode🐙' group.";
+const PERSONAL_TAB_ACCESS_ERROR =
+  "Refusing to access a personal tab outside the 'Octocode🐙' group.";
+const BROWSER_COOKIE_DUMP_ERROR =
+  "Refusing browser-wide cookie access on defaultBrowser; attach to an 'Octocode🐙' tab instead.";
+
+const TARGET_SCOPED_BROWSER_METHODS = new Set([
+  'Target.attachToTarget',
+  'Target.activateTarget',
+  'Target.closeTarget',
+  'Target.getTargetInfo',
+  'Target.exposeDevToolsProtocol',
+  'Target.createDevToolsTarget',
+]);
+
+const BROWSER_COOKIE_METHODS = new Set([
+  'Storage.getCookies',
+  'Storage.setCookies',
+  'Storage.clearCookies',
+  'Network.getAllCookies',
+]);
+
+function isAllowedBridgeTarget(
+  t: Record<string, unknown>,
+  octoTabIds: ReadonlySet<string>
+): boolean {
+  const id = typeof t.targetId === 'string' ? t.targetId : '';
+  if (id && octoTabIds.has(id)) return true;
+  const url = typeof t.url === 'string' ? t.url : '';
+  if (/^(?:chrome-extension|chrome|devtools|edge|brave):/i.test(url)) {
+    return false;
+  }
+  const type = typeof t.type === 'string' ? t.type : '';
+  if (
+    type === 'page' ||
+    type === 'browser' ||
+    type === 'service_worker' ||
+    type === 'background_page'
+  ) {
+    return false;
+  }
+  const parentId =
+    typeof t.parentId === 'string' && t.parentId
+      ? t.parentId
+      : typeof t.openerId === 'string'
+        ? t.openerId
+        : '';
+  return Boolean(parentId && octoTabIds.has(parentId));
+}
+
+function browserScopeRefusal(
+  msg: CdpWireMessage,
+  clientState: ClientState,
+  octoTabIds: ReadonlySet<string>
+): string | null {
+  if (clientState.rootSessionId) return null;
+  const method = typeof msg.method === 'string' ? msg.method : '';
+  const sessionId =
+    typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
+  if (sessionId && !clientState.childSessions.has(sessionId)) {
+    return PERSONAL_TAB_ACCESS_ERROR;
+  }
+  if (BROWSER_COOKIE_METHODS.has(method) && !sessionId) {
+    return BROWSER_COOKIE_DUMP_ERROR;
+  }
+  if (TARGET_SCOPED_BROWSER_METHODS.has(method)) {
+    const targetId =
+      typeof msg.params?.targetId === 'string' ? msg.params.targetId : '';
+    if (!targetId || !octoTabIds.has(targetId)) {
+      if (method === 'Target.closeTarget') return PERSONAL_CLOSE_ERROR;
+      if (method === 'Target.activateTarget') return PERSONAL_ACTIVATE_ERROR;
+      return PERSONAL_TAB_ACCESS_ERROR;
+    }
+  }
+  if (method === 'Target.sendMessageToTarget') {
+    const targetId =
+      typeof msg.params?.targetId === 'string'
+        ? msg.params.targetId
+        : undefined;
+    const innerSession =
+      typeof msg.params?.sessionId === 'string'
+        ? msg.params.sessionId
+        : undefined;
+    if (targetId !== undefined && !octoTabIds.has(targetId)) {
+      return PERSONAL_TAB_ACCESS_ERROR;
+    }
+    if (
+      innerSession !== undefined &&
+      !clientState.childSessions.has(innerSession)
+    ) {
+      return PERSONAL_TAB_ACCESS_ERROR;
+    }
+    if (targetId === undefined && innerSession === undefined) {
+      return PERSONAL_TAB_ACCESS_ERROR;
+    }
+  }
+  return null;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown) {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type':
+      typeof body === 'string'
+        ? 'text/plain; charset=utf-8'
+        : 'application/json',
+  });
+  res.end(text);
+}
+
 function findCachedProtocolJson(): string | null {
   try {
-    const dir = join(packageTmpDir(octocodeOutputBase()), 'protocol');
+    const dir = join(packageTmpDir(octocodeOutputBase()), 'protocol-cache');
     if (!existsSync(dir)) return null;
     const files = readdirSync(dir).filter(f => f.endsWith('.json'));
     if (!files.length) return null;
@@ -395,20 +689,198 @@ function findCachedProtocolJson(): string | null {
   }
 }
 
+function listenLoopback(server: Server, listenPort: number): Promise<void> {
+  return new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(
+      { port: listenPort, host: '127.0.0.1', exclusive: true },
+      () => {
+        server.off('error', rejectListen);
+        resolveListen();
+      }
+    );
+  });
+}
+
+export function createExtensionBridge(
+  onCdpEvent?: (
+    targetId: string,
+    method: string,
+    params: Record<string, unknown>
+  ) => void
+) {
+  let extensionPeer: Peer | null = null;
+  let extNextId = 1;
+  const extPending = new Map<number, UpstreamPending>();
+
+  return {
+    connected: () => Boolean(extensionPeer && !extensionPeer.closed),
+    call(
+      method: string,
+      params: Record<string, unknown> = {}
+    ): Promise<Record<string, unknown>> {
+      return new Promise((resCall, rejCall) => {
+        if (!extensionPeer || extensionPeer.closed) {
+          rejCall(new Error('No extension peer'));
+          return;
+        }
+        const id = extNextId++;
+        extPending.set(id, { resolve: resCall, reject: rejCall });
+        extensionPeer.send(JSON.stringify({ id, method, params }));
+      });
+    },
+    handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+      const pathname = (req.url ?? '/').split('?')[0];
+      if (pathname !== '/octocode-extension') return false;
+      if (
+        !hostAllowed(req.headers.host) ||
+        !extensionOriginAllowed(req.headers.origin)
+      ) {
+        socket.destroy();
+        return true;
+      }
+      if (extensionPeer && !extensionPeer.closed) {
+        socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return true;
+      }
+      const ext = acceptWebSocket(req, socket, head, {
+        message(text: string) {
+          let msg: CdpWireMessage & { type?: string; targetId?: string };
+          try {
+            msg = JSON.parse(text) as CdpWireMessage & {
+              type?: string;
+              targetId?: string;
+            };
+          } catch {
+            return;
+          }
+          if (typeof msg.id === 'number') {
+            const p = extPending.get(msg.id);
+            if (p) {
+              extPending.delete(msg.id);
+              if (msg.error) p.reject(new Error(msg.error.message || 'Error'));
+              else p.resolve(msg.result ?? {});
+            }
+            return;
+          }
+          if (
+            onCdpEvent &&
+            msg.type === 'cdp-event' &&
+            typeof msg.targetId === 'string' &&
+            typeof msg.method === 'string'
+          ) {
+            onCdpEvent(msg.targetId, msg.method, msg.params ?? {});
+          }
+        },
+        close() {
+          if (extensionPeer === ext) extensionPeer = null;
+          for (const [, p] of extPending)
+            p.reject(new Error('Extension disconnected'));
+          extPending.clear();
+        },
+      });
+      if (ext) extensionPeer = ext;
+      return true;
+    },
+    close() {
+      extensionPeer?.close(1001);
+      extensionPeer = null;
+    },
+  };
+}
+
+export function parseDevtoolsUpgrade(
+  req: IncomingMessage,
+  octoTabIds: ReadonlySet<string>,
+  bridgeToken: string
+): { ok: true; targetId?: string } | { ok: false } {
+  if (!bridgeHttpAllowed(req.headers)) {
+    return { ok: false };
+  }
+  const pathname = (req.url ?? '/').split('?')[0];
+  const browserMatch = /^\/devtools\/browser\/([^/?#]+)$/.exec(pathname);
+  if (browserMatch) {
+    if (!tokensMatch(browserMatch[1], bridgeToken)) return { ok: false };
+    return { ok: true };
+  }
+  const pageMatch = /^\/devtools\/page\/([^/?#]+)\/(.+)$/.exec(pathname);
+  if (pageMatch) {
+    if (!tokensMatch(pageMatch[1], bridgeToken)) return { ok: false };
+    let targetId: string;
+    try {
+      targetId = decodeURIComponent(pageMatch[2]);
+    } catch {
+      return { ok: false };
+    }
+    if (!targetId || !octoTabIds.has(targetId)) return { ok: false };
+    return { ok: true, targetId };
+  }
+  return { ok: false };
+}
+
+// ---------------- DevToolsActivePort daemon ----------------
+
+/** A remote browser is dedicated to the agent: every target counts as the agent's own. */
+class AllTargets extends Set<string> {
+  override has(): boolean {
+    return true;
+  }
+  override delete(): boolean {
+    return true;
+  }
+}
+
 async function runDaemon(
   listenPort: number,
   upstreamWsUrl: string,
-  family = 'chrome'
+  family = 'chrome',
+  remoteUrl = ''
 ) {
-  const upstream = new WebSocket(upstreamWsUrl);
+  const bridgeToken = resolveDaemonBridgeToken();
+  const remote = remoteUrl !== '';
+  const shown = remote ? redactRemoteUrl(remoteUrl) : upstreamWsUrl;
+  let socketUrl = upstreamWsUrl;
+  let socketHeaders: Record<string, string> = {};
+  if (remote) {
+    const resolved = await resolveRemoteWebSocket(remoteUrl);
+    socketUrl = resolved.url;
+    socketHeaders = resolved.headers;
+  }
+  const upstream = remote
+    ? new WebSocket(socketUrl, { headers: socketHeaders } as never)
+    : new WebSocket(socketUrl);
   await new Promise<void>((resolveOpen, rejectOpen) => {
-    upstream.addEventListener('open', () => resolveOpen(), { once: true });
+    const openTimer = setTimeout(() => {
+      try {
+        upstream.close();
+      } catch {
+        // Ignore close error on timed-out socket.
+      }
+      rejectOpen(
+        new Error(
+          `Timed out connecting to ${remote ? 'the remote browser' : 'default Chrome WebSocket'} at ${shown}`
+        )
+      );
+    }, 10_000);
+    upstream.addEventListener(
+      'open',
+      () => {
+        clearTimeout(openTimer);
+        resolveOpen();
+      },
+      { once: true }
+    );
     upstream.addEventListener(
       'error',
-      () =>
+      () => {
+        clearTimeout(openTimer);
         rejectOpen(
-          new Error(`Could not connect to default Chrome at ${upstreamWsUrl}`)
-        ),
+          new Error(
+            `Could not connect to ${remote ? 'the remote browser' : 'default Chrome'} at ${shown}`
+          )
+        );
+      },
       { once: true }
     );
   });
@@ -418,23 +890,10 @@ async function runDaemon(
   const clientRoutes = new Map<number, ClientRoute>();
   const clients = new Set<ClientState>();
   // Strict personal-tab privacy: only tabs created inside Octocode🐙 (or popups opened by them) are exposed or closable.
-  const octoTabIds = new Set<string>();
-  let extensionPeer: Peer | null = null;
-  let extNextId = 1;
-  const extPending = new Map<number, UpstreamPending>();
-  const callExtension = (
-    method: string,
-    params: Record<string, unknown> = {}
-  ): Promise<Record<string, unknown>> =>
-    new Promise((resCall, rejCall) => {
-      if (!extensionPeer || extensionPeer.closed) {
-        rejCall(new Error('No extension peer'));
-        return;
-      }
-      const id = extNextId++;
-      extPending.set(id, { resolve: resCall, reject: rejCall });
-      extensionPeer.send(JSON.stringify({ id, method, params }));
-    });
+  const octoTabIds = remote ? new AllTargets() : new Set<string>();
+  const extBridge = remote
+    ? { ...createExtensionBridge(), handleUpgrade: () => false }
+    : createExtensionBridge();
 
   const sendUpstream = (
     method: string,
@@ -486,6 +945,7 @@ async function runDaemon(
         clientRoutes.delete(msg.id);
         const { client, clientId, method: reqMethod } = route;
         if (
+          !msg.error &&
           reqMethod === 'Target.createTarget' &&
           typeof msg.result?.targetId === 'string'
         ) {
@@ -500,14 +960,10 @@ async function runDaemon(
             ...msg.result,
             targetInfos: (
               msg.result.targetInfos as Record<string, unknown>[]
-            ).filter(
-              t =>
-                t.type !== 'page' ||
-                octoTabIds.has(typeof t.targetId === 'string' ? t.targetId : '')
-            ),
+            ).filter(t => isAllowedBridgeTarget(t, octoTabIds)),
           };
         }
-        if (typeof msg.result?.sessionId === 'string' && client.rootSessionId) {
+        if (!msg.error && typeof msg.result?.sessionId === 'string') {
           client.childSessions.add(msg.result.sessionId);
         }
         const reply: Record<string, unknown> = {
@@ -520,7 +976,7 @@ async function runDaemon(
         ) {
           reply.sessionId = msg.sessionId;
         }
-        route.client.peer.send(JSON.stringify(reply));
+        route.client.peer?.send(JSON.stringify(reply));
       }
       return;
     }
@@ -532,21 +988,51 @@ async function runDaemon(
           ti &&
           typeof ti.targetId === 'string' &&
           typeof ti.openerId === 'string' &&
-          octoTabIds.has(ti.openerId)
+          octoTabIds.has(ti.openerId) &&
+          !/^(?:chrome-extension|chrome|devtools):/i.test(
+            typeof ti.url === 'string' ? ti.url : ''
+          )
         ) {
           octoTabIds.add(ti.targetId);
         }
       }
+      let wasOctoTabDestroyed = false;
       if (msg.method === 'Target.targetDestroyed') {
         const deadId = msg.params?.targetId;
-        if (typeof deadId === 'string') octoTabIds.delete(deadId);
+        if (typeof deadId === 'string') {
+          wasOctoTabDestroyed = octoTabIds.delete(deadId);
+        }
+      }
+      if (msg.method === 'Target.detachedFromTarget') {
+        const detachedSid = msg.params?.sessionId;
+        if (typeof detachedSid === 'string') {
+          for (const c of clients) c.childSessions.delete(detachedSid);
+        }
       }
       const evSession =
         typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
       for (const client of clients) {
         if (!client.rootSessionId) {
-          // Browser-level WebSocket client receives everything as-is.
-          client.peer.send(JSON.stringify(msg));
+          if (evSession) {
+            if (client.childSessions.has(evSession)) {
+              client.peer?.send(JSON.stringify(msg));
+            }
+            continue;
+          }
+          if (
+            msg.method === 'Target.targetCreated' ||
+            msg.method === 'Target.targetInfoChanged'
+          ) {
+            const ti = msg.params?.targetInfo as
+              Record<string, unknown> | undefined;
+            if (!ti || !isAllowedBridgeTarget(ti, octoTabIds)) continue;
+          } else if (
+            msg.method === 'Target.targetDestroyed' &&
+            !wasOctoTabDestroyed
+          ) {
+            continue;
+          }
+          client.peer?.send(JSON.stringify(msg));
           continue;
         }
         if (
@@ -557,11 +1043,11 @@ async function runDaemon(
           client.childSessions.add(msg.params.sessionId);
         }
         if (evSession === client.rootSessionId) {
-          client.peer.send(
+          client.peer?.send(
             JSON.stringify({ method: msg.method, params: msg.params ?? {} })
           );
         } else if (evSession && client.childSessions.has(evSession)) {
-          client.peer.send(
+          client.peer?.send(
             JSON.stringify({
               method: msg.method,
               params: msg.params ?? {},
@@ -573,199 +1059,128 @@ async function runDaemon(
     }
   });
 
-  // Trigger Chrome's "Allow remote debugging?" consent prompt immediately and verify version,
-  // plus subscribe to Target.setDiscoverTargets so child popups inherit Octocode🐙 ownership.
+  // Trigger Chrome's "Allow remote debugging?" consent prompt once and subscribe to child popup targets.
   const versionInfo = await sendUpstream('Browser.getVersion', {});
   await sendUpstream('Target.setDiscoverTargets', { discover: true }).catch(
     () => {}
   );
 
-  const sendJson = (res: ServerResponse, status: number, body: unknown) => {
-    const text = typeof body === 'string' ? body : JSON.stringify(body);
-    res.writeHead(status, {
-      'content-type':
-        typeof body === 'string'
-          ? 'text/plain; charset=utf-8'
-          : 'application/json',
-    });
-    res.end(text);
-  };
-
-  const handleHttp = async (req: IncomingMessage, res: ServerResponse) => {
-    if (!hostAllowed(req.headers.host)) {
-      sendJson(res, 403, 'Forbidden');
-      return;
-    }
-    const rawUrl = req.url ?? '/';
-    const [pathname, search = ''] = rawUrl.split('?');
-    try {
-      if (pathname === '/json/version') {
-        const v = await sendUpstream('Browser.getVersion', {});
-        sendJson(res, 200, {
-          Browser: v.product ?? versionInfo.product ?? 'Chrome',
-          'Protocol-Version': v.protocolVersion ?? '1.3',
-          'User-Agent': v.userAgent ?? '',
-          'V8-Version': v.jsVersion ?? '',
-          webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/browser`,
-        });
-        return;
-      }
-      if (pathname === '/json' || pathname === '/json/list') {
-        const { targetInfos = [] } = (await sendUpstream(
-          'Target.getTargets',
-          {}
-        )) as { targetInfos?: Record<string, unknown>[] };
-        const list = targetInfos
-          .filter(
-            t =>
-              t.type !== 'browser' &&
-              (t.type !== 'page' ||
-                octoTabIds.has(
-                  typeof t.targetId === 'string' ? t.targetId : ''
-                ))
-          )
-          .map(t => {
-            const id = typeof t.targetId === 'string' ? t.targetId : '';
-            return {
-              id,
-              targetId: id,
-              type: t.type ?? 'page',
-              ...(typeof t.subtype === 'string' && t.subtype
-                ? { subtype: t.subtype }
-                : {}),
-              title: t.title ?? '',
-              url: t.url ?? '',
-              attached: Boolean(t.attached),
-              ...(t.browserContextId
-                ? { browserContextId: t.browserContextId }
-                : {}),
-              ...(t.parentId ? { parentId: t.parentId } : {}),
-              ...(t.openerId ? { openerId: t.openerId } : {}),
-              webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${id}`,
-            };
-          });
-        sendJson(res, 200, list);
-        return;
-      }
-      if (pathname === '/json/new') {
-        const targetUrl = search ? decodeURIComponent(search) : 'about:blank';
-        const created = await sendUpstream('Target.createTarget', {
-          url: targetUrl || 'about:blank',
-        });
-        const id = typeof created.targetId === 'string' ? created.targetId : '';
-        if (id) octoTabIds.add(id);
-        sendJson(res, 200, {
-          id,
-          targetId: id,
-          type: 'page',
-          title: '',
-          url: targetUrl || 'about:blank',
-          webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${id}`,
-        });
-        return;
-      }
-      if (pathname.startsWith('/json/close/')) {
-        const targetId = decodeURIComponent(
-          pathname.slice('/json/close/'.length)
-        );
-        if (!octoTabIds.has(targetId)) {
-          sendJson(res, 403, {
-            error:
-              "Refusing to close a personal tab outside the 'Octocode🐙' group.",
-          });
-          return;
-        }
-        await sendUpstream('Target.closeTarget', { targetId });
-        octoTabIds.delete(targetId);
-        sendJson(res, 200, 'Target is closing');
-        return;
-      }
-      if (pathname.startsWith('/json/activate/')) {
-        const targetId = decodeURIComponent(
-          pathname.slice('/json/activate/'.length)
-        );
-        if (!octoTabIds.has(targetId)) {
-          sendJson(res, 403, {
-            error:
-              "Refusing to activate a personal tab outside the 'Octocode🐙' group.",
-          });
-          return;
-        }
-        await sendUpstream('Target.activateTarget', { targetId });
-        sendJson(res, 200, 'Target activated');
-        return;
-      }
-      if (pathname === '/json/protocol') {
-        const cached = findCachedProtocolJson();
-        if (cached) {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(cached);
-          return;
-        }
-      }
-      sendJson(res, 404, { error: 'Not found' });
-    } catch (e) {
-      sendJson(res, 502, { error: errorMessage(e) });
-    }
-  };
-
   const server = createServer((req, res) => {
-    void handleHttp(req, res);
+    void (async () => {
+      if (!bridgeHttpAllowed(req.headers)) {
+        sendJson(res, 403, 'Forbidden');
+        return;
+      }
+      const [pathname, search = ''] = (req.url ?? '/').split('?');
+      try {
+        if (pathname === '/json/version') {
+          const v = await sendUpstream('Browser.getVersion', {});
+          sendJson(res, 200, {
+            Browser: v.product ?? versionInfo.product ?? 'Chrome',
+            'Protocol-Version': v.protocolVersion ?? '1.3',
+            'User-Agent': v.userAgent ?? '',
+            'V8-Version': v.jsVersion ?? '',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/browser/${bridgeToken}`,
+          });
+          return;
+        }
+        if (pathname === '/json' || pathname === '/json/list') {
+          const { targetInfos = [] } = (await sendUpstream(
+            'Target.getTargets',
+            {}
+          )) as { targetInfos?: Record<string, unknown>[] };
+          const list = targetInfos
+            .filter(t => isAllowedBridgeTarget(t, octoTabIds))
+            .map(t => {
+              const id = typeof t.targetId === 'string' ? t.targetId : '';
+              return {
+                id,
+                targetId: id,
+                type: t.type ?? 'page',
+                ...(typeof t.subtype === 'string' && t.subtype
+                  ? { subtype: t.subtype }
+                  : {}),
+                title: t.title ?? '',
+                url: t.url ?? '',
+                attached: Boolean(t.attached),
+                ...(t.browserContextId
+                  ? { browserContextId: t.browserContextId }
+                  : {}),
+                ...(t.parentId ? { parentId: t.parentId } : {}),
+                ...(t.openerId ? { openerId: t.openerId } : {}),
+                webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${bridgeToken}/${id}`,
+              };
+            });
+          sendJson(res, 200, list);
+          return;
+        }
+        if (pathname === '/json/new') {
+          const targetUrl = search ? decodeURIComponent(search) : 'about:blank';
+          const created = await sendUpstream('Target.createTarget', {
+            url: targetUrl || 'about:blank',
+          });
+          const id =
+            typeof created.targetId === 'string' ? created.targetId : '';
+          if (id) octoTabIds.add(id);
+          sendJson(res, 200, {
+            id,
+            targetId: id,
+            type: 'page',
+            title: '',
+            url: targetUrl || 'about:blank',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${bridgeToken}/${id}`,
+          });
+          return;
+        }
+        if (pathname.startsWith('/json/close/')) {
+          const targetId = decodeURIComponent(
+            pathname.slice('/json/close/'.length)
+          );
+          if (!octoTabIds.has(targetId)) {
+            sendJson(res, 403, { error: PERSONAL_CLOSE_ERROR });
+            return;
+          }
+          await sendUpstream('Target.closeTarget', { targetId });
+          octoTabIds.delete(targetId);
+          sendJson(res, 200, 'Target is closing');
+          return;
+        }
+        if (pathname.startsWith('/json/activate/')) {
+          const targetId = decodeURIComponent(
+            pathname.slice('/json/activate/'.length)
+          );
+          if (!octoTabIds.has(targetId)) {
+            sendJson(res, 403, { error: PERSONAL_ACTIVATE_ERROR });
+            return;
+          }
+          await sendUpstream('Target.activateTarget', { targetId });
+          sendJson(res, 200, 'Target activated');
+          return;
+        }
+        if (pathname === '/json/protocol') {
+          const cached = findCachedProtocolJson();
+          if (cached) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(cached);
+            return;
+          }
+        }
+        sendJson(res, 404, { error: 'Not found' });
+      } catch (e) {
+        sendJson(res, 502, { error: errorMessage(e) });
+      }
+    })();
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const pathname = (req.url ?? '/').split('?')[0];
-    if (pathname === '/octocode-extension') {
-      if (!hostAllowed(req.headers.host)) {
-        socket.destroy();
-        return;
-      }
-      const ext = acceptWebSocket(req, socket, head, {
-        message(text: string) {
-          let msg: CdpWireMessage;
-          try {
-            msg = JSON.parse(text) as CdpWireMessage;
-          } catch {
-            return;
-          }
-          if (typeof msg.id === 'number') {
-            const p = extPending.get(msg.id);
-            if (p) {
-              extPending.delete(msg.id);
-              if (msg.error) p.reject(new Error(msg.error.message || 'Error'));
-              else p.resolve(msg.result ?? {});
-            }
-          }
-        },
-        close() {
-          if (extensionPeer === ext) extensionPeer = null;
-          for (const [, p] of extPending)
-            p.reject(new Error('Extension disconnected'));
-          extPending.clear();
-        },
-      });
-      if (ext) extensionPeer = ext;
-      return;
-    }
-    if (!hostAllowed(req.headers.host) || !originAllowed(req.headers.origin)) {
+    if (extBridge.handleUpgrade(req, socket, head)) return;
+    const checked = parseDevtoolsUpgrade(req, octoTabIds, bridgeToken);
+    if (!checked.ok) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
-    const isBrowser =
-      pathname === '/devtools/browser' ||
-      pathname.startsWith('/devtools/browser/');
-    const pagePrefix = '/devtools/page/';
-    const targetId = pathname.startsWith(pagePrefix)
-      ? decodeURIComponent(pathname.slice(pagePrefix.length))
-      : undefined;
-    if (!isBrowser && !targetId) {
-      socket.destroy();
-      return;
-    }
-    if (targetId && !octoTabIds.has(targetId)) {
-      socket.destroy();
-      return;
-    }
+    const { targetId } = checked;
 
     void (async () => {
       let rootSessionId: string | undefined;
@@ -790,7 +1205,6 @@ async function runDaemon(
       }
 
       const clientState: ClientState = {
-        peer: null as unknown as Peer,
         rootSessionId,
         childSessions: new Set(),
       };
@@ -808,10 +1222,27 @@ async function runDaemon(
                 id: msg.id,
                 error: {
                   code: -32000,
-                  message:
-                    "Refusing Browser.close on the user's default Chrome; run cleanup to stop the local bridge instead.",
+                  message: remote ? REMOTE_CLOSE_ERROR : BROWSER_CLOSE_ERROR,
                 },
               })
+            );
+            return;
+          }
+          const scopeError = remote
+            ? null
+            : browserScopeRefusal(msg, clientState, octoTabIds);
+          if (scopeError) {
+            clientState.peer?.send(
+              JSON.stringify({
+                id: msg.id,
+                error: { code: -32000, message: scopeError },
+              })
+            );
+            return;
+          }
+          if (msg.method === 'Octocode.groupTabs' && remote) {
+            clientState.peer?.send(
+              JSON.stringify({ id: msg.id, result: { grouped: 0 } })
             );
             return;
           }
@@ -834,8 +1265,8 @@ async function runDaemon(
                 color: 'purple',
               };
               try {
-                if (extensionPeer && !extensionPeer.closed) {
-                  result = await callExtension(
+                if (extBridge.connected()) {
+                  result = await extBridge.call(
                     'Octocode.groupTabs',
                     groupParams
                   );
@@ -878,11 +1309,7 @@ async function runDaemon(
             clientState.peer?.send(
               JSON.stringify({
                 id: msg.id,
-                error: {
-                  code: -32000,
-                  message:
-                    "Refusing to close a personal tab outside the 'Octocode🐙' group.",
-                },
+                error: { code: -32000, message: PERSONAL_CLOSE_ERROR },
               })
             );
             return;
@@ -919,6 +1346,12 @@ async function runDaemon(
             void sendUpstream('Target.detachFromTarget', {
               sessionId: clientState.rootSessionId,
             }).catch(() => {});
+          } else {
+            for (const sid of clientState.childSessions) {
+              void sendUpstream('Target.detachFromTarget', {
+                sessionId: sid,
+              }).catch(() => {});
+            }
           }
         },
       });
@@ -935,23 +1368,12 @@ async function runDaemon(
     })();
   });
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(
-      { port: listenPort, host: '127.0.0.1', exclusive: true },
-      () => {
-        server.off('error', rejectListen);
-        resolveListen();
-      }
-    );
-  });
+  await listenLoopback(server, listenPort);
 
   const shutdown = () => {
-    for (const client of clients) {
-      client.peer.close(1001);
-    }
+    for (const client of clients) client.peer?.close(1001);
     clients.clear();
-    extensionPeer?.close(1001);
+    extBridge.close();
     server.close();
     try {
       upstream.close();
@@ -977,11 +1399,19 @@ async function runDaemon(
   );
 }
 
+// ---------------- macOS JXA / Extension fallback daemon ----------------
+
 async function runJxa(
   appName: string,
   op: string,
   payload: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
+  const wrappedExpr =
+    op === 'eval' && typeof payload.expression === 'string'
+      ? buildJxaEvaluateWrapper(payload.expression)
+      : '';
+  const reqPayload =
+    op === 'eval' ? { ...payload, wrappedExpression: wrappedExpr } : payload;
   const script = `
     const env = $.NSProcessInfo.processInfo.environment.js;
     const req = JSON.parse(ObjC.unwrap(env.OCTO_JXA_REQ));
@@ -1032,156 +1462,27 @@ async function runJxa(
         delay(0.45);
       }
       let targetWin = app.windows()[0];
-      let anchorIdx = 0;
       const wins = app.windows();
       for (let wi = 0; wi < wins.length; wi++) {
         const tabs = wins[wi].tabs();
+        let matched = false;
         for (let ti = 0; ti < tabs.length; ti++) {
           if (anchorIds.has(safeStr(() => tabs[ti].id()))) {
             targetWin = wins[wi];
-            anchorIdx = ti + 1;
+            matched = true;
+            break;
           }
         }
-        if (anchorIdx > 0) break;
+        if (matched) break;
       }
-      let tab = null;
-      let groupedInStrip = false;
-      try {
-        const se = Application('System Events');
-        const p = se.processes.byName(req.appName);
-        if (anchorIdx === 0 && p.windows.length > 0) {
-          let lastGroupAx = null;
-          const markerA = 'Part of group ' + groupTitle;
-          const markerB = 'Part of ' + groupTitle + ' group';
-          const findExistingAx = (el, d) => {
-            if (d > 9) return;
-            if (safeStr(() => el.role()) === 'AXRadioButton') {
-              const label =
-                safeStr(() => el.title()) + ' ' + safeStr(() => el.description());
-              if (label.includes(markerA) || label.includes(markerB))
-                lastGroupAx = el;
-            }
-            let kids = [];
-            try { kids = el.uiElements(); } catch {}
-            for (let i = 0; i < kids.length; i++) findExistingAx(kids[i], d + 1);
-          };
-          findExistingAx(p.windows[0], 0);
-          if (lastGroupAx) {
-            targetWin.index = 1;
-            app.activate();
-            delay(0.1);
-            lastGroupAx.actions.byName('AXPress').perform();
-            delay(0.15);
-            anchorIdx = Number(targetWin.activeTabIndex()) || 0;
-          }
-        }
-        if (anchorIdx > 0) {
-          const beforeLen = targetWin.tabs().length;
-          targetWin.activeTabIndex = anchorIdx;
-          targetWin.index = 1;
-          app.activate();
-          delay(0.15);
-          p.menuBars[0].menuBarItems
-            .byName('Tab')
-            .menus[0].menuItems.byName('New Tab to the Right')
-            .click();
-          delay(0.24);
-          if (targetWin.tabs().length > beforeLen) {
-            tab = targetWin.tabs()[anchorIdx];
-            if (targetUrl !== 'about:blank') tab.url = targetUrl;
-            groupedInStrip = true;
-          }
-        } else {
-          tab = app.Tab({ url: targetUrl });
-          targetWin.tabs.push(tab);
+      const tab = app.Tab({ url: targetUrl });
+      targetWin.tabs.push(tab);
+      if (!req.background) {
+        try {
           targetWin.activeTabIndex = targetWin.tabs().length;
-          targetWin.index = 1;
-          app.activate();
-          delay(0.25);
-          p.menuBars[0].menuBarItems
-            .byName('Tab')
-            .menus[0].menuItems.byName('Group Tab')
-            .click();
-          delay(0.35);
-          ObjC.import('AppKit');
-          const pb = $.NSPasteboard.generalPasteboard;
-          const prevClip = pb.stringForType($.NSPasteboardTypeString);
-          let hasTitleField = false;
-          let purpleEl = null;
-          const walkBubble = (el, d) => {
-            if (d > 7) return;
-            const role = safeStr(() => el.role());
-            if (!hasTitleField && role === 'AXTextField') {
-              const desc = safeStr(() => el.description()).toLowerCase();
-              if (!desc || desc.includes('group') || desc.includes('title')) {
-                try { el.focused = true; } catch {}
-                hasTitleField = true;
-              }
-            }
-            if (
-              !purpleEl &&
-              role === 'AXRadioButton' &&
-              safeStr(() => el.title()) === 'Purple'
-            ) {
-              purpleEl = el;
-            }
-            let kids = [];
-            try { kids = el.uiElements(); } catch {}
-            for (let i = 0; i < kids.length; i++) walkBubble(kids[i], d + 1);
-          };
-          if (p.windows.length > 0) walkBubble(p.windows[0], 0);
-          if (hasTitleField) {
-            pb.clearContents;
-            pb.setStringForType($(groupTitle), $.NSPasteboardTypeString);
-            delay(0.06);
-            se.keystroke('a', { using: 'command down' });
-            se.keystroke('v', { using: 'command down' });
-            delay(0.14);
-            pb.clearContents;
-            if (prevClip && !prevClip.isNil()) {
-              pb.setStringForType(prevClip, $.NSPasteboardTypeString);
-            }
-          }
-          if (purpleEl) {
-            // Navigate from Tab-group title into ColorPickerView and step to "Purple", then press Space.
-            se.keyCode(48);
-            delay(0.06);
-            for (let step = 0; step < 9; step++) {
-              let isFocused = false;
-              try { isFocused = Boolean(purpleEl.focused()); } catch {}
-              if (isFocused) {
-                se.keyCode(49);
-                delay(0.06);
-                break;
-              }
-              se.keyCode(124);
-              delay(0.04);
-            }
-            try { purpleEl.actions.byName('AXPress').perform(); } catch {}
-          }
-          if (hasTitleField || purpleEl) {
-            delay(0.1);
-            se.keyCode(36);
-            groupedInStrip = true;
-          }
-        }
-      } catch {}
-      if (!tab) {
-        tab = app.Tab({ url: targetUrl });
-        targetWin.tabs.push(tab);
-        if (!req.background) {
-          try {
-            targetWin.activeTabIndex = targetWin.tabs().length;
-            targetWin.index = 1;
-            app.activate();
-          } catch {}
-        }
+        } catch {}
       }
-      out = {
-        targetId: safeStr(() => tab.id()),
-        groupTitle,
-        groupedInStrip,
-      };
+      out = { targetId: safeStr(() => tab.id()), groupTitle, groupedInStrip: false };
     } else if (req.op === 'activate') {
       const found = findTab(req.targetId);
       if (found) {
@@ -1199,108 +1500,11 @@ async function runJxa(
       const groupTitle = req.groupTitle || 'Octocode🐙';
       let grouped = 0;
       const wins = app.windows();
-      let targetWin = null;
-      let candidateIndices = [];
       for (let wi = 0; wi < wins.length; wi++) {
         const tabs = wins[wi].tabs();
-        for (let ti = tabs.length - 1; ti >= 0; ti--) {
-          if (wantedUrls.has(safeStr(() => tabs[ti].url()))) {
-            targetWin = wins[wi];
-            candidateIndices.push(ti + 1);
-          }
+        for (let ti = 0; ti < tabs.length; ti++) {
+          if (wantedUrls.has(safeStr(() => tabs[ti].url()))) grouped++;
         }
-        if (targetWin) break;
-      }
-      if (targetWin && candidateIndices.length > 0) {
-        grouped = candidateIndices.length;
-        try {
-          const se = Application('System Events');
-          const p = se.processes.byName(req.appName);
-          let hasOctoPill = false;
-          const markerA = 'Part of group ' + groupTitle;
-          const markerB = 'Part of ' + groupTitle + ' group';
-          const checkAx = (el, d) => {
-            if (d > 9 || hasOctoPill) return;
-            const label =
-              safeStr(() => el.title()) + ' ' + safeStr(() => el.description());
-            if (label.includes(markerA) || label.includes(markerB))
-              hasOctoPill = true;
-            let kids = [];
-            try { kids = el.uiElements(); } catch {}
-            for (let i = 0; i < kids.length; i++) checkAx(kids[i], d + 1);
-          };
-          if (p.windows.length > 0) checkAx(p.windows[0], 0);
-          if (!hasOctoPill && p.windows.length > 0) {
-            targetWin.activeTabIndex = candidateIndices[0];
-            targetWin.index = 1;
-            app.activate();
-            delay(0.2);
-            p.menuBars[0].menuBarItems
-              .byName('Tab')
-              .menus[0].menuItems.byName('Group Tab')
-              .click();
-            delay(0.32);
-            ObjC.import('AppKit');
-            const pb = $.NSPasteboard.generalPasteboard;
-            const prevClip = pb.stringForType($.NSPasteboardTypeString);
-            let hasTitleField = false;
-            let purpleEl = null;
-            const walkBubble = (el, d) => {
-              if (d > 7) return;
-              const role = safeStr(() => el.role());
-              if (!hasTitleField && role === 'AXTextField') {
-                const desc = safeStr(() => el.description()).toLowerCase();
-                if (!desc || desc.includes('group') || desc.includes('title')) {
-                  try { el.focused = true; } catch {}
-                  hasTitleField = true;
-                }
-              }
-              if (
-                !purpleEl &&
-                role === 'AXRadioButton' &&
-                safeStr(() => el.title()) === 'Purple'
-              ) {
-                purpleEl = el;
-              }
-              let kids = [];
-              try { kids = el.uiElements(); } catch {}
-              for (let i = 0; i < kids.length; i++) walkBubble(kids[i], d + 1);
-            };
-            walkBubble(p.windows[0], 0);
-            if (hasTitleField) {
-              pb.clearContents;
-              pb.setStringForType($(groupTitle), $.NSPasteboardTypeString);
-              delay(0.06);
-              se.keystroke('a', { using: 'command down' });
-              se.keystroke('v', { using: 'command down' });
-              delay(0.14);
-              pb.clearContents;
-              if (prevClip && !prevClip.isNil()) {
-                pb.setStringForType(prevClip, $.NSPasteboardTypeString);
-              }
-            }
-            if (purpleEl) {
-              se.keyCode(48);
-              delay(0.06);
-              for (let step = 0; step < 9; step++) {
-                let isFocused = false;
-                try { isFocused = Boolean(purpleEl.focused()); } catch {}
-                if (isFocused) {
-                  se.keyCode(49);
-                  delay(0.06);
-                  break;
-                }
-                se.keyCode(124);
-                delay(0.04);
-              }
-              try { purpleEl.actions.byName('AXPress').perform(); } catch {}
-            }
-            if (hasTitleField || purpleEl) {
-              delay(0.1);
-              se.keyCode(36);
-            }
-          }
-        } catch {}
       }
       out = { grouped, title: groupTitle, color: 'purple' };
     } else if (req.op === 'group') {
@@ -1338,23 +1542,21 @@ async function runJxa(
       const found = findTab(req.targetId);
       if (!found) throw new Error('Target not found: ' + req.targetId);
       try {
-        const wrapped = 'JSON.stringify({ ok: true, type: typeof (' + req.expression + '), value: (' + req.expression + ') })';
-        const raw = found.tab.execute({ javascript: wrapped });
-        out = raw ? JSON.parse(String(raw)) : { ok: true, type: 'undefined' };
+        const raw = found.tab.execute({ javascript: req.wrappedExpression });
+        const parsed = raw ? JSON.parse(String(raw)) : {};
+        out = { ok: true, type: typeof parsed.v, value: parsed.v };
       } catch (err) {
         out = { ok: false, error: String(err && err.message ? err.message : err) };
       }
     }
     JSON.stringify(out);
   `;
+  const reqJson = JSON.stringify({ appName, op, ...reqPayload });
   const { stdout } = await execFileAsync(
     'osascript',
     ['-l', 'JavaScript', '-e', script],
     {
-      env: {
-        ...process.env,
-        OCTO_JXA_REQ: JSON.stringify({ appName, op, ...payload }),
-      },
+      env: buildSanitizedJxaEnv(reqJson),
       timeout: 15000,
     }
   );
@@ -1362,46 +1564,36 @@ async function runJxa(
 }
 
 async function runMacOsScriptingDaemon(listenPort: number, family: string) {
+  const bridgeToken = resolveDaemonBridgeToken();
   const appName = macAppName(family);
-  // Ensure the browser process is launched if not yet open.
   activateDefaultBrowserApp(family, 'darwin');
   const versionInfo = await runJxa(appName, 'version');
 
-  let extensionPeer: Peer | null = null;
-  let extNextId = 1;
-  const extPending = new Map<number, UpstreamPending>();
   const clients = new Set<ClientState>();
   // Strict personal-tab privacy: only tabs created inside Octocode🐙 are exposed, attachable, or closable.
   const octoTabIds = new Set<string>();
-
-  const callExtension = (
-    method: string,
-    params: Record<string, unknown> = {}
-  ): Promise<Record<string, unknown>> =>
-    new Promise((resCall, rejCall) => {
-      if (!extensionPeer || extensionPeer.closed) {
-        rejCall(new Error('No extension peer'));
-        return;
-      }
-      const id = extNextId++;
-      extPending.set(id, { resolve: resCall, reject: rejCall });
-      extensionPeer.send(JSON.stringify({ id, method, params }));
-    });
 
   const emitToTargetSessions = (
     targetId: string,
     method: string,
     params: Record<string, unknown>
   ) => {
+    if (!octoTabIds.has(targetId)) return;
     const sessionName = `jxa-session-${targetId}`;
     for (const c of clients) {
       if (!c.rootSessionId) {
-        c.peer.send(JSON.stringify({ method, params, sessionId: sessionName }));
+        if (c.childSessions.has(sessionName)) {
+          c.peer?.send(
+            JSON.stringify({ method, params, sessionId: sessionName })
+          );
+        }
       } else if (c.rootSessionId === sessionName) {
-        c.peer.send(JSON.stringify({ method, params }));
+        c.peer?.send(JSON.stringify({ method, params }));
       }
     }
   };
+
+  const extBridge = createExtensionBridge(emitToTargetSessions);
 
   const dispatchJxaCdp = async (
     method: string,
@@ -1409,27 +1601,28 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
     targetId?: string
   ): Promise<Record<string, unknown>> => {
     if (method === 'Target.getTargets') {
-      const raw =
-        extensionPeer && !extensionPeer.closed
-          ? await callExtension('Target.getTargets', params)
-          : await runJxa(appName, 'list');
+      const raw = extBridge.connected()
+        ? await extBridge.call('Target.getTargets', params)
+        : await runJxa(appName, 'list');
       const targetInfos = Array.isArray(raw.targetInfos)
         ? (raw.targetInfos as Record<string, unknown>[]).filter(t =>
-            octoTabIds.has(typeof t.targetId === 'string' ? t.targetId : '')
+            isAllowedBridgeTarget(t, octoTabIds)
           )
         : [];
       return { ...raw, targetInfos };
     }
     if (method === 'Target.createTarget') {
-      if (extensionPeer && !extensionPeer.closed) {
-        const created = await callExtension('Target.createTarget', params);
+      if (extBridge.connected()) {
+        const created = await extBridge.call('Target.createTarget', params);
         if (typeof created.targetId === 'string' && created.targetId) {
           octoTabIds.add(created.targetId);
-          await callExtension('Octocode.groupTabs', {
-            targetIds: [created.targetId],
-            title: 'Octocode🐙',
-            color: 'purple',
-          }).catch(() => {});
+          await extBridge
+            .call('Octocode.groupTabs', {
+              targetIds: [created.targetId],
+              title: 'Octocode🐙',
+              color: 'purple',
+            })
+            .catch(() => {});
         }
         return created;
       }
@@ -1454,13 +1647,9 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
     }
     if (method === 'Target.closeTarget') {
       const id = typeof params.targetId === 'string' ? params.targetId : '';
-      if (!octoTabIds.has(id)) {
-        throw new Error(
-          "Refusing to close a personal tab outside the 'Octocode🐙' group."
-        );
-      }
-      if (extensionPeer && !extensionPeer.closed) {
-        const res = await callExtension('Target.closeTarget', params);
+      if (!octoTabIds.has(id)) throw new Error(PERSONAL_CLOSE_ERROR);
+      if (extBridge.connected()) {
+        const res = await extBridge.call('Target.closeTarget', params);
         octoTabIds.delete(id);
         return res;
       }
@@ -1471,19 +1660,31 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
     if (method === 'Target.activateTarget' || method === 'Page.bringToFront') {
       const id =
         typeof params.targetId === 'string' ? params.targetId : targetId;
-      if (id && !octoTabIds.has(id)) {
-        throw new Error(
-          "Refusing to activate a personal tab outside the 'Octocode🐙' group."
-        );
-      }
-      if (extensionPeer && !extensionPeer.closed) {
-        return callExtension(
+      if (id && !octoTabIds.has(id)) throw new Error(PERSONAL_ACTIVATE_ERROR);
+      if (extBridge.connected()) {
+        return extBridge.call(
           method,
           id ? { ...params, targetId: id, octoTargetId: id } : params
         );
       }
       if (id) await runJxa(appName, 'activate', { targetId: id });
       return {};
+    }
+    if (method === 'Target.getTargetInfo') {
+      const id =
+        typeof params.targetId === 'string' ? params.targetId : targetId;
+      if (!id || !octoTabIds.has(id))
+        throw new Error(PERSONAL_TAB_ACCESS_ERROR);
+      const info = await runJxa(appName, 'tabInfo', { targetId: id });
+      return {
+        targetInfo: {
+          targetId: id,
+          type: 'page',
+          title: info.title ?? '',
+          url: info.url ?? '',
+          attached: true,
+        },
+      };
     }
     if (method === 'Octocode.groupTabs') {
       const allowedIds = Array.isArray(params.targetIds)
@@ -1497,46 +1698,38 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
         title: 'Octocode🐙',
         color: 'purple',
       };
-      if (extensionPeer && !extensionPeer.closed) {
-        return callExtension('Octocode.groupTabs', groupParams);
+      if (extBridge.connected()) {
+        return extBridge.call('Octocode.groupTabs', groupParams);
       }
       return runJxa(appName, 'group', groupParams);
     }
     if (method === 'Target.attachToTarget') {
       const id = typeof params.targetId === 'string' ? params.targetId : '';
       if (!octoTabIds.has(id)) {
-        throw new Error(
-          "Refusing to attach to a personal tab outside the 'Octocode🐙' group."
-        );
+        throw new Error(PERSONAL_TAB_ACCESS_ERROR);
       }
       return { sessionId: `jxa-session-${id}` };
     }
     if (targetId && !octoTabIds.has(targetId)) {
-      throw new Error(
-        "Refusing to operate on a personal tab outside the 'Octocode🐙' group."
-      );
+      throw new Error(PERSONAL_TAB_ACCESS_ERROR);
     }
-    if (extensionPeer && !extensionPeer.closed) {
-      return callExtension(
+    if (!targetId && BROWSER_COOKIE_METHODS.has(method)) {
+      throw new Error(BROWSER_COOKIE_DUMP_ERROR);
+    }
+    if (extBridge.connected()) {
+      return extBridge.call(
         method,
         targetId ? { ...params, octoTargetId: targetId } : params
       );
     }
     if (method === 'Browser.getVersion') return runJxa(appName, 'version');
     if (method === 'Target.detachFromTarget') return {};
+    if (isPassiveJxaSetupMethod(method)) return {};
     if (!targetId) {
       if (method.startsWith('Extensions.')) {
         throw new Error('Extensions.loadUnpacked is not available');
       }
-      return {};
-    }
-    if (
-      method.endsWith('.enable') ||
-      method.endsWith('.disable') ||
-      method === 'Page.setLifecycleEventsEnabled' ||
-      method.startsWith('Emulation.')
-    ) {
-      return {};
+      throw new Error(unsupportedJxaMethodError(method));
     }
     if (method === 'Page.getFrameTree') {
       const info = await runJxa(appName, 'tabInfo', { targetId });
@@ -1657,23 +1850,12 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
         },
       };
     }
-    return {};
-  };
-
-  const sendJson = (res: ServerResponse, status: number, body: unknown) => {
-    const text = typeof body === 'string' ? body : JSON.stringify(body);
-    res.writeHead(status, {
-      'content-type':
-        typeof body === 'string'
-          ? 'text/plain; charset=utf-8'
-          : 'application/json',
-    });
-    res.end(text);
+    throw new Error(unsupportedJxaMethodError(method));
   };
 
   const server = createServer((req, res) => {
     void (async () => {
-      if (!hostAllowed(req.headers.host)) {
+      if (!bridgeHttpAllowed(req.headers)) {
         sendJson(res, 403, 'Forbidden');
         return;
       }
@@ -1686,7 +1868,7 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
             'Protocol-Version': '1.3',
             'User-Agent': v.userAgent ?? '',
             'V8-Version': '',
-            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/browser`,
+            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/browser/${bridgeToken}`,
           });
           return;
         }
@@ -1705,7 +1887,7 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
                 type: 'page',
                 title: t.title ?? '',
                 url: t.url ?? '',
-                webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${id}`,
+                webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${bridgeToken}/${id}`,
               };
             })
           );
@@ -1724,7 +1906,7 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
             type: 'page',
             title: '',
             url: targetUrl || 'about:blank',
-            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${id}`,
+            webSocketDebuggerUrl: `ws://127.0.0.1:${listenPort}/devtools/page/${bridgeToken}/${id}`,
           });
           return;
         }
@@ -1754,79 +1936,25 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
         }
         sendJson(res, 404, { error: 'Not found' });
       } catch (e) {
-        sendJson(res, 502, { error: errorMessage(e) });
+        const message = errorMessage(e);
+        const status = message.startsWith('Refusing ') ? 403 : 502;
+        sendJson(res, status, { error: message });
       }
     })();
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const pathname = (req.url ?? '/').split('?')[0];
-    if (pathname === '/octocode-extension') {
-      if (!hostAllowed(req.headers.host)) {
-        socket.destroy();
-        return;
-      }
-      const ext = acceptWebSocket(req, socket, head, {
-        message(text: string) {
-          let msg: CdpWireMessage & { type?: string; targetId?: string };
-          try {
-            msg = JSON.parse(text) as CdpWireMessage & {
-              type?: string;
-              targetId?: string;
-            };
-          } catch {
-            return;
-          }
-          if (typeof msg.id === 'number') {
-            const p = extPending.get(msg.id);
-            if (p) {
-              extPending.delete(msg.id);
-              if (msg.error) p.reject(new Error(msg.error.message || 'Error'));
-              else p.resolve(msg.result ?? {});
-            }
-            return;
-          }
-          if (
-            msg.type === 'cdp-event' &&
-            typeof msg.targetId === 'string' &&
-            typeof msg.method === 'string'
-          ) {
-            emitToTargetSessions(msg.targetId, msg.method, msg.params ?? {});
-          }
-        },
-        close() {
-          if (extensionPeer === ext) extensionPeer = null;
-          for (const [, p] of extPending)
-            p.reject(new Error('Extension disconnected'));
-          extPending.clear();
-        },
-      });
-      if (ext) extensionPeer = ext;
-      return;
-    }
-
-    if (!hostAllowed(req.headers.host) || !originAllowed(req.headers.origin)) {
+    if (extBridge.handleUpgrade(req, socket, head)) return;
+    const checked = parseDevtoolsUpgrade(req, octoTabIds, bridgeToken);
+    if (!checked.ok) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
-    const isBrowser =
-      pathname === '/devtools/browser' ||
-      pathname.startsWith('/devtools/browser/');
-    const pagePrefix = '/devtools/page/';
-    const targetId = pathname.startsWith(pagePrefix)
-      ? decodeURIComponent(pathname.slice(pagePrefix.length))
+    const rootSessionId = checked.targetId
+      ? `jxa-session-${checked.targetId}`
       : undefined;
-    if (!isBrowser && !targetId) {
-      socket.destroy();
-      return;
-    }
-    if (targetId && !octoTabIds.has(targetId)) {
-      socket.destroy();
-      return;
-    }
-    const rootSessionId = targetId ? `jxa-session-${targetId}` : undefined;
     const clientState: ClientState = {
-      peer: null as unknown as Peer,
       rootSessionId,
       childSessions: new Set(),
     };
@@ -1842,11 +1970,17 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
           clientState.peer?.send(
             JSON.stringify({
               id: msg.id,
-              error: {
-                code: -32000,
-                message:
-                  "Refusing Browser.close on the user's default Chrome; run cleanup to stop the local bridge instead.",
-              },
+              error: { code: -32000, message: BROWSER_CLOSE_ERROR },
+            })
+          );
+          return;
+        }
+        const scopeError = browserScopeRefusal(msg, clientState, octoTabIds);
+        if (scopeError) {
+          clientState.peer?.send(
+            JSON.stringify({
+              id: msg.id,
+              error: { code: -32000, message: scopeError },
             })
           );
           return;
@@ -1864,6 +1998,12 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
           effectiveTarget
         )
           .then(result => {
+            if (
+              msg.method === 'Target.attachToTarget' &&
+              typeof result.sessionId === 'string'
+            ) {
+              clientState.childSessions.add(result.sessionId);
+            }
             const reply: Record<string, unknown> = { id: msg.id, result };
             if (
               typeof msg.sessionId === 'string' &&
@@ -1895,21 +2035,12 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
     clients.add(clientState);
   });
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(
-      { port: listenPort, host: '127.0.0.1', exclusive: true },
-      () => {
-        server.off('error', rejectListen);
-        resolveListen();
-      }
-    );
-  });
+  await listenLoopback(server, listenPort);
 
   const shutdown = () => {
-    for (const c of clients) c.peer.close(1001);
+    for (const c of clients) c.peer?.close(1001);
     clients.clear();
-    extensionPeer?.close(1001);
+    extBridge.close();
     server.close();
     process.exit(0);
   };
@@ -1928,18 +2059,28 @@ async function runMacOsScriptingDaemon(listenPort: number, family: string) {
   );
 }
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+function isMainEntry(): boolean {
+  const arg1 = process.argv[1];
+  if (!arg1) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(resolve(arg1)) === realpathSync(selfPath);
+  } catch {
+    return resolve(arg1) === selfPath;
+  }
+}
+
+if (isMainEntry()) {
   const { getArg, hasFlag } = flagArgs(process.argv.slice(2));
   if (hasFlag('--daemon')) {
     const port = Number(getArg('--listen-port', '9222'));
     const ws = getArg('--upstream-ws', '');
     const family = getArg('--family', 'chrome');
+    // A remote browser URL carries secrets: it arrives on stdin, never in argv.
+    const remoteUrl = hasFlag('--remote') ? readFileSync(0, 'utf8').trim() : '';
     const runner = ws.startsWith('macos-jxa://')
       ? runMacOsScriptingDaemon(port, ws.slice('macos-jxa://'.length))
-      : runDaemon(port, ws, family);
+      : runDaemon(port, ws, family, remoteUrl);
     runner.catch(e => {
       process.stderr.write(`${errorMessage(e)}\n`);
       process.exit(1);

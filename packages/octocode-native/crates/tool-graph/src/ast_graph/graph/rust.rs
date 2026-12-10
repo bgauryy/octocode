@@ -215,7 +215,7 @@ pub(super) fn rust_call_target(
                 == first
     });
     match bound {
-        Some(import) => match &prefix[first.len()..] {
+        Some(import) => match prefix.strip_prefix(first).unwrap_or_default() {
             "" => import.target.clone(),
             rest => modules.resolve(
                 &format!("{}{rest}", import.specifier),

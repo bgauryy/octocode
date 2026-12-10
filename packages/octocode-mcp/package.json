@@ -1,9 +1,11 @@
 {
-  "name": "octocode-mcp",
+  "name": "@octocodeai/octocode-mcp",
   "description": "Octocode MCP server and CLI for code research across GitHub, npm, local files and LSP. Run bare by an MCP client it serves MCP; `octocode-mcp <command>` runs a CLI command. A launcher for the native Octocode binary.",
-  "version": "20.0.0",
+  "version": "20.4.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
-  "bin": "./out/octocode-mcp",
+  "bin": {
+    "octocode-mcp": "out/octocode-mcp"
+  },
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
     "@typescript/native-preview": "7.0.0-dev.20260707.2"
@@ -26,10 +28,8 @@
   "files": [
     "dist/index.js",
     "dist/native.js",
-    "dist/install.js",
     "dist/docs/**",
     "out/octocode-mcp",
-    "scripts/postinstall.mjs",
     "scripts/check-entrypoints.mjs",
     "skills/**",
     "assets/logo.png",
@@ -82,29 +82,28 @@
     "build": "yarn check:manifest && yarn clean && node build.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs docs dist",
     "build:dev": "node build.mjs",
     "check:manifest": "node scripts/sync-manifest.mjs --check",
-    "clean": "rm -rf dist/ out/ coverage/",
+    "clean": "rm -rf dist/ out/ coverage/ skills/",
     "format": "prettier --write src tests",
     "lint": "yarn lint:own && yarn lint:oxlint",
     "lint:own": "yarn check:manifest && prettier --check src tests",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
-    "postinstall": "node scripts/postinstall.mjs",
     "prepack": "node scripts/check-entrypoints.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs stage dist",
     "test": "node ../../scripts/test-tmp.mjs vitest run",
     "test:coverage": "node ../../scripts/test-tmp.mjs vitest run --coverage",
     "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",
     "verify": "yarn verify:own && yarn lint:oxlint",
-    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage"
+    "verify:own": "yarn lint:own && yarn typecheck && yarn test:coverage && yarn build"
   },
   "type": "module",
   "optionalDependencies": {
-    "@octocodeai/octocode-native-darwin-arm64": "20.0.0",
-    "@octocodeai/octocode-native-darwin-x64": "20.0.0",
-    "@octocodeai/octocode-native-linux-arm64-gnu": "20.0.0",
-    "@octocodeai/octocode-native-linux-arm64-musl": "20.0.0",
-    "@octocodeai/octocode-native-linux-x64-gnu": "20.0.0",
-    "@octocodeai/octocode-native-linux-x64-musl": "20.0.0",
-    "@octocodeai/octocode-native-win32-arm64-msvc": "20.0.0",
-    "@octocodeai/octocode-native-win32-x64-msvc": "20.0.0"
+    "@octocodeai/octocode-native-darwin-arm64": "20.4.0",
+    "@octocodeai/octocode-native-darwin-x64": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-arm64-musl": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-gnu": "20.4.0",
+    "@octocodeai/octocode-native-linux-x64-musl": "20.4.0",
+    "@octocodeai/octocode-native-win32-arm64-msvc": "20.4.0",
+    "@octocodeai/octocode-native-win32-x64-msvc": "20.4.0"
   },
   "exports": {
     "./native": "./dist/native.js"

@@ -2,11 +2,11 @@
   "name": "@octocodeai/config",
   "private": true,
   "description": "Octocode unified env + config loader (zero-dep '.' entry) plus the shared research-tool contract hub ('./schema') and the generated tool contract and Rust tool types, built from @octocodeai/octocode-core.",
-  "version": "20.2.0",
+  "version": "20.0.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
-    "@octocodeai/octocode-core": "21.5.1"
+    "@octocodeai/octocode-core": "21.7.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -49,6 +49,7 @@
   },
   "scripts": {
     "build": "node scripts/generate-config-contract.ts && node scripts/generate-tool-contract.ts --check && node build.mjs",
+    "build:dev": "node scripts/generate-config-contract.ts && node scripts/generate-tool-contract.ts --check=fast && node build.mjs",
     "check:core-contract-sync:published": "node scripts/check-core-contract-sync.cjs",
     "check:tool-contract": "node scripts/generate-tool-contract.ts --check",
     "clean": "rm -rf dist/ coverage/",

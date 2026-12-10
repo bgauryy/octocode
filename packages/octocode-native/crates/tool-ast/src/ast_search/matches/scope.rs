@@ -3,10 +3,10 @@
 use super::query::MatchQuery;
 use super::types::{Scan, Scope};
 use octocode_contract_types::ErrorCode;
-use octocode_engine::signatures::languages::{self, family_extensions};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::signatures::languages::{self, family_extensions};
 use octocode_tools_shared::ast_rule::{
     GlobParsers, GrammarChoice, RuleError, choose_grammar, compile_check, rank_grammars,
 };
@@ -361,7 +361,7 @@ pub(super) fn resolve_scope(
 
 /// Every extension a structural grammar parses.
 pub(super) fn structural_extensions() -> std::collections::BTreeSet<String> {
-    octocode_engine::signatures::languages::grammar_capabilities()
+    octocode_syntax::signatures::languages::grammar_capabilities()
         .iter()
         .filter(|grammar| grammar.structural_search)
         .flat_map(|grammar| grammar.extensions.iter().cloned())

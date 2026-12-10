@@ -8,9 +8,8 @@
 //! result value and never inside it, so no input, key or serialized field
 //! can set one. The gate honors a mark only where the leaf at that pointer
 //! still has that digest; a leaf changed after it was judged (a page cut, a
-//! hint, a transformed view) is judged by the full gate again. A marked leaf
-//! still passes the patterns the whole pass did not apply
-//! ([`octocode_engine::security::sanitizer::sanitize_judged_leaf`](super::ContentSecurity::sanitize_judged_leaf)).
+//! hint, a transformed view) is judged by the full gate again. An unchanged
+//! marked leaf keeps the whole-source judgment without rescanning its cuts.
 //!
 //! A tool that shows many fragments of the sources it judged
 //! ([`JudgedText`]) marks them by text instead: the digests of the texts it
@@ -80,59 +79,86 @@ pub struct JudgedLeaf {
 
 /// The marked leaves of one value: by JSON pointer, and by text under a
 /// pointer (each set of shown texts with the pointer of the data it marks).
+/// Boxed when non-empty so unjudged rows carry one pointer (`8` B) on stack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JudgedLeaves(Vec<(String, JudgedLeaf)>, Vec<(String, Shown)>);
+pub struct JudgedLeaves(Option<Box<JudgedLeavesInner>>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct JudgedLeavesInner {
+    pointed: Vec<(String, JudgedLeaf)>,
+    shown: Vec<(String, Shown)>,
+}
+
+const _: () = assert!(std::mem::size_of::<JudgedLeaves>() == std::mem::size_of::<usize>());
 
 /// Texts a row showed of its judged sources, by digest, with the path each
 /// source was judged at.
 type Shown = std::sync::Arc<HashMap<[u8; 32], String>>;
 
 impl JudgedLeaves {
+    fn inner_mut(&mut self) -> &mut JudgedLeavesInner {
+        self.0.get_or_insert_with(Box::default)
+    }
+
     /// Marks every string leaf of the value whose text is one `shown` holds
     /// ([`JudgedFiles::leaves`]).
     pub fn shown(shown: HashMap<[u8; 32], String>) -> Self {
         if shown.is_empty() {
             return Self::default();
         }
-        Self(
-            Vec::new(),
-            vec![(String::new(), std::sync::Arc::new(shown))],
-        )
+        Self(Some(Box::new(JudgedLeavesInner {
+            pointed: Vec::new(),
+            shown: vec![(String::new(), std::sync::Arc::new(shown))],
+        })))
     }
 
     /// Marks the string leaf at `pointer` (RFC 6901) as `leaf`.
     pub fn mark(&mut self, pointer: impl Into<String>, leaf: JudgedLeaf) {
-        self.0.push((pointer.into(), leaf));
+        self.inner_mut().pointed.push((pointer.into(), leaf));
     }
 
     /// These marks for the value placed at `prefix` of an enclosing value.
     pub fn under(self, prefix: &str) -> Self {
-        Self(
-            self.0
+        let Some(inner) = self.0 else {
+            return Self::default();
+        };
+        Self(Some(Box::new(JudgedLeavesInner {
+            pointed: inner
+                .pointed
                 .into_iter()
                 .map(|(pointer, leaf)| (format!("{prefix}{pointer}"), leaf))
                 .collect(),
-            self.1
+            shown: inner
+                .shown
                 .into_iter()
                 .map(|(pointer, shown)| (format!("{prefix}{pointer}"), shown))
                 .collect(),
-        )
+        })))
     }
 
     pub fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
-        self.1.extend(other.1);
+        let Some(other) = other.0 else {
+            return;
+        };
+        let inner = self.inner_mut();
+        inner.pointed.extend(other.pointed);
+        inner.shown.extend(other.shown);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty() && self.1.is_empty()
+        self.0
+            .as_ref()
+            .is_none_or(|inner| inner.pointed.is_empty() && inner.shown.is_empty())
     }
 
     /// The marked string leaves of `value` whose text still has the marked
     /// digest, by the address of their text, with the path their source was
     /// judged at. An address names a live leaf only while `value` is not
     /// rewritten; the walker takes each one once, as it reaches the leaf.
-    pub(super) fn resolve(&self, value: &Value) -> HashMap<usize, &str> {
+    pub(super) fn resolve(
+        &self,
+        value: &Value,
+    ) -> HashMap<usize, &str, foldhash::fast::FixedState> {
         self.verified(value)
             .map(|(text, source)| (text.as_ptr() as usize, source))
             .collect()
@@ -143,21 +169,29 @@ impl JudgedLeaves {
         &'s self,
         value: &'v Value,
     ) -> impl Iterator<Item = (&'v str, &'s str)> + use<'s, 'v> {
-        let pointed = self.0.iter().filter_map(|(pointer, leaf)| {
-            let text = value.pointer(pointer)?.as_str()?;
-            (!text.is_empty() && digest(text) == leaf.digest)
-                .then_some((text, leaf.source.as_str()))
-        });
-        let shown = self.1.iter().flat_map(|(pointer, shown)| {
-            let mut leaves = Vec::new();
-            if let Some(data) = value.pointer(pointer) {
-                string_leaves(data, &mut leaves);
-            }
-            leaves.into_iter().filter_map(|text| {
-                let source = shown.get(&digest(text))?;
-                Some((text, source.as_str()))
-            })
-        });
+        let pointed = self
+            .0
+            .iter()
+            .flat_map(|inner| inner.pointed.iter())
+            .filter_map(|(pointer, leaf)| {
+                let text = value.pointer(pointer)?.as_str()?;
+                (!text.is_empty() && digest(text) == leaf.digest)
+                    .then_some((text, leaf.source.as_str()))
+            });
+        let shown =
+            self.0
+                .iter()
+                .flat_map(|inner| inner.shown.iter())
+                .flat_map(|(pointer, shown)| {
+                    let mut leaves = Vec::new();
+                    if let Some(data) = value.pointer(pointer) {
+                        string_leaves(data, &mut leaves);
+                    }
+                    leaves.into_iter().filter_map(|text| {
+                        let source = shown.get(&digest(text))?;
+                        Some((text, source.as_str()))
+                    })
+                });
         pointed.chain(shown)
     }
 }
@@ -178,9 +212,9 @@ fn digest(text: &str) -> [u8; 32] {
 
 mod text;
 pub use text::WholePass;
-#[cfg(any(test, feature = "test-support"))]
-pub use text::scanned_on_this_thread;
 pub use text::{JudgedFiles, JudgedText, meets_written, searched_text};
+#[cfg(any(test, feature = "test-support"))]
+pub use text::{add_scanned_on_this_thread, scanned_on_this_thread};
 
 #[cfg(test)]
 mod tests;

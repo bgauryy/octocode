@@ -25,7 +25,7 @@ fn a_repeated_name_on_the_line_names_its_alternatives() {
             r#"[
                     {
                         "occurrence": 1,
-                        "foundAtCharacter": 24,
+                        "foundAtColumn": 24,
                         "symbolName": "target.config"
                     }
                 ]"#
@@ -83,7 +83,7 @@ fn a_name_off_its_line_names_the_nearest_line_on_the_other_side() {
             r#"[
                     {
                         "foundAtLine": 1,
-                        "foundAtCharacter": 10,
+                        "foundAtColumn": 10,
                         "lineDeviation": 6
                     }
                 ]"#
@@ -98,7 +98,7 @@ fn a_name_off_its_line_names_the_nearest_line_on_the_other_side() {
             r#"[
                     {
                         "foundAtLine": 10,
-                        "foundAtCharacter": 5,
+                        "foundAtColumn": 5,
                         "lineDeviation": 7
                     }
                 ]"#
@@ -140,12 +140,12 @@ fn a_name_off_its_line_names_every_spelling_the_resolver_chose_among() {
             r#"[
                     {
                         "foundAtLine": 2,
-                        "foundAtCharacter": 4,
+                        "foundAtColumn": 4,
                         "lineDeviation": 3
                     },
                     {
                         "foundAtLine": 20,
-                        "foundAtCharacter": 10,
+                        "foundAtColumn": 10,
                         "lineDeviation": 15
                     }
                 ]"#
@@ -258,7 +258,8 @@ fn a_line_past_the_end_is_refused_naming_the_length_and_the_spellings() {
         "file:///w/a.rs",
         Some(source),
     )
-    .expect_err("a line outside the file anchors nothing");
+    .expect_err("a line outside the file anchors nothing")
+    .to_string();
     assert!(refused.contains(&asked.to_string()), "{refused}");
     assert!(refused.contains(&format!("{length} lines")), "{refused}");
     for line in 1..=length {
@@ -390,7 +391,8 @@ fn a_name_declared_several_times_is_refused_with_each_line() {
         "the fixture declares the name more than once"
     );
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
-        .expect_err("several declarations never anchor");
+        .expect_err("several declarations never anchor")
+        .to_string();
     for line in &lines {
         assert!(refusal.contains(&format!("line {line} (")), "{refusal}");
         let sent = named(&format!(r#", "line": {line}"#));
@@ -417,7 +419,8 @@ fn a_name_declared_several_times_is_refused_with_each_line() {
 fn a_name_the_file_does_not_declare_is_refused() {
     let source = "fn main() {\n    run();\n}\n";
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
-        .expect_err("a use is no declaration");
+        .expect_err("a use is no declaration")
+        .to_string();
     assert!(
         refusal.contains("`run` was not found in /w/a.rs"),
         "{refusal}"
@@ -426,6 +429,20 @@ fn a_name_the_file_does_not_declare_is_refused() {
         refusal.contains("line") && refusal.contains("localSearch"),
         "{refusal}"
     );
+}
+
+/// A name the file imports, not declares, anchors on its import binding:
+/// the one place the file names what it uses.
+#[test]
+fn an_imported_name_anchors_on_its_import_binding() {
+    let source = "import { helper, run } from './lib';\n\nexport function main() {\n  run();\n}\n";
+    let query: LspSearchQuery = serde_json::from_value(json_fixture(
+        r#"{"operation": "references", "path": "/w/a.ts", "symbolName": "run"}"#,
+    ))
+    .expect("query");
+    let anchor = resolve_anchor(&query, "/w/a.ts", "file:///w/a.ts", Some(source))
+        .expect("the import binding anchors");
+    assert_eq!((anchor.line, anchor.character), (0, 17));
 }
 
 /// An `impl` block names its type and declares nothing: a type with impls
@@ -460,4 +477,245 @@ fn a_request_without_a_line_is_rewritten_to_the_declaration_line() {
     assert_eq!(anchored_by_name(&rewritten, &path), Ok(None));
     std::fs::write(&file, "fn main() {\n    run();\n}\n").expect("write");
     assert!(anchored_by_name(&named(""), &path).is_err());
+}
+
+/// Drift within `DEFAULT_RADIUS` stays concise; drift past `DEFAULT_RADIUS`
+/// (where nearness search gave way to declaration fallback) states `lineDeviation`.
+#[test]
+fn moved_anchor_discloses_line_deviation_past_default_radius() {
+    let filler = "// filler\n".repeat(DEFAULT_RADIUS + 4);
+    let source = format!("fn only() {{}}\n{filler}");
+    let within = u32::try_from(1 + DEFAULT_RADIUS).expect("within");
+    let beyond = within + 1;
+    let within_warning = resolve_anchor(
+        &line_query("only", within),
+        "/w/a.rs",
+        "file:///w/a.rs",
+        Some(&source),
+    )
+    .expect("within radius")
+    .warning
+    .expect("moved warning");
+    assert!(
+        !within_warning.contains("lineDeviation:"),
+        "{within_warning}"
+    );
+    let beyond_warning = resolve_anchor(
+        &line_query("only", beyond),
+        "/w/a.rs",
+        "file:///w/a.rs",
+        Some(&source),
+    )
+    .expect("beyond radius")
+    .warning
+    .expect("moved warning");
+    let expected = format!("(lineDeviation: {})", DEFAULT_RADIUS + 1);
+    assert!(beyond_warning.contains(&expected), "{beyond_warning}");
+}
+
+/// Two classes and a namespace each declaring `area`, a static `unit`, and
+/// overloads of `scale`: the outline paths the name path tests address.
+const SHAPES: &str = "export class Circle {\n  radius = 1;\n  area(): number {\n    return this.radius;\n  }\n  static unit(): Circle {\n    return new Circle();\n  }\n}\n\nexport class Square {\n  side = 1;\n  area(): number {\n    return this.side;\n  }\n  scale(by: number): void;\n  scale(by: string): void;\n  scale(by: unknown): void {}\n}\n\nexport namespace Outer {\n  export class Inner {\n    area(): number {\n      return 0;\n    }\n  }\n}\n";
+
+/// The 1-based lines of `SHAPES` that hold `needle`, in order.
+fn shape_lines(needle: &str) -> Vec<u32> {
+    SHAPES
+        .lines()
+        .zip(1u32..)
+        .filter_map(|(text, line)| text.contains(needle).then_some(line))
+        .collect()
+}
+
+/// An anchored request on `SHAPES` (`/w/shapes.ts`) naming `symbol`, with
+/// the `fields` it adds.
+fn shape_query(symbol: &str, fields: serde_json::Value) -> LspSearchQuery {
+    let mut query =
+        json!({"operation": "definition", "path": "/w/shapes.ts", "symbolName": symbol});
+    for (key, value) in fields.as_object().into_iter().flatten() {
+        query[key] = value.clone();
+    }
+    serde_json::from_value(query).expect("query")
+}
+
+fn shape_anchor(query: &LspSearchQuery) -> Result<Anchor, AnchorError> {
+    resolve_anchor(query, "/w/shapes.ts", "file:///w/shapes.ts", Some(SHAPES))
+}
+
+/// `Class/method` anchors, without a line, at the member that class
+/// declares, on its last name: the anchor a request sending that member's
+/// name and line gets. Each class's `area` is its own.
+#[test]
+fn a_name_path_anchors_at_the_member_it_names() {
+    let areas = shape_lines("area()");
+    assert_eq!(areas.len(), 3, "the fixture declares area three times");
+    for (path, line) in [
+        ("Circle/area", areas[0]),
+        ("Square/area", areas[1]),
+        ("Outer/Inner/area", areas[2]),
+        ("Inner/area", areas[2]),
+    ] {
+        let by_path = shape_anchor(&shape_query(path, json!({}))).expect(path);
+        let by_line = shape_anchor(&shape_query("area", json!({ "line": line })));
+        assert_eq!(by_path.line + 1, line, "{path}");
+        assert_eq!(Ok(by_path), by_line, "{path}");
+    }
+}
+
+/// A leading `/` names the path from the file's top level: a class nested
+/// in a namespace is not there.
+#[test]
+fn a_rooted_name_path_matches_only_from_the_top_level() {
+    let inner = shape_lines("area()")[2];
+    assert_eq!(
+        shape_anchor(&shape_query("/Outer/Inner/area", json!({})))
+            .expect("rooted path")
+            .line
+            + 1,
+        inner
+    );
+    let refusal = shape_anchor(&shape_query("/Inner/area", json!({})))
+        .expect_err("Inner is not top level")
+        .to_string();
+    assert!(refusal.contains("Outer/Inner/area"), "{refusal}");
+}
+
+/// A path several declarations end with (overloads) is refused naming each
+/// candidate by its line and path; sending one's line anchors on it.
+#[test]
+fn an_ambiguous_name_path_names_each_candidate_and_its_line() {
+    let scales = shape_lines("scale(");
+    assert!(scales.len() > 1, "the fixture overloads scale");
+    let error = shape_anchor(&shape_query("Square/scale", json!({})))
+        .expect_err("several declarations never anchor");
+    let AnchorError::AmbiguousDeclarations { lines, .. } = &error else {
+        panic!("not an ambiguity: {error}");
+    };
+    assert_eq!(lines, &scales);
+    let refusal = error.to_string();
+    for line in &scales {
+        assert!(refusal.contains(&format!("line {line} (")), "{refusal}");
+        let sent = shape_query("Square/scale", json!({ "line": line }));
+        assert_eq!(
+            shape_anchor(&sent).expect("a listed line anchors").line + 1,
+            *line
+        );
+    }
+    assert!(refusal.contains("Square/scale"), "{refusal}");
+}
+
+/// A path no declaration ends with is refused naming where the file does
+/// declare its last name; one with an empty name is malformed.
+#[test]
+fn a_name_path_the_outline_lacks_names_where_its_member_is() {
+    let refusal = shape_anchor(&shape_query("Triangle/area", json!({})))
+        .expect_err("no Triangle")
+        .to_string();
+    for path in ["Circle/area", "Square/area", "Outer/Inner/area"] {
+        assert!(refusal.contains(path), "{refusal}");
+    }
+    let none = shape_anchor(&shape_query("Circle/perimeter", json!({})))
+        .expect_err("no perimeter")
+        .to_string();
+    assert!(none.contains("declares no `perimeter`"), "{none}");
+    assert_eq!(
+        shape_anchor(&shape_query("Circle//area", json!({}))),
+        Err(AnchorError::MalformedNamePath {
+            name: "Circle//area".to_owned()
+        })
+    );
+    // An operator's spelling holds `/` between no names: a plain name.
+    for operator in ["operator/", "operator/=", "/", "a / b"] {
+        assert_eq!(NamePath::of(operator), Ok(None), "{operator}");
+    }
+}
+
+/// A Rust method's path goes through its impl block's type.
+#[test]
+fn a_rust_name_path_reaches_a_method_through_its_impl_type() {
+    let source = "struct A;\nstruct B;\nimpl A {\n    fn run(&self) {}\n}\nimpl B {\n    fn run(&self) {}\n}\n";
+    let query: LspSearchQuery = serde_json::from_value(json!({
+        "operation": "callers", "path": "/w/a.rs", "symbolName": "B/run"
+    }))
+    .expect("query");
+    let anchor = resolve_anchor(&query, "/w/a.rs", "file:///w/a.rs", Some(source)).expect("B/run");
+    assert_eq!(anchor.line + 1, 7);
+}
+
+/// The request every rung reads names the member's last name at its
+/// declaration line; an ambiguous path becomes a row with one related call
+/// per candidate, each sending its line.
+#[test]
+fn a_name_path_request_is_rewritten_to_its_member_and_line() {
+    let directory = tempfile::tempdir().expect("directory");
+    let file = directory.path().join("shapes.ts");
+    std::fs::write(&file, SHAPES).expect("write");
+    let path = file.to_string_lossy();
+    let query = |symbol: &str| -> LspSearchQuery {
+        serde_json::from_value(
+            json!({"operation": "definition", "path": path, "symbolName": symbol}),
+        )
+        .expect("query")
+    };
+    let square = shape_lines("area()")[1];
+    let rewritten = anchored_by_name(&query("Square/area"), &path)
+        .expect("one declaration")
+        .expect("rewritten");
+    assert_eq!(lsp_search_query::symbol_name(&rewritten), Some("area"));
+    assert_eq!(lsp_search_query::anchor_line(&rewritten), Some(square));
+    let error = anchored_by_name(&query("Square/scale"), &path).expect_err("overloads");
+    let row = ambiguous_row(&query("Square/scale"), &error).expect("ambiguity row");
+    assert_eq!(row["errorCode"], json!("invalidInput"), "{row}");
+    let leads = row["related"]
+        .as_array()
+        .expect("related calls")
+        .iter()
+        .map(|lead| lead["input"]["queries"][0]["line"].as_u64().expect("line"))
+        .collect::<Vec<_>>();
+    let scales = shape_lines("scale(")
+        .into_iter()
+        .map(u64::from)
+        .collect::<Vec<_>>();
+    assert_eq!(leads, scales, "{row}");
+}
+
+/// The anchor receipt names a column as every tool does (`column`, one-based
+/// UTF-16, with a role prefix beside `foundAtLine`): no field of it or of its
+/// alternatives is named in LSP characters.
+#[test]
+fn the_anchor_receipt_names_its_columns_as_every_tool_does() {
+    let source = "fn f(target: T) -> L {\n    L { config: target.config.clone() }\n}\n";
+    let mut checked = 0;
+    for (name, line) in [("config", 2), ("target", 2), ("config", 1)] {
+        let query: LspSearchQuery = serde_json::from_value(json!({
+            "operation": "definition",
+            "path": "/w/a.rs",
+            "symbolName": name,
+            "line": line
+        }))
+        .expect("query");
+        let Ok(anchor) = resolve_anchor(&query, "/w/a.rs", "file:///w/a.rs", Some(source)) else {
+            continue;
+        };
+        let Some(symbol) = anchor.resolved_symbol else {
+            continue;
+        };
+        let text = symbol.to_string();
+        assert!(!text.contains("Character"), "{name}@{line}: {symbol}");
+        assert!(
+            symbol["foundAtColumn"]
+                .as_u64()
+                .is_some_and(|column| column >= 1),
+            "{name}@{line}: {symbol}"
+        );
+        for alternative in symbol["alternatives"].as_array().into_iter().flatten() {
+            assert!(
+                alternative["foundAtColumn"]
+                    .as_u64()
+                    .is_some_and(|column| column >= 1),
+                "{symbol}"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "{checked} receipts checked");
 }

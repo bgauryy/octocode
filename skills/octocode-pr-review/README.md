@@ -10,7 +10,7 @@ The agent works in steps:
 4. Tries to clear each suspect with its strongest rival, then runs the smallest applicable checks.
 5. Returns `APPROVE`, `COMMENT` or `REQUEST_CHANGES` with findings and gaps.
 
-A review authorizes reads and local checks. The agent returns the verdict in chat, and posts to GitHub or repairs code only when you ask. It runs remote PR code only in a checkout you provide or with your approval.
+Asking for a review covers reading source and running local checks. The agent returns the verdict in chat, and posts to GitHub or repairs code only when you ask. It runs remote PR code only in a checkout you provide or with your approval.
 
 The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
@@ -26,7 +26,7 @@ For how code works or why it changed, use `octocode-research`. For a runtime fai
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-pr-review --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-pr-review --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -38,7 +38,7 @@ npx -y octocode-mcp skill install octocode-pr-review --platform codex --project-
 | Need | Required | Notes |
 |---|---|---|
 | Octocode MCP or CLI | Yes | Reads the pull request, its files and patches at the pinned head. See [Octocode MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md). |
-| GitHub sign-in | For remote PRs | Check with `npx -y octocode-mcp auth status` or `gh auth status`. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). |
+| GitHub sign-in | For remote PRs | Check with `npx -y @octocodeai/octocode-mcp auth status` or `gh auth status`. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). |
 | `gh` | For CI results and posting | The remote PR recipe reads check runs and statuses with `gh api`. Posting uses `gh pr review`. |
 | Node.js | For the scripts | Runs everything in `scripts/`. |
 | git | For `test-at-base.mjs` | It adds a temporary detached worktree at the base revision. |
@@ -98,7 +98,7 @@ node <skill-folder>/scripts/test-at-base.mjs --base <rev> --test <path> --cmd "<
 
 | You see | Fix |
 |---|---|
-| The PR is unreachable or sign-in is missing | Run `npx -y octocode-mcp auth status` or `gh auth status`, then sign in. |
+| The PR is unreachable or sign-in is missing | Run `npx -y @octocodeai/octocode-mcp auth status` or `gh auth status`, then sign in. |
 | `verdictConflict` from `check-verdict.mjs` (exit 1) | The report says `APPROVE` but has a `(blocking)` finding or a failed check. Change the verdict or the finding. |
 | `check-verdict.mjs` exits 2 | The file is unreadable, lacks `status`, `## Findings` or `## Checks`, or a Result is not `passed`, `failed`, `skipped` or `unavailable`. |
 | `test-at-base.mjs` exits 2 | Invalid arguments, repository, revision or test path. |

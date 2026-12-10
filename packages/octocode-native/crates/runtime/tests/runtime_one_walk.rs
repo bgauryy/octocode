@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod automatic;
 mod channels;
 mod fill;
 mod row_parts;
@@ -54,6 +55,7 @@ fn the_next_calls(output: &Value) -> Vec<Value> {
 
 /// `(index, line)` of every hit on one page, each read once.
 fn collect_hits(output: &Value, seen: &mut BTreeSet<(u64, String, u64)>) {
+    let output = &crate::support::hit_objects(output);
     for row in output["results"].as_array().into_iter().flatten() {
         let index = row["index"].as_u64().expect("index");
         for file in row["data"]["files"].as_array().into_iter().flatten() {
@@ -119,6 +121,7 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
         assert!(pages.len() > 1, "the search pages: {pages:?}");
         let mut read = std::collections::BTreeMap::<String, Vec<u64>>::new();
         for page in &pages {
+            let page = crate::support::hit_objects(page);
             for file in page["results"][0]["data"]["files"]
                 .as_array()
                 .into_iter()
@@ -146,40 +149,56 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
     runtime.close().await;
 }
 
+/// A row whose page outgrows the reply is cut into parts, and the reply's
+/// `next` after its final part reads the row's next page: the walk reads
+/// the file once. (A search page is cut at a whole hit by its walk, so its
+/// rows do not split; a read's line shorter than a byte page is read whole
+/// and split into parts, [`crate::support::display`].)
 #[tokio::test]
 async fn the_final_part_of_a_split_row_carries_the_rows_next_page() {
     let workspace = Workspace::new();
-    for file in 0..6 {
-        workspace.write(&format!("docs/f{file}.txt"), numbered(file, 25));
-    }
+    let short = |n: usize| format!("short line {n:02}\n");
+    let body = (0..20).map(short).collect::<String>()
+        + &crate::support::display::line()
+        + &(20..40).map(short).collect::<String>();
+    workspace.write("docs/mixed.txt", &body);
     let runtime = workspace.runtime(&[]);
     let pages = walk(
         &runtime,
-        "localSearch",
-        json_fixture(
-            r#"{
-                "queries": [
-                    {
-                        "path": "docs",
-                        "matchString": ["needle"],
-                        "view": "content",
-                        "limit": 40
-                    }
-                ],
-                "responseChars": 1500
-            }"#,
-        ),
+        crate::support::display::TOOL,
+        json_fixture(r#"{"queries": [{"path": "docs/mixed.txt"}], "responseChars": 1500}"#),
     )
     .await;
-    let mut seen = BTreeSet::new();
-    pages.iter().for_each(|page| collect_hits(page, &mut seen));
-    assert_eq!(seen.len(), 150, "every hit once");
-    assert!(
-        pages
-            .iter()
-            .any(|page| page["results"][0]["rowPart"]["part"].as_u64() > Some(1)),
-        "a split row"
+    let text = crate::support::display::joined_content(&pages, 0);
+    assert_eq!(
+        crate::support::display::tokens_in(&text),
+        crate::support::display::every_token(),
+        "the long line once"
     );
+    for n in 0..40 {
+        let line = short(n);
+        assert_eq!(
+            text.matches(line.trim_end()).count(),
+            1,
+            "{line} once: {text}"
+        );
+    }
+    let finals = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| {
+            let part = &page["results"][0]["rowPart"];
+            part["part"].as_u64() > Some(1) && part["part"] == part["of"]
+        })
+        .collect::<Vec<_>>();
+    assert!(!finals.is_empty(), "a split row");
+    for (at, page) in finals {
+        assert_eq!(
+            page.get("next").is_some(),
+            at + 1 < pages.len(),
+            "the final part carries the row's next page: {page}"
+        );
+    }
     for page in &pages {
         let block = &page;
         assert!(block.get("page").is_none() && block.get("totalPages").is_none());
@@ -216,7 +235,11 @@ async fn a_whole_read_over_the_automatic_page_says_it_reads_on() {
         .flat_map(|page| page["results"].as_array().into_iter().flatten())
         .filter_map(|row| row["data"]["content"].as_str())
         .flat_map(str::lines)
-        .map(|line| line.split_once('\t').expect("numbered").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered")
+                .text
+        })
         .collect::<Vec<_>>();
     assert_eq!(read, body.lines().collect::<Vec<_>>());
     runtime.close().await;

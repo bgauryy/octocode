@@ -1,19 +1,25 @@
 //! GitHub history *search* — pull requests, issues, and commits.
 //!
 //! The transport reads current REST listings and indexed search pages.
+mod alerts;
+pub mod diff;
+mod disabled;
 mod failures;
 mod fetch;
 mod filters;
 mod leads;
+pub(crate) mod lines;
 mod pull_facts;
 mod query;
 pub(crate) mod rows;
+mod runs;
 pub mod selected;
 mod shape;
 pub use selected::Output;
 #[cfg(test)]
 mod tests;
 
+use crate::gh_shared::GhFailure;
 use failures::{
     at_default_branch, at_missing_owner, follow_rename, history_failure, missing_scope_failure,
     window_failure,
@@ -25,7 +31,6 @@ use octocode_github::{
     GitHubTransport, ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext,
 };
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::GhFailure;
 use serde_json::Value;
 
 /// The operation discriminant of a [`GhSearchHistoryQuery`].
@@ -34,6 +39,12 @@ pub enum HistoryOperation {
     PullRequest,
     Issue,
     Commit,
+    /// Served by [`runs`]: never searched, never a [`HistorySearch`].
+    WorkflowRun,
+    /// Served by [`alerts`].
+    Alert,
+    /// Served by [`diff`], through a history clone.
+    Diff,
 }
 
 /// Operation-independent views over the generated wire query.
@@ -98,18 +109,25 @@ pub async fn execute(
     security: &impl ContentScan,
 ) -> Result<Value, GhFailure> {
     let transport = &provider.transport;
+    // Runs and alerts are REST listings of their own; a diff search needs
+    // the git a runtime hands [`diff::run`].
+    match &query {
+        GhSearchHistoryQuery::WorkflowRun(row) => {
+            return runs::run(transport, row, context, security).await;
+        }
+        GhSearchHistoryQuery::CodeScanningAlert(_) | GhSearchHistoryQuery::DependabotAlert(_) => {
+            return alerts::run(transport, &query, context, security).await;
+        }
+        GhSearchHistoryQuery::Diff(_) => return Err(diff::needs_git()),
+        _ => {}
+    }
     let mut query = HistorySearch::new(query).map_err(history_failure)?;
-    octocode_tools_shared::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(
-        &query,
-    ))
-    .map_err(history_failure)?;
+    crate::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(&query))
+        .map_err(history_failure)?;
     let page = gh_search_history_query::page(&query).unwrap_or(1);
     let per = gh_search_history_query::limit(&query);
     let searching = query::uses_search(&query);
-    if searching
-        && let Err(error) =
-            octocode_tools_shared::gh_shared::SearchWindow::PageStart.reject(page, per)
-    {
+    if searching && let Err(error) = crate::gh_shared::SearchWindow::PageStart.reject(page, per) {
         return Err(window_failure(error, &query, per));
     }
     let mut unconfirmed = Vec::new();
@@ -121,7 +139,7 @@ pub async fn execute(
     // GitHub search does not follow renames, so a renamed repository answers
     // with no rows or a 422; only then is the canonical name looked up.
     if searching
-        && octocode_tools_shared::gh_shared::search_may_be_renamed(&fetched, |fetched| {
+        && crate::gh_shared::search_may_be_renamed(&fetched, |fetched| {
             fetched.result.items.is_empty() && fetched.result.total_count == 0
         })
         && let Some(warnings) = follow_rename(provider, &mut query, context)
@@ -138,6 +156,14 @@ pub async fn execute(
     } = match fetched {
         Ok(fetched) => fetched,
         Err(error) => {
+            // A pull request listing of a repository that turned them off
+            // answers 404, as a missing repository does.
+            if error.kind == ProviderErrorKind::NotFound
+                && let Some(mut empty) = disabled::turned_off(transport, &query, context).await
+            {
+                octocode_runtime_base::response::result::finish_calls(&mut empty);
+                return Ok(empty);
+            }
             let failure = missing_scope_failure(error, &query);
             let failure = at_default_branch(provider, failure, &query, context).await;
             return Err(at_missing_owner(provider, failure, &query, context).await);
@@ -163,6 +189,17 @@ pub async fn execute(
         && result.items.is_empty()
     {
         unconfirmed = confirm_commit_users(transport, &query, context).await?;
+    }
+    // A search of a repository that turned its items off finds none.
+    if result.items.is_empty()
+        && page <= 1
+        && let Some(mut empty) = disabled::turned_off(transport, &query, context).await
+    {
+        for notice in rename_warnings {
+            octocode_runtime_base::response::paging::push_notice(&mut empty, notice);
+        }
+        octocode_runtime_base::response::result::finish_calls(&mut empty);
+        return Ok(empty);
     }
     result.warnings.splice(0..0, unconfirmed);
     rows::sanitize_items(&mut result.items, security).map_err(history_failure)?;
@@ -226,7 +263,7 @@ async fn confirm_commit_users(
             }
             Err(error) => warnings.push(format!(
                 "Could not confirm that user {login} exists ({}); GitHub does not report an unknown login for commits.",
-                octocode_runtime_base::security::quoted(&error.message)
+                error.message
             )),
         }
     }

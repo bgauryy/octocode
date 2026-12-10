@@ -1,55 +1,41 @@
 # Recovery
 
-Load when a run errors or returns nothing. Why: Change the failing cause before retrying. Match the symptom. Common classes: consent wall, bot/CDN challenge, stale session, framework-controlled input, thin JS shell (run `actionability-diagnostics`, then scraping diagnostics).
+Load when a step, launch, or protocol call fails or times out. Fix the root cause before retrying.
 
 ## Bounded retry
 
-The one retry rule for failed steps, timeouts and cancellations:
-
-1. Inspect first: read the saved state and capture of the failed step. A mutation (click, type, submit, navigation with side effects) that failed, timed out or was cancelled mid-flight has an uncertain outcome until the state shows whether it applied.
-2. Retry only after the cause changed (the fix from a table below, a refreshed ref, a longer deadline) and only a step the state shows did not apply. Never repeat an uncertain mutation automatically.
-3. Stop after one changed retry of the same step. If it fails again, report the blocker as an SBAR (see Next, at the end).
+1. **Inspect first**: Read `flow.failure.diagnostics`, `browser-steps.jsonl`, and saved artifacts. Any mutating step (`click`, `fill`, `type`, `press`, submit, side-effecting `goto`) that failed, timed out, or was cancelled has an uncertain outcome (`outcomeUncertain`) until live state proves whether it applied.
+2. **Change the cause**: Retry only after fixing the blocker (refreshed `ref`, dismissed overlay, longer `timeoutMs`, enabled domain) and confirming the mutation did not already take effect.
+3. **Cap at one retry**: Stop after a single modified retry of the same step and report unresolved blockers as an SBAR (situation, background, assessment, recommendation).
 
 ## Launch and session
 
 | Symptom | Fix |
-|---|---|
-| `Chrome not running on port` / `No page targets` | `open --headless` first, or `--new-tab about:blank` |
-| `Page.navigate` times out everywhere | Inspect connection and target state first. For an owned isolated session, `cleanup`, then `open` and retry once; do not close an unrelated browser |
-| `NO_TRACKED_SESSION` while a browser holds the port | `reason: NOT_PACKAGE_PROFILE` or `NO_SESSION_FILE`: cleanup didn't launch or record that browser, so it won't stop it; close it yourself or use another port. Cleanup from another cwd still finds isolated sessions |
-| Profile locked (cookie bridge) | Use `--from-port` / `--from-storage-state`, or quit Chrome |
-| Need a cross-origin iframe (snapshot inlines only same-process frames) or worker | `targets`, then `--target <id>`, `--target-url <pattern>` or `--target-type service_worker` |
-| Long recipe or custom script killed | Typed `check`/`script` keep a 300000 ms sandbox limit; their inputs do not expose `scriptTimeout`. For a longer authorized capture, use `/raw check <recipe> --script-timeout <ms> --options '<json>'`, or `/raw script <absolute-file> --script-timeout <ms>`. Set the limit to cover the requested observation and setup. `--timeout` (default 60000) bounds an individual protocol request, not the whole capture. Finite `run`/`flow run` plans use their step deadlines and explicit observation duration. |
+| --- | --- |
+| `Chrome not running on port` / `No page targets` | Run `open` first, or pass `connection.newTab: "about:blank"`. |
+| `defaultBrowser` rejects `DOM.*` / `Accessibility.*` / `Input.*` on macOS | Enable `chrome://inspect/#remote-debugging` (Chrome 144+) or load `extension/` so the bridge upgrades from macOS JXA (`goto` + `evaluate`) to full CDP. |
+| `Page.navigate` times out everywhere | On an owned isolated browser, run `cleanup` then `open` once; never close an unrelated user browser. |
+| `NO_TRACKED_SESSION` (`NOT_PACKAGE_PROFILE` / `NO_SESSION_FILE`) | `cleanup` refuses to stop browsers it did not launch; pick another `port` or close that browser manually. |
+| Profile locked during cookie import | Use `cookies.from: "default"` / `{port}` / `{storageState}`, or quit the source browser. |
+| Cross-origin OOPIF or worker needed | List `tabs` / `Target.getTargets`, then target its `id`, `targetUrl`, or flattened `session`. |
+| Long `check` or `script` stopped at 5 minutes | Typed `check`/`script` enforce a `300000` ms sandbox ceiling; pass `--script-timeout <ms>` through `/raw` for longer authorized captures (`--timeout` caps single CDP calls at `60000` ms). |
 
-## Runs
-
-| Symptom | Fix |
-|---|---|
-| `STALE_SNAPSHOT_REF`; `DOM_BLOCKED not visible` after a hover/menu | Auto-recovered by role+name; else layout shifted: re-snapshot or use the `[NEW]` refs the last action printed |
-| Click blocked by an overlay, visibility or pointer events | Inspect the reported blocker, styles and box in the step's DOM artifact. A deadline can retain the last completed observation; it is not current-state proof. Resolve the blocker and refresh the target before another action. Input is not replayed. |
-| `ERR_ACCESS_DENIED` | Sandbox limits (`script-patterns.md`); `--verbose` lists allowed paths |
-| `[CDP_RETRY_NEEDED]` (exit 2) / `CDP timeout for <method>` | Enable the required domain or fix the method/parameters before retrying |
-| `Browser step budget exhausted during <method>` | The step's own `timeoutMs` ran out, not the browser: raise `timeoutMs` or split the step |
-| `VERIFY_MISMATCH` / framework ignores value | In a plan, retry with `action:"type"` (keystrokes); in a script, `DOM_ACTION=type`, then `DOM_INPUT=js` (native setter) |
-| Bot/CDN challenge or CAPTCHA | Inspect the challenge; use visible `user-auth` if it persists |
-| Consent wall | Locate the control; after an authorized click, re-navigate |
-| Headless text shows ligature gaps (`Sy tem One`) | Use `octocode-scraping` for clean text |
-
-Readiness checks use the current document's state and requested content. An authored
-`about:blank` or `about:srcdoc` document can be ready. Navigation commit remains the
-navigation owner's responsibility; use visible content or URL postconditions for
-application readiness. If an input acknowledgement is missing, the plan retains
-`outcomeUncertain`; inspect the actual counter, field value or URL before deciding
-whether another action is needed.
-
-## Protocol
+## Plan and interaction runs
 
 | Symptom | Fix |
-|---|---|
-| `Storage.enable` not found | Not needed; use `Network.getAllCookies`, `Runtime.evaluate`, `IndexedDB.*` |
-| `IndexedDB.requestDatabaseNames` error | `IndexedDB.enable` + matching `securityOrigin`, or `indexedDB.databases()` |
-| `getResponseBody` empty | Body evicted; read it on `loadingFinished` after attaching before navigation |
-| Zero DNS/TCP/TLS timings | Warm cache: `Network.clearBrowserCache` before navigating |
-| FCP is null | Read paint entries after the final navigation settles; don't mix CDP lifecycle and `performance.now()` clocks |
+| --- | --- |
+| `STALE_SNAPSHOT_REF` / `DOM_BLOCKED not visible` | Take a fresh `snapshot` or use `[NEW]` refs emitted by the preceding action. |
+| Click blocked by overlay or `pointer-events` | Inspect blocker geometry in `dom-step-<n>.json`, dismiss or wait out the modal/banner, then re-locate. |
+| `Browser step budget exhausted during <method>` | Raise step `timeoutMs` (default `waitMs` = `8000` ms) or split the step. |
+| `VERIFY_MISMATCH` (framework ignores `fill`) | Retry with `action: "type"` (keystrokes); in custom checks, `DOM_INPUT=js`. |
+| Bot/CDN challenge, CAPTCHA, MFA, or FedCM chooser | Hand off to the user in a visible isolated window (`headless: false`) or `defaultBrowser: true` (after consent). |
+| Headless font ligature gaps (`Sy tem One`) | Extract static prose with `octocode-scraping` or read DOM attributes/API JSON. |
 
-Next: static fallback → `octocode-scraping`. If a blocker persists, report it as an SBAR: situation (target, symptom, failing step), background (attempts made and their capture paths), assessment (cause, or unresolved), recommendation (static fallback, or the user action needed).
+## Protocol calls
+
+| Symptom | Fix |
+| --- | --- |
+| `Storage.enable` not found | `Storage` needs no `enable`; call `Storage.*` / `Network.getCookies` directly. |
+| `IndexedDB.requestDatabaseNames` fails | Enable `IndexedDB` with matching `securityOrigin`, or run `evaluate` `indexedDB.databases()`. |
+| `Network.getResponseBody` empty / evicted | Attach `Network` before navigation (`BODY_URL` in `network-body-har-fetch-check`) and read on `loadingFinished`. |
+| Zero DNS/TCP/TLS timings or `null` FCP | Clear cache (`Network.clearBrowserCache`) for cold timings; read paint entries after navigation settles without mixing CDP and `performance.now()` clocks. |

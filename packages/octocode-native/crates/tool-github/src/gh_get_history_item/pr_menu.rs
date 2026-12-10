@@ -28,6 +28,7 @@ pub(super) fn base_public_query(q: &HistoryItemRequest, operation: ItemOperation
                 ItemOperation::Issue => "issue",
                 ItemOperation::Commit => "commit",
                 ItemOperation::Compare => "compare",
+                ItemOperation::WorkflowRun => "workflowRun",
             }),
         );
         // Omit private progress equal to the runtime defaults. Other saved

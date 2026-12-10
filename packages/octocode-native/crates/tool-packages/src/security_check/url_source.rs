@@ -46,6 +46,24 @@ fn unresolved(reason: String) -> Unresolved {
     Unresolved { reason }
 }
 
+const CREDENTIAL_REFUSAL: &str = "Value looks like a credential and was not run; drop the credentials from the URL (a user:password@ part or a token in its query) and send it without them";
+
+fn reject_decoded_credentials(found: Coordinate) -> Result<Coordinate, Unresolved> {
+    let has_secret = octocode_runtime_base::security::holds_credential(&found.name)
+        || found
+            .version
+            .as_deref()
+            .is_some_and(octocode_runtime_base::security::holds_credential)
+        || found
+            .release
+            .as_deref()
+            .is_some_and(octocode_runtime_base::security::holds_credential);
+    if has_secret {
+        return Err(unresolved(CREDENTIAL_REFUSAL.to_owned()));
+    }
+    Ok(found)
+}
+
 /// The coordinate `text` names, or why it names none. A `github.com/o/r` page
 /// is refused here, before any request: asking a registry about it would send a
 /// private repository's name there.
@@ -53,7 +71,7 @@ pub(super) fn parse(text: &str) -> Result<Coordinate, Unresolved> {
     let text = text.trim();
     if let Some(purl) = text.strip_prefix("pkg:") {
         return match from_purl(purl) {
-            Ok(Some(found)) => Ok(found),
+            Ok(Some(found)) => reject_decoded_credentials(found),
             Ok(None) => Err(unresolved(format!(
                 "{text} is not a purl this tool reads. Types: {}; for deb, apk and rpm the namespace names the distribution, as in pkg:deb/debian/openssl. Not checked; nothing was sent.",
                 ecosystem::purl_types()
@@ -72,7 +90,12 @@ pub(super) fn parse(text: &str) -> Result<Coordinate, Unresolved> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(no_package());
     }
-    from_page(&url).ok_or_else(no_package)
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(unresolved(CREDENTIAL_REFUSAL.to_owned()));
+    }
+    from_page(&url)
+        .ok_or_else(no_package)
+        .and_then(reject_decoded_credentials)
 }
 
 /// What a github.com URL names: a repository, one commit of it, or an advisory.
@@ -109,6 +132,9 @@ pub(super) fn github(text: &str) -> Option<Result<GithubUrl, Unresolved>> {
         || url.host_str()?.trim_start_matches("www.") != "github.com"
     {
         return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Some(Err(unresolved(CREDENTIAL_REFUSAL.to_owned())));
     }
     let segments = url
         .path_segments()?

@@ -48,7 +48,7 @@ impl Blocks {
 /// A Markdown file's sections ([`super::sections::sections`], the ranges a
 /// search hit names its section by) as the declarations a block read
 /// widens to.
-fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
+pub(super) fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
     let sections = super::sections::sections(content, path)?
         .into_iter()
         .map(|section| Declared {
@@ -81,7 +81,7 @@ fn leads_declaration(path: &str, line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("#[")
         || line.starts_with('@')
-        || octocode_engine::signatures::is_comment_line(path, line).unwrap_or(false)
+        || octocode_syntax::signatures::is_comment_line(path, line).unwrap_or(false)
 }
 
 /// Declaration spans for a block read: each widened up over the doc
@@ -114,11 +114,6 @@ fn with_docs(lines: &[&str], path: &str, (start, end): (usize, usize)) -> (usize
         first -= 1;
     }
     (first, end)
-}
-
-/// The smallest declaration span containing `line`.
-fn innermost(spans: &[(usize, usize)], line: usize) -> Option<(usize, usize)> {
-    declarations::innermost_by(spans, line, |&span| span).copied()
 }
 
 /// The columns of a line's leading whitespace (a tab counts as one).
@@ -209,11 +204,19 @@ fn no_outline(
     let mut unbounded = vec![];
     let mut estimated = vec![];
     for (window, &start) in windows.iter_mut().zip(starts) {
+        let open = window.end == local_fetch_query::OPEN_END;
         match indented_end(&lines, start) {
+            // A range sent without `endLine` reads the block, not the file.
+            Some(end) if open => {
+                window.end = end;
+                estimated.push((window.start, window.end));
+            }
             Some(end) => {
                 window.end = window.end.max(end);
                 estimated.push((window.start, window.end));
             }
+            // It already reads on to the file's end.
+            None if open => {}
             None => unbounded.push(start),
         }
     }
@@ -251,8 +254,11 @@ fn no_outline(
 }
 
 /// Widen each range to the innermost declaration containing its first line,
-/// whatever its length: the read's pages bound what one response holds.
-/// Each widened declaration is named in `named`.
+/// whatever its length: the read's pages bound what one response holds. A
+/// range sent without `endLine` ([`local_fetch_query::OPEN_END`]) ends with
+/// its declaration; one no declaration encloses keeps reading to the file's
+/// end, which the caller clips. Each widened declaration is named in
+/// `named`.
 pub(super) fn widen_ranges(
     content: &str,
     path: &str,
@@ -285,7 +291,13 @@ pub(super) fn widen_ranges(
             name_block(named, owner, first);
             LineRange {
                 start: first.min(range.start),
-                end: last.max(range.end),
+                // A range sent without `endLine` reads its declaration, not
+                // the file's rest.
+                end: if range.end == local_fetch_query::OPEN_END {
+                    last
+                } else {
+                    last.max(range.end)
+                },
             }
         })
         .collect();
@@ -324,12 +336,6 @@ fn name_block(blocks: &mut Vec<super::types::DeclaredBlock>, owner: &Declared, f
     }
 }
 
-/// Whether `hit` is a declaration's own head: a line from its first line
-/// (its decorators or attributes) through its name line.
-fn declares(declared: &[Declared], hit: usize) -> bool {
-    declarations::innermost(declared, hit).is_some_and(|d| d.start <= hit && hit <= d.line)
-}
-
 /// The warning of a block read whose `contextLines` sized nothing: every
 /// match was widened to its declaration.
 pub(super) const CONTEXT_UNUSED: &str =
@@ -366,10 +372,17 @@ pub(super) fn widen_matches(
     let Some(outline) = Blocks::of(content, path) else {
         return no_outline(content, path, hits, windows, warnings, next);
     };
-    let spans = outline.spans();
-    let declared = &outline.declared;
-    let declaration_first = hits.iter().any(|&hit| declares(declared, hit));
-    let lines: Vec<&str> = content.lines().collect();
+    // Each declaration as written, its doc comments and attributes
+    // included: a hit on its doc comment reads it, as a hit on its name does.
+    let spans = block_spans(content, path, &outline);
+    let owners: Vec<(&Declared, (usize, usize))> =
+        outline.declared.iter().zip(spans.iter().copied()).collect();
+    let owner = |hit: usize| declarations::innermost_by(&owners, hit, |&(_, span)| span).copied();
+    // A declaration's own head: its doc comment through its name line.
+    let declares = |hit: usize| {
+        owner(hit).is_some_and(|(declared, (first, _))| first <= hit && hit <= declared.line)
+    };
+    let declaration_first = hits.iter().any(|&hit| declares(hit));
     // A window wider than its hit line holds requested context.
     let context_asked = hits
         .iter()
@@ -384,19 +397,16 @@ pub(super) fn widen_matches(
     let widened = hits
         .iter()
         .zip(windows)
-        .map(|(&hit, window)| match innermost(&spans, hit) {
-            Some(_) if declaration_first && !declares(declared, hit) => {
+        .map(|(&hit, window)| match owner(hit) {
+            Some(_) if declaration_first && !declares(hit) => {
                 call_sites.push(hit);
                 window
             }
             // A hit on the declaration's head and a hit inside it read the
             // same lines: the declaration as written, docs included, as a
             // `ranges` block read of any of its lines does.
-            Some(span) => {
-                let (start, end) = with_docs(&lines, path, span);
-                if let Some(owner) = declarations::innermost(declared, hit) {
-                    name_block(blocks, owner, start);
-                }
+            Some((declared, (start, end))) => {
+                name_block(blocks, declared, start);
                 returned.push(LineRange { start, end });
                 LineRange { start, end }
             }

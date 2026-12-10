@@ -94,9 +94,8 @@ fn workspace_symbol_provider_coverage_is_unknown_without_losing_semantic_rows() 
                     json_fixture(r#"["workspaceSymbolOneProject"]"#),
                     "{row}"
                 );
-                let project =
-                    octocode_engine::lsp::config::directory_representative(&anchor, &anchor)
-                        .expect("a source file loads the project");
+                let project = octocode_lsp::config::directory_representative(&anchor, &anchor)
+                    .expect("a source file loads the project");
                 let project = Path::new(&project)
                     .strip_prefix(&root)
                     .expect("inside the root")
@@ -239,7 +238,7 @@ fn directories_of_a_cargo_workspace_share_one_language_server() {
     }
     runtime.block_on(pool.clear_all());
     let roots = std::fs::read_to_string(root.join("roots.txt")).expect("started");
-    let expected = octocode_engine::lsp::uri::path_to_uri(&root.to_string_lossy()).expect("uri");
+    let expected = octocode_lsp::uri::path_to_uri(&root.to_string_lossy()).expect("uri");
     assert_eq!(roots.lines().collect::<Vec<_>>(), [expected.as_str()]);
 }
 
@@ -426,13 +425,9 @@ fn a_directory_search_of_a_monorepo_searches_every_member() {
     let runtime = tokio::runtime::Runtime::new().expect("rt");
     let row = runtime.block_on(monorepo_row(&mono, &mono, &execution));
     assert!(row.get("errorCode").is_none(), "{row}");
-    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
-    assert!(
-        row["matches"][0]["path"]
-            .as_str()
-            .is_some_and(|path| path.ends_with("packages/m01/src/b.ts")),
-        "{row}"
-    );
+    let found = filed(&row);
+    assert_eq!(found.len(), 1, "{row}");
+    assert!(found[0].0.ends_with("packages/m01/src/b.ts"), "{row}");
     assert!(row.get("partialReasons").is_none(), "{row}");
     let warnings = row["warnings"].to_string();
     assert!(!warnings.contains("allowed roots"), "{warnings}");
@@ -456,7 +451,7 @@ fn a_folder_of_members_is_searched_from_its_workspace() {
     let runtime = tokio::runtime::Runtime::new().expect("rt");
     let row = runtime.block_on(monorepo_row(&root.join("packages"), &root, &execution));
     assert!(row.get("errorCode").is_none(), "{row}");
-    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
+    assert_eq!(filed(&row).len(), 1, "{row}");
     assert!(row.get("partialReasons").is_none(), "{row}");
     assert_row_contract(ToolId::LspSearch, &row);
 }
@@ -495,7 +490,25 @@ fn members_past_the_bound_are_named_in_a_partial_row() {
         .filter(|lead| lead["tool"] == "lspSearch")
         .count();
     assert_eq!(leads, 2, "{row}");
-    assert_eq!(row["matches"].as_array().map(Vec::len), Some(1), "{row}");
+    assert_eq!(filed(&row).len(), 1, "{row}");
+}
+
+/// A served workspaceSymbol row's symbols, each with the file it is filed
+/// under (`files[].matches`).
+fn filed(row: &Value) -> Vec<(String, Value)> {
+    row["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|file| {
+            let path = file["path"].as_str().unwrap_or_default().to_owned();
+            file["matches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |found| (path.clone(), found.clone()))
+        })
+        .collect()
 }
 
 /// A search that names no file or `workspaceRoot` runs from the working
@@ -510,7 +523,7 @@ fn a_directory_search_states_no_off_root_note_for_a_file_nobody_gave() {
     std::fs::write(root.join("outer/package.json"), "{}").expect("outer project");
     std::fs::write(mono.join("m.ts"), "").expect("source");
     let paths = octocode_runtime_base::test_support::workspace_policy(&mono);
-    let discovery = octocode_engine::lsp::config::LspDiscoveryOptions::default();
+    let discovery = octocode_lsp::config::LspDiscoveryOptions::default();
     let query: LspSearchQuery =
         serde_json::from_value(json!({"operation":"workspaceSymbol","symbolName":"Target"}))
             .expect("query");

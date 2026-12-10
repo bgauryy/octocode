@@ -1,0 +1,252 @@
+//! Workflow run reads against a mock GitHub API: the run, its jobs and steps,
+//! each failed job's log read on its own, walked tail-first to the start,
+//! once.
+use super::super::{HistoryItemRequest, execute};
+use super::window_start;
+use crate::gh_shared::test_support::{fixture_context, one_shot_provider};
+use crate::gh_shared::workflow_run::summary;
+use octocode_runtime_base::security::scan::{ContentScan, Passthrough};
+use serde_json::{Value, json};
+use std::time::Duration;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod ranged;
+
+/// A log of `lines` numbered lines, the last one GitHub's error mark.
+fn log_of(lines: usize) -> String {
+    let mut log = (1..lines)
+        .map(|n| format!("2026-12-01T03:26:44.{n:07}Z step output line {n}\n"))
+        .collect::<String>();
+    log.push_str("2026-12-01T03:26:44.9999999Z ##[error]Process completed with exit code 2.\n");
+    log
+}
+
+/// [`log_of`] as a reader is shown it: each line without its timestamp.
+fn shown_of(lines: usize) -> String {
+    let mut log = (1..lines)
+        .map(|n| format!("step output line {n}\n"))
+        .collect::<String>();
+    log.push_str("##[error]Process completed with exit code 2.\n");
+    log
+}
+
+async fn mount_run(server: &MockServer, log: &str) {
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs/5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 5, "name": "ci", "path": ".github/workflows/ci.yml",
+            "display_title": "fix parser", "event": "push", "status": "completed",
+            "conclusion": "failure", "head_branch": "main",
+            "head_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f", "run_number": 12,
+            "run_attempt": 1, "actor": {"login": "ada"},
+            "created_at": "2026-12-01T03:26:18Z", "updated_at": "2026-12-01T03:27:00Z",
+            "pull_requests": [
+                {"number": 9, "url": "https://api.github.com/repos/o/r/pulls/9"},
+                {"number": 7, "url": "https://api.github.com/repos/fork/r/pulls/7"}
+            ]
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs/5/jobs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 2,
+            "jobs": [
+                {"id": 11, "name": "lint", "status": "completed", "conclusion": "success",
+                 "started_at": "2026-12-01T03:26:20Z", "completed_at": "2026-12-01T03:26:40Z",
+                 "steps": [{"number": 1, "name": "Set up job", "status": "completed",
+                            "conclusion": "success", "started_at": "2026-12-01T03:26:20Z",
+                            "completed_at": "2026-12-01T03:26:22Z"}]},
+                {"id": 12, "name": "test", "status": "completed", "conclusion": "failure",
+                 "started_at": "2026-12-01T03:26:21Z", "completed_at": "2026-12-01T03:26:46Z",
+                 "steps": [{"number": 6, "name": "Use Cross", "status": "completed",
+                            "conclusion": "failure", "started_at": "2026-12-01T03:26:44Z",
+                            "completed_at": "2026-12-01T03:26:44Z"}]}
+            ]
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/jobs/12/logs"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(log))
+        .mount(server)
+        .await;
+}
+
+async fn read(
+    server: &MockServer,
+    row: Value,
+    page_chars: Option<usize>,
+    scan: &(impl ContentScan + Sync),
+) -> Value {
+    let provider = one_shot_provider(server);
+    let context = fixture_context(Duration::from_secs(10), 4 << 20);
+    let mut request = HistoryItemRequest::from_row(row).expect("valid row");
+    request.auto_page_chars = page_chars;
+    execute(&provider, &request, &context, scan)
+        .await
+        .expect("run read")
+        .data
+}
+
+fn run_row() -> Value {
+    json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 5})
+}
+
+/// A window always ends where it is asked to and starts at a line when one
+/// starts inside it; one line longer than the window is cut inside it.
+#[test]
+fn a_window_starts_at_a_line_inside_its_budget() {
+    let log = "aaaa\nbbbb\ncccc\n";
+    // [5, 15): "bbbb\ncccc\n" fits 10 chars and starts at a line.
+    assert_eq!(window_start(log, 0, 15, 10), 5);
+    // 7 chars back from the end is inside "bbbb": the next line starts it.
+    assert_eq!(window_start(log, 0, 15, 7), 10);
+    // The whole log fits.
+    assert_eq!(window_start(log, 0, 15, 100), 0);
+    // A line longer than the window: cut inside it.
+    assert_eq!(window_start("x".repeat(30).as_str(), 0, 30, 8), 22);
+    // A window never starts before its floor.
+    assert_eq!(window_start(log, 5, 15, 100), 5);
+    assert_eq!(window_start(log, 5, 15, 7), 10);
+}
+
+/// A run read names the run as a listing row does, each job with its steps,
+/// the failed job first; it reads no log (a log can take seconds and
+/// megabytes): each failed job carries the job read of its log, whose first
+/// window ends at GitHub's error mark. A passing job offers no log read.
+#[tokio::test]
+async fn a_run_read_reads_no_log_and_leads_each_failed_job_to_its_log() {
+    let server = MockServer::start().await;
+    let log = log_of(5);
+    mount_run(&server, &log).await;
+    let data = read(&server, run_row(), None, &Passthrough).await;
+    assert_eq!(data["runId"], 5);
+    assert_eq!(data["conclusion"], "failure");
+    assert_eq!(
+        data["headCommitSha"],
+        "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"
+    );
+    assert_eq!(
+        data["pullRequests"],
+        json!([9]),
+        "a fork's pull request is not this repository's"
+    );
+    assert_eq!(data["jobCount"], 2);
+    let jobs = data["jobs"].as_array().expect("jobs");
+    assert_eq!(jobs[0]["steps"], json!(["6 failure 0s Use Cross"]));
+    assert_eq!(jobs[1]["steps"], json!(["1 success 2s Set up job"]));
+    for job in jobs {
+        assert!(job.get("log").is_none(), "{job}");
+    }
+    assert!(jobs[1].get("next").is_none(), "{}", jobs[1]);
+    assert!(
+        data.get("warnings").is_none(),
+        "no log, no log note: {data}"
+    );
+    let requests = server.received_requests().await.expect("recorded");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.path().ends_with("/logs")),
+        "a run read reads no log"
+    );
+    let call = &jobs[0]["next"]["log"];
+    assert_eq!(call["tool"], "ghGetHistoryItem", "{data}");
+    let row = call["input"]["queries"][0].clone();
+    assert_eq!(
+        row,
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 5, "jobId": 12})
+    );
+    let page = read(&server, row, None, &Passthrough).await;
+    assert_eq!(page["log"], shown_of(5), "the whole log fits one window");
+    assert!(page.get("next").is_none(), "nothing before it: {page}");
+}
+
+/// A log longer than its window is walked tail-first: the run read's
+/// `next.log` reads the job's window at its failure, each job read's own
+/// walk the one before that, and the windows rebuild the shown log exactly
+/// once.
+#[tokio::test]
+async fn a_long_log_walks_from_its_tail_to_its_start_once() {
+    let server = MockServer::start().await;
+    let log = log_of(400);
+    let shown = shown_of(400);
+    mount_run(&server, &log).await;
+    let run = read(&server, run_row(), Some(2_000), &Passthrough).await;
+    let job = run["jobs"][0]["next"]["log"]["input"]["queries"][0].clone();
+    let first = read(&server, job, Some(2_000), &Passthrough).await;
+    let tail = first["log"].as_str().expect("tail");
+    assert!(shown.ends_with(tail), "the first window is the tail");
+    assert!(tail.contains("##[error]"), "{tail}");
+    assert!(tail.len() < log.len());
+    let mut windows = vec![tail.to_owned()];
+    let mut next = first["next"]["nextPage"].clone();
+    let mut hops = 0;
+    while next.is_object() {
+        hops += 1;
+        assert!(hops < 1_000, "the walk ends");
+        assert_eq!(next["tool"], "ghGetHistoryItem");
+        let row = next["input"]["queries"][0].clone();
+        assert_eq!(row["jobId"], 12);
+        let page = read(&server, row, Some(2_000), &Passthrough).await;
+        let text = page["log"].as_str().expect("window").to_owned();
+        assert!(!text.is_empty());
+        assert_eq!(page["sectionPagination"]["log"]["unit"], "chars");
+        windows.push(text);
+        next = page["next"]["nextPage"].clone();
+    }
+    assert!(hops > 1, "a long log spans several windows");
+    windows.reverse();
+    assert_eq!(windows.concat(), shown, "every char once, in order");
+    // Every window starts at a line.
+    for window in &windows {
+        assert!(window.starts_with("step output line "), "{window:?}");
+    }
+}
+
+/// Log text is provider text: redacted before a window is cut from it.
+#[tokio::test]
+async fn a_log_is_redacted_before_it_is_windowed() {
+    struct Marked;
+    impl ContentScan for Marked {
+        fn sanitize(
+            &self,
+            text: &str,
+            _: &std::path::Path,
+        ) -> Result<(String, Vec<String>), (octocode_contract_types::ErrorCode, String)> {
+            Ok((
+                text.replace("ghp_SECRET0123", "[REDACTED-GITHUB-TOKEN]"),
+                Vec::new(),
+            ))
+        }
+    }
+    let server = MockServer::start().await;
+    let log = format!(
+        "2026-12-01T03:26:43.0000000Z token=ghp_SECRET0123\n{}",
+        log_of(3)
+    );
+    mount_run(&server, &log).await;
+    let mut job = run_row();
+    job["jobId"] = json!(12);
+    let data = read(&server, job, None, &Marked).await;
+    let text = data["log"].as_str().expect("log");
+    assert!(!text.contains("ghp_SECRET0123"), "{text}");
+    assert!(text.contains("[REDACTED-GITHUB-TOKEN]"), "{text}");
+}
+
+/// A run's listing row and read share one shape: attempt 1 is not stated,
+/// the triggering actor is the author.
+#[test]
+fn a_run_summary_states_what_differs_from_the_default() {
+    let row = summary(
+        &json!({"id": 1, "run_attempt": 1, "actor": {"login": "a"},
+                "triggering_actor": {"login": "b"}, "pull_requests": []}),
+        "o",
+        "r",
+    );
+    assert_eq!(row, json!({"runId": 1, "author": "b"}));
+    let retried = summary(&json!({"id": 1, "run_attempt": 2}), "o", "r");
+    assert_eq!(retried["attempt"], 2);
+}

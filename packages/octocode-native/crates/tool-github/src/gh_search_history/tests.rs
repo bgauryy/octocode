@@ -5,12 +5,12 @@ use super::query::resolve_commit_window;
 use super::rows::{map_commit_list, map_issue, map_pr};
 use super::shape::mark_empty;
 use super::*;
+use crate::gh_shared::history::history_failure;
+use crate::gh_shared::pick_fields;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::history::history_failure;
-use octocode_tools_shared::gh_shared::pick_fields;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 
 fn search(q: &GhSearchHistoryQuery) -> Result<HistorySearch, ProviderError> {

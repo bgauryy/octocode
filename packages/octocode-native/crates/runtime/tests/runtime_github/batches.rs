@@ -182,13 +182,19 @@ async fn gh_search_picked_repositories_are_contract_valid() {
     )
     .await
     .expect("picked repositories");
+    // One line per repository; read back, the picked row.
     assert_eq!(
         row_data(&outcome)["repositories"],
-        json_fixture(r#"[{"repo": "r", "stars": 0}]"#)
+        json_fixture(r#"["r stars=0"]"#)
+    );
+    assert_eq!(
+        octocode_tool_github::test_support::repository_rows(row_data(&outcome)),
+        [json_fixture(r#"{"owner": "o", "repo": "r", "stars": 0}"#)]
     );
     assert_eq!(row_data(&outcome)["owner"], "o");
     assert!(row_data(&outcome).get("related").is_none());
-    let repository = &row_data(&outcome)["repositories"][0];
+    let rows = octocode_tool_github::test_support::repository_rows(row_data(&outcome));
+    let repository = &rows[0];
     let tree =
         json!({"operation":"tree","owner":row_data(&outcome)["owner"],"repo":repository["repo"]});
     assert_eq!(tree["owner"], "o");

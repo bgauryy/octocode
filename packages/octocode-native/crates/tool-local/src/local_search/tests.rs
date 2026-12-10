@@ -29,6 +29,61 @@ fn rewrite_keeping_stamp(path: &std::path::Path, content: &str) {
     );
 }
 
+/// Each `field:"value"` that `text` (a message, warning or hint) tells the
+/// caller to send, checked against `tool`'s contract: a field its query
+/// declares, with a value the query takes. `text` names one at least.
+fn assert_names_declared_query_fields(tool: octocode_runtime_base::id::ToolId, text: &str) {
+    let named = text
+        .match_indices(":\"")
+        .filter_map(|(at, _)| {
+            let start = text[..at]
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| c.is_ascii_alphanumeric())
+                .last()
+                .map_or(at, |(start, _)| start);
+            let rest = &text[at + 2..];
+            let value = &rest[..rest.find('"')?];
+            (start < at).then_some((&text[start..at], value))
+        })
+        .collect::<Vec<_>>();
+    assert!(!named.is_empty(), "names no field to send: {text}");
+    for (field, value) in named {
+        assert!(
+            octocode_runtime_base::contracts::query_declares(tool, field),
+            "{field} is no {} query field: {text}",
+            tool.as_str()
+        );
+        let mut query = serde_json::json!({"path": ".", "matchString": ["x"]});
+        query[field] = serde_json::json!(value);
+        if let Err(error) = octocode_runtime_base::contracts::validate_query(tool.as_str(), query) {
+            panic!(
+                "{field}:{value:?} is no {} query value ({error:?}): {text}",
+                tool.as_str()
+            );
+        }
+    }
+}
+
+/// Every regex engine a message names is sent as the field and value
+/// localSearch and localFetch queries declare for it.
+#[test]
+fn every_engine_a_message_names_is_a_declared_query_value() {
+    use octocode_engine::types::PatternSyntax;
+    for syntax in [
+        PatternSyntax::Literal,
+        PatternSyntax::Regex,
+        PatternSyntax::Pcre2,
+    ] {
+        for tool in [
+            octocode_runtime_base::id::ToolId::LocalSearch,
+            octocode_runtime_base::id::ToolId::LocalFetch,
+        ] {
+            assert_names_declared_query_fields(tool, syntax.as_query());
+        }
+    }
+}
+
 /// Settle the fixture writes so far (on this thread's settle clock): a scan is
 /// stored for its later pages only when nothing its walk searched was
 /// written within it (see `manifest`).
@@ -37,6 +92,25 @@ fn settle() {
 }
 
 /// A continuation of `request` cut from the stored scan it took before
+/// Every page's query of `request`'s walk under `window`, page 1 first:
+/// each later one the `next.nextPage` of the page before.
+fn page_queries(
+    request: &LocalSearchQuery,
+    policy: &PathPolicy,
+    security: &ContentSecurity,
+    window: Option<usize>,
+) -> Vec<LocalSearchQuery> {
+    let mut queries = vec![request.clone()];
+    loop {
+        let last = queries.last().expect("page 1");
+        let page = search_in(last, policy, security, window).expect("a page of the walk");
+        match crate::test_support::next_page(&page) {
+            Some(next) => queries.push(next),
+            None => return queries,
+        }
+    }
+}
+
 /// `between` ran. The stored walk's proof held when the page took the scan,
 /// so `between` changes the tree in the window no stamp closes: after the
 /// proof, before the page reads or shows a file. What the page checks then
@@ -57,8 +131,7 @@ fn stored_page_after(
     super::executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         request,
-        policy,
-        security,
+        (policy, security),
         &NeverCancel,
         scan,
         &alternates,
@@ -186,7 +259,8 @@ fn walk_search(
 /// rows.
 fn row_ids(body: &serde_json::Value) -> Vec<String> {
     let mut ids = Vec::new();
-    for file in body["files"].as_array().into_iter().flatten() {
+    let body = crate::test_support::hit_objects(body);
+    for file in crate::test_support::flat_files(&body["files"]) {
         let path = file["path"].as_str().expect("path");
         match file["matches"].as_array() {
             Some(rows) => ids.extend(
@@ -212,11 +286,15 @@ fn related_calls(
 }
 
 /// Guidance by row type: a row that returns evidence states no hint and
-/// offers no related call; what to read next is written from its rows.
+/// offers no related call; what to read next is written from its rows. A
+/// walk's page that does not hold its totals offers one: the count of the
+/// whole scope.
 fn assert_evidence_row_guides_nothing(row: &serde_json::Value) {
     assert!(row.get("hints").is_none(), "an evidence row hints: {row}");
     assert!(
-        related_calls(row).is_empty(),
+        related_calls(row).iter().all(|lead| {
+            lead.query["queries"][0]["view"] == "countMatches" && row.get("matchCount").is_none()
+        }),
         "an evidence row offers a related call: {row}"
     );
 }
@@ -240,6 +318,7 @@ mod build_identity;
 mod changed;
 mod churned_pages;
 mod empty_pages;
+mod fill;
 mod guidance_by_row_type;
 mod large_sources;
 mod limit;
@@ -249,6 +328,8 @@ mod output_fields;
 mod pages;
 mod recovery;
 mod regex_reading;
+mod relevance;
+mod relevance_quality;
 mod row_facts;
 mod scope;
 mod secrets;
@@ -259,7 +340,6 @@ mod sort_times;
 mod special_files;
 mod stored;
 mod streamed;
-mod tally;
 mod test_code;
 mod windows;
 

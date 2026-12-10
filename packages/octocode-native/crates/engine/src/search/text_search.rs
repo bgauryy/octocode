@@ -81,7 +81,7 @@ pub(crate) const DEFAULT_MAX_SEARCH_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// mode streams the file through a line buffer already bounded by
 /// `file_search::SEARCH_HEAP_LIMIT_BYTES`, so large logs, dumps, and generated files stay
 /// searchable; only multiline search, which buffers the whole file, keeps the
-/// tighter [`DEFAULT_MAX_SEARCH_FILE_BYTES`].
+/// tighter `DEFAULT_MAX_SEARCH_FILE_BYTES`.
 pub const DEFAULT_MAX_LINE_SEARCH_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 fn to_engine_err<E: std::fmt::Display>(e: E) -> Error {
@@ -103,7 +103,7 @@ pub fn search_cancellable(
     }
 }
 
-/// [`search_cancellable`] for one window of the search ([`window`]): a PCRE2
+/// [`search_cancellable`] for one window of the search (`window`): a PCRE2
 /// search pauses past `window.ends`, after the last file it finished in walk
 /// order, and resumes at `window.resume`. A linear engine searches its whole
 /// scope in one window.
@@ -164,7 +164,7 @@ pub fn search_window(
 }
 
 /// A traversal search that stops once `stream` says its page is full and
-/// resumes at `stream.from` ([`stream`]). The linear engine only: a PCRE2
+/// resumes at `stream.from` (`stream`). The linear engine only: a PCRE2
 /// match cannot be interrupted, so its search runs in windows
 /// ([`search_window`]).
 pub fn search_stream(

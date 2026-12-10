@@ -176,7 +176,7 @@ fn listed_now(files: &[ignore::DirEntry]) -> ListedFiles {
 
 /// Walk the candidates of `opts`, put them in walk order, and search them,
 /// committing each in that order into `run`.
-pub(super) fn collect_ordered<M: Matcher + Sync>(
+pub(super) fn collect_ordered<M: Matcher + Clone + Sync>(
     opts: &TextSearchOptions,
     matchers: (&M, &[M]),
     mode: Mode,

@@ -1,14 +1,17 @@
 //! Every local page channel, walked generically ([`support::walk`]): each page
 //! satisfies the output contract and offers only contract-valid leads, every
 //! page lead is followed verbatim, no call repeats, and every row arrives
-//! exactly once with the union equal to the unpaged rows.
+//! exactly once with the union equal to the fixture's rows.
 
 use crate::support::{self, Workspace};
 use octocode_test_support::json_fixture;
 use serde_json::Value;
 
+/// Source files of the fixture.
+const FILES: usize = 60;
+
 fn fixture(workspace: &Workspace) {
-    for index in 0..60 {
+    for index in 0..FILES {
         workspace.write(
             &format!("src/mod{index}.rs"),
             format!("pub fn helper{index}() -> u32 {{\n    {index}\n}}\n\npub fn caller{index}() -> u32 {{\n    helper{index}()\n}}\n"),
@@ -18,7 +21,7 @@ fn fixture(workspace: &Workspace) {
 
 /// The first result row's data, without its leads.
 fn data(output: &Value) -> Value {
-    let mut data = output["results"][0]["data"].clone();
+    let mut data = crate::support::hit_objects(&output["results"][0]["data"]);
     if let Some(map) = data.as_object_mut() {
         map.remove("next");
         map.remove("related");
@@ -43,26 +46,9 @@ fn search_rows(output: &Value) -> Vec<String> {
         .collect()
 }
 
-/// `dir/name` of every file a structureSearch page lists (`{dir, files:
-/// ["name (size, ...)"]}` groups).
+/// The row path of every entry a structureSearch page of `src` lists.
 fn listed_rows(output: &Value) -> Vec<String> {
-    data(output)["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|group| {
-            let dir = group["dir"].as_str().expect("group dir").to_owned();
-            group["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(move |entry| {
-                    let entry = entry.as_str().expect("file entry");
-                    let name = entry.split(" (").next().expect("file name");
-                    format!("{dir}/{name}")
-                })
-        })
-        .collect()
+    crate::support::listed_paths(&data(output))
 }
 
 #[tokio::test]
@@ -71,7 +57,10 @@ async fn local_page_channels_walk_exactly_once() {
     fixture(&workspace);
     let runtime = workspace.runtime(&[]);
     type Rows = fn(&Value) -> Vec<String>;
-    let cases: [(&str, Value, Rows); 2] = [
+    // What each walk must read: `caller` matches line 5 of every file, and
+    // the listing names every file.
+    let files = (0..FILES).map(|index| format!("src/mod{index}.rs"));
+    let cases: [(&str, Value, Rows, Vec<String>); 2] = [
         (
             "localSearch",
             json_fixture(
@@ -81,6 +70,7 @@ async fn local_page_channels_walk_exactly_once() {
                 }"#,
             ),
             search_rows,
+            files.clone().map(|file| format!("{file}:5")).collect(),
         ),
         (
             "structureSearch",
@@ -91,24 +81,11 @@ async fn local_page_channels_walk_exactly_once() {
                 }"#,
             ),
             listed_rows,
+            files.collect(),
         ),
     ];
-    for (tool, seed, rows) in cases {
-        let mut unpaged = seed.clone();
-        unpaged
-            .as_object_mut()
-            .expect("seed")
-            .remove("responseChars");
-        let whole = support::run(&runtime, tool, unpaged).await;
-        // The comparison needs the whole answer: one page, with no next.
-        assert!(
-            whole.structured_content.get("next").is_none(),
-            "{tool}: {}",
-            whole.structured_content
-        );
-        let mut expected = rows(&whole.structured_content);
+    for (tool, seed, rows, mut expected) in cases {
         expected.sort();
-        assert!(expected.len() >= 60, "{tool}: {}", whole.structured_content);
         let walk = support::walk(&runtime, tool, support::envelope(seed), rows).await;
         assert!(walk.queries.len() >= 3, "{tool} pages: {:?}", walk.queries);
         let mut walked = walk.rows;

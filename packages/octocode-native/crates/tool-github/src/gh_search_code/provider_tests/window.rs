@@ -160,7 +160,7 @@ async fn an_owner_wide_capped_search_leads_to_the_owners_repositories() {
 /// search's), as page 1 does, never the per-search size.
 #[tokio::test]
 async fn a_multi_extension_window_is_each_searchs_own() {
-    use octocode_tools_shared::gh_shared::SearchWindow;
+    use crate::gh_shared::SearchWindow;
     let server = MockServer::builder().start().await;
     let matched = 5000;
     mount_counted_search(&server, matched).await;
@@ -298,9 +298,10 @@ async fn every_code_row_key_is_kept_by_every_pick_or_named_by_one() {
     );
 }
 
-/// A `matchedLines` pick states each file's hit line numbers even where every
-/// listed line is a hit (no context), alone or beside `matches`, and no
-/// warning calls the picked field missing.
+/// A `matchedLines` pick alone states each file's hit line numbers; beside
+/// `matches` the listed `"<line>:"` rows state them, so the list holds only
+/// hits no row carries (none here), and no warning calls the picked field
+/// missing.
 #[tokio::test]
 async fn a_matched_lines_pick_states_the_hit_lines_without_context() {
     let server = MockServer::builder().start().await;
@@ -311,13 +312,16 @@ async fn a_matched_lines_pick_states_the_hit_lines_without_context() {
     ] {
         let files = hit_files(&server, Some(fields.clone())).await;
         assert_eq!(files[0]["path"], "src/busy.rs", "{files}");
-        assert_eq!(files[0]["matchedLines"], json!([1, 2, 3]), "{files}");
-        assert_eq!(files[1]["matchedLines"], json!([1]), "{files}");
-        assert_eq!(
-            files[0].get("matches").is_some(),
-            fields.to_string().contains("\"matches\""),
-            "{files}"
-        );
+        let listed = fields.to_string().contains("\"matches\"");
+        assert_eq!(files[0].get("matches").is_some(), listed, "{files}");
+        if listed {
+            for file in files.as_array().expect("files") {
+                assert!(file.get("matchedLines").is_none(), "{files}");
+            }
+        } else {
+            assert_eq!(files[0]["matchedLines"], json!([1, 2, 3]), "{files}");
+            assert_eq!(files[1]["matchedLines"], json!([1]), "{files}");
+        }
     }
 }
 

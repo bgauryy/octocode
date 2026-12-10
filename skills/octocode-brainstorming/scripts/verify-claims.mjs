@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { guardedFetch } from './lib/net-guard.mjs';
 import { getKey } from './keys.mjs';
+import { CLAIM_STATUSES } from './lib/research-protocol.mjs';
 
 const USAGE = `Usage: verify-claims.mjs --ledger <claims.jsonl|claims.json> [--ledger <another>]... [--out <verified.jsonl>]
                         [--reuse <earlier.verified.jsonl>] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
@@ -34,7 +35,7 @@ published or modified date (a dated sentence in the text, such as "Last updated 
 the server's Last-Modified header, which is a deploy time, nor a timestamp two or more pages of one site share, marked
 publishedFrom:"site-build"); dateWindow counts yes, no and unknown. Optional row fields:
 decides (the id of the deciding claim or option the row is evidence for), direction (supports or refutes), claimStatus
-(proven, contradicted or unresolved: the status of that deciding claim), primary (true or false), stake (who gains;
+(supported, contradicted or unresolved: the status of that deciding claim), primary (true or false), stake (who gains;
 passed through only). decidingClaims summarizes each decides id: rows, verified, distinctSources, supports, refutes,
 the claimStatus values given and conflictingStatus when they differ. Rows citing one source under different URLs get
 sameSourceAs; distinctSources counts sources per decides id (else per claim text). providerCopies totals the
@@ -312,7 +313,6 @@ function readLedger(path) {
 }
 
 const REUSABLE = new Set(['verified', 'verified-manual']);
-const CLAIM_STATUSES = new Set(['proven', 'contradicted', 'unresolved']);
 const sameRow = (a, b) => a.url === b.url && a.quote === b.quote && (a.asset ?? null) === (b.asset ?? null);
 
 /** A day (YYYY-MM-DD) or a year (YYYY) from a page or vendor date, or null when unreadable. */

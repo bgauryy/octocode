@@ -59,11 +59,11 @@ pub fn unavailable_source_issues(
 /// A section plan is frozen for its later batches and its pinned reads.
 /// Refuse it before capture and billing when the host keeps nothing for a
 /// later call. A source evaluation answers in one call and offers a fresh
-/// read instead ([`octocode_tools_shared::source_capture::fresh_read`]).
+/// read instead ([`crate::source_capture::fresh_read`]).
 pub(super) fn unretainable_source(row: &super::Row, can_resume: bool) -> Option<super::RowOutcome> {
     use super::{Input, RowOutcome};
+    pub(crate) use crate::judgment::ClassificationError;
     use octocode_contract_types::ErrorCode;
-    pub(crate) use octocode_tools_shared::judgment::ClassificationError;
 
     if can_resume || !matches!(row.input, Input::Sections(_)) {
         return None;
@@ -111,7 +111,7 @@ impl Plan {
 
     /// The window each first-round request was priced at whole: no request
     /// of the model was taken here yet, so nothing bounds the provider's own
-    /// prompt below it ([`octocode_tools_shared::judgment::Evaluator::tokens_at_most`]).
+    /// prompt below it ([`crate::judgment::Evaluator::tokens_at_most`]).
     fn whole_windows(&self) -> Option<u64> {
         self.window
             .filter(|&window| self.first > 0 && self.tokens >= self.first.saturating_mul(window))
@@ -121,7 +121,7 @@ impl Plan {
 /// How a planned row runs: under its cap (`None`: an unbounded plan, which
 /// states no ceiling), at its price.
 pub(super) struct Admitted {
-    pub cap: Option<octocode_tools_shared::judgment::RequestCap>,
+    pub cap: Option<crate::judgment::RequestCap>,
     pub price: super::reply::Price,
 }
 
@@ -142,7 +142,7 @@ pub(super) fn admit(
     named: u64,
     retries: u64,
 ) -> Result<Admitted, Box<super::reply::OverBudget>> {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     let over = |limit| {
         Box::new(super::reply::OverBudget {
             units: plan.units,
@@ -174,7 +174,7 @@ pub(super) fn admit(
 /// never passes it. An unbounded plan (a source that may be judged in
 /// sections) keeps the whole cap for them.
 pub(super) fn within(max: u64, plan: Plan, retries: u64) -> Admitted {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     let at_most = if plan.bounded {
         plan.at_most.min(max)
     } else {
@@ -193,10 +193,10 @@ pub(super) fn within(max: u64, plan: Plan, retries: u64) -> Admitted {
 }
 
 /// An uncapped row of `plan` held to its own ceiling, its stated windows'
-/// ([`octocode_tools_shared::judgment::RequestCap::implicit`]); an unbounded
+/// ([`crate::judgment::RequestCap::implicit`]); an unbounded
 /// one states none and has none.
 pub(super) fn own_ceiling(plan: Plan, retries: u64) -> Admitted {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     Admitted {
         cap: plan
             .bounded

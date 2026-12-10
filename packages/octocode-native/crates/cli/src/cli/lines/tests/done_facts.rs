@@ -237,7 +237,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                     ]
                 }"#,
             ),
-            one(json_fixture(
+            one(published(json_fixture(
                 r#"{
                     "operation": "references",
                     "files": [
@@ -250,7 +250,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                         }
                     ]
                 }"#,
-            )),
+            ))),
         ),
         (
             ToolId::LocalFetch,
@@ -260,7 +260,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
                 }"#,
             ),
             one(
-                json!({"content":"4\tmod advisories;\n5\tmod answer;\n6\tmod commit;","totalLines":411,
+                json!({"content":fixture_rows("4\tmod advisories;\n5\tmod answer;\n6\tmod commit;"),"totalLines":411,
                 "pagination":{"unit":"lines","offset":0,"length":3},
                 "next":next("localFetch","cursor2.fetch-page")}),
             ),
@@ -403,19 +403,18 @@ pub(super) fn roots(text: &str) -> Vec<&str> {
 }
 
 /// Whether `leaf` is printed: as it is, as a path relative to a stated root,
-/// or a numbered source line (`N<TAB>text`) as the hit `N:text` or the
-/// context `N-text`.
+/// or a numbered source line (`N:text` a hit, `N-text` its context) as the
+/// hit `N:text` or the context `N-text`.
 fn printed(leaf: &str, text: &str) -> bool {
     text.contains(leaf)
         || roots(text).iter().any(|root| {
             leaf.strip_prefix(&format!("{root}/"))
                 .is_some_and(|relative| text.contains(relative))
         })
-        || leaf.split_once('\t').is_some_and(|(n, source)| {
-            n.bytes().all(|byte| byte.is_ascii_digit())
-                && [':', '-']
-                    .iter()
-                    .any(|sep| text.contains(&format!("{n}{sep}{source}")))
+        || octocode_runtime_base::response::numbered::numbered_row(leaf).is_some_and(|row| {
+            [':', '-']
+                .iter()
+                .any(|sep| text.contains(&format!("{}{sep}{}", row.line, row.text)))
         })
 }
 

@@ -1,44 +1,36 @@
-# GitHub 30: per-question baselines
+# GitHub research: per-question baselines (`20.4.0` local release build)
 
-Stored per-question numbers for every arm that answered the [30 GitHub questions](../../questions/github/README.md). A new Octocode version is compared against these rows, question by question ([METHOD.md](../../METHOD.md#compare-a-new-version)). Do not rerun these arms.
+Recorded per-question metrics and simultaneous 3-way blind `claude-opus-5-5` quality scores (`first` + `swap`) for the [30 GitHub research questions](../../questions/github/README.md). Local `v20.4.0+8cb37349` ran on **Claude Code `2.1.341`** (`2026-12-10`); reused `v19.1.0` and read-only `gh` CLI `2.96.0` baselines ran on **Claude Code `2.1.339`** (`2026-12-08`), all strictly 1-by-1 (`jobs: 1`, `warmup: true`). Because host versions differ (`2.1.341` vs `2.1.339`), cost/turn ratios across host versions are not directly comparable. Full analysis: **[COMPARISON.md](../rounds/20.4.0-2026-12-10/COMPARISON.md)**.
 
-| Column | Source | Run | Judge |
-|---|---|---|---|
-| v20 | `results/github30-v20-2026-10-29/metrics.json` | 2026-10-29, Octocode 20.2.0 CLI (binary SHA-256 `30c301e0…a073`, commit `cb94ad744` plus uncommitted tree), 1 pass, Sonnet 5.5 runner | Opus 5.5, blind beside gh-lean |
-| gh-lean | same folder, `baseline-gh-lean/` and `gh-lean-p1-Q*.jsonl` | answers 2026-10-09 (campaign `lean-vs-mcp-114934-2026-10-09`), 1 pass, Sonnet 5.5 runner | same Opus 5.5 judge, blind beside v20 |
-| v18, gh | `results/overview/per_question_summary.json` | 2026-08-07, Octocode v18.1.1 local build, 3 passes (values are 3-pass means) | gpt-5.5; each baseline judged in its own pair with v18, so v18's score is its mean across the pairs |
-
-Characters are model-in plus model-out per question. Correctness is 0–10. Raw answers are kept for v20 and gh-lean only.
-
-| Q | v20 chars | v20 correct | gh-lean chars | gh-lean correct | v18 chars | v18 correct | gh chars | gh correct |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Q1 | 4,160 | 10 | 2,759 | 10 | 14,697 | 9.78 | 19,773 | 10 |
-| Q2 | 8,710 | 10 | 1,607 | 9 | 19,159 | 10 | 731 | 9.67 |
-| Q3 | 9,465 | 9 | 6,775 | 10 | 9,586 | 10 | 7,921 | 10 |
-| Q4 | 29,302 | 9 | 6,775 | 7 | 26,201 | 9.22 | 131,764 | 8 |
-| Q5 | 26,241 | 9 | 23,548 | 8 | 48,933 | 9.56 | 151,486 | 9.33 |
-| Q6 | 14,005 | 10 | 2,117 | 9 | 14,593 | 8.67 | 42,905 | 10 |
-| Q7 | 11,338 | 10 | 4,298 | 9 | 8,761 | 9.89 | 9,072 | 10 |
-| Q8 | 4,525 | 10 | 2,502 | 10 | 14,574 | 10 | 23,947 | 10 |
-| Q9 | 13,738 | 10 | 4,180 | 10 | 16,399 | 9.67 | 55,362 | 9 |
-| Q10 | 16,713 | 10 | 5,263 | 7 | 12,246 | 9.89 | 13,200 | 9 |
-| Q11 | 15,675 | 9 | 7,859 | 9 | 25,508 | 9.89 | 93,021 | 10 |
-| Q12 | 4,047 | 10 | 5,671 | 10 | 17,036 | 9.56 | 82,360 | 9.33 |
-| Q13 | 18,705 | 10 | 8,572 | 10 | 19,547 | 10 | 10,644 | 7.33 |
-| Q14 | 9,091 | 10 | 3,167 | 10 | 7,596 | 9.89 | 10,390 | 10 |
-| Q15 | 10,311 | 10 | 5,467 | 10 | 7,378 | 9.89 | 4,893 | 10 |
-| Q16 | 4,152 | 10 | 3,527 | 10 | 10,731 | 9.78 | 23,578 | 9.67 |
-| Q17 | 9,700 | 10 | 9,242 | 5 | 15,109 | 8.22 | 232,760 | 7 |
-| Q18 | 8,895 | 10 | 2,923 | 10 | 12,772 | 9.56 | 12,178 | 10 |
-| Q19 | 17,361 | 10 | 7,236 | 10 | 16,525 | 9.33 | 179,627 | 10 |
-| Q20 | 14,780 | 10 | 7,634 | 7 | 15,816 | 10 | 48,996 | 10 |
-| Q21 | 44,166 | 9 | 17,939 | 8 | 65,468 | 6.25 | 297,100 | 10 |
-| Q22 | 27,576 | 7 | 4,615 | 10 | 53,622 | 8.22 | 12,611 | 10 |
-| Q23 | 10,723 | 10 | 9,429 | 10 | 17,085 | 7.78 | 212,408 | 7.33 |
-| Q24 | 14,482 | 10 | 6,465 | 10 | 16,067 | 9.78 | 70,767 | 7.33 |
-| Q25 | 18,143 | 9 | 13,919 | 9 | 15,775 | 8.67 | 17,807 | 8.33 |
-| Q26 | 6,632 | 9 | 3,823 | 9 | 16,594 | 8.33 | 66,256 | 9 |
-| Q27 | 6,662 | 9 | 4,416 | 6 | 7,930 | 9.22 | 8,780 | 9.67 |
-| Q28 | 46,834 | 8 | 11,801 | 6 | 62,423 | 7.22 | 1,472,374 | 9.33 |
-| Q29 | 25,221 | 10 | 25,567 | 8 | 41,495 | 9.56 | 100,557 | 9.33 |
-| Q30 | 16,343 | 10 | 8,243 | 9 | 33,689 | 9.89 | 32,215 | 9.67 |
+| Question | `v20.4.0` (12) score | `v20.4.0` (12) wall | `v20.4.0` (12) chars | `v20.4.0` (12) cost | `v19.1.0` (8) score | `v19.1.0` (8) wall | `v19.1.0` (8) chars | `v19.1.0` (8) cost | `gh` CLI score | `gh` CLI wall | `gh` CLI chars | `gh` CLI cost | `v20` (`github` 6) score / cost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Next.js route-regex result](../../questions/github/Q1.md) | `10` | `9.2s` | `6,457` | `$0.0367` | `8` | `14.2s` | `6,478` | `$0.0404` | `9` | `12.9s` | `2,411` | `$0.0263` | `10` / `$0.0295` |
+| [Repository discovery and bounded absence](../../questions/github/Q2.md) | `10` | `44.3s` | `49,339` | `$0.1956` | `7` | `23.9s` | `8,866` | `$0.0640` | `6.5` | `22.9s` | `499` | `$0.0350` | `9.5` / `$0.1429` |
+| [Flask route history](../../questions/github/Q3.md) | `10` | `24.9s` | `14,535` | `$0.0788` | `10` | `15.3s` | `7,529` | `$0.0450` | `9` | `15.7s` | `3,992` | `$0.0280` | `10` / `$0.0856` |
+| [Axios redirect implementation across repositories](../../questions/github/Q4.md) | `10` | `28.8s` | `28,139` | `$0.1092` | `5.5` | `24.6s` | `15,929` | `$0.0742` | `7.5` | `19.7s` | `5,929` | `$0.0339` | `10` / `$0.1162` |
+| [Vue hydration diff review](../../questions/github/Q5.md) | `9` | `70.1s` | `90,742` | `$0.3128` | `10` | `28.7s` | `45,694` | `$0.1221` | `10` | `32.2s` | `22,120` | `$0.0790` | `10` / `$0.2759` |
+| [Express router cross-repository trace](../../questions/github/Q6.md) | `10` | `30.7s` | `18,702` | `$0.1063` | `9` | `20.7s` | `10,911` | `$0.0606` | `7.5` | `17.6s` | `1,838` | `$0.0240` | `10` / `$0.0749` |
+| [Zustand's Next.js integration contract](../../questions/github/Q7.md) | `10` | `24.2s` | `7,956` | `$0.0685` | `8` | `15.3s` | `12,235` | `$0.0521` | `8` | `13.7s` | `2,440` | `$0.0244` | `10` / `$0.0649` |
+| [VS Code keybinding dispatch](../../questions/github/Q8.md) | `10` | `18.2s` | `8,443` | `$0.0587` | `9` | `17.6s` | `6,460` | `$0.0415` | `10` | `16.9s` | `1,788` | `$0.0260` | `10` / `$0.0510` |
+| [Fastify lifecycle contract](../../questions/github/Q9.md) | `10` | `16.5s` | `12,734` | `$0.0576` | `8` | `16.3s` | `9,344` | `$0.0439` | `8` | `8.9s` | `3,272` | `$0.0186` | `10` / `$0.0692` |
+| [Axios repository and Node entry chain](../../questions/github/Q10.md) | `10` | `25.9s` | `13,861` | `$0.0840` | `8` | `20.6s` | `11,488` | `$0.0629` | `8` | `22.6s` | `3,652` | `$0.0347` | `10` / `$0.0947` |
+| [Esbuild JavaScript-to-Go service boundary](../../questions/github/Q11.md) | `10` | `33.2s` | `40,087` | `$0.1563` | `7.5` | `29.7s` | `19,170` | `$0.0938` | `9.5` | `16.4s` | `3,697` | `$0.0298` | `10` / `$0.1775` |
+| [Stream and EventEmitter wiring](../../questions/github/Q12.md) | `10` | `22.6s` | `9,315` | `$0.0626` | `8` | `22.2s` | `10,739` | `$0.0601` | `8.5` | `15.3s` | `2,538` | `$0.0278` | `10` / `$0.0753` |
+| [Redis security issue and fix PR](../../questions/github/Q13.md) | `10` | `21.0s` | `19,722` | `$0.0855` | `10` | `22.4s` | `19,757` | `$0.0701` | `10` | `29.9s` | `12,163` | `$0.0567` | `9` / `$0.1164` |
+| [Vitest’s dependency on Vite](../../questions/github/Q14.md) | `9` | `10.0s` | `4,143` | `$0.0326` | `1.5` | `15.2s` | `6,703` | `$0.0402` | `9` | `11.0s` | `726` | `$0.0173` | `10` / `$0.0299` |
+| [Hono JSX array component PR](../../questions/github/Q15.md) | `9` | `28.0s` | `28,998` | `$0.1180` | `8` | `19.1s` | `18,221` | `$0.0650` | `9` | `23.1s` | `11,356` | `$0.0488` | `9` / `$0.0934` |
+| [ESLint parser dependency chain](../../questions/github/Q16.md) | `10` | `14.8s` | `4,288` | `$0.0488` | `7.5` | `21.2s` | `10,063` | `$0.0549` | `7.5` | `15.7s` | `2,776` | `$0.0261` | `10` / `$0.0425` |
+| [Next.js fetch request memoization](../../questions/github/Q17.md) | `10` | `68.6s` | `18,015` | `$0.1362` | `8` | `30.3s` | `12,010` | `$0.0723` | `9.5` | `20.1s` | `7,275` | `$0.0395` | `10` / `$0.1344` |
+| [Vite dependency-section membership](../../questions/github/Q18.md) | `10` | `26.6s` | `16,533` | `$0.0786` | `10` | `22.1s` | `7,172` | `$0.0538` | `10` | `16.3s` | `2,033` | `$0.0295` | `10` / `$0.0981` |
+| [Node child-process async and sync paths](../../questions/github/Q19.md) | `9.5` | `41.9s` | `45,231` | `$0.1901` | `7` | `29.1s` | `14,106` | `$0.0787` | `9.5` | `26.6s` | `5,196` | `$0.0486` | `10` / `$0.1756` |
+| [Actions toolkit exec output path](../../questions/github/Q20.md) | `10` | `25.7s` | `22,449` | `$0.0978` | `10` | `25.9s` | `13,536` | `$0.0733` | `10` | `16.2s` | `5,625` | `$0.0333` | `10` / `$0.0905` |
+| [LangChain createAgent flow and graph](../../questions/github/Q21.md) | `10` | `61.9s` | `69,268` | `$0.2578` | `9` | `41.6s` | `66,878` | `$0.2103` | `9` | `35.4s` | `17,815` | `$0.0851` | `10` / `$0.2319` |
+| [Axios release-range compare](../../questions/github/Q22.md) | `10` | `26.2s` | `20,079` | `$0.0971` | `7` | `16.6s` | `9,394` | `$0.0490` | `9` | `17.4s` | `7,354` | `$0.0383` | `10` / `$0.0779` |
+| [Linux write() syscall to VFS dispatch flow](../../questions/github/Q23.md) | `10` | `52.8s` | `13,250` | `$0.1275` | `9` | `20.2s` | `11,677` | `$0.0684` | `10` | `17.5s` | `5,739` | `$0.0402` | `10` / `$0.1208` |
+| [Axios buildFullPath blast radius](../../questions/github/Q24.md) | `10` | `42.9s` | `20,746` | `$0.1247` | `8` | `19.6s` | `7,789` | `$0.0519` | `8` | `24.8s` | `4,394` | `$0.0438` | `9` / `$0.0926` |
+| [Axios PR selected-patch and review thread](../../questions/github/Q25.md) | `10` | `41.4s` | `31,582` | `$0.1480` | `9` | `21.9s` | `13,596` | `$0.0662` | `8.5` | `25.7s` | `12,519` | `$0.0537` | `10` / `$0.1346` |
+| [Zustand documentation surface](../../questions/github/Q26.md) | `10` | `42.0s` | `26,383` | `$0.1529` | `2` | `24.9s` | `5,013` | `$0.0535` | `8` | `20.1s` | `3,611` | `$0.0336` | `10` / `$0.1224` |
+| [React Query public API surface](../../questions/github/Q27.md) | `10` | `44.9s` | `34,884` | `$0.1667` | `7` | `20.0s` | `4,821` | `$0.0410` | `8` | `19.5s` | `4,456` | `$0.0388` | `10` / `$0.1345` |
+| [Hermes agent memory management](../../questions/github/Q28.md) | `9` | `210.2s` | `131,071` | `$0.4398` | `7` | `34.2s` | `47,724` | `$0.1380` | `4.5` | `29.2s` | `11,286` | `$0.0561` | `10` / `$0.4107` |
+| [MCP HTTP transport authorization flow](../../questions/github/Q29.md) | `10` | `42.0s` | `61,523` | `$0.1876` | `7` | `22.7s` | `17,135` | `$0.0719` | `9` | `32.4s` | `14,413` | `$0.0774` | `10` / `$0.1581` |
+| [Chromium inter-process communication](../../questions/github/Q30.md) | `10` | `60.1s` | `91,456` | `$0.2899` | `5.5` | `29.8s` | `13,363` | `$0.0616` | `7.5` | `18.0s` | `4,648` | `$0.0317` | `10` / `$0.2236` |

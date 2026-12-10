@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod continuation;
+mod depth;
 mod directory;
 mod empty_outline;
 mod left_out;
@@ -64,8 +65,23 @@ pub(crate) mod ast_search_query_symbols {
             .scan_offset
             .map_or(0, |offset| saturating_u32(offset.get()))
     }
-    pub(crate) fn page(query: &AstSearchQuerySymbols) -> u32 {
-        saturating_u32(query.page.get())
+    /// The declaration levels the outline lists before the rest
+    /// ([`super::depth`]); `None`: every level.
+    pub(crate) fn max_depth(query: &AstSearchQuerySymbols) -> Option<usize> {
+        query
+            .max_depth
+            .map(|depth| octocode_engine::num::saturating_usize(depth.get()))
+    }
+    /// The outline row a page starts at (`rowOffset`; 0: the first),
+    /// members counted.
+    pub(crate) fn row_offset(query: &AstSearchQuerySymbols) -> usize {
+        query.row_offset.map_or(0, |offset| {
+            octocode_engine::num::saturating_usize(offset.get())
+        })
+    }
+    /// The query continues a page before it: its snapshot binds the outline.
+    pub(crate) fn continues(query: &AstSearchQuerySymbols) -> bool {
+        query.row_offset.is_some()
     }
     pub(crate) fn snapshot(query: &AstSearchQuerySymbols) -> Option<&str> {
         query.snapshot.as_deref().map(String::as_str)
@@ -137,13 +153,13 @@ fn run_symbols(
     if let Some(unknown) = q
         .symbol_kinds
         .iter()
-        .find(|kind| !octocode_engine::signatures::DECLARATION_KINDS.contains(&kind.as_str()))
+        .find(|kind| !octocode_syntax::signatures::DECLARATION_KINDS.contains(&kind.as_str()))
     {
         return Err(ToolError::new(
             ErrorCode::InvalidInput,
             format!(
                 "Unknown declaration kind \"{unknown}\". Use one of: {}.",
-                octocode_engine::signatures::DECLARATION_KINDS.join(", ")
+                octocode_syntax::signatures::DECLARATION_KINDS.join(", ")
             ),
         ));
     }
@@ -166,7 +182,7 @@ fn run_symbols(
     // A window past the first: the files before it are the ones the windows
     // before it outlined, or its `scanOffset` counts other files.
     let before = continuation.listed_before(q);
-    if ast_search_query_symbols::page(q) <= 1
+    if !ast_search_query_symbols::continues(q)
         && before.is_some()
         && ast_search_query_symbols::snapshot(q).is_some_and(|pin| Some(pin) != before.as_deref())
     {

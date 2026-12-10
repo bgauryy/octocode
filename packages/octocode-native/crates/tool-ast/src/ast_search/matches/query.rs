@@ -8,12 +8,15 @@ use serde_json::Value;
 use serde_json::json;
 use std::num::NonZeroU64;
 
-/// How a continuation of a match page moves its query: to the next page of
-/// its matches, or past the files a scan window evaluated.
+/// How a continuation of a match page moves its query: to the row its next
+/// page starts at (a match, or a file in the file views), or past the files
+/// a scan window evaluated, either before the walk listed a row (its first
+/// page is still to come: `limit` stays) or after.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Move {
-    Page(u64),
+    Row(u64),
     ScanWindow(u64),
+    NextWindow(u64),
 }
 
 /// A `match` query in its content or summary view.
@@ -60,8 +63,8 @@ impl RulePattern {
 
     /// The pattern as the engine reads it; `None` for a value that is
     /// neither text nor a `{context, selector}` object.
-    pub(super) fn written(&self) -> Option<octocode_engine::structural::WrittenPattern<'_>> {
-        use octocode_engine::structural::WrittenPattern;
+    pub(super) fn written(&self) -> Option<octocode_syntax::structural::WrittenPattern<'_>> {
+        use octocode_syntax::structural::WrittenPattern;
         match &self.pattern {
             Value::String(text) => Some(WrittenPattern::Text(text)),
             pattern => Some(WrittenPattern::Context {
@@ -213,11 +216,19 @@ impl<'a> MatchQuery<'a> {
     pub fn result_view(self) -> Option<String> {
         either_form!(self, view => Some(view.to_string()))
     }
-    pub fn page(self) -> u32 {
-        either_form!(self, page => saturating_u32(page.get()))
+    /// The walk's row a page starts at (`rowOffset`; 0: the first): a
+    /// match in view content, a file in the file views.
+    pub fn row_offset(self) -> u64 {
+        either_form!(self, row_offset => row_offset.map_or(0, NonZeroU64::get))
     }
-    /// Rows per page (`limit`): matches in view content, files in the
-    /// file views; `None` cuts pages by the budget alone.
+    /// The query continues a page before it (a later page, not a scan
+    /// window's first): its snapshot binds the scan it reads.
+    pub fn continues(self) -> bool {
+        either_form!(self, row_offset => row_offset.is_some())
+    }
+    /// Rows on page 1 (`limit`): matches in view content, files in the file
+    /// views; a later page fills the budget, so a continuation drops it
+    /// ([`Self::moved`]). `None` cuts pages by the budget alone.
     pub fn limit(self) -> Option<usize> {
         either_form!(self, limit => limit.map(|limit| octocode_engine::num::saturating_usize(limit.get())))
     }
@@ -236,18 +247,24 @@ impl<'a> MatchQuery<'a> {
     /// for a scan window to what the windows before it listed; `None` when
     /// `snapshot` is no valid token.
     pub(super) fn moved(self, to: Move, snapshot: &str) -> Option<AstSearchQuery> {
+        let snapshot = Some(snapshot.parse().ok()?);
+        // A page after the walk's first fills the budget: `limit` sized
+        // page 1 only.
         macro_rules! moved {
             ($query:expr, $variant:path) => {{
                 let mut query = $query.clone();
+                query.snapshot = snapshot;
                 match to {
-                    Move::Page(page) => {
-                        query.page = NonZeroU64::new(page)?;
-                        query.snapshot = Some(snapshot.parse().ok()?);
+                    Move::Row(row) => {
+                        query.limit = None;
+                        query.row_offset = Some(NonZeroU64::new(row)?);
                     }
-                    Move::ScanWindow(offset) => {
-                        query.page = NonZeroU64::MIN;
+                    Move::ScanWindow(offset) | Move::NextWindow(offset) => {
+                        if matches!(to, Move::NextWindow(_)) {
+                            query.limit = None;
+                        }
+                        query.row_offset = None;
                         query.scan_offset = Some(NonZeroU64::new(offset)?);
-                        query.snapshot = Some(snapshot.parse().ok()?);
                     }
                 }
                 Some($variant(query))

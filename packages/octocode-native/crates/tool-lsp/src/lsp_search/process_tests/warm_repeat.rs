@@ -62,7 +62,7 @@ process.stdin.on('data', (d) => {
 fn repeated_references_ask_again_without_the_cold_retry_and_read_each_file_once() {
     use crate::lsp_search::ops::Operation;
     use crate::lsp_search::source::SourceCache;
-    use octocode_engine::lsp::client::{RESPONSE_SCOPE, ResponseScope, SnippetReadPolicy};
+    use octocode_lsp::client::{RESPONSE_SCOPE, ResponseScope, SnippetReadPolicy};
     use octocode_runtime_base::execution::cancel::NeverCancel;
     use serde_json::json;
     use std::sync::Arc;
@@ -98,7 +98,7 @@ fn repeated_references_ask_again_without_the_cold_retry_and_read_each_file_once(
         .insert("PATH".to_owned(), std::env::var("PATH").unwrap_or_default());
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     let path = root.join("a.ts").to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     let query = serde_json::from_value(json!({
         "operation":"references", "path":uri, "symbolName":"foo", "line":1
     }))

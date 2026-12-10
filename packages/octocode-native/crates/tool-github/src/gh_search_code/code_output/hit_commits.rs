@@ -67,8 +67,9 @@ pub(in crate::gh_search_code) fn requested_ref(query: &GhSearchCodeQuery) -> Opt
         .filter(|branch| !branch.is_empty())
 }
 
-/// The commit a ref search's hits are verified at, resolved alongside the
-/// index search. Default-branch searches use the index's commits instead.
+/// The commit a ref search's hits are verified at, resolved before the
+/// index search is sent (a ref that does not resolve spends no code search).
+/// Default-branch searches use the index's commits instead.
 pub(in crate::gh_search_code) async fn line_commit(
     provider: &octocode_github::GitHubProvider,
     query: &GhSearchCodeQuery,

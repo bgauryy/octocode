@@ -585,5 +585,41 @@ pub fn string_body_units(text: &str) -> usize {
     string_size(text, true) - 2
 }
 
+/// Decimal digits of `n` (`0` is `1` digit) without heap allocation.
+pub const fn decimal_digits(n: usize) -> usize {
+    if n == 0 { 1 } else { n.ilog10() as usize + 1 }
+}
+
+struct BoundedChars {
+    count: usize,
+    limit: usize,
+}
+
+impl Write for BoundedChars {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &byte in bytes {
+            if byte & 0xc0 != 0x80 {
+                if self.count >= self.limit {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero));
+                }
+                self.count += 1;
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serialized JSON Unicode scalar (`char`) count of `value` when `<= limit`,
+/// or `None` once serialization exceeds `limit` or fails.
+pub fn serialized_chars_at_most(value: &(impl Serialize + ?Sized), limit: usize) -> Option<usize> {
+    let mut writer = BoundedChars { count: 0, limit };
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(writer.count)
+}
+
 #[cfg(test)]
 mod tests;

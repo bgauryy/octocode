@@ -46,3 +46,52 @@ fn person_names_reject_syntax() {
         assert!(validate_person_name("author", good).is_ok(), "{good}");
     }
 }
+
+#[test]
+fn unquoted_search_keyword_strips_outer_closed_phrase_quotes_and_whitespace() {
+    assert_eq!(
+        unquoted_search_keyword("  \"exact phrase\"  "),
+        "exact phrase"
+    );
+    assert_eq!(unquoted_search_keyword("  plain  "), "plain");
+    assert_eq!(
+        unquoted_search_keyword("\"name\": \"ws\""),
+        "\"name\": \"ws\""
+    );
+    assert_eq!(unquoted_search_keyword("\"\""), "\"\"");
+}
+
+/// ANDed terms in any order are one search: one spelling, so one request.
+/// A query whose meaning hangs on order (an operator, a group) or that
+/// does not parse into whole terms is sent as written.
+#[test]
+fn anded_terms_are_sent_in_one_order() {
+    let terms = [
+        "alpha",
+        "\"beta \\\"gamma\\\" delta\"",
+        "path:\"a b\"",
+        "-skip",
+        "repo:o/r",
+    ];
+    let spellings = [
+        [0, 1, 2, 3, 4],
+        [4, 3, 2, 1, 0],
+        [2, 0, 4, 1, 3],
+        [1, 4, 0, 3, 2],
+    ]
+    .map(|order| order.map(|at| terms[at]).join(" "));
+    let canonical = canonical_terms(&spellings[0]);
+    for spelling in &spellings {
+        assert_eq!(canonical_terms(spelling), canonical, "{spelling}");
+        assert_eq!(canonical_terms(&format!("  {spelling}  ")), canonical);
+    }
+    for term in terms {
+        assert!(
+            canonical.contains(term),
+            "{term} stays whole in {canonical}"
+        );
+    }
+    for as_written in ["b OR a", "b NOT a", "b and a", "(b a) c", "b \"open a"] {
+        assert_eq!(canonical_terms(as_written), as_written);
+    }
+}

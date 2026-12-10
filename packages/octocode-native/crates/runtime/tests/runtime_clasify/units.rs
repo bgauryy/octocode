@@ -275,7 +275,7 @@ async fn merged_search_windows_share_one_request_each_hit_with_its_own_window() 
     .expect("search")
     .structured_content
     .into_value();
-    let rows = &search["results"][0]["data"]["files"][0]["matches"];
+    let rows = &crate::support::hit_objects(&search)["results"][0]["data"]["files"][0]["matches"];
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{search}");
     let hits = rows[0]["matchedLines"]
         .as_array()
@@ -420,6 +420,54 @@ async fn a_tools_next_page_is_the_rows_next_page() {
         one.iter().all(|key| !two.contains(key)),
         "{first}\n{second}"
     );
+    runtime.close().await;
+}
+
+/// A continued walk is the same call: its cursor keeps the call's goal, so
+/// the judge of every page reads it, and the reasoning reaches none.
+#[tokio::test]
+async fn a_tools_next_page_judges_under_the_calls_goal() {
+    let server = keeper().await;
+    let workspace = Workspace::new();
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        workspace.write(file, dense());
+    }
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    let query = json_fixture(r#"{"path": ".", "matchString": ["needle"], "limit": 1}"#);
+    let call = json!({
+        "mainGoal": "Find the entries to keep",
+        "reasoning": "belief-two-are-kept",
+        "queries": [rows_row("localSearch", query, "details")],
+    });
+    let first = crate::support::Run::run(&runtime, "goal-first".into(), "clasify".into(), call)
+        .await
+        .expect("first page")
+        .structured_content
+        .into_value();
+    let next = &first["next"];
+    assert_eq!(next["tool"], "clasify", "{first}");
+    let judged = sent(&server).await.len();
+    crate::support::Run::run(
+        &runtime,
+        "goal-next".into(),
+        "clasify".into(),
+        next["input"].clone(),
+    )
+    .await
+    .expect("next page");
+    let requests = sent(&server).await;
+    assert!(
+        requests.len() > judged,
+        "the next page is judged: {requests:#?}"
+    );
+    for request in &requests {
+        let text = request["state"].to_string();
+        assert!(text.contains("Goal: Find the entries to keep"), "{request}");
+        assert!(
+            !request.to_string().contains("belief-two-are-kept"),
+            "{request}"
+        );
+    }
     runtime.close().await;
 }
 

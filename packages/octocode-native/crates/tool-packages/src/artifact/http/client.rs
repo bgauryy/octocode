@@ -2,14 +2,15 @@
 use super::super::util::invalid;
 use super::super::{ArtifactError, ReleaseTags};
 use super::{ArtifactHttp, ArtifactHttpRequest, ArtifactHttpResponse, BodySink, DnsPin};
-use crate::artifact::CallShare;
 use crate::artifact::query::artifact_type;
+use crate::artifact::{CallShare, Shared, SharedBody};
 use octocode_contract_types::ArtifactType;
 use octocode_github::{
-    Partition, ProviderAnswer, ProviderErrorKind, Reuse, SavedAnswer, SavedAnswers, worth_keeping,
+    AnswerBody, Partition, ProviderAnswer, ProviderErrorKind, Reuse, SEARCH_REUSE_WINDOW,
+    SavedAnswer, SavedAnswers, worth_keeping,
 };
 use octocode_io::budget::RequestBudget;
-use octocode_runtime_base::providers::saved_answers::ReusedSince;
+use octocode_providers::saved_answers::ReusedSince;
 use secrecy::SecretString;
 use url::Url;
 
@@ -22,6 +23,164 @@ pub(crate) struct RegistryClient<'a> {
     pub reused: &'a ReusedSince,
     /// The reads this call's rows share ([`CallShare`]); `None` shares none.
     pub share: Option<&'a CallShare>,
+    /// How long the registry answers this call read stand.
+    pub lifetime: RegistryLifetime,
+}
+
+/// How long the registry answers a call read still stand on the lifetime
+/// their registry stated (`max-age`): until the earliest of them expires,
+/// none once one stands on no stated lifetime. What is derived from those
+/// answers, a release tag found missing, stands no longer
+/// ([`RegistryClient::absent_lifetime`]).
+#[derive(Default)]
+pub(crate) struct RegistryLifetime(std::sync::Mutex<Option<u64>>);
+
+impl RegistryLifetime {
+    /// A registry answer this call read stands `left` longer from now
+    /// (`None`: on no stated lifetime).
+    pub(crate) fn stands(&self, left: Option<std::time::Duration>) {
+        let now = now_millis();
+        let until = left.map_or(now, |left| {
+            now.saturating_add(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+        });
+        let mut earliest = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *earliest = Some(earliest.map_or(until, |earliest| earliest.min(until)));
+    }
+
+    /// How long from now every registry answer this call read still stands;
+    /// `None` when one no longer does, or none was read.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts the registry's stated lifetime in Unix milliseconds, not a work limit"
+        )
+    )]
+    fn left(&self) -> Option<std::time::Duration> {
+        let earliest = (*self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let left = earliest.checked_sub(now_millis())?;
+        (left > 0).then(|| std::time::Duration::from_millis(left))
+    }
+}
+
+/// How a kept registry answer may answer a later read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reread {
+    /// On the lifetime the registry stated, or a validator it confirms; an
+    /// answer that states neither answers within [`SEARCH_REUSE_WINDOW`] of
+    /// being observed, disclosed ([`Reuse::Window`]), as a search does.
+    Registry,
+    /// A count (weekly downloads): within [`SEARCH_REUSE_WINDOW`] of being
+    /// observed whatever freshness it states, disclosed. npm's CDN serves its
+    /// counts with an `Age` past their own `max-age`, so no stated lifetime
+    /// ever lets one answer again, and a validator would ask every call.
+    Counts,
+}
+
+impl Reread {
+    fn reuse(self, kept: &SavedAnswer, now_ms: u64) -> Reuse {
+        let reuse = kept.reuse(false, Some(SEARCH_REUSE_WINDOW), now_ms);
+        match (self, &reuse) {
+            (Self::Counts, Reuse::Ask(..) | Reuse::Spent) if kept.allows_stale() => {
+                match kept.search_reuse(SEARCH_REUSE_WINDOW, now_ms) {
+                    Reuse::Window => Reuse::Window,
+                    _ => reuse,
+                }
+            }
+            _ => reuse,
+        }
+    }
+}
+
+/// A view a read takes of a registry document ([`super::super::view`]):
+/// only what its rows read. What is kept of a document read through a view
+/// is that view, under its `name`: a large document is kept as the little a
+/// row reads of it and decoded once, and a kept view never answers a read
+/// of the whole document or of another view.
+#[derive(Clone, Copy)]
+pub(crate) struct View {
+    pub(crate) name: &'static str,
+    pub(crate) decode: fn(&[u8]) -> Option<serde_json::Value>,
+}
+
+/// A registry answer as [`RegistryClient::answer`] got it.
+pub(crate) struct Answered {
+    pub status: u16,
+    pub body: Body,
+    /// Where a body the registry just sent is kept (scope, identity); `None`
+    /// for a kept answer.
+    fetched: Option<(String, String)>,
+    /// The view of a 2xx body just sent, read through a [`View`]; `None`
+    /// when it did not decode, or for a kept answer (a kept view's body is
+    /// the view).
+    viewed: Option<serde_json::Value>,
+}
+
+impl Answered {
+    fn kept(kept: SavedAnswer) -> Self {
+        Self {
+            status: kept.answer.status,
+            body: Body::Kept(Box::new(kept)),
+            fetched: None,
+            viewed: None,
+        }
+    }
+}
+
+/// An answer's body: kept, or just sent, shared with the call's other
+/// askers and with the answer kept from it ([`Shared`]).
+pub(crate) enum Body {
+    /// Boxed: a saved answer carries its headers and request beside the body.
+    Kept(Box<SavedAnswer>),
+    Sent(SharedBody),
+}
+
+impl Body {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Kept(kept) => kept.answer.body.as_bytes(),
+            Self::Sent(body) => body.bytes(),
+        }
+    }
+}
+
+/// Whether an answer of `status` with `headers` is worth keeping: a 200
+/// something can vouch for later (a lifetime, a validator, or
+/// [`SEARCH_REUSE_WINDOW`] when it states neither), or a 404 or 410 the
+/// registry itself states a lifetime for (deps.dev and npm do).
+fn keepable(status: u16, headers: &[(String, String)]) -> bool {
+    match status {
+        200 => worth_keeping(headers, false, Some(SEARCH_REUSE_WINDOW)),
+        404 | 410 => stated_lifetime(headers).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether [`SEARCH_REUSE_WINDOW`] is what lets an answer with `headers`
+/// answer again: it states no lifetime and no validator.
+fn window_applies(headers: &[(String, String)]) -> bool {
+    !worth_keeping(headers, false, None)
+}
+
+/// How much of [`SEARCH_REUSE_WINDOW`] `kept` has left at `now_ms`.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Converts the recorded receipt timestamp in Unix milliseconds, not a work limit"
+    )
+)]
+fn window_left(kept: &SavedAnswer, now_ms: u64) -> Option<std::time::Duration> {
+    let age = std::time::Duration::from_millis(now_ms.saturating_sub(kept.observed_ms));
+    SEARCH_REUSE_WINDOW
+        .checked_sub(age)
+        .filter(|left| !left.is_zero())
 }
 
 #[cfg(test)]
@@ -37,11 +196,20 @@ impl<'a> RegistryClient<'a> {
             answers: None,
             reused: &NOT_REUSED,
             share: None,
+            lifetime: RegistryLifetime::default(),
         }
     }
 }
 
 impl RegistryClient<'_> {
+    /// How long a release tag GitHub found missing may be kept missing: as
+    /// long as the registry answers that named the release stand
+    /// ([`RegistryLifetime`]), so a tag pushed since is found once they are
+    /// asked again.
+    pub(crate) fn absent_lifetime(&self) -> Option<std::time::Duration> {
+        self.lifetime.left()
+    }
+
     /// Decode a current JSON answer. DNS pins and credentials belong to this
     /// request, and no answer survives its execution scope.
     pub(crate) async fn json(
@@ -60,14 +228,39 @@ impl RegistryClient<'_> {
             dns_pin,
             validator: None,
         };
-        self.read(artifact_type, request, not_found_is_empty, |bytes| {
+        self.read(
+            artifact_type,
+            request,
+            not_found_is_empty,
+            Reread::Registry,
+            |bytes| serde_json::from_slice(bytes).ok(),
+        )
+        .await
+    }
+
+    /// A count the registry publishes (downloads): answers again within
+    /// [`SEARCH_REUSE_WINDOW`] of being observed whatever freshness it states
+    /// ([`Reread::Counts`]), as a search does.
+    pub(crate) async fn counts(
+        &self,
+        artifact_type: ArtifactType,
+        url: Url,
+    ) -> Result<Option<serde_json::Value>, ArtifactError> {
+        let request = ArtifactHttpRequest {
+            url,
+            accept: super::JSON,
+            authorization: None,
+            dns_pin: None,
+            validator: None,
+        };
+        self.read(artifact_type, request, true, Reread::Counts, |bytes| {
             serde_json::from_slice(bytes).ok()
         })
         .await
     }
 
-    /// Decode only the selected representation, without constructing a full
-    /// packument when the caller needs its version list.
+    /// Only the `view` a caller reads of a document, decoded without
+    /// building the rest, and kept as that view ([`View`]).
     pub(crate) async fn json_view(
         &self,
         artifact_type: ArtifactType,
@@ -76,7 +269,7 @@ impl RegistryClient<'_> {
         authorization: Option<SecretString>,
         dns_pin: Option<DnsPin>,
         accept: &'static str,
-        view: fn(&[u8]) -> Option<serde_json::Value>,
+        view: View,
     ) -> Result<Option<serde_json::Value>, ArtifactError> {
         let request = ArtifactHttpRequest {
             url,
@@ -85,8 +278,30 @@ impl RegistryClient<'_> {
             dns_pin,
             validator: None,
         };
-        self.read(artifact_type, request, not_found_is_empty, view)
-            .await
+        let Answered {
+            status,
+            body,
+            fetched,
+            viewed,
+        } = self.answer(request, Reread::Registry, Some(view)).await?;
+        match status {
+            200..=299 => {}
+            404 if not_found_is_empty => return Ok(None),
+            status => return Err(registry_error(artifact_type, status, body.bytes())),
+        }
+        let value = match (viewed, &body) {
+            (Some(value), _) => Some(value),
+            // What is kept of a view is the view itself.
+            (None, Body::Kept(_)) => serde_json::from_slice(body.bytes()).ok(),
+            // The view could not read what was just sent ([`Self::answer`]).
+            (None, Body::Sent(_)) => None,
+        };
+        value.map(Some).ok_or_else(|| {
+            if let (Some(store), Some((scope, identity))) = (self.answers, fetched) {
+                store.forget(&scope, &identity);
+            }
+            invalid(artifact_type)
+        })
     }
 
     pub(crate) async fn text(
@@ -102,34 +317,89 @@ impl RegistryClient<'_> {
             dns_pin: None,
             validator: None,
         };
-        self.read(artifact_type, request, not_found_is_empty, |bytes| {
-            std::str::from_utf8(bytes).ok().map(str::to_owned)
-        })
+        self.read(
+            artifact_type,
+            request,
+            not_found_is_empty,
+            Reread::Registry,
+            |bytes| std::str::from_utf8(bytes).ok().map(str::to_owned),
+        )
         .await
     }
 
+    /// A decoded answer to `request`: a kept one when it may answer again
+    /// ([`Self::answer`]), else the registry's.
     async fn read<T>(
         &self,
         artifact_type: ArtifactType,
         request: ArtifactHttpRequest,
         not_found_is_empty: bool,
+        reread: Reread,
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Result<Option<T>, ArtifactError> {
-        let kept = self.kept(&request);
+        let Answered {
+            status,
+            body,
+            fetched,
+            ..
+        } = self.answer(request, reread, None).await?;
+        match status {
+            200..=299 => {}
+            404 if not_found_is_empty => return Ok(None),
+            status => return Err(registry_error(artifact_type, status, body.bytes())),
+        }
+        decode(body.bytes()).map(Some).ok_or_else(|| {
+            // A successful replacement supersedes the old representation even
+            // when its body cannot be decoded by this caller.
+            if let (Some(store), Some((scope, identity))) = (self.answers, fetched) {
+                store.forget(&scope, &identity);
+            }
+            invalid(artifact_type)
+        })
+    }
+
+    /// The answer to `request`, whatever its status: a kept one when it may
+    /// answer again (the origin's lifetime, a validator the origin confirmed,
+    /// or, for an answer that states neither, [`SEARCH_REUSE_WINDOW`],
+    /// disclosed), else the registry's, kept for a later read when something
+    /// can vouch for it ([`Self::keep`]).
+    pub(crate) async fn answer(
+        &self,
+        request: ArtifactHttpRequest,
+        reread: Reread,
+        view: Option<View>,
+    ) -> Result<Answered, ArtifactError> {
+        let scope = request_scope(&request);
+        let identity = match view {
+            Some(view) => format!("{}\nview {}", request_identity(&request), view.name),
+            None => request_identity(&request),
+        };
+        let mut kept = self.kept(&scope, &identity);
         let mut request = request;
-        if let Some(kept) = &kept {
-            match kept.reuse(false, None, now_millis()) {
-                Reuse::Pinned | Reuse::Fresh | Reuse::Window => {
-                    return decode(kept.answer.body.as_bytes())
-                        .map(Some)
-                        .ok_or_else(|| invalid(artifact_type));
+        if let Some(saved) = kept.take() {
+            let now = now_millis();
+            let success = (200..300).contains(&saved.answer.status);
+            match reread.reuse(&saved, now) {
+                Reuse::Pinned | Reuse::Fresh => {
+                    if success {
+                        self.lifetime.stands(saved.fresh_for(now));
+                    }
+                    return Ok(Answered::kept(saved));
                 }
-                Reuse::Ask(name, value) => request.validator = Some((name, value)),
-                Reuse::Spent => {}
+                Reuse::Window => {
+                    self.reused.record(saved.observed_ms);
+                    if success {
+                        self.lifetime.stands(window_left(&saved, now));
+                    }
+                    return Ok(Answered::kept(saved));
+                }
+                Reuse::Ask(name, value) => {
+                    request.validator = Some((name, value));
+                    kept = Some(saved);
+                }
+                Reuse::Spent => kept = Some(saved),
             }
         }
-        let scope = request_scope(&request);
-        let identity = request_identity(&request);
         let response = match self.share {
             Some(share) => {
                 let validator = request
@@ -140,96 +410,125 @@ impl RegistryClient<'_> {
                 let key = format!("{scope}\n{identity}\n{validator}");
                 share
                     .requests
-                    .once(key, self.http.get(request, self.budget))
+                    .once(key, async {
+                        self.http.get(request, self.budget).await.map(Shared::from)
+                    })
                     .await?
             }
-            None => self.http.get(request, self.budget).await?,
+            None => Shared::from(self.http.get(request, self.budget).await?),
         };
         let status = response.status;
         if status == 304
             && let Some(mut kept) = kept
         {
-            kept.confirm(&response.headers, now_millis());
-            let decoded = decode(kept.answer.body.as_bytes());
+            let now = now_millis();
+            kept.confirm(&response.headers, now);
+            self.lifetime.stands(kept.fresh_for(now));
             if let Some(store) = self.answers {
-                if worth_keeping(&kept.answer.headers, false, None) {
-                    store.save(&scope, &identity, kept);
+                if keepable(kept.answer.status, &kept.answer.headers) {
+                    store.save(&scope, &identity, kept.clone());
                 } else {
                     store.forget(&scope, &identity);
                 }
             }
-            return decoded.map(Some).ok_or_else(|| invalid(artifact_type));
+            return Ok(Answered::kept(kept));
         }
         // A rate limit permits disclosed fallback only when the origin allows it.
         if status == 429
-            && let Some(kept) = &kept
+            && let Some(kept) = kept
             && kept.allows_stale()
         {
             self.reused.record(kept.observed_ms);
-            return decode(kept.answer.body.as_bytes())
-                .map(Some)
-                .ok_or_else(|| invalid(artifact_type));
+            self.lifetime.stands(None);
+            return Ok(Answered::kept(kept));
         }
-        if matches!(status, 401 | 403 | 404 | 410 | 451)
+        if (200..300).contains(&status) {
+            // An answer that states no lifetime stands as long as it is kept
+            // to answer again: the window.
+            let windowed = self.answers.is_some()
+                && keepable(status, &response.headers)
+                && window_applies(&response.headers);
+            self.lifetime.stands(
+                stated_lifetime(&response.headers)
+                    .or_else(|| windowed.then_some(SEARCH_REUSE_WINDOW)),
+            );
+        }
+        let Shared { headers, body, .. } = response;
+        let viewed = match view {
+            Some(view) if (200..300).contains(&status) => (view.decode)(body.bytes()),
+            _ => None,
+        };
+        // What is kept: the body, or the view a read takes of it.
+        let text = || match (&viewed, &body) {
+            (Some(value), _) => serde_json::to_string(value).ok().map(AnswerBody::from),
+            (None, _) if view.is_some() && (200..300).contains(&status) => None,
+            (None, SharedBody::Text(text)) => Some(text.clone()),
+            (None, SharedBody::Bytes(_)) => None,
+        };
+        let kept_now = self.keep(&scope, &identity, status, headers, text);
+        if !kept_now
+            && matches!(status, 401 | 403 | 404 | 410 | 451)
             && let Some(store) = self.answers
         {
             store.forget(&scope, &identity);
         }
-        let headers = response.headers.clone();
-        let Some(bytes) = response_body(artifact_type, response, not_found_is_empty)? else {
-            return Ok(None);
-        };
-        let decoded = decode(&bytes).ok_or_else(|| {
-            // A successful replacement supersedes the old representation even
-            // when its body cannot be decoded by this caller.
-            if let Some(store) = self.answers {
-                store.forget(&scope, &identity);
-            }
-            invalid(artifact_type)
-        })?;
-        self.keep(status, &scope, identity, headers, bytes);
-        Ok(Some(decoded))
+        Ok(Answered {
+            status,
+            body: Body::Sent(body),
+            fetched: Some((scope, identity)),
+            viewed,
+        })
     }
 
-    /// The answer kept for `request`, when a keeper is connected and its
-    /// body fits this call.
-    fn kept(&self, request: &ArtifactHttpRequest) -> Option<SavedAnswer> {
-        let saved = self
-            .answers?
-            .load(&request_scope(request), &request_identity(request))?;
+    /// Drop the answer the registry just sent for `answered` from the kept
+    /// answers: its caller could not read it, so it must not answer again.
+    pub(crate) fn discard(&self, answered: &Answered) {
+        if let (Some(store), Some((scope, identity))) = (self.answers, answered.fetched.as_ref()) {
+            store.forget(scope, identity);
+        }
+    }
+
+    /// The answer kept under `scope` and `identity`, when a keeper is
+    /// connected and its body fits this call.
+    fn kept(&self, scope: &str, identity: &str) -> Option<SavedAnswer> {
+        let saved = self.answers?.load(scope, identity)?;
         (saved.answer.body.len() <= self.budget.max_body_bytes).then_some(saved)
     }
 
-    /// Keep a decoded 200 when something can later vouch for it. A body that
-    /// is not text is never kept.
+    /// Keep an answer's `text` (its body, or the view read of it) when
+    /// something can later vouch for it ([`keepable`]); a 2xx that cannot be
+    /// kept, or that has no text to keep, supersedes what was kept. Whether
+    /// it was kept.
     fn keep(
         &self,
-        status: u16,
         scope: &str,
-        identity: String,
+        identity: &str,
+        status: u16,
         headers: Vec<(String, String)>,
-        body: Vec<u8>,
-    ) {
+        text: impl FnOnce() -> Option<AnswerBody>,
+    ) -> bool {
         let Some(store) = self.answers else {
-            return;
+            return false;
         };
-        if status != 200 || !worth_keeping(&headers, false, None) {
-            store.forget(scope, &identity);
-            return;
+        if !keepable(status, &headers) {
+            if (200..300).contains(&status) {
+                store.forget(scope, identity);
+            }
+            return false;
         }
-        let Ok(body) = String::from_utf8(body) else {
-            store.forget(scope, &identity);
-            return;
+        let Some(text) = text() else {
+            store.forget(scope, identity);
+            return false;
         };
         store.save(
             scope,
-            &identity,
+            identity,
             SavedAnswer {
                 answer: ProviderAnswer {
-                    request: identity.clone(),
+                    request: identity.to_owned(),
                     status,
                     headers,
-                    body: body.into(),
+                    body: text,
                     next: None,
                     not_found: None,
                 },
@@ -237,6 +536,7 @@ impl RegistryClient<'_> {
                 redirected: false,
             },
         );
+        true
     }
 
     /// A fact derived from one immutable registry resource (a crate
@@ -328,6 +628,25 @@ fn request_scope(request: &ArtifactHttpRequest) -> String {
 /// The identity of a registry read: the URL and the media type asked for.
 fn request_identity(request: &ArtifactHttpRequest) -> String {
     format!("GET {}\n{}", request.url, request.accept)
+}
+
+/// How long an answer GitHub's freshness rule lets stand on the lifetime
+/// these `headers` state, from now ([`SavedAnswer::fresh_for`]).
+fn stated_lifetime(headers: &[(String, String)]) -> Option<std::time::Duration> {
+    let now = now_millis();
+    SavedAnswer {
+        answer: ProviderAnswer {
+            request: String::new(),
+            status: 200,
+            headers: headers.to_vec(),
+            body: String::new().into(),
+            next: None,
+            not_found: None,
+        },
+        observed_ms: now,
+        redirected: false,
+    }
+    .fresh_for(now)
 }
 
 fn now_millis() -> u64 {

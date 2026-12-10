@@ -6,12 +6,12 @@ use super::packages::{PackageIndex, PackageLink};
 use super::types::*;
 use octocode_contract_types::ErrorCode;
 use octocode_engine::graph::{GraphFactCode, GraphFactDiagnostic};
-use octocode_engine::signatures::languages::RegistryView;
 use octocode_engine::types::GraphFactsScanOptions;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::{
     execution::cancel::CancellationCheck, policy::path::PathPolicy, security::ContentSecurity,
 };
+use octocode_syntax::signatures::languages::RegistryView;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -124,6 +124,7 @@ pub(crate) fn build_graph_with_registry(
         .iter()
         .map(|(relative, _)| normalize(relative))
         .collect();
+    let files = std::sync::Arc::new(FileTable::new(known.iter().cloned()));
     let mut built = BuiltGraph {
         construction: job
             .as_ref()
@@ -133,9 +134,13 @@ pub(crate) fn build_graph_with_registry(
         parsed_files: facts.parsed.saturating_sub(reused_files),
         root: source_root.to_owned(),
         file_scope: file_scope.map(Path::to_owned),
+        files: std::sync::Arc::clone(&files),
+        facts: FileMap::with_table(std::sync::Arc::clone(&files)),
+        nodes: FileMap::with_table(std::sync::Arc::clone(&files)),
         files_skipped: facts.files_skipped,
         unreadable_dirs: denied_dirs,
-        hidden_spans,
+        hidden_spans: FileMap::from_entries(std::sync::Arc::clone(&files), hidden_spans),
+        namespace_targets: FileSet::with_table(files),
         limits: scan.limits,
         tally,
         ..Default::default()

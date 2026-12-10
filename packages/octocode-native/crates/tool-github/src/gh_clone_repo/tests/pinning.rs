@@ -214,5 +214,55 @@ async fn a_scope_with_an_existing_path_still_clones() {
     )
     .await
     .unwrap_or_else(|failure| panic!("clone: {failure:?}"));
+    // The scope holds fewer paths than asked: it is stated.
     assert_eq!(cloned.location.paths, Some(vec!["src".to_owned()]));
+}
+
+/// The pin carries what REST said of the repository's visibility to git: a
+/// repository its metadata states private is fetched with the credential on
+/// git's first request when the git that runs can send it so
+/// ([`PROACTIVE_AUTH_FLOOR`]); a public one is fetched as before.
+#[tokio::test]
+async fn a_repository_rest_reported_private_is_fetched_with_the_credential_first() {
+    use wiremock::matchers::{method, path};
+    let version = {
+        let bench = Bench::new();
+        let context = bench.context();
+        bench
+            .runner
+            .assert_available(&crate::gh_git::control(&context))
+            .expect("git")
+    };
+    for private in [true, false] {
+        let server = wiremock::MockServer::builder().start().await;
+        let bench = Bench::at(mock_endpoint(&server));
+        let provider = one_shot_provider(&server);
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/repos/fixture-owner/fixture-repo"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"default_branch": "main", "private": private}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        answer_commit(&server, "HEAD", ALICE, commit(&bench.fixture.first_commit)).await;
+        clone_as(&bench, &provider, &unbranched(), ALICE)
+            .await
+            .unwrap_or_else(|failure| panic!("clone: {failure:?}"));
+        let steps = bench
+            .runner
+            .steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sent_first = steps.iter().any(|(_, _, args)| {
+            args.iter()
+                .any(|argument| argument == "http.proactiveAuth=basic")
+        });
+        assert_eq!(
+            sent_first,
+            private && version >= crate::gh_git::PROACTIVE_AUTH_FLOOR,
+            "private {private}, git {version:?}: {steps:?}"
+        );
+    }
 }

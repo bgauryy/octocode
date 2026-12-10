@@ -4,8 +4,10 @@
 // Jaccard overlap), notes go stale when a member file changes, and index.md is the map. Read and lint accept --tokens N --cursor <cursor>; large answers are JSON pages with next.arguments.
 // Conventions: references/wiki.md.
 import { rootOf } from '../ids.ts';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { canonicalizeTarget } from './contain.ts';
+import { withOutLockSync, writeFileAtomicSync } from './out-lock.ts';
 import {
   ISOLATED,
   appendLog,
@@ -22,8 +24,6 @@ import {
   today,
   wikiPaths,
   withNotes,
-  writeIfChanged,
-  writeMap,
   type WikiEntry,
   type WikiMap,
 } from './wiki-store.ts';
@@ -82,6 +82,30 @@ interface WikiBuild {
 const round = (x: number) => Number(x.toFixed(8));
 const measured = (D: GraphData | null | undefined): D is WikiGraph =>
   Boolean(D?.metrics?.communities);
+
+function isLockedByThisProcess(out: string): boolean {
+  try {
+    const lockPath = join(canonicalizeTarget(out), '.graph-write.lock');
+    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+    return raw?.pid === process.pid;
+  } catch {
+    return false;
+  }
+}
+
+const lockOutSync = <T>(out: string, fn: () => T): T =>
+  isLockedByThisProcess(out) ? fn() : withOutLockSync(out, fn);
+
+function writeMapAtomic(out: string, map: WikiMap) {
+  mkdirSync(wikiPaths(out).pages, { recursive: true });
+  writeFileAtomicSync(wikiPaths(out).map, `${JSON.stringify(map, null, 1)}\n`);
+}
+
+function writeIfChangedAtomic(file: string, text: string) {
+  if (readText(file) === text) return false;
+  writeFileAtomicSync(file, text);
+  return true;
+}
 
 // map.json row of one page: members (PageRank order), the files package members stand for, and the notes baseline.
 function entryOf(
@@ -146,7 +170,7 @@ function writePage(
   { facts, notes }: { facts: string[]; notes: string }
 ) {
   const was = B.previous.get(slug);
-  const written = writeIfChanged(
+  const written = writeIfChangedAtomic(
     pageFile(B.out, slug),
     renderPage({ slug, entry, facts, notes })
   );
@@ -186,7 +210,7 @@ function retire(B: WikiBuild, used: ReadonlySet<string>) {
     }
     const entry = { ...was, community: null, orphaned: B.now };
     entry.stale = staleMembers(B.root, entry, B.changed);
-    writeIfChanged(
+    writeIfChangedAtomic(
       pageFile(B.out, slug),
       renderPage({ slug, entry, facts: orphanFacts(entry), notes })
     );
@@ -250,62 +274,67 @@ export function buildWiki({
     throw new Error(
       'buildWiki needs data.json with graph metrics (computeMetrics)'
     );
-  const prev = readMap(out);
-  mkdirSync(wikiPaths(out).pages, { recursive: true });
-  const now = new Date().toISOString();
-  const root = rootOf(D) || prev.root;
-  const B: WikiBuild = {
-    out,
-    root,
-    now,
-    changed: new Set(changed ?? []),
-    previous: new Map(Object.entries(prev.pages)),
-    created: [],
-    updated: [],
-    removed: [],
-    log: [],
-    map: { version: 1, root, builtAt: now, pages: {} },
-  };
-  const ctx = wikiContext(D);
-  const communities = D.metrics.communities.filter(c => c.size > 1);
-  const matched = matchPages(
-    communities,
-    new Map([...B.previous].filter(([s]) => s !== ISOLATED))
-  );
-  const taken = new Set(B.previous.keys());
-  const slugs = new Map(
-    communities.map(c => [c.id, matched.get(c.id) ?? slugify(c.label, taken)])
-  );
-  const labels = new Map(D.metrics.communities.map(c => [c.id, c.label]));
-  const names: PageNames = {
-    slugOf: id => slugs.get(id) ?? ISOLATED,
-    labelOf: id => (slugs.has(id) ? labels.get(id) : 'Isolated files'),
-  };
-  for (const c of communities) {
-    // `slugs` holds every community of more than one file.
-    const slug = slugs.get(c.id)!;
-    const entry = entryOf(ctx, c, B.previous.get(slug));
-    entry.fact = factLine(ctx, c, names.slugOf);
-    const notes = attachNotes(B, slug, entry);
-    writePage(B, slug, entry, { facts: communityFacts(ctx, c, names), notes });
-  }
-  isolatedPage(B, ctx);
-  retire(B, new Set(slugs.values()));
-  writeMap(out, B.map);
-  writeFileSync(wikiPaths(out).index, renderIndex(B.map));
-  appendLog(
-    out,
-    changed
-      ? `refresh: ${changed.length} files changed, added or removed${changed.length ? `: ${changed.map(id => `\`${id}\``).join(', ')}` : ''}`
-      : 'build (full run)',
-    B.log
-  );
-  return {
-    pages: pageRows(B.map),
-    updated: B.updated,
-    created: B.created,
-    removed: B.removed,
-  };
+  return lockOutSync(out, () => {
+    const prev = readMap(out);
+    mkdirSync(wikiPaths(out).pages, { recursive: true });
+    const now = new Date().toISOString();
+    const root = rootOf(D) || prev.root;
+    const B: WikiBuild = {
+      out,
+      root,
+      now,
+      changed: new Set(changed ?? []),
+      previous: new Map(Object.entries(prev.pages)),
+      created: [],
+      updated: [],
+      removed: [],
+      log: [],
+      map: { version: 1, root, builtAt: now, pages: {} },
+    };
+    const ctx = wikiContext(D);
+    const communities = D.metrics.communities.filter(c => c.size > 1);
+    const matched = matchPages(
+      communities,
+      new Map([...B.previous].filter(([s]) => s !== ISOLATED))
+    );
+    const taken = new Set(B.previous.keys());
+    const slugs = new Map(
+      communities.map(c => [c.id, matched.get(c.id) ?? slugify(c.label, taken)])
+    );
+    const labels = new Map(D.metrics.communities.map(c => [c.id, c.label]));
+    const names: PageNames = {
+      slugOf: id => slugs.get(id) ?? ISOLATED,
+      labelOf: id => (slugs.has(id) ? labels.get(id) : 'Isolated files'),
+    };
+    for (const c of communities) {
+      // `slugs` holds every community of more than one file.
+      const slug = slugs.get(c.id)!;
+      const entry = entryOf(ctx, c, B.previous.get(slug));
+      entry.fact = factLine(ctx, c, names.slugOf);
+      const notes = attachNotes(B, slug, entry);
+      writePage(B, slug, entry, {
+        facts: communityFacts(ctx, c, names),
+        notes,
+      });
+    }
+    isolatedPage(B, ctx);
+    retire(B, new Set(slugs.values()));
+    writeMapAtomic(out, B.map);
+    writeFileAtomicSync(wikiPaths(out).index, renderIndex(B.map));
+    appendLog(
+      out,
+      changed
+        ? `refresh: ${changed.length} files changed, added or removed${changed.length ? `: ${changed.map(id => `\`${id}\``).join(', ')}` : ''}`
+        : 'build (full run)',
+      B.log
+    );
+    return {
+      pages: pageRows(B.map),
+      updated: B.updated,
+      created: B.created,
+      removed: B.removed,
+    };
+  });
 }
 
 export function readPage({
@@ -370,12 +399,12 @@ function saveNotes(
 ) {
   const entry = map.pages[slug];
   entry.summary = firstSentence(notes);
-  writeFileSync(
+  writeFileAtomicSync(
     pageFile(out, slug),
     withNotes(markdown, notes).replace(HEADER, headerLine(entry, slug))
   );
-  writeMap(out, map);
-  writeFileSync(wikiPaths(out).index, renderIndex(map));
+  writeMapAtomic(out, map);
+  writeFileAtomicSync(wikiPaths(out).index, renderIndex(map));
   appendLog(out, `notes · ${slug}`, [logLine]);
 }
 
@@ -389,24 +418,26 @@ export function writeNotes({
   slug: string;
   text: string | undefined;
 }) {
-  const { map, entry, markdown } = pageEntry(out, slug);
   if (typeof text !== 'string')
     throw new Error(
       'Provide note text, or an explicit empty string to clear notes'
     );
-  const notes = text.trim();
-  entry.notes = notes
-    ? { at: new Date().toISOString(), hashes: memberHashes(map.root, entry) }
-    : null;
-  entry.stale = [];
-  saveNotes(
-    out,
-    { slug, map, markdown, notes },
-    notes
-      ? `notes written [[${slug}]]: ${notes.length} characters, fresh against ${entry.members.length} members`
-      : `notes cleared [[${slug}]]`
-  );
-  return { slug, updated: true };
+  return lockOutSync(out, () => {
+    const { map, entry, markdown } = pageEntry(out, slug);
+    const notes = text.trim();
+    entry.notes = notes
+      ? { at: new Date().toISOString(), hashes: memberHashes(map.root, entry) }
+      : null;
+    entry.stale = [];
+    saveNotes(
+      out,
+      { slug, map, markdown, notes },
+      notes
+        ? `notes written [[${slug}]]: ${notes.length} characters, fresh against ${entry.members.length} members`
+        : `notes cleared [[${slug}]]`
+    );
+    return { slug, updated: true };
+  });
 }
 
 // Appends an answer worth keeping (a chat reply, a verified finding) to a page's notes with its source and date.
@@ -428,19 +459,21 @@ export function promote({
     throw new Error(
       'promote needs text and a source (where the answer came from, e.g. "chat 12" or "lspSearch callers")'
     );
-  const { map, entry, markdown } = pageEntry(out, slug);
-  const old = notesOf(markdown);
-  const notes = `${old ? `${old}\n\n` : ''}**Promoted ${today()} from ${from}:** ${body}`;
-  entry.notes ??= {
-    at: new Date().toISOString(),
-    hashes: memberHashes(map.root, entry),
-  };
-  saveNotes(
-    out,
-    { slug, map, markdown, notes },
-    `promoted into [[${slug}]] from ${from}: ${body.length} characters`
-  );
-  return { slug, appended: true };
+  return lockOutSync(out, () => {
+    const { map, entry, markdown } = pageEntry(out, slug);
+    const old = notesOf(markdown);
+    const notes = `${old ? `${old}\n\n` : ''}**Promoted ${today()} from ${from}:** ${body}`;
+    entry.notes ??= {
+      at: new Date().toISOString(),
+      hashes: memberHashes(map.root, entry),
+    };
+    saveNotes(
+      out,
+      { slug, map, markdown, notes },
+      `promoted into [[${slug}]] from ${from}: ${body.length} characters`
+    );
+    return { slug, appended: true };
+  });
 }
 
 const usage = () => `usage: ${graphCommand()} wiki <command> <out> ...

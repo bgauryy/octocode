@@ -1,5 +1,6 @@
 //! Complete hit lines: numbering, Unicode, selection and sanitizing.
 use super::*;
+use octocode_runtime_base::response::numbered::{fixture_rows, numbered_row};
 
 mod context_windows;
 
@@ -18,10 +19,11 @@ fn every_keyword_line_is_numbered_case_insensitively() {
         hits,
         FileHits::Lines {
             lines: vec![
-                "2\tawait Wrap_App(app)".into(),
-                "4\t    await wrap_app(s)".into()
+                fixture_rows("2\tawait Wrap_App(app)"),
+                fixture_rows("4\t    await wrap_app(s)")
             ],
             matched: vec![2, 4],
+            subsets: Box::default(),
             best: 2,
             total: 2,
             line_count: 4,
@@ -117,7 +119,7 @@ fn all_keyword_lines_are_listed_in_source_order() {
         lines,
         text.lines()
             .enumerate()
-            .map(|(i, line)| format!("{}\t{line}", i + 1))
+            .map(|(i, line)| fixture_rows(&format!("{}\t{line}", i + 1)))
             .collect::<Vec<_>>()
     );
     assert_eq!(total, 5);
@@ -138,7 +140,7 @@ fn all_keyword_lines_are_listed_in_source_order() {
         spread
             .lines()
             .enumerate()
-            .map(|(i, line)| format!("{}\t{line}", i + 1))
+            .map(|(i, line)| fixture_rows(&format!("{}\t{line}", i + 1)))
             .collect::<Vec<_>>()
     );
     assert_eq!(total, 4);
@@ -161,13 +163,16 @@ fn hit_lines_that_lowercase_to_other_boundaries_list_verbatim() {
     };
     let text = "const s = \"İéxẞ\";\n";
     assert_eq!(text.len(), text.to_lowercase().len());
-    assert_eq!(lines(text, "éx"), ["1\tconst s = \"İéxẞ\";"]);
-    assert_eq!(lines(text, "ẞ"), ["1\tconst s = \"İéxẞ\";"]);
-    assert_eq!(lines("x = \"STRAẞE\"\n", "straße"), ["1\tx = \"STRAẞE\""]);
+    assert_eq!(lines(text, "éx"), [fixture_rows("1\tconst s = \"İéxẞ\";")]);
+    assert_eq!(lines(text, "ẞ"), [fixture_rows("1\tconst s = \"İéxẞ\";")]);
+    assert_eq!(
+        lines("x = \"STRAẞE\"\n", "straße"),
+        [fixture_rows("1\tx = \"STRAẞE\"")]
+    );
     for prefix in ["İ", "ẞ", "e\u{301}", "👍🏽"] {
         let line = format!("{}needle{}", prefix.repeat(300), "b".repeat(300));
         let shown = &lines(&line, "needle")[0];
-        assert_eq!(shown, &format!("1\t{line}"), "{prefix}");
+        assert_eq!(shown, &fixture_rows(&format!("1\t{line}")), "{prefix}");
         assert!(shown.contains("needle"), "{prefix}: {shown}");
     }
 }
@@ -224,10 +229,17 @@ fn a_complete_long_line_never_shows_a_secret() {
     }
 }
 
+/// A hit line longer than a byte page is listed as the window of it around
+/// its hit ([`MATCH_MARGIN`] bytes each side, on character boundaries),
+/// stating the hit's UTF-16 column, as a localSearch hit states its own
+/// (`col` has one meaning in every hit string); the row's read reads the
+/// line on from the file byte its window starts at (`windowed`).
 #[test]
-fn complete_long_unicode_hit_values_reach_response_pagination() {
+fn a_long_unicode_hit_line_is_listed_as_its_window_with_its_column() {
+    use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
     let line = format!("{}needle{} END", "λ🦀 ".repeat(1000), " x".repeat(300));
-    let FileHits::Lines { lines, .. } = scan(
+    assert!(line.len() > octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE);
+    let FileHits::Lines { lines, subsets, .. } = scan(
         line.as_bytes(),
         "a.js",
         &["needle".into()],
@@ -237,7 +249,24 @@ fn complete_long_unicode_hit_values_reach_response_pagination() {
     ) else {
         panic!("hit")
     };
-    assert_eq!(lines, vec![format!("1\t{line}")]);
+    let hit = line.find("needle").expect("the hit");
+    let from = line.floor_char_boundary(hit - MATCH_MARGIN);
+    let to = line.ceil_char_boundary(hit + "needle".len() + MATCH_MARGIN);
+    let column = line[..hit].encode_utf16().count() + 1;
+    assert_eq!(
+        lines,
+        vec![fixture_rows(&format!(
+            "1\t{} (col {column})",
+            &line[from..to]
+        ))]
+    );
+    assert_eq!(
+        subsets.windowed,
+        vec![super::super::Windowed {
+            line: 1,
+            from: Some(from as u64),
+        }]
+    );
 }
 
 #[test]
@@ -256,7 +285,7 @@ fn every_keyword_hit_reaches_response_pagination_once() {
     let expected = text
         .lines()
         .enumerate()
-        .map(|(i, line)| format!("{}\t{line}", i + 1))
+        .map(|(i, line)| fixture_rows(&format!("{}\t{line}", i + 1)))
         .collect::<Vec<_>>();
     assert_eq!(total, expected.len());
     assert_eq!(lines, expected);

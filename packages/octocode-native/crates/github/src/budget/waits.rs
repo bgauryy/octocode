@@ -3,9 +3,24 @@
 //! are left, and why the request is not sent yet.
 use super::key_state::Block;
 use super::{Group, ceil_secs};
-use octocode_contract_base::{ClientWait, ClientWaitKind};
 use std::sync::Mutex;
 use std::time::Duration;
+
+/// Why a request waited on the client before a send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientWaitKind {
+    QuotaPacing,
+    SecondaryLimit,
+    RetryAfter,
+    Spacing,
+}
+
+/// Time spent waiting on the client before sends, summed for one [`ClientWaitKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientWait {
+    pub kind: ClientWaitKind,
+    pub ms: i64,
+}
 
 /// What one request waited on the client before its sends, summed by kind:
 /// its row's `clientWaits`. A request's clones share it, so every wait of

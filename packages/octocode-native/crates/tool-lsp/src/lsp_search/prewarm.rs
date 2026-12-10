@@ -1,5 +1,13 @@
 //! Language-server prewarm (`lsp.prewarm`).
 //!
+//! When prewarm may start a server ([`Gate`]): under `targeted` (the
+//! default) only once the runtime served its first `lspSearch` call, since
+//! each start indexes a whole project (measured: 1.1-1.4 GB for tsgo) for a
+//! session that may never ask; under `all` from the start; never in a
+//! runtime that ends with its call (a one-shot CLI run), whose servers stop
+//! when the process exits. A prewarm start downloads nothing
+//! ([`octocode_lsp::client::Launch::Prewarm`]).
+//!
 //! A local read or search names a source file, and a response that serves an
 //! lspSearch call names one, before the agent asks for its identity. When
 //! enabled, that file's server is started in the shared pool
@@ -12,15 +20,16 @@
 //! mcp` after `initialize`) also warms the workspace's servers
 //! ([`workspace::schedule_workspace`]).
 //!
-//! Bounded: at most [`MAX_PREWARM_KEYS`] simultaneous starts per runtime,
+//! Bounded: at most [`prewarm_capacity`] simultaneous starts per runtime,
 //! one in-flight start per server, and nothing is awaited by the caller.
 
 use super::LspExecutionConfig;
-use octocode_engine::lsp::client::Readiness;
-use octocode_engine::lsp::config::default_server_for_file;
-use octocode_engine::lsp::config::workspace_root_for_file;
-use octocode_engine::lsp::pool::{LspClientPool, canonical_lsp_key};
-use octocode_engine::lsp::types::LspLanguageServerConfig;
+use octocode_lsp::MAX_LSP_SOURCE_BYTES;
+use octocode_lsp::client::Readiness;
+use octocode_lsp::config::default_server_for_file;
+use octocode_lsp::config::workspace_root_for_file;
+use octocode_lsp::pool::{LspClientPool, canonical_lsp_key};
+use octocode_lsp::types::LspLanguageServerConfig;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -28,16 +37,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Simultaneous starts and recently completed servers per runtime.
-pub const MAX_PREWARM_KEYS: usize = 3;
+/// Simultaneous starts per runtime, scaled from the process memory ceiling
+/// and CPU share (`[3, 8]`) rather than a fixed literal.
+#[must_use]
+pub fn prewarm_capacity() -> usize {
+    let by_mem = octocode_engine::memory::MEMORY.limit() / (64 * 1024 * 1024);
+    by_mem.min(octocode_engine::cpu::host().share()).clamp(3, 8)
+}
+
 /// A pooled server may have exited or been evicted; retry its prewarm after
 /// this interval instead of treating a former success as permanent.
 const PREWARM_COOLDOWN: Duration = Duration::from_secs(30);
 /// Bound on the background open's project-load wait: longer than a
 /// request's own (nobody waits on it), so the load it starts can finish.
 const PREWARM_READY_TIMEOUT_MS: u32 = 20_000;
-/// Largest file the prewarm opens (the anchor read applies the real bound).
-const MAX_PREWARM_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The source file a local tool row points at: the top search hit, else the
 /// row's or query's own `path` when it is a file. A local tool states its hits
@@ -96,23 +109,88 @@ pub fn lead_file(
     found
 }
 
+/// When prewarm may start a server in a runtime.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Gate {
+    /// The runtime has served no `lspSearch` call yet: a lead starts nothing.
+    #[default]
+    Waiting,
+    /// The runtime served an `lspSearch` call, or `lsp.prewarm` is `all`.
+    Open,
+    /// The runtime ends with its call: nothing starts in the background.
+    Closed,
+}
+
+/// Why a start is asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Cause {
+    /// A row or the workspace names a file or manifest no call asked about.
+    Lead,
+    /// An `lspSearch` call starts its own server in the background (it
+    /// answered from saved symbols): it opens a waiting gate.
+    Asked,
+}
+
 #[derive(Debug, Default)]
 pub struct WarmState {
     in_flight: HashSet<String>,
     recent: VecDeque<(String, Instant)>,
+    gate: Gate,
+    /// Starts admitted in this runtime.
+    admitted: usize,
 }
 
 impl WarmState {
-    fn begin(&mut self, key: &str) -> bool {
+    /// The state of a runtime under `lsp.prewarm` `all`: open from the start.
+    #[must_use]
+    pub fn eager() -> Self {
+        Self {
+            gate: Gate::Open,
+            ..Self::default()
+        }
+    }
+
+    /// The state of a runtime that ends with its call (a one-shot CLI run):
+    /// nothing ever starts in the background, since the process stops every
+    /// server when it exits.
+    #[must_use]
+    pub fn ending_with_call() -> Self {
+        Self {
+            gate: Gate::Closed,
+            ..Self::default()
+        }
+    }
+
+    /// The runtime served an `lspSearch` call: leads may start servers,
+    /// unless the runtime ends with its call.
+    pub(crate) fn open(&mut self) {
+        if self.gate == Gate::Waiting {
+            self.gate = Gate::Open;
+        }
+    }
+
+    /// Starts admitted in this runtime.
+    pub(crate) fn admitted(&self) -> usize {
+        self.admitted
+    }
+
+    fn begin(&mut self, key: &str, cause: Cause) -> bool {
+        match (self.gate, cause) {
+            (Gate::Closed, _) | (Gate::Waiting, Cause::Lead) => return false,
+            (Gate::Waiting, Cause::Asked) => self.gate = Gate::Open,
+            (Gate::Open, _) => {}
+        }
+        let cap = prewarm_capacity();
         self.recent
             .retain(|(_, warmed)| warmed.elapsed() < PREWARM_COOLDOWN);
-        if self.in_flight.len() >= MAX_PREWARM_KEYS
+        if self.in_flight.len() >= cap
             || self.in_flight.contains(key)
             || self.recent.iter().any(|(recent, _)| recent == key)
         {
             return false;
         }
         self.in_flight.insert(key.to_owned());
+        self.admitted += 1;
         true
     }
 
@@ -126,12 +204,33 @@ impl WarmState {
     fn finish(&mut self, key: &str, success: bool) {
         self.in_flight.remove(key);
         if success {
+            let recent_cap = prewarm_capacity().saturating_mul(4);
             self.recent.push_back((key.to_owned(), Instant::now()));
-            if self.recent.len() > MAX_PREWARM_KEYS {
+            while self.recent.len() > recent_cap {
                 self.recent.pop_front();
             }
         }
     }
+}
+
+/// Lock `execution`'s prewarm state.
+fn state(execution: &LspExecutionConfig) -> std::sync::MutexGuard<'_, WarmState> {
+    execution
+        .prewarm_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The runtime of `execution` served an `lspSearch` call: from now on a lead
+/// starts its server (see [`Gate`]).
+pub fn open(execution: &LspExecutionConfig) {
+    state(execution).open();
+}
+
+/// The starts the runtime of `execution` admitted.
+#[must_use]
+pub fn admitted(execution: &LspExecutionConfig) -> usize {
+    state(execution).admitted()
 }
 
 /// A start [`schedule`] makes: an authorized file, the server configuration
@@ -167,8 +266,12 @@ pub fn schedule(
     execution: &LspExecutionConfig,
     file: &Path,
 ) -> bool {
+    // A waiting or closed gate plans nothing: no workspace-root walk.
+    if state(execution).gate != Gate::Open {
+        return false;
+    }
     plan(paths, execution, file)
-        .is_some_and(|planned| start(handle, pool.shared(), execution, planned))
+        .is_some_and(|planned| start(handle, pool.shared(), execution, planned, Cause::Lead))
 }
 
 /// Start `config`'s server for `file`, already resolved by a request, under
@@ -190,25 +293,20 @@ pub(super) fn start_resolved(
         key,
         config: config.clone(),
     };
-    start(&handle, pool.shared(), execution, planned)
+    start(&handle, pool.shared(), execution, planned, Cause::Asked)
 }
 
-/// Start a planned server unless its key is warm or in flight, or the
-/// runtime already runs [`MAX_PREWARM_KEYS`] starts.
+/// Start a planned server unless the gate refuses `cause`, its key is warm
+/// or in flight, or the runtime already runs [`prewarm_capacity`] starts.
 fn start(
     handle: &tokio::runtime::Handle,
     pool: LspClientPool,
     execution: &LspExecutionConfig,
     Planned { file, key, config }: Planned,
+    cause: Cause,
 ) -> bool {
-    {
-        let mut state = execution
-            .prewarm_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.begin(&key) {
-            return false;
-        }
+    if !state(execution).begin(&key, cause) {
+        return false;
     }
     let state = execution.prewarm_state.clone();
     handle.spawn(async move {
@@ -222,15 +320,16 @@ fn start(
 }
 
 /// Start (or reuse) `config`'s pooled server and open `file` so its project
-/// load starts too. `true` only when the server is ready and the file was
-/// opened without a readiness timeout.
+/// load starts too. A server it starts downloads nothing
+/// ([`LspClientPool::prewarm`]). `true` only when the server is ready and the
+/// file was opened without a readiness timeout.
 pub(super) async fn warm(
     pool: &LspClientPool,
     config: LspLanguageServerConfig,
     file: String,
 ) -> bool {
     let warmed = async {
-        let client = pool.acquire(config).await.ok().flatten()?;
+        let client = pool.prewarm(config).await.ok().flatten()?;
         // Still indexing at its readiness budget: not warm yet. The pooled
         // server keeps indexing, and its next acquire waits again.
         if client.readiness() == Some(Readiness::Timeout) {
@@ -240,7 +339,7 @@ pub(super) async fn warm(
         // unreadable) warmed only the server.
         let path = PathBuf::from(&file);
         let bytes = tokio::task::spawn_blocking(move || {
-            octocode_engine::text::read_source(&path, MAX_PREWARM_OPEN_BYTES)
+            octocode_engine::text::read_source(&path, MAX_LSP_SOURCE_BYTES)
                 .ok()
                 .map(|source| source.bytes)
         })

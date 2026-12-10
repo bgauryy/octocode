@@ -145,17 +145,17 @@ fn a_last_pull_request_window_is_stated_once_on_the_section() {
     assert!(row["files"][0].get("patchPagination").is_none(), "{row}");
 }
 
-/// A patch window fills most of its response page and never more: a
-/// 100k-char patch reads in three calls at a 50k page, not thirteen.
+/// A patch window is the row's whole page, never more: with nothing else
+/// measured beside it, it fills its page, so a 100k-char patch reads in
+/// three calls at a 50k page, not thirteen.
 #[test]
 fn patch_window_is_one_budget_for_the_whole_page() {
     let default = octocode_runtime_base::execution::RuntimeLimits::DEFAULT.auto_page_chars;
-    assert_eq!(patch_window(None), patch_window(Some(default)));
+    assert_eq!(window_units(None), window_units(Some(default)));
     for page in [1_000, default / 3, default, 50_000] {
-        let window = patch_window(Some(page));
-        assert!(window > page / 2 && window < page, "{page}: {window}");
+        assert_eq!(window_units(Some(page)), page);
     }
-    assert!(100_071usize.div_ceil(patch_window(Some(50_000))) <= 3);
+    assert!(100_071usize.div_ceil(window_units(Some(50_000))) <= 3);
 }
 
 /// A walk with an explicit `length` far above the response page reads
@@ -173,7 +173,7 @@ fn oversized_char_length_walk_reads_every_patch_exactly_once() {
         .collect::<Vec<_>>();
     let total = files
         .iter()
-        .map(|f| f["patch"].as_str().map_or(0, |p| p.chars().count()))
+        .map(|f| f["patch"].as_str().map_or(0, units))
         .sum::<usize>();
     for page_chars in [5_000usize, 20_000, 40_000, 50_000] {
         let mut offset = 0usize;
@@ -182,13 +182,13 @@ fn oversized_char_length_walk_reads_every_patch_exactly_once() {
         loop {
             calls += 1;
             assert!(
-                calls <= total.div_ceil(patch_window(Some(page_chars))) + files.len(),
+                calls <= total.div_ceil(window_units(Some(page_chars))) + files.len(),
                 "cursor did not advance"
             );
             let mut query = window(json!({"offset":offset}));
             query.auto_page_chars = Some(page_chars);
             let page = shape_patch_page(files.clone(), &query);
-            let mut taken = 0;
+            let (mut taken, mut spent) = (0, 0);
             for row in &page.rows {
                 let name = str_at(row, "/filename").unwrap_or("").to_owned();
                 let text = row["patch"].as_str().unwrap_or("");
@@ -197,10 +197,11 @@ fn oversized_char_length_walk_reads_every_patch_exactly_once() {
                 assert_eq!(at as usize, have.chars().count(), "gap or repeat: {row}");
                 have.push_str(text);
                 taken += text.chars().count();
+                spent += units(text);
             }
             assert!(
-                taken <= patch_window(Some(page_chars)),
-                "{page_chars}: {taken}"
+                spent <= window_units(Some(page_chars)),
+                "{page_chars}: {spent}"
             );
             match page.cursor {
                 Some(next) => {
@@ -213,7 +214,7 @@ fn oversized_char_length_walk_reads_every_patch_exactly_once() {
         // Windows end at whole files or line ends: at most one extra
         // call per file over the bare stream.
         assert!(
-            calls <= total.div_ceil(patch_window(Some(page_chars))) + files.len(),
+            calls <= total.div_ceil(window_units(Some(page_chars))) + files.len(),
             "{page_chars}: {calls}"
         );
         for source in &files {
@@ -231,26 +232,26 @@ fn oversized_char_length_walk_reads_every_patch_exactly_once() {
 /// page-stream cursor that `offset` continues rides the page.
 #[test]
 fn patch_rows_report_per_file_offsets_and_the_page_cursor_separately() {
-    let files = vec![file("a.rs", &"a".repeat(3)), file("b.rs", &"b".repeat(20))];
-    let first = shape_patch_page(files.clone(), &with_window(window(json!({})), 10));
+    // b.rs is longer than any window: it is cut, never left for the next.
+    let files = vec![file("a.rs", &"a".repeat(3)), file("b.rs", &"b".repeat(200))];
+    // Ten chars of text beside both rows' headers, then ten beside one.
+    let both = header(&files[0]) + header(&files[1]) + 10;
+    let one = header(&files[1]) + 10;
+    let first = shape_patch_page(files.clone(), &with_window(window(json!({})), both));
     let b = &first.rows[1]["patchPagination"];
     assert_eq!(b["offset"], 0);
     assert_eq!(b["length"], 7);
     assert!(b.get("nextOffset").is_none(), "{b}");
     assert_eq!(first.cursor, Some(10));
     let second = shape_patch_page(
-        files,
-        &with_window(window(json_fixture(r#"{"offset": 10}"#)), 10),
+        files.clone(),
+        &with_window(window(json_fixture(r#"{"offset": 10}"#)), one),
     );
     let b = &second.rows[0]["patchPagination"];
     assert_eq!(b["offset"], 7);
     assert_eq!(b["length"], 10);
     assert_eq!(second.cursor, Some(20));
-    let page = shape_patch_page(
-        vec![file("a.rs", "aaa"), file("b.rs", &"b".repeat(20))],
-        &with_window(window(json!({})), 10),
-    )
-    .compact();
+    let page = shape_patch_page(files, &with_window(window(json!({})), both)).compact();
     assert_eq!(page.rows[1]["patchPagination"]["length"], 7);
     assert_eq!(page.cursor, Some(10));
 }
@@ -281,14 +282,10 @@ fn a_later_patch_page_names_its_file_by_path_only() {
         );
         assert!(row.get("patchPagination").is_none(), "page {pages}: {row}");
         if offset == 0 {
-            assert_eq!(
-                (&row["status"], &row["additions"], &row["deletions"]),
-                (&json!("renamed"), &json!(20), &json!(0)),
-                "{row}"
-            );
+            assert_eq!(row["change"], "R +20 -0", "{row}");
             assert_eq!(row["previousPath"], "old.rs", "{row}");
         } else {
-            assert!(row.get("status").is_none(), "page {pages}: {row}");
+            assert!(row.get("change").is_none(), "page {pages}: {row}");
             assert!(row.get("previousPath").is_none(), "page {pages}: {row}");
         }
         pages += 1;
@@ -304,8 +301,8 @@ fn a_later_patch_page_names_its_file_by_path_only() {
 /// so a page of patches still fits one automatic response page.
 #[test]
 fn patch_window_derives_from_the_effective_auto_page() {
-    let window = patch_window(Some(1_000));
-    assert!(window < 1_000, "{window}");
+    let window = window_units(Some(1_000));
+    assert!(window <= 1_000, "{window}");
     let mut query = patch_request(json_fixture(r#"{"offset": 0}"#));
     query.auto_page_chars = Some(1_000);
     let patch = "+x\n".repeat(2_000);
@@ -315,7 +312,7 @@ fn patch_window_derives_from_the_effective_auto_page() {
     );
     let shaped = &page.rows[0];
     let text = shaped["patch"].as_str().expect("patch");
-    assert!(text.encode_utf16().count() <= window, "{}", text.len());
+    assert!(units(text) <= window, "{}", units(text));
     assert_eq!(shaped["patchPagination"]["hasMore"], true);
 }
 
@@ -336,6 +333,9 @@ fn view_chars(patch: &str) -> usize {
     page.stream.to_value()["total"].as_u64().unwrap_or(0) as usize
 }
 
+/// The response page the benchmark cases below were measured at.
+const MEASURED_PAGE: usize = 20_000;
+
 /// A patch that fits its response page beside its row arrives whole, so
 /// no row-level `next.patches` is left for an agent to skip. Benchmarks
 /// (2026-11-23/24, v20) cut 14 of 119 patch reads that fit their page and
@@ -343,11 +343,19 @@ fn view_chars(patch: &str) -> usize {
 /// 14,752 of 15,153 patch chars (a 248-char file summary beside it) in a
 /// 16.5k reply of a 20k page; a three-row batch sent 2,626 of 4,540 in
 /// its 20k/3 share. Each case here is that stream at that page, and the
-/// whole published row still fits its page.
+/// same share of the default page; the whole published row still fits
+/// its page.
 #[test]
 fn a_patch_that_fits_its_page_arrives_whole() {
-    let page = octocode_runtime_base::execution::RuntimeLimits::DEFAULT.auto_page_chars;
-    for (share, stream, reserve) in [(page, 15_153, 248), (page / 3, 4_540, 0)] {
+    let default = octocode_runtime_base::execution::RuntimeLimits::DEFAULT.auto_page_chars;
+    let cases = |page: usize| {
+        let scaled = |chars: usize| chars * page / MEASURED_PAGE;
+        [
+            (page, scaled(15_153), scaled(248)),
+            (page / 3, scaled(4_540), 0),
+        ]
+    };
+    for (share, stream, reserve) in cases(MEASURED_PAGE).into_iter().chain(cases(default)) {
         let lines = (1..)
             .find(|lines| view_chars(&added_lines(*lines)) >= stream)
             .expect("a patch of that size");

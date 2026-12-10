@@ -18,8 +18,8 @@ const { pathToFileURL } = require('node:url');
 
 const configRoot = resolve(__dirname, '..');
 const repoRoot = resolve(configRoot, '..', '..');
-const provenance = JSON.parse(
-  readFileSync(join(configRoot, 'contract', 'provenance.json'), 'utf8')
+const { fingerprint } = JSON.parse(
+  readFileSync(join(configRoot, 'contract', 'tool-contract.json'), 'utf8')
 );
 
 /// Download the npm-published core at the version config ships against (its
@@ -76,10 +76,10 @@ async function checkAgainst(coreDir, label) {
     pathToFileURL(join(coreDir, 'dist', 'schema.js')).href
   );
   const current = core.buildEnforcementContractIr().fingerprint;
-  if (current !== provenance.contractFingerprint) {
+  if (current !== fingerprint) {
     console.error('contract-sync: FINGERPRINT MISMATCH');
     console.error(
-      `  octocode-config contract/: ${provenance.contractFingerprint}`
+      `  octocode-config contract/: ${fingerprint}`
     );
     console.error(`  ${label} computes:        ${current}`);
     console.error(
@@ -88,7 +88,7 @@ async function checkAgainst(coreDir, label) {
     process.exit(1);
   }
   console.log(
-    `contract-sync: OK — ${label} fingerprint ${current.slice(0, 12)}… matches octocode-config contract/ (core ${provenance.sourceVersion}).`
+    `contract-sync: OK — ${label} fingerprint ${current.slice(0, 12)}… matches octocode-config contract/.`
   );
 }
 

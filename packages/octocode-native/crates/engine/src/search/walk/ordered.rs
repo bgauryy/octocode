@@ -27,12 +27,12 @@ use crate::types::fs_resume::Child;
 
 /// One entry as the judge reads it.
 #[derive(Clone, Copy)]
-pub(crate) struct Probe<'a> {
-    pub(crate) path: &'a Path,
+pub struct Probe<'a> {
+    pub path: &'a Path,
     /// The walk root is depth 0, its entries depth 1.
-    pub(crate) depth: usize,
+    pub depth: usize,
     /// The type its directory listing gave.
-    pub(crate) file_type: Option<fs::FileType>,
+    pub file_type: Option<fs::FileType>,
 }
 
 impl Probe<'_> {
@@ -43,7 +43,7 @@ impl Probe<'_> {
 
 /// What the walk does after the judge decided an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     /// Nothing: the entry is left out (a left out directory is not entered).
     Skip,
     /// A directory to enter.
@@ -55,7 +55,7 @@ pub(crate) enum Step {
 }
 
 /// The rules of one walk.
-pub(crate) trait Judge {
+pub trait Judge {
     /// What the rules say of an entry with no side effect, so the walk may
     /// ask before it reaches the entry, and a directory the rules leave open
     /// is the only kind read ahead.
@@ -98,7 +98,7 @@ struct Frame<V> {
 }
 
 /// The walk of one tree, lazily.
-pub(crate) struct OrderedWalk<V> {
+pub struct OrderedWalk<V> {
     root: Option<PathBuf>,
     max_depth: Option<usize>,
     stack: Vec<Frame<V>>,
@@ -440,7 +440,7 @@ pub(crate) fn path_error(path: &Path, error: &std::io::Error) -> String {
 mod tests;
 
 /// Whether a listing sorted by name holds `name`.
-pub(crate) fn listed<'c>(children: &'c [Child], name: &str) -> Option<&'c Child> {
+pub fn listed<'c>(children: &'c [Child], name: &str) -> Option<&'c Child> {
     children
         .binary_search_by(|child| child.name.as_os_str().cmp(std::ffi::OsStr::new(name)))
         .ok()
@@ -448,7 +448,7 @@ pub(crate) fn listed<'c>(children: &'c [Child], name: &str) -> Option<&'c Child>
 }
 
 /// What a directory's name-sorted listing shows of its ignore rules.
-pub(crate) fn listed_rules(children: &[Child]) -> ListedRules {
+pub fn listed_rules(children: &[Child]) -> ListedRules {
     ListedRules {
         gitignore: listed(children, ".gitignore").is_some(),
         ignore: listed(children, ".ignore").is_some(),

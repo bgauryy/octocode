@@ -301,8 +301,14 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
             );
             assert!(!shown.contains(TOKEN), "{tool} {channel:?}: {shown}");
             if tool == "astSearch" {
-                let evidence = &outcome.structured_content["results"][0]["data"]["files"][0]["matches"]
-                    [0]["value"];
+                // The hit is its line-first string, read back as its row.
+                let hit =
+                    &outcome.structured_content["results"][0]["data"]["files"][0]["matches"][0];
+                let row = hit
+                    .as_str()
+                    .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                    .unwrap_or_else(|| hit.clone());
+                let evidence = &row["value"];
                 assert!(
                     evidence.as_str().is_some_and(|text| {
                         text.starts_with("const token = ") && text.contains("[REDACTED")

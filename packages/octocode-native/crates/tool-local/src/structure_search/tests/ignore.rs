@@ -395,11 +395,12 @@ fn gitignored_credential_file_is_counted_withheld_not_named_ignored() {
     }
 }
 
-/// Each withheld credential file is disclosed by the directory holding it,
-/// with the count of credential files held there, in both listings and
-/// whether or not dot entries are listed.
+/// Withheld credential files are disclosed as one entry of their rule, at the
+/// deepest directory holding them all, with their count, in both listings and
+/// whether or not dot entries are listed; a narrower listing names a
+/// narrower directory, never a file.
 #[test]
-fn withheld_credential_files_are_counted_per_holding_directory() {
+fn withheld_credential_files_are_counted_per_rule_under_their_deepest_directory() {
     let root = Fixture::new();
     for dir in ["d/sub", "d/sub2"] {
         std::fs::create_dir_all(root.0.join(dir)).expect("dir");
@@ -431,13 +432,7 @@ fn withheld_credential_files_are_counted_per_holding_directory() {
     };
     let dir = root.0.join("d");
     let real = dir.canonicalize().expect("canonical");
-    let expected = |dir: &std::path::Path| {
-        let mut held = [(dir, 1), (&dir.join("sub"), 2), (&dir.join("sub2"), 1)]
-            .map(|(path, count)| (path.to_string_lossy().into_owned(), count))
-            .to_vec();
-        held.sort();
-        held
-    };
+    let at = |dir: &std::path::Path, count| vec![(dir.to_string_lossy().into_owned(), count)];
     for operation in ["tree", "files"] {
         for hidden in [true, false] {
             let out = run(
@@ -447,8 +442,18 @@ fn withheld_credential_files_are_counted_per_holding_directory() {
             .expect("listing");
             assert_eq!(
                 held(&out),
-                expected(&real),
+                at(&real, 4),
                 "{operation} hidden={hidden}: {out}"
+            );
+            let narrower = run(
+                &root.0,
+                json!({"operation":operation,"path":dir.join("sub"),"includeHidden":hidden}),
+            )
+            .expect("listing");
+            assert_eq!(
+                held(&narrower),
+                at(&real.join("sub"), 2),
+                "{operation} hidden={hidden}: {narrower}"
             );
         }
     }

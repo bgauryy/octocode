@@ -65,7 +65,7 @@ pub fn run_bounded(
 }
 
 /// [`run_bounded`] feeding `input` to the command's stdin, then closing it.
-pub(crate) fn run_bounded_input(
+pub fn run_bounded_input(
     command: Command,
     label: &str,
     timeout: Duration,
@@ -228,7 +228,7 @@ where
 /// The record cap deliberately reuses the caller's collected-output cap: a
 /// malformed individual record remains bounded, while a legitimate index with
 /// many records is not rejected for its aggregate size.
-pub(crate) fn run_bounded_records(
+pub fn run_bounded_records(
     command: Command,
     label: &str,
     timeout: Duration,
@@ -255,7 +255,7 @@ pub(crate) fn run_bounded_records(
 /// Runs `command` with `input` on stdin, delivering its stdout to `chunk` as
 /// it arrives and keeping none of it: output of any size passes through in
 /// bounded pieces. The sink's error fails the run.
-pub(crate) fn run_bounded_chunks(
+pub fn run_bounded_chunks(
     command: Command,
     label: &str,
     timeout: Duration,

@@ -211,7 +211,7 @@ async fn an_ast_match_never_reads_what_a_read_withholds() {
         )
         .await;
         assert_eq!(hits(&data), 1, "{data}");
-        let row = &data["files"][0]["matches"][0];
+        let row = &crate::support::hit_object(&data["files"][0]["matches"][0]);
         assert_eq!(
             (&row["line"], &row["column"]),
             (&json!(1), &json!(19)),
@@ -254,16 +254,22 @@ async fn a_numbered_armor_line_keeps_its_number() {
         .expect("search")
         .structured_content
         .into_value();
+    let output = crate::support::hit_objects(&output);
     let rows = &output["results"][0]["data"]["files"][0]["matches"];
     let begin = rows[0]["value"].as_str().expect("begin row");
     let end = rows[1]["value"].as_str().expect("end row");
     assert!(
-        begin.starts_with("1501\t-----BEGIN PRIVATE KEY-----\n1502\t[REDACTED-"),
+        begin.starts_with(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1501\t-----BEGIN PRIVATE KEY-----\n1502-\t[REDACTED-"
+        )),
         "{begin}"
     );
     assert!(!begin.contains("MIIEvQ"), "{begin}");
     assert_eq!(
-        end, "1505\t-----END PRIVATE KEY-----\n1506\tafter one\n1507\tafter two",
+        end,
+        octocode_runtime_base::response::numbered::fixture_rows(
+            "1505\t-----END PRIVATE KEY-----\n1506-\tafter one\n1507-\tafter two"
+        ),
         "{output}"
     );
 }
@@ -283,12 +289,13 @@ async fn match_only_empty_matches_end_with_their_line() {
             json!({"matchString": [pattern], "regexEngine": "rust", "view": "matchOnly"}),
         );
         async move {
-            call(runtime, "localSearch", query)
-                .await
-                .expect("search")
-                .structured_content
-                .into_value()["results"][0]["data"]
-                .clone()
+            crate::support::hit_objects(
+                &call(runtime, "localSearch", query)
+                    .await
+                    .expect("search")
+                    .structured_content
+                    .into_value()["results"][0]["data"],
+            )
         }
     };
     let lines = run("^.*$").await;

@@ -62,6 +62,7 @@ mod runtime_github_throttle;
 mod runtime_input_guard;
 mod runtime_input_replay;
 mod runtime_judged_leaves;
+mod runtime_listing_parity;
 mod runtime_local;
 mod runtime_mcp_json_text;
 mod runtime_named_calls;
@@ -82,6 +83,7 @@ mod runtime_surface_arms;
 mod runtime_tool_flow_handoffs;
 mod runtime_unify;
 mod runtime_whole_walk_memory;
+mod runtime_workspace_walk;
 mod tool_cache_contracts;
 
 /// `autotests = false` means a `tests/*.rs` file missing from the list above

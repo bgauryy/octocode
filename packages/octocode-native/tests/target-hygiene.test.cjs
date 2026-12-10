@@ -45,6 +45,8 @@ function fakeTree(t) {
   write('target/rust-lint/debug/deps/x');
   write('target/rust-lint/tmp/y');
   write('target/rust-lint/clippy.toml');
+  write('target/doc/octocode_engine/index.html');
+  write('target/profiling/deps/flame.o');
   write(`target/platforms/linux-x64/release/deps/libcore_crate-${OLD}.rlib`);
   write('npm/darwin-arm64/octocode-mcp');
   const messages = [
@@ -73,6 +75,8 @@ test('prune removes only the stems no recent keep record lists, and copies Cargo
 
   const preview = prune({ targetRoot: target, now, processes: () => [], dryRun: true });
   assert.ok(preview.removed.length > 0);
+  const debugPreview = preview.removed.find(entry => entry.dir === debug);
+  assert.equal(new Set(debugPreview.names).size, debugPreview.names.length, 'each planned path in a directory is listed and counted once');
   assert.ok(exists(root, `target/debug/deps/libcore_crate-${OLD}.rlib`), 'a dry run deletes nothing');
 
   const result = prune({ targetRoot: target, now, processes: () => [] });
@@ -97,6 +101,8 @@ test('prune removes only the stems no recent keep record lists, and copies Cargo
   assert.ok(!exists(root, 'target/debug/incremental'));
   assert.ok(!exists(root, 'target/rust-lint/debug') && !exists(root, 'target/rust-lint/tmp'));
   assert.ok(exists(root, 'target/rust-lint/clippy.toml'));
+  assert.ok(!exists(root, 'target/doc') && !exists(root, 'target/profiling'), 'generated docs and unreferenced profiling artifacts go');
+  assert.ok(exists(root, 'target/.metadata_never_index'), 'Spotlight exclusion sentinel is maintained');
   assert.ok(exists(root, `target/platforms/linux-x64/release/deps/libcore_crate-${OLD}.rlib`), 'a profile dir no record names is left as is');
   assert.ok(exists(root, 'npm/darwin-arm64/octocode-mcp'), 'staged binaries outside target/ stay');
   const removedDeps = result.removed.find(entry => entry.dir === path.join(debug, 'deps'));

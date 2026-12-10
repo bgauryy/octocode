@@ -95,7 +95,7 @@ fn reduce_file<'a>(
 /// The declarations facts of `source` at `path`, parsed with `parser`'s
 /// grammar (`None`: the file's own), owned by this outline request.
 pub(super) fn declarations(
-    source: &str,
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
     path: &str,
     parser: Option<&str>,
 ) -> Option<std::sync::Arc<octocode_engine::graph::GraphFactsDocument>> {
@@ -281,7 +281,7 @@ pub(super) fn outline_file(
         }
         // The cache keys the parser extension used, so every override reuses
         // its own parse.
-        parser => declarations(source, &source_path, parser),
+        parser => declarations(&admitted, &source_path, parser),
     };
     let path = canonical.to_string_lossy().into_owned();
     let Some(document) = document else {

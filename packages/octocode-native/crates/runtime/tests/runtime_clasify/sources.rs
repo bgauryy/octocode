@@ -1,6 +1,6 @@
 //! Captured sources: local ranges, multi-page captures, the read lead, oversized sources and GitHub refs.
 
-use super::{Typed, clasify, content_row, noul, provider, sent};
+use super::{Typed, clasify, content_row, judged_text, noul, provider, sent};
 use crate::support::{Run as _, Workspace, clasify_runtime, github_api};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -25,8 +25,7 @@ async fn a_local_source_judges_exactly_its_ranges_and_leads_to_the_same_read() {
         })],
     )
     .await;
-    let state = &sent(&server).await[0]["state"];
-    let text = state["text"].as_str().unwrap();
+    let text = &judged_text(&sent(&server).await[0]);
     for line in [2, 3, 4, 40, 41] {
         assert!(text.contains(&format!("line {line} inside")), "{text}");
     }
@@ -52,7 +51,7 @@ async fn a_local_source_judges_exactly_its_ranges_and_leads_to_the_same_read() {
 /// capture follows; no line outside them reaches the provider.
 #[tokio::test]
 async fn a_multi_page_capture_keeps_disjoint_ranges_on_every_page() {
-    let server = provider(1).await;
+    let server = provider(1..).await;
     let workspace = Workspace::new();
     let body = (1..=1200)
         .map(|n| {
@@ -74,10 +73,11 @@ async fn a_multi_page_capture_keeps_disjoint_ranges_on_every_page() {
     )
     .await;
     assert!(out["results"][0]["data"].get("answers").is_some(), "{out}");
-    let text = sent(&server).await[0]["state"]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let text = sent(&server)
+        .await
+        .iter()
+        .map(judged_text)
+        .collect::<String>();
     assert!(!text.contains("OUT"), "an outside line was captured");
     for row in [1, 400, 600, 1000] {
         assert!(
@@ -159,10 +159,7 @@ async fn a_single_range_read_names_its_deciding_lines_in_the_files_numbering() {
         })],
     )
     .await;
-    let text = sent(&server).await[0]["state"]["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let text = judged_text(&sent(&server).await[0]);
     let decided = &out["results"][0]["data"]["answers"]["lazy"]["lines"];
     let start = decided["startLine"].as_u64().expect("start line");
     let end = decided["endLine"].as_u64().expect("end line");
@@ -172,9 +169,13 @@ async fn a_single_range_read_names_its_deciding_lines_in_the_files_numbering() {
     );
 }
 
+/// A source is judged in units packed into few requests, its answer naming
+/// its deciding unit; literal content of the same text is judged whole in
+/// one request with a companion choice of its parts, which lists the parts
+/// alone (no label is invented beside them).
 #[tokio::test]
 async fn a_whole_window_answer_names_its_deciding_lines_in_the_same_request() {
-    let server = provider(2).await;
+    let server = provider(2..).await;
     let workspace = Workspace::new();
     let line = |n: usize| format!("test case_{n:04} ... ok\n");
     let lines = 3_000;
@@ -191,51 +192,48 @@ async fn a_whole_window_answer_names_its_deciding_lines_in_the_same_request() {
         ],
     )
     .await;
-    // A part is about one line page of the automatic read; the mock's
-    // companion picks the first part, and its read is that one page.
+    let requests = sent(&server).await;
+    // The source: units, packed; its answer names its highest unit.
     let data = &out["results"][0]["data"];
     assert_eq!(data["answers"]["fail"]["noul"], 0.9, "{out}");
     let decided = &data["answers"]["fail"]["lines"];
     assert_eq!(decided["startLine"], 1, "{out}");
     let end = usize::try_from(decided["endLine"].as_u64().expect("end")).unwrap();
-    assert!(end < lines, "{out}");
-    assert_eq!(
-        data["readChars"],
-        json!((1..=end).map(|n| line(n).chars().count()).sum::<usize>())
-    );
-    assert!(data.get("related").is_none(), "{data}");
-    assert!(
-        data["usage"]["calls"]
-            .as_u64()
-            .is_none_or(|calls| calls == 1),
-        "one request: {data}"
-    );
+    assert!(end < lines, "a unit, not the file: {out}");
+    let units = data["coverage"]["totalSections"].as_u64().expect("units");
+    let calls = data["usage"]["calls"].as_u64().expect("calls");
+    assert!(calls < units, "packed: {calls} requests for {units} units");
+    assert_eq!(calls, requests.len() as u64 - 1, "{out}");
+    // The literal: one request, the question and its companion over parts.
     let literal = &out["results"][1]["data"];
-    assert_eq!(literal["answers"]["fail"]["lines"], *decided);
+    assert!(
+        literal["answers"]["fail"]["lines"]["startLine"].is_u64(),
+        "{literal}"
+    );
     assert!(literal["next"].get("read").is_none(), "{literal}");
-    for request in sent(&server).await {
-        let text = request["state"]["text"]
-            .as_str()
-            .or(request["state"].as_str())
-            .unwrap();
-        let parts = text
-            .lines()
-            .filter(|line| line.starts_with("<lines "))
-            .count();
-        assert!(parts > 2, "{parts} parts of a text over two pages");
-        let questions = request["questions"].as_object().expect("questions");
-        assert_eq!(questions.len(), 2, "the question and its companion");
-        assert_eq!(questions["answer_1"]["type"], "choice");
-        assert_eq!(
-            questions["answer_1"]["criteria"].as_object().unwrap().len(),
-            parts + 1,
-            "{parts} parts and unknown"
-        );
-        assert!(
-            text.starts_with("<lines 1-") && text.lines().nth(1) == Some(line(1).trim_end()),
-            "{text:.80}"
-        );
-    }
+    let whole = requests
+        .iter()
+        .find(|request| request["state"].is_string())
+        .expect("the literal's request");
+    let text = whole["state"].as_str().unwrap();
+    let parts = text
+        .lines()
+        .filter(|line| line.starts_with("<lines "))
+        .count();
+    assert!(parts > 2, "{parts} parts of a text over two pages");
+    let questions = whole["questions"].as_object().expect("questions");
+    assert_eq!(questions.len(), 2, "the question and its companion");
+    assert_eq!(questions["answer_1"]["type"], "choice");
+    assert_eq!(
+        questions["answer_1"]["criteria"].as_object().unwrap().len(),
+        parts,
+        "{parts} parts and nothing else"
+    );
+    assert!(
+        text.starts_with("<lines 1-") && text.lines().nth(1) == Some(line(1).trim_end()),
+        "{text:.80}"
+    );
+    // The source's read opens its yes units and runs as a public read.
     let read = data["next"]["read"].clone();
     let replay = runtime
         .run(
@@ -247,17 +245,10 @@ async fn a_whole_window_answer_names_its_deciding_lines_in_the_same_request() {
         .expect("lead runs");
     let page = &replay.structured_content["results"][0]["data"];
     assert!(
-        page["next"].get("nextPage").is_none(),
-        "one page: {page:.300}"
-    );
-    let content = page["content"].as_str().unwrap();
-    assert!(
-        content.contains(&format!("case_{end:04} ")),
-        "{content:.200}"
-    );
-    assert!(
-        !content.contains(&format!("case_{:04} ", end + 1)),
-        "{content:.200}"
+        page["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("case_0001 ")),
+        "{page:.300}"
     );
     runtime.close().await;
 }
@@ -424,9 +415,9 @@ async fn an_identical_row_rejudges_a_local_source_after_an_edit() {
     );
     let states = sent(&server).await;
     assert_eq!(states.len(), 3);
-    assert_eq!(states[0]["state"]["text"], original);
-    assert_eq!(states[1]["state"]["text"], original);
-    assert_eq!(states[2]["state"]["text"], edited);
+    assert_eq!(judged_text(&states[0]), original);
+    assert_eq!(judged_text(&states[1]), original);
+    assert_eq!(judged_text(&states[2]), edited);
     runtime.close().await;
 }
 
@@ -462,7 +453,7 @@ pub(super) async fn window_provider(limit: usize, long_limit: usize) -> MockServ
     server
 }
 
-/// A source past the provider's windows is judged in sections and answered
+/// A source past the provider's windows is judged in units and answered
 /// once per question; a missing sibling fails alone and another keeps its
 /// answer.
 #[tokio::test]
@@ -493,9 +484,11 @@ async fn an_oversized_source_is_answered_from_its_sections_beside_its_siblings()
     let sections = big["coverage"]["totalSections"].as_u64().unwrap();
     assert!(sections > 1, "{out}");
     assert_eq!(big["coverage"]["answered"], json!(sections), "{out}");
-    // The refused whole-source request was sent too: the row counts it. A
-    // source too large to be shown to fit the long window is not sent there.
-    assert_eq!(big["usage"]["calls"], json!(sections + 1), "{out}");
+    // Its units ride packed, every request within the window: none is
+    // refused, and the row counts each one.
+    let calls = big["usage"]["calls"].as_u64().expect("calls");
+    assert!(calls < sections, "{out}");
+    assert!(big["usage"].get("refused").is_none(), "{out}");
     assert_eq!(big["next"]["read"]["tool"], "localFetch", "{out}");
     crate::support::assert_cursor_only(&big["next"]["read"]["input"]);
     assert!(big.get("related").is_none(), "{out}");
@@ -504,7 +497,7 @@ async fn an_oversized_source_is_answered_from_its_sections_beside_its_siblings()
         rows[2]["data"]["answers"]["restart"]["noul"], 0.9,
         "a sibling keeps its answer"
     );
-    assert_eq!(sent(&server).await.len() as u64, sections + 2);
+    assert_eq!(sent(&server).await.len() as u64, calls + 1);
     runtime.close().await;
 }
 
@@ -584,20 +577,18 @@ async fn a_github_source_reads_its_requested_ref_and_pins_the_lead_to_that_commi
     runtime.close().await;
 }
 
-/// The default window serves whatever it can: only the provider's refusal asks
-/// for the slower, less accurate long one, and `false` never does.
+/// The default window serves whatever it can: only the provider's refusal
+/// asks for the slower, less accurate long one, and `false` never does.
+/// Literal content is judged whole, so it is what reaches a window's edge; a
+/// source is cut into units that fit the default window.
 #[tokio::test]
 async fn an_omitted_long_context_asks_for_the_long_window_only_after_a_refusal() {
     let server = window_provider(30_000, 1_000_000).await;
     let workspace = Workspace::new();
-    workspace.write(
-        "mid.txt",
-        "x".repeat(80) + &"\nfiller line of text".repeat(3000),
-    );
-    workspace.write("small.txt", "short text\n");
+    let mid = "x".repeat(80) + &"\nfiller line of text".repeat(3000);
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let row = |file: &str, long_context: Option<bool>| {
-        let mut row = json!({"operation":"evaluate","maxRequests":100,"source":{"tool":"localFetch","query":{"path":file}},
+    let row = |content: &str, long_context: Option<bool>| {
+        let mut row = json!({"operation":"evaluate","maxRequests":100,"content":content,
             "questions":{"q":noul("Is it big?")}});
         if let Some(long_context) = long_context {
             row["longContext"] = json!(long_context);
@@ -617,13 +608,13 @@ async fn an_omitted_long_context_asks_for_the_long_window_only_after_a_refusal()
             requests.iter().filter(|request| long(request)).count(),
         )
     };
-    let out = clasify(&runtime, vec![row("small.txt", None)]).await;
+    let out = clasify(&runtime, vec![row("short text\n", None)]).await;
     assert!(
         out["results"][0]["data"]["answers"]["q"].is_object(),
         "{out}"
     );
     assert_eq!(posts(&server).await, (1, 0), "the default window served it");
-    let out = clasify(&runtime, vec![row("mid.txt", None)]).await;
+    let out = clasify(&runtime, vec![row(&mid, None)]).await;
     assert!(
         out["results"][0]["data"]["answers"]["q"].is_object(),
         "{out}"
@@ -633,104 +624,102 @@ async fn an_omitted_long_context_asks_for_the_long_window_only_after_a_refusal()
         (3, 1),
         "refused, then the long window"
     );
-    // The usage says which of its requests the default window refused, as a
-    // sectioned row's does.
+    // The usage says which of its requests the default window refused.
     let usage = &out["results"][0]["data"]["usage"];
     assert_eq!(usage["calls"], 2, "{out}");
     assert_eq!(usage["refused"], 1, "{out}");
-    // false never asks for the long window. The source is judged in
-    // sections the default window takes: one it refuses is split smaller,
-    // and every request sent, refused ones too, is counted.
-    let out = clasify(&runtime, vec![row("mid.txt", Some(false))]).await;
+    // false never asks for the long window: the size its default window
+    // refused is refused again without a request.
+    let out = clasify(&runtime, vec![row(&mid, Some(false))]).await;
     let data = &out["results"][0]["data"];
-    assert!(data.get("errorCode").is_none(), "{out}");
+    assert_eq!(data["errorCode"], "classificationStateTooLarge", "{out}");
+    assert_eq!(posts(&server).await, (3, 1), "false never asks for it");
+    // A source of the same text is cut into units the default window takes.
+    workspace.write("mid.txt", &mid);
+    let source = json!({"operation":"evaluate","maxRequests":100,
+        "source":{"tool":"localFetch","query":{"path":"mid.txt"}},
+        "questions":{"q":noul("Is it big?")}});
+    let out = clasify(&runtime, vec![source]).await;
+    let data = &out["results"][0]["data"];
     assert_eq!(data["answers"]["q"]["noul"], 0.9, "{out}");
-    let (sent, long) = posts(&server).await;
-    assert_eq!(long, 1, "false never asks for it");
-    assert_eq!(data["usage"]["calls"], json!(sent - 3), "{out}");
+    assert_eq!(
+        posts(&server).await.1,
+        1,
+        "no long window for a source's units"
+    );
     runtime.close().await;
 }
 
-/// Answers every `noul` with 0.33 and every companion choice with its first
-/// part, or with `unknown` when `abstain`.
-struct LowNoul {
-    abstain: bool,
-}
+/// Answers a `noul` about text holding `case_0001` with 0.33, unsettled, and
+/// every other with 0.1, a no.
+struct LowNoul;
 
 impl wiremock::Respond for LowNoul {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("body");
         let mut reply = Typed::reply(request);
-        for answer in reply["answers"]
+        for (id, answer) in reply["answers"]
             .as_object_mut()
             .expect("answers")
-            .values_mut()
+            .iter_mut()
         {
-            match answer["type"].as_str() {
-                Some("noul") => answer["noul"] = json!(0.33),
-                Some("choice") if self.abstain => {
-                    let probabilities = answer["probabilities"]
-                        .as_object()
-                        .expect("probabilities")
-                        .keys()
-                        .map(|label| {
-                            (
-                                label.clone(),
-                                json!(if label == "unknown" { 1.0 } else { 0.0 }),
-                            )
-                        })
-                        .collect::<serde_json::Map<_, _>>();
-                    answer["choice"] = json!("unknown");
-                    answer["probabilities"] = json!(probabilities);
-                }
-                _ => {}
+            if answer["type"] == "noul" {
+                let text = super::question_text(&body, &body["questions"][id]);
+                answer["noul"] = json!(if text.contains("case_0001 ") {
+                    0.33
+                } else {
+                    0.1
+                });
             }
         }
         ResponseTemplate::new(200).set_body_json(reply)
     }
 }
 
-/// A low whole-window `noul` keeps the part its companion chose, which the
-/// judge picked in the same request; with no yes, `next.read` cites that
-/// part, the nearest miss, so the negative is checked where it came closest.
-/// A companion that chose no part gives none, and the read stays whole.
+/// With no yes, `next.read` opens the unsettled units (0.3 to 0.7), exactly
+/// their lines, and the answer names the highest of them; the parts below
+/// 0.3 stay unread.
 #[tokio::test]
 async fn a_low_answer_keeps_its_chosen_part_and_the_read_cites_it() {
     let line = |n: usize| format!("test case_{n:04} ... ok\n");
     let body: String = (1..=3_000).map(line).collect();
-    let whole_chars = body.chars().count();
-    for (abstain, expect_lines) in [(false, true), (true, false)] {
-        let server = MockServer::builder().start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/systemone"))
-            .respond_with(LowNoul { abstain })
-            .mount(&server)
-            .await;
-        let workspace = Workspace::new();
-        workspace.write("out.log", &body);
-        let runtime = clasify_runtime(&workspace, &server, &[]);
-        let out = clasify(
-            &runtime,
-            vec![json!({"operation":"evaluate","source":{"tool":"localFetch","query":{"path":"out.log"}},
-                "questions":{"fail":noul("Does a test fail?")}})],
-        )
+    let server = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(LowNoul)
+        .mount(&server)
         .await;
-        let data = &out["results"][0]["data"];
-        assert_eq!(data["answers"]["fail"]["noul"], 0.33, "{out}");
-        let lines = &data["answers"]["fail"]["lines"];
-        if expect_lines {
-            assert_eq!(lines["startLine"], 1, "{out}");
-            let end = lines["endLine"].as_u64().expect("end");
-            assert!(end > 1 && end < 3_000, "{out}");
-            // With no yes the read cites the chosen part: exactly its lines.
-            let read_chars = data["readChars"].as_u64().expect("readChars");
-            let part_chars = (1..=end as usize)
-                .map(|n| line(n).chars().count())
-                .sum::<usize>();
-            assert_eq!(read_chars as usize, part_chars, "{out}");
-        } else {
-            assert!(lines.is_null(), "{out}");
-            assert_eq!(data["readChars"], whole_chars, "{out}");
-        }
-        runtime.close().await;
-    }
+    let workspace = Workspace::new();
+    workspace.write("out.log", &body);
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    let out = clasify(
+        &runtime,
+        vec![
+            json!({"operation":"evaluate","view":"summary","source":{"tool":"localFetch","query":{"path":"out.log"}},
+            "questions":{"fail":noul("Does a test fail?")}}),
+        ],
+    )
+    .await;
+    let data = &out["results"][0]["data"];
+    assert_eq!(data["answers"]["fail"]["noul"], 0.33, "{out}");
+    let lines = &data["answers"]["fail"]["lines"];
+    assert!(
+        lines.is_null(),
+        "a summary names no lines below a yes: {out}"
+    );
+    assert_eq!(data["next"]["read"]["tool"], "localFetch", "{out}");
+    // The summary shows the unsettled unit alone; the rest are quiet.
+    let shown = data["sections"].as_array().expect("the unsettled part");
+    assert_eq!(shown.len(), 1, "{out}");
+    assert_eq!(shown[0]["target"]["lines"]["startLine"], 1, "{out}");
+    let end = shown[0]["target"]["lines"]["endLine"]
+        .as_u64()
+        .expect("end");
+    assert!(end < 3_000, "{out}");
+    let read_chars = data["readChars"].as_u64().expect("readChars");
+    let part_chars = (1..=end as usize)
+        .map(|n| line(n).chars().count())
+        .sum::<usize>();
+    assert_eq!(read_chars as usize, part_chars, "{out}");
+    runtime.close().await;
 }

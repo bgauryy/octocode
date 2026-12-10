@@ -1,4 +1,5 @@
 use super::*;
+use octocode_runtime_base::response::numbered::fixture_rows;
 use octocode_test_support::json_fixture;
 
 fn keys(data: &Value) -> Vec<String> {
@@ -68,12 +69,18 @@ fn merged_context_windows_are_one_unit_per_hit_each_with_its_own_window() {
     let (before, after) = (2_u64, 1_u64);
     let listed = (2..=11_u64).collect::<Vec<_>>();
     let text = |line: u64| format!("    step({line});");
-    let value = listed
-        .iter()
-        .map(|&line| format!("{line}\t{}", text(line)))
-        .collect::<Vec<_>>()
-        .join("\n");
     let hits = [4_u64, 7, 10];
+    // Its hit lines are selected rows, the lines around them context rows.
+    let value = fixture_rows(
+        &listed
+            .iter()
+            .map(|&line| {
+                let mark = if hits.contains(&line) { "" } else { "-" };
+                format!("{line}{mark}\t{}", text(line))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let data = json!({"files":[{"path":"src/walk.rs",
         "declarations":[{"symbolName":"walk","kind":"function","line":1,"endLine":12}],
         "matches":[{"line":4,"value":value,"matchedLines":hits,"enclosing":0}]}]});
@@ -155,7 +162,7 @@ fn a_hit_unit_marks_its_line_and_carries_its_enclosing_declaration() {
     let sent = sent_state(&units[0], Some("task")).expect("judged");
     assert_eq!(
         Some(&sent["question"]),
-        octocode_tools_shared::selection::section_question()
+        crate::selection::section_question()
     );
     assert_eq!(sent["content"], states[0]);
     let item = &item_units(&[json!("a")])[0];
@@ -174,13 +181,13 @@ fn a_declaring_hit_is_not_enclosed_by_the_declaration_it_declares() {
     let data = json!({"files":[{"path":"src/walk.rs",
         "declarations":[
             {"symbolName":"Walker","kind":"impl","line":1,"endLine":20},
-            "3\tmethod walk (end 12)",
+            fixture_rows("3-12\tmethod walk"),
             {"symbolName":"free","kind":"function","line":22,"endLine":30},
             {"symbolName":"next","kind":"function","line":24,"endLine":26}],
         "matches":[
             {"line":3,"value":"    fn walk(&self) {","enclosing":0,"declaration":1},
             {"line":5,"value":"        walk(next)","enclosing":1},
-            {"line":22,"value":"22\tfn free() {\n23\t\n24\tfn next() {}",
+            {"line":22,"value":fixture_rows("22\tfn free() {\n23-\t\n24\tfn next() {}"),
              "matchedLines":[22,24],"declaration":[2,3]}]}]});
     let units = units_of(
         &data,
@@ -245,22 +252,21 @@ fn listed_context_lines_are_windows_not_units() {
     );
 }
 
-/// A GitHub code row may list its lines as `"<line>\t<text>"` strings: they
-/// read as `{line, value}` entries do, hits and windows alike.
+/// A GitHub code row may list its lines as numbered strings (`"<line>:<text>"`
+/// a hit, `"<line>-<text>"` its context): they read as `{line, value}`
+/// entries do, hits and windows alike; the marks name the hits, as a cut
+/// row's `matchedLines` does.
 #[test]
 fn numbered_line_strings_are_entries_too() {
-    let data = json_fixture(
-        r#"{
-            "files": [
-                {
-                    "path": "src/x.rs",
-                    "matchedLines": [14],
-                    "matches": ["13\ta", "14\tneedle", "15\tc"]
-                },
-                {"path": "src/y.rs", "matches": ["7\tneedle(x)\tkept"]}
-            ]
-        }"#,
-    );
+    let data = json!({
+        "files": [
+            {
+                "path": "src/x.rs",
+                "matches": (["13-\ta", "14\tneedle", "15-\tc"].map(fixture_rows))
+            },
+            {"path": "src/y.rs", "matches": [fixture_rows("7\tneedle(x)\tkept")]}
+        ]
+    });
     let query = json_fixture(
         r#"{
             "keywords": ["needle"],
@@ -285,6 +291,24 @@ fn numbered_line_strings_are_entries_too() {
     assert_eq!(
         state["target"]["text"], "needle(x)\tkept",
         "a tab in the text stays"
+    );
+    // A cut row names its hits in `matchedLines` beside the rows it lists.
+    let cut = json!({"files": [{
+        "path": "src/x.rs",
+        "matchedLines": [14],
+        "matches": (["13-\ta", "14\tneedle", "15-\tc"].map(fixture_rows))
+    }]});
+    let units = units_of(&cut, &query);
+    assert_eq!(
+        units
+            .iter()
+            .map(|unit| unit.key.as_str())
+            .collect::<Vec<_>>(),
+        ["src/x.rs:14"]
+    );
+    assert_eq!(
+        units[0].state.as_ref().expect("judged")["lines"],
+        json_fixture(r#"[[13, "a"], [14, "needle"], [15, "c"]]"#)
     );
 }
 
@@ -351,22 +375,16 @@ fn a_match_extent_comes_from_the_row_not_the_query() {
     assert_eq!(target["lastLine"], 21);
     assert_eq!(target["text"], "fold(\n    init,");
 
-    let data = json_fixture(
-        r#"{
-            "files": [
-                {
-                    "path": "a.rs",
-                    "matches": [
-                        {
-                            "line": 21,
-                            "value": "20\tfold(\n21\tx\n22\tx",
-                            "matchedLines": [21, 22]
-                        }
-                    ]
-                }
-            ]
-        }"#,
-    );
+    let data = json!({
+        "files": [{
+            "path": "a.rs",
+            "matches": [{
+                "line": 21,
+                "value": fixture_rows("20-\tfold(\n21\tx\n22\tx"),
+                "matchedLines": [21, 22]
+            }]
+        }]
+    });
     let units = units_of(&data, &multiline);
     assert_eq!(
         units
@@ -512,6 +530,16 @@ fn content_items_are_units_by_index_and_a_blank_one_is_withheld() {
 #[test]
 fn a_gutter_is_leading_digits_and_a_separator() {
     assert_eq!(gutter("12\tlet x"), Some("12".to_owned()));
+    // Numbered rows of either mark.
+    let mut row = String::new();
+    octocode_runtime_base::response::numbered::push_row(
+        &mut row,
+        12,
+        octocode_runtime_base::response::numbered::Mark::Context,
+        "let x",
+    );
+    assert_eq!(gutter(&row), Some("12".to_owned()));
+    assert_eq!(gutter(&fixture_rows("12\tlet x")), Some("12".to_owned()));
     assert_eq!(gutter("7: λ"), Some("7".to_owned()));
     assert_eq!(gutter("12λ"), None);
     assert_eq!(gutter("λ12\t"), None);
@@ -536,7 +564,7 @@ fn only_file_readers_are_not_row_tools() {
 }
 
 mod preview;
-mod retry;
+pub(in crate::clasify) mod retry;
 mod source_progress;
 
 /// Each file holding a deciding hit gets one read of those hits' lines, two
@@ -622,11 +650,11 @@ fn a_page_owner_names_its_repository_rows() {
 fn outline_strings_are_declarations_and_symbols_too() {
     let data = json!({"files": [{
         "path": "src/w.rs",
-        "declarations": ["10\tfn walk (end 40)", "20\t  fn inner (end 30)"],
+        "declarations": (["10-40\tfn walk", "20-30\t  fn inner"].map(fixture_rows)),
         "matches": [{"line": 25, "value": "needle()"}]
     }, {
         "path": "src/s.rs",
-        "symbols": ["3\tstruct S (end 9)", "12\tfn f (end 14)"]
+        "symbols": (["3-9\tstruct S", "12-14\tfn f"].map(fixture_rows))
     }]});
     let units = units_of(&data, &json!({}));
     let keys = units
@@ -647,11 +675,14 @@ fn outline_strings_are_declarations_and_symbols_too() {
 /// `units`; an answered cell is its answer, an error keeps its status.
 #[test]
 fn hits_sit_under_their_file_and_answered_cells_are_their_answers() {
-    let rows = super::super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
-    })]);
+    let rows = super::super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
+        })],
+        None,
+    );
     let data = json!({"files": [
         {"path": "a.rs", "matches": [{"line": 3, "value": "x"}, {"line": 9, "value": "x"}]},
         {"path": "b.rs", "matches": [{"line": 1, "value": "x"}]}
@@ -771,5 +802,28 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
             .is_none_or(|state| state["target"]["text"] != json!("needle"))),
         "no term to read: {:?}",
         units.iter().map(|unit| &unit.state).collect::<Vec<_>>()
+    );
+}
+
+/// A tool that spells each row as one line (a repository's
+/// `"<repo> stars=5: <description>"`) lists units all the same: each line is
+/// one unit, named by the identifier it leads with, its owner the page's
+/// when the page states it once.
+#[test]
+fn rows_spelled_as_lines_are_units_named_by_their_lead() {
+    let data = json!({
+        "owner": "pillarjs",
+        "repositories": ["router stars=5: A router", "octo/express: Web", "send"]
+    });
+    let units = page_units(&data, &json!({}));
+    let keys = units
+        .iter()
+        .map(|unit| unit.key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["pillarjs/router", "octo/express", "pillarjs/send"]);
+    assert!(
+        units
+            .iter()
+            .all(|unit| unit.state.as_ref().is_some_and(Value::is_string))
     );
 }

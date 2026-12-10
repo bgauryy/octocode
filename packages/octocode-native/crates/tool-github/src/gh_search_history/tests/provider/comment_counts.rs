@@ -47,10 +47,8 @@ fn whole_counts(data: &Value) -> Vec<Value> {
 }
 
 fn column(data: &Value, key: &str) -> Vec<Value> {
-    data["pullRequests"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    crate::gh_search_history::lines::parse::rows(data, "pullRequests")
+        .iter()
         .map(|row| row[key].clone())
         .collect()
 }

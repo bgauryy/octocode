@@ -133,7 +133,7 @@ async fn maven_exact_lists_required_and_optional_dependencies_and_the_release_da
         item.optional_dependencies,
         Some(vec!["org.opt:opt:3".to_owned()])
     );
-    assert_eq!(item.published_at.as_deref(), Some("2024-12-16"));
+    assert_eq!(item.published_at.as_deref(), Some("2024-12-16T21:56:36Z"));
     let version = http
         .seen()
         .into_iter()

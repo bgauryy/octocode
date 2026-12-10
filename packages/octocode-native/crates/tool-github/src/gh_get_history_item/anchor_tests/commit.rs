@@ -5,19 +5,21 @@ use octocode_test_support::json_fixture;
 #[tokio::test]
 async fn commit_patch_continuations_preserve_match_context_and_exact_stream() {
     let server = MockServer::builder().start().await;
-    let patch = std::iter::once("@@ -1,47 +1,50 @@".to_owned())
-        .chain((1..=50).map(|line| {
-            if [10, 25, 40].contains(&line) {
-                format!("+needle{line:02}")
+    // Hits enough that half the patch outweighs the continuation a cut
+    // window carries.
+    let patch = std::iter::once("@@ -1,350 +1,400 @@".to_owned())
+        .chain((1..=400).map(|line| {
+            if line % 8 == 2 {
+                format!("+needle{line:03}")
             } else {
-                format!(" context{line:02}")
+                format!(" context{line:03}")
             }
         }))
         .collect::<Vec<_>>()
         .join("\n");
     let mut raw = commit_raw(HEAD, "matching patches");
     raw["files"] = json!([{
-        "filename":"sample.rs","status":"modified","additions":3,"deletions":0,
+        "filename":"sample.rs","status":"modified","additions":50,"deletions":0,
         "patch":patch
     }]);
     mount_json(
@@ -32,15 +34,20 @@ async fn commit_patch_continuations_preserve_match_context_and_exact_stream() {
             "sections":["patches"],"matchString":["needle"],"contextLines":{"before":context,"after":context}});
         let whole = read(&server, query.clone()).await;
         let expected = whole["files"][0]["patch"].as_str().expect("whole patch");
+        // A page that holds about half the patch beside the rest of the row.
+        let page = octocode_runtime_base::response::read_share::published_row_chars(
+            ToolId::GhGetHistoryItem,
+            &whole,
+        ) - octocode_engine::json_size::string_body_units(expected) / 2;
         let mut actual = String::new();
         let mut pages = 0;
         loop {
             pages += 1;
             assert!(pages < 100, "patch walk must terminate");
-            let data = read_with_budget(&server, query.clone(), Some(40)).await;
+            let data = read_with_budget(&server, query.clone(), Some(page)).await;
             assert_history_page_contract(&data);
             actual.push_str(data["files"][0]["patch"].as_str().expect("patch window"));
-            let Some(next) = data.pointer("/next/patches/input") else {
+            let Some(next) = data.pointer("/next/nextPage/input") else {
                 break;
             };
             let normalized =
@@ -152,7 +159,7 @@ async fn a_one_batch_commit_read_by_branch_sends_no_separate_resolution() {
     let requests = server.received_requests().await.expect("requests");
     assert_eq!(requests.len(), 1, "one read of the commit by its name");
     assert_eq!(
-        data.pointer("/next/files/input/queries/0/ref"),
+        data.pointer("/next/nextPage/input/queries/0/ref"),
         Some(&json!(HEAD)),
         "{data}"
     );
@@ -261,10 +268,10 @@ async fn a_commit_read_without_sections_is_a_summary_that_lists_no_file() {
     assert_eq!(scoped["files"], json!(["M +1 -1 f07.rs"]), "{scoped}");
 }
 
-/// A files walk states the commit once: its first page carries the message,
-/// people, parents and line counts; every later page names the commit and
-/// carries its rows only. Joined, the pages hold the first page's facts and
-/// every file exactly once.
+/// A files walk states the files: its first page names the commit and
+/// counts its files, never the summary's message, people or parents; every
+/// later page names the commit and carries its rows only. Joined, the pages
+/// hold every file exactly once.
 #[tokio::test]
 async fn a_files_walk_states_the_commit_on_its_first_page_only() {
     let server = MockServer::builder().start().await;
@@ -291,7 +298,7 @@ async fn a_files_walk_states_the_commit_on_its_first_page_only() {
     let mut pages = Vec::new();
     loop {
         let page = read(&server, row.clone()).await;
-        let next = page["next"]["files"]["input"]["queries"][0].clone();
+        let next = page["next"]["nextPage"]["input"]["queries"][0].clone();
         pages.push(page);
         if next.is_null() {
             break;
@@ -301,16 +308,11 @@ async fn a_files_walk_states_the_commit_on_its_first_page_only() {
     }
     assert_eq!(pages.len(), 3, "7 files, 3 per page");
     let first = &pages[0];
-    for key in [
-        "message",
-        "author",
-        "parentCommitShas",
-        "additions",
-        "deletions",
-    ] {
+    assert_eq!(first["commitSha"], HEAD, "{first}");
+    for key in ["message", "author", "parentCommitShas"] {
         assert!(
-            first.get(key).is_some(),
-            "the first page states {key}: {first}"
+            first.get(key).is_none(),
+            "a files read states {key}: {first}"
         );
     }
     for later in &pages[1..] {
@@ -599,4 +601,80 @@ async fn a_pull_request_mentioned_in_prose_is_not_denied_by_the_warning() {
             .any(|warning| warning.contains("#2483")),
         "{out}"
     );
+}
+
+/// A read that names its sections returns what they ask for: a patches
+/// read states the commit's SHA (what a citation needs) and its changed
+/// files with their patches, never the summary's message, people, parents,
+/// line totals or pull request (5,296 chars on v20 against 3,958 on v18
+/// for one such read). The patch text is the same as before.
+#[tokio::test]
+async fn a_patches_read_returns_the_patches_and_the_sha_alone() {
+    let server = MockServer::builder().start().await;
+    let message = format!("Fix parser\n\n{}", "Why it broke. ".repeat(60));
+    let mut raw = commit_raw(HEAD, &message);
+    raw["parents"] = json!([{"sha": BASE}]);
+    raw["stats"] = json!({"additions": 2, "deletions": 2});
+    raw["committer"] = json!({"login": "grace"});
+    raw["commit"]["committer"] =
+        json!({"name": "Grace", "email": "g@x", "date": "2024-01-02T00:00:00Z"});
+    raw["files"] = json!([changed_file("src/a.rs"), {"filename":"docs/b.md",
+        "status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-x\n+y"}]);
+    mount_json(
+        &server,
+        format!("/api/v3/repos/o/r/commits/{HEAD}"),
+        200,
+        raw,
+    )
+    .await;
+    for sections in [json!(["patches"]), json!(["files"])] {
+        let out = read(
+            &server,
+            json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,"sections":sections}),
+        )
+        .await;
+        assert_eq!(out["commitSha"], HEAD, "{out}");
+        for key in [
+            "message",
+            "author",
+            "committer",
+            "pullRequest",
+            "additions",
+            "deletions",
+            "warnings",
+        ] {
+            assert!(out.get(key).is_none(), "{sections} states {key}: {out}");
+        }
+        // A removed line is numbered on the parent's side: a patches read
+        // names the parent that cites it, a files read has no line to cite.
+        assert_eq!(
+            out.get("parentCommitShas").cloned(),
+            (sections == json!(["patches"])).then(|| json!([BASE])),
+            "{out}"
+        );
+        assert!(
+            checks::find_related_call(&out, "ghSearchHistory", |_| true).is_none(),
+            "{out}"
+        );
+        assert!(out.to_string().len() < message.len(), "{out}");
+    }
+    let out = read(
+        &server,
+        json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,"sections":["patches"]}),
+    )
+    .await;
+    for (at, (path, patch)) in [
+        (
+            "src/a.rs",
+            "@@ -10,2 +10,2 @@\n10\t keep\n11\t-old\n11\t+new",
+        ),
+        ("docs/b.md", "@@ -1 +1 @@\n1\t-x\n1\t+y"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(out["files"][at]["path"], path, "{out}");
+        assert_eq!(out["files"][at]["patch"], patch, "{out}");
+    }
+    assert_history_page_contract(&out);
 }

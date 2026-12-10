@@ -14,15 +14,20 @@ use octocode_runtime_base::response::page_windows::{Paging, select};
 /// object spread): no name and no true kind, so no outline row.
 const NAMELESS: &str = "<unknown>";
 
+/// Internal to a flattened document symbol: how deep it lies, 1 for a
+/// top-level declaration (named holders counted; never a public field).
+pub(super) const OUTLINE_DEPTH: &str = "_depth";
+
 /// One flattened document symbol: `name`, `kind`, one-based `line` (the
 /// name line, a usable `line`) and `endLine` (the full extent), the
-/// one-based name `character`, and `parent`/`parentLine` for a nested
-/// symbol (a member, or a function's local). Every named symbol is listed;
-/// a nameless node's children are listed under the enclosing symbol.
+/// one-based name `character`, `parent`/`parentLine` for a nested
+/// symbol (a member, or a function's local), and its [`OUTLINE_DEPTH`].
+/// Every named symbol is listed, in preorder; a nameless node's children
+/// are listed under the enclosing symbol.
 pub(super) fn flatten_document_symbol(
     value: &Value,
     output: &mut Vec<Value>,
-    parent: Option<(&str, u64)>,
+    parent: Option<(&str, u64, u64)>,
 ) {
     let Some(symbol) = value.as_object() else {
         return;
@@ -56,15 +61,16 @@ pub(super) fn flatten_document_symbol(
             "character": anchor.pointer("/start/character").and_then(Value::as_u64).unwrap_or(0) + 1,
             "endLine": super::locations::last_line(range).unwrap_or(start),
         });
-        if let Some((parent, parent_line)) = parent {
+        if let Some((parent, parent_line, _)) = parent {
             compact["parent"] = json!(parent);
             compact["parentLine"] = json!(parent_line);
         }
+        compact[OUTLINE_DEPTH] = json!(parent.map_or(1, |(_, _, depth)| depth + 1));
         output.push(compact);
         line = Some(start);
     }
     let parent = match (name, line) {
-        (Some(name), Some(line)) => Some((name, line)),
+        (Some(name), Some(line)) => Some((name, line, parent.map_or(1, |(_, _, depth)| depth + 1))),
         _ => parent,
     };
     for child in children {
@@ -76,7 +82,7 @@ pub(super) fn flatten_document_symbol(
 /// document symbols: `endLine` only when it differs, and the column only
 /// when another listed symbol starts on the same line.
 pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> {
-    let mut lines = std::collections::HashMap::<u64, usize>::new();
+    let mut lines = rustc_hash::FxHashMap::<u64, usize>::default();
     for symbol in all {
         *lines
             .entry(symbol["line"].as_u64().unwrap_or(0))
@@ -109,10 +115,56 @@ pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> 
 /// fields the judgment reads one by one (each `path`) is built only once it
 /// ran: `judged` is its proof. Outline strings (Q5) are not formed here: the
 /// output gate reads a server-written name line by line, and inside a
-/// `"<line>\t<kind> <name>"` string a secret keyed at a line start is no
+/// `"<line>:<kind> <name>"` string a secret keyed at a line start is no
 /// longer found (`process_tests::server_text`).
 pub(super) fn served_forms(row: &mut Value, _judged: &super::server_text::Judged) {
     group_file_summaries(row);
+    file_workspace_symbols(row);
+}
+
+/// Workspace symbols filed under the file that declares them, as every
+/// other location row is (`files[].matches`): each file's path once, its
+/// rows without it. Files keep the order of their first (best-ranked) row
+/// and rows their rank within a file. A row without a path keeps the flat
+/// list as it was.
+fn file_workspace_symbols(row: &mut Value) {
+    if row.get("operation").and_then(Value::as_str) != Some("workspaceSymbol") {
+        return;
+    }
+    let Some(Value::Array(matches)) = row.get("matches") else {
+        return;
+    };
+    if !matches
+        .iter()
+        .all(|found| found.get("path").and_then(Value::as_str).is_some())
+    {
+        return;
+    }
+    let Some(Value::Array(matches)) = row
+        .as_object_mut()
+        .and_then(|row| row.shift_remove("matches"))
+    else {
+        return;
+    };
+    let mut files: Vec<(String, Vec<Value>)> = Vec::new();
+    for mut found in matches {
+        let Some(Value::String(path)) = found
+            .as_object_mut()
+            .and_then(|found| found.shift_remove("path"))
+        else {
+            continue;
+        };
+        match files.iter_mut().find(|(file, _)| *file == path) {
+            Some((_, rows)) => rows.push(found),
+            None => files.push((path, vec![found])),
+        }
+    }
+    row["files"] = Value::Array(
+        files
+            .into_iter()
+            .map(|(path, rows)| json!({"path": path, "matches": rows}))
+            .collect(),
+    );
 }
 
 /// A files view's per-file summaries (`path` and `matchedLines`, no
@@ -154,8 +206,9 @@ pub(super) fn label_name(label: &str) -> (&str, Option<&str>) {
 }
 
 /// typescript-language-server reports a `type X = …` alias as a variable
-/// (LSP has no alias kind). Name each such symbol `type` when its declaring
-/// line says so; nested symbols are walked too.
+/// and tsgo as a class (LSP has no alias kind). Name each such symbol `type`
+/// when its declaring line says so, and an import binding listed as a
+/// variable `import`; nested symbols are walked too.
 /// [`name_type_aliases`] for a TypeScript-family document: the rung that
 /// answered (server or editor) does not change how its outline names aliases.
 pub(super) fn name_type_aliases_in(
@@ -163,7 +216,7 @@ pub(super) fn name_type_aliases_in(
     language_id: Option<&str>,
     content: Option<&str>,
 ) {
-    if octocode_engine::lsp::family::is_typescript_family(language_id)
+    if octocode_lsp::family::is_typescript_family(language_id)
         && let Some(content) = content
     {
         name_type_aliases(symbols, content);
@@ -172,28 +225,64 @@ pub(super) fn name_type_aliases_in(
 
 pub(super) fn name_type_aliases(symbols: &mut Value, content: &str) {
     let lines: Vec<&str> = content.lines().collect();
-    fn walk(symbols: &mut Value, lines: &[&str]) {
+    let imports = import_lines(&lines);
+    fn walk(symbols: &mut Value, lines: &[&str], imports: &[bool]) {
         let Some(items) = symbols.as_array_mut() else {
             return;
         };
         for symbol in items {
-            if symbol["kind"].as_u64() == Some(u64::from(symbol_kind::VARIABLE))
+            let kind = symbol["kind"].as_u64();
+            let at = symbol
+                .pointer("/selectionRange/start/line")
+                .or_else(|| symbol.pointer("/range/start/line"))
+                .and_then(Value::as_u64)
+                .and_then(|line| usize::try_from(line).ok());
+            let line = at.and_then(|at| lines.get(at));
+            let named = [symbol_kind::VARIABLE, symbol_kind::CLASS]
+                .iter()
+                .any(|named| kind == Some(u64::from(*named)));
+            if named
                 && let Some(name) = symbol["name"].as_str()
-                && let Some(line) = symbol
-                    .pointer("/selectionRange/start/line")
-                    .or_else(|| symbol.pointer("/range/start/line"))
-                    .and_then(Value::as_u64)
-                    .and_then(|line| lines.get(usize::try_from(line).ok()?))
+                && let Some(line) = line
                 && declares_type_alias(line, name)
             {
                 symbol["kind"] = json!("type");
+            } else if kind == Some(u64::from(symbol_kind::VARIABLE))
+                && at.is_some_and(|at| imports.get(at) == Some(&true))
+            {
+                symbol["kind"] = json!("import");
             }
             if let Some(children) = symbol.get_mut("children") {
-                walk(children, lines);
+                walk(children, lines, imports);
             }
         }
     }
-    walk(symbols, &lines);
+    walk(symbols, &lines, &imports);
+}
+
+/// Which of `lines` lie in an import statement: from a line opening one
+/// (`import …`, not a dynamic `import(`) through the line naming its module.
+fn import_lines(lines: &[&str]) -> Vec<bool> {
+    let mut inside = false;
+    lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if !inside
+                && trimmed
+                    .strip_prefix("import")
+                    .is_some_and(|rest| rest.starts_with([' ', '{', '\t']))
+            {
+                inside = true;
+            }
+            let here = inside;
+            if inside && (trimmed.contains('\'') || trimmed.contains('"') || trimmed.contains('`'))
+            {
+                inside = false;
+            }
+            here
+        })
+        .collect()
 }
 
 /// `[export] [declare] type <name>` at the start of a line.
@@ -216,26 +305,42 @@ fn declares_type_alias(line: &str, name: &str) -> bool {
 }
 
 /// The name a node's `kind` carries in a public row: a server's numeric
-/// `SymbolKind` by its LSP name, a syntax rung's kind by [`wire_kind`].
+/// `SymbolKind` by its LSP name, a data member (`field`) as `property`; a
+/// syntax rung's kind by [`wire_kind`]. Every rung names a declaration as
+/// localSearch and astSearch do (astSearch `symbolKinds` takes the name).
 pub(super) fn symbol_kind_name(kind: Option<&Value>) -> String {
     if let Some(kind) = kind.and_then(Value::as_str) {
         return wire_kind(kind).to_owned();
     }
-    kind.and_then(Value::as_u64)
-        .and_then(symbol_kind::name)
-        .unwrap_or("unknown")
-        .to_owned()
+    match kind.and_then(Value::as_u64) {
+        Some(code) if code == u64::from(symbol_kind::FIELD) => "property",
+        code => code.and_then(symbol_kind::name).unwrap_or("unknown"),
+    }
+    .to_owned()
 }
 
-/// The one table from a syntax declaration kind to the LSP `SymbolKind`
-/// vocabulary every rung speaks: a trait is an `interface`, a union a
-/// `struct`, a type alias `typeAlias` (LSP has no alias kind; `typeParameter`
-/// is its generics). `impl`, `macro` and `label` have no LSP kind and stay.
+/// [`symbol_kind_name`] of a declaration in `path`, where a server names a
+/// kind its language spells otherwise: rust-analyzer reports a trait as
+/// `interface`, a type alias as `typeParameter` and an impl block as
+/// `object`, which the syntax tools name `trait`, `type` and `impl`.
+pub(super) fn kind_in(kind: String, path: &str) -> String {
+    if !path.ends_with(".rs") {
+        return kind;
+    }
+    match kind.as_str() {
+        "interface" => "trait".to_owned(),
+        "typeParameter" => "type".to_owned(),
+        "object" => "impl".to_owned(),
+        _ => kind,
+    }
+}
+
+/// The one table from a syntax declaration kind to the vocabulary every
+/// rung speaks, the syntax tools' own (`DECLARATION_KINDS`): a union is a
+/// `struct`, every other kind keeps its name.
 pub(super) fn wire_kind(kind: &str) -> &str {
     match kind {
-        "trait" => "interface",
         "union" => "struct",
-        "type" => "typeAlias",
         other => other,
     }
 }
@@ -282,20 +387,10 @@ pub(super) struct NextPage {
     pub(super) snapshot: String,
 }
 
-/// One page of `items`, with the cursor of the page after it when there is
-/// one. A page past the end is empty, terminal and flagged `outOfRange`,
-/// never clamped to the last page, which would repeat rows the caller has.
-pub(super) fn paginate(
-    items: &[Value],
-    page: u32,
-    pages: &Pages<'_>,
-) -> (Vec<Value>, Value, Option<NextPage>) {
-    let (range, pagination, next) = page_window(page, pages);
-    (items[range].to_vec(), pagination, next)
-}
-
 /// The item range of one page over the `pages.sizes` items, with its
-/// pagination facts (see [`paginate`]) and the cursor of the next page.
+/// pagination facts and the cursor of the next page. A page past the end is
+/// empty, terminal and flagged `outOfRange`, never clamped to the last page,
+/// which would repeat rows the caller has.
 ///
 /// The cut is a pure function of the result set and the request's own
 /// fields (the budget is pinned per tool, whatever the batch around the
@@ -317,7 +412,11 @@ pub(super) fn page_window(
 pub(super) fn plain_sizes(items: &[Value]) -> Vec<usize> {
     items
         .iter()
-        .map(|item| octocode_engine::json_size::utf16_units(item).unwrap_or(0) + 1)
+        .map(|item| {
+            let shown =
+                octocode_runtime_base::response::symbol_outline::hit_text(item).map(Value::String);
+            octocode_engine::json_size::utf16_units(shown.as_ref().unwrap_or(item)).unwrap_or(0) + 1
+        })
         .collect()
 }
 
@@ -341,7 +440,7 @@ pub(super) fn into_items(value: Value) -> Vec<Value> {
 
 pub(super) fn decode_uri_path(uri: &str) -> Result<String, String> {
     if uri.starts_with("file:") {
-        octocode_engine::lsp::uri::uri_to_path(uri).map_err(|error| error.to_string())
+        octocode_lsp::uri::uri_to_path(uri).map_err(|error| error.to_string())
     } else {
         Ok(uri.to_owned())
     }

@@ -117,25 +117,36 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
                     key: &str|
      -> Vec<String> {
         let data = row_data(outcome);
-        let rows = data[key]
+        let rows = data[if key == "listing" { "files" } else { key }]
             .as_array()
             .unwrap_or_else(|| panic!("{key} rows: {}", outcome.structured_content));
-        // structureSearch groups list entries by `dir`: `dir/<name> (<size>)`.
-        let mut paths = rows
-            .iter()
-            .flat_map(|row| match (row["dir"].as_str(), row["files"].as_array()) {
-                (Some(dir), Some(entries)) => entries
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(|entry| format!("{dir}/{entry}"))
-                    .collect::<Vec<_>>(),
-                _ => row
-                    .as_str()
-                    .or_else(|| row["path"].as_str())
-                    .map(str::to_owned)
-                    .into_iter()
-                    .collect(),
+        // A structureSearch row names its entries as row paths.
+        let listing = (key == "listing").then(|| crate::support::listed_paths(data));
+        let mut paths = listing
+            .unwrap_or_else(|| {
+                // Other tools' folder groups name each entry folder + name.
+                rows.iter()
+                    .flat_map(|row| {
+                        match row
+                            .as_object()
+                            .and_then(octocode_runtime_base::response::groups::group_of)
+                        {
+                            Some((dir, entries)) => entries
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(|entry| format!("{dir}/{entry}"))
+                                .collect::<Vec<_>>(),
+                            _ => row
+                                .as_str()
+                                .or_else(|| row["path"].as_str())
+                                .map(str::to_owned)
+                                .into_iter()
+                                .collect(),
+                        }
+                    })
+                    .collect()
             })
+            .into_iter()
             .map(|path| {
                 let path = path.as_str();
                 path.split(' ').next().unwrap_or(path).replace('\\', "/")
@@ -176,7 +187,7 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
     .await
     .expect("structureSearch files");
     assert_eq!(
-        paths_of(&files, "files"),
+        paths_of(&files, "listing"),
         syntax_visible,
         "{:?}",
         files.structured_content
@@ -390,9 +401,10 @@ async fn default_excludes_false_walks_dependency_directories() {
     runtime.close().await;
 }
 
-/// Every `skippedPaths` entry is spelled from the workspace root, whatever
-/// cause skipped it and whichever directory the walk listed: a directory
-/// holding withheld entries reads like the hidden and pruned paths beside it.
+/// Every `skippedPaths` entry is spelled from the workspace root, a listing's
+/// too, whatever cause skipped it and whichever directory the walk listed: a
+/// directory holding withheld entries reads like the hidden and pruned paths
+/// beside it.
 #[tokio::test]
 async fn skipped_paths_of_a_nested_walk_are_spelled_from_the_workspace_root() {
     let workspace = Workspace::new();
@@ -575,18 +587,8 @@ async fn global_ignore_rules_apply_per_repository_below_a_plain_root() {
     )
     .await
     .expect("files");
-    let mut listed_files = row_data(&listed)["files"]
-        .as_array()
-        .expect("files")
-        .iter()
-        .flat_map(|row| {
-            let dir = row["dir"].as_str().expect("dir");
-            row["files"]
-                .as_array()
-                .expect("names")
-                .iter()
-                .map(move |name| format!("{dir}/{}", name.as_str().expect("name")))
-        })
+    let mut listed_files = crate::support::listed_paths(row_data(&listed))
+        .into_iter()
         .map(|path| path.trim_start_matches("./").to_owned())
         .collect::<Vec<_>>();
     listed_files.sort();

@@ -1,7 +1,7 @@
 //! The snapshot manifest written beside `graph.bin`.
 use super::super::ANALYSIS_VERSION;
 use super::*;
-use octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION;
+use octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION;
 
 /// The snapshot was extracted, bound and projected by this binary's
 /// representations: same fact schema, analysis and package version.
@@ -199,7 +199,7 @@ pub(super) struct ManifestInput<'a> {
     pub(super) input_proof: Option<&'a str>,
     pub(super) scope_proof: Option<&'a Value>,
     pub(super) build_ms: u64,
-    pub(super) registry: octocode_engine::signatures::languages::RegistryView<'a>,
+    pub(super) registry: octocode_syntax::signatures::languages::RegistryView<'a>,
     pub(super) registry_identity: &'a str,
     /// The build's options, parsers and versions as one digest: equal over
     /// an unchanged tree means the same snapshot.

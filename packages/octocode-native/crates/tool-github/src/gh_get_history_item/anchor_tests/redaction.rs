@@ -71,7 +71,7 @@ async fn walk_issue_body(server: &MockServer) -> Vec<String> {
         );
         let page = out["issues"][0]["sectionPagination"]["body"].clone();
         // The executable continuation, copied as the tool emits it.
-        let next = &out["issues"][0]["next"]["body"]["input"]["queries"][0];
+        let next = &out["issues"][0]["next"]["nextPage"]["input"]["queries"][0];
         match next["offset"].as_u64() {
             Some(next) if page["hasMore"] == true => {
                 assert!(offset.is_none_or(|before| next > before), "advances: {out}");
@@ -223,12 +223,9 @@ async fn bodies_of_one_page_rejoin_exactly_once_when_a_marker_cuts_one() {
                     .or_default()
                     .push_str(comment["body"].as_str().unwrap_or(""));
             }
-            // Body windows first, then the next comment page, as emitted.
-            let continuation = |axis: &str| issue["next"][axis]["input"]["queries"][0].clone();
-            let mut next = continuation("commentBody");
-            if next.is_null() {
-                next = continuation("comments");
-            }
+            // Body windows first, then the next comment page, as the one
+            // walk emits them.
+            let next = issue["next"]["nextPage"]["input"]["queries"][0].clone();
             if next.is_null() {
                 break;
             }
@@ -307,12 +304,8 @@ async fn pull_request_comment_and_review_bodies_rejoin_exactly_once() {
                     into.push_str(item["body"].as_str().unwrap_or(""));
                 }
             }
-            for axis in ["commentBody", "reviewBody"] {
-                let next = &pr["next"][axis]["input"]["queries"][0];
-                if !next.is_null() {
-                    pending.push(next.clone());
-                }
-            }
+            let walk = pr["next"]["nextPage"]["input"]["queries"].as_array();
+            pending.extend(walk.into_iter().flatten().rev().cloned());
         }
         let redacted = |text: &str| text.replace(&secret(), "[REDACTED-GITHUBTOKENS]");
         assert_eq!(got_comment, redacted(comment), "comment");
@@ -326,7 +319,7 @@ async fn pull_request_comment_and_review_bodies_rejoin_exactly_once() {
 /// its head text is not read at all.
 #[tokio::test]
 async fn head_text_widening_skips_a_withheld_file_by_default() {
-    let (out, reads) = widen_dotenv(false, &ContentSecurity::new()).await;
+    let (out, reads) = widen_config(false, &ContentSecurity::new()).await;
     let shown = out.to_string();
     assert_eq!(reads, 0, "a withheld head file is not read: {out}");
     assert!(!shown.contains("SETTING_2=on"), "no head text: {out}");
@@ -355,20 +348,24 @@ impl octocode_runtime_base::security::scan::ContentScan for RefusingHead {
 
 #[tokio::test]
 async fn head_text_the_scanner_refuses_counts_as_unread() {
-    let (out, reads) = widen_dotenv(true, &RefusingHead(ContentSecurity::new())).await;
+    let (out, reads) = widen_config(true, &RefusingHead(ContentSecurity::new())).await;
     let shown = out.to_string();
     assert_eq!(reads, 1, "{out}");
     assert!(!shown.contains("SETTING_2=on"), "{out}");
     assert!(shown.contains("\"contextClipped\":true"), "{out}");
 }
 
-/// A pull request whose `.env` patch hunk a `matchString` read widens from
-/// the head text, read under a policy that opens credential names (`allow`)
-/// or not, scanned by `security`: the row, and the head file reads it made.
-async fn widen_dotenv(
-    allow: bool,
+/// A config patch widened from the head text, or a credential path denied
+/// before fetching. Returns the row and the number of head-file reads.
+async fn widen_config(
+    readable: bool,
     security: &(impl octocode_runtime_base::security::scan::ContentScan + Sync),
 ) -> (Value, usize) {
+    let file = if readable {
+        "config.properties"
+    } else {
+        ".env"
+    };
     let server = MockServer::builder().start().await;
     mount_json(
         &server,
@@ -384,22 +381,13 @@ async fn widen_dotenv(
         &server,
         "/api/v3/repos/o/r/pulls/1/files",
         200,
-        json_fixture(
-            r#"[
-                {
-                    "filename": ".env",
-                    "status": "modified",
-                    "additions": 1,
-                    "deletions": 1,
-                    "patch": "@@ -10,2 +10,2 @@\n APP_NAME=demo\n-DEBUG=false\n+DEBUG=true"
-                }
-            ]"#,
-        ),
+        json!([{"filename":file,"status":"modified","additions":1,"deletions":1,
+            "patch":"@@ -10,2 +10,2 @@\n APP_NAME=demo\n-DEBUG=false\n+DEBUG=true"}]),
     )
     .await;
     let head: String = (1..=20)
         .map(|line| match line {
-            3 => "DB_PASS=CowSaysMoo\n".to_owned(),
+            3 => "DB_PASSWORD=CowSaysMoo\n".to_owned(),
             10 => "APP_NAME=demo\n".to_owned(),
             11 => "DEBUG=true\n".to_owned(),
             18 => "API_TOKEN=Moo12\n".to_owned(),
@@ -408,7 +396,7 @@ async fn widen_dotenv(
         .collect();
     mount_json(
         &server,
-        "/api/v3/repos/o/r/contents/.env",
+        &format!("/api/v3/repos/o/r/contents/{file}"),
         200,
         json!({"type":"file","encoding":"base64",
             "content":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &head)}),
@@ -430,7 +418,6 @@ async fn widen_dotenv(
     let policy = octocode_runtime_base::policy::path::PathPolicy::new(
         octocode_runtime_base::policy::path::PathPolicyConfig {
             workspace_root: Some(root.path().to_path_buf()),
-            allow_credential_files: allow,
             ..Default::default()
         },
     )
@@ -456,19 +443,19 @@ async fn widen_dotenv(
 }
 
 #[tokio::test]
-async fn head_text_widening_a_dotenv_patch_hides_credential_values() {
-    let (out, reads) = widen_dotenv(true, &ContentSecurity::new()).await;
-    assert_eq!(reads, 1, "the opt-in reads the head file: {out}");
+async fn head_text_widening_a_config_patch_hides_known_credential_values() {
+    let (out, reads) = widen_config(true, &ContentSecurity::new()).await;
+    assert_eq!(reads, 1, "the readable config fetches the head file: {out}");
     let shown = out.to_string();
     assert!(
         shown.contains("SETTING_2="),
         "head text widened the hunk: {out}"
     );
     assert!(shown.contains("DEBUG="), "{out}");
-    for (name, secret) in [("DB_PASS", "CowSaysMoo"), ("API_TOKEN", "Moo12")] {
+    for (name, secret) in [("DB_PASSWORD", "CowSaysMoo"), ("API_TOKEN", "Moo12")] {
         assert!(!shown.contains(secret), "the {name} value leaked: {out}");
     }
-    for kept in ["DB_PASS=", "API_TOKEN="] {
+    for kept in ["DB_PASSWORD=", "API_TOKEN="] {
         assert!(shown.contains(kept), "{kept} lost: {out}");
     }
 }
@@ -636,7 +623,7 @@ async fn widen_through_link(target: &str) -> (Value, usize) {
     .await;
     let head: String = (1..=20)
         .map(|line| match line {
-            3 => "DB_PASS=CowSaysMoo\n".to_owned(),
+            3 => "DB_PASSWORD=CowSaysMoo\n".to_owned(),
             10 => "APP_NAME=demo\n".to_owned(),
             11 => "DEBUG=true\n".to_owned(),
             _ => format!("SETTING_{line}=on\n"),

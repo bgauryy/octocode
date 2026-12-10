@@ -349,8 +349,14 @@ fn saved_source_correspondence_rejects_dangling_and_mismatched_evidence() {
             0 => t.declarations[0].source_origin = NONE,
             1 => t.declarations[0].selection_origin = 900,
             2 => t.declarations[0].source_end = 7,
-            3 => t.sources.descriptors.representations[0].source_digest = "b".repeat(64),
-            4 => t.sources.descriptors.units[0].regions = vec![source::ByteRange::new(2, 4)],
+            3 => {
+                std::sync::Arc::make_mut(&mut t.sources.descriptors).representations[0]
+                    .source_digest = "b".repeat(64);
+            }
+            4 => {
+                std::sync::Arc::make_mut(&mut t.sources.descriptors).units[0].regions =
+                    vec![source::ByteRange::new(2, 4)];
+            }
             _ => t.declarations[0].selection_origin = 0,
         }
         assert!(

@@ -53,6 +53,11 @@ const snapshot = {
   SNAPSHOT_CLICKABLE: flag
     .optional()
     .describe('false skips cursor:pointer and onclick detection.'),
+  SNAPSHOT_FIND: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Text, or /regex/flags: print only matches.'),
   SNAPSHOT_STDOUT: z
     .literal('summary')
     .optional()

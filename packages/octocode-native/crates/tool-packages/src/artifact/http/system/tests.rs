@@ -136,13 +136,10 @@ const OK_JSON: &str =
 #[tokio::test]
 async fn a_retry_reuses_the_connection_after_reading_the_error_body() {
     let body = "x".repeat(MAX_DRAIN_BYTES / 2);
-    let failed: &'static str = Box::leak(
-        format!(
-            "HTTP/1.1 503 Service Unavailable\r\nretry-after: 0\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .into_boxed_str(),
-    );
+    let failed: &'static str = octocode_test_support::kept::<str>(format!(
+        "HTTP/1.1 503 Service Unavailable\r\nretry-after: 0\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    ));
     let (address, connections) = counting_server(vec![failed, OK_JSON]);
     let request = ArtifactHttpRequest {
         url: Url::parse(&format!("http://{address}/pkg")).expect("test URL"),

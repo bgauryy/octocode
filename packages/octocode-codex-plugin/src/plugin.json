@@ -12,7 +12,7 @@
       "interface": {
         "displayName": "Octocode",
         "shortDescription": "Research and understand code",
-        "longDescription": "Search local projects and GitHub repositories, trace code behavior, and use the public Octocode skills. Runs the MCP server on your computer. Authenticated GitHub access uses your locally configured credentials: sign in once with `npx -y octocode-mcp auth login`, or use a GitHub CLI login. Node.js 24.15 or later and npm are required. Some skills need additional tools or services, configured separately.",
+        "longDescription": "Search local projects and GitHub repositories, trace code behavior, and use the public Octocode skills. Runs the MCP server on your computer. Authenticated GitHub access uses your locally configured credentials: sign in once with `npx -y @octocodeai/octocode-mcp auth login`, or use a GitHub CLI login. Node.js 24.15 or later and npm are required. Some skills need additional tools or services, configured separately.",
         "developerName": "Guy Bary",
         "category": "Developer Tools",
         "capabilities": [

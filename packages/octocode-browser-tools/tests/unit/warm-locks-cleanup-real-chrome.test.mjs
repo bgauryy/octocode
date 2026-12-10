@@ -22,7 +22,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
-import { chrome, closeChrome, connectStdio } from '../../dist/runtime.js';
+import { chrome, closeChrome } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   RUN_DIR_MAX_AGE_DAYS,
   pruneOldRunDirs,

@@ -1,7 +1,6 @@
 //! A listing costs the listing: no request names a date, so none is asked of
 //! GitHub, and a page holds the query's whole `limit`.
 use super::*;
-use octocode_runtime_base::contracts::query_limits::gh_structure as limits;
 use octocode_test_support::json_fixture;
 
 /// Each `files` entry of one page under its repo-relative path, in order.
@@ -29,12 +28,12 @@ fn root_of(count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// A listing inside the default `limit` is one page: every entry, its size
-/// and nothing a date lookup would have added, with no GraphQL request.
+/// A listing its window holds is one page: every entry, its size and
+/// nothing a date lookup would have added, with no GraphQL request.
 #[tokio::test]
-async fn a_listing_makes_no_date_lookup_and_honors_its_default_limit() {
+async fn a_listing_makes_no_date_lookup_and_is_one_page_when_it_fits() {
     let server = server().await;
-    let total = limits::tree::LIMIT_DEFAULT - 1;
+    let total = 299;
     mount_folder_tree(
         &server,
         "/api/v3/repos/a/b",
@@ -77,7 +76,7 @@ async fn a_listing_makes_no_date_lookup_and_honors_its_default_limit() {
 #[tokio::test]
 async fn a_walk_lists_every_entry_once_at_its_limit() {
     let server = server().await;
-    let limit = limits::tree::LIMIT_DEFAULT;
+    let limit = 300;
     let total = limit * 2 + 7;
     mount_folder_tree(
         &server,
@@ -100,7 +99,8 @@ async fn a_walk_lists_every_entry_once_at_its_limit() {
             "owner": "a",
             "repo": "b",
             "ref": "main",
-            "maxDepth": 1
+            "maxDepth": 1,
+            "limit": 300
         }"#,
     );
     let mut listed = Vec::new();
@@ -252,7 +252,7 @@ async fn a_walk_of_flat_rows_and_groups_lists_every_entry_once() {
             .iter()
             .map(|row| match row.as_str() {
                 Some(path) => octocode_runtime_base::response::groups::split(
-                    octocode_tools_shared::selection::row_units::entry_name(path),
+                    octocode_runtime_base::response::groups::entry_name(path),
                 )
                 .0
                 .to_owned(),

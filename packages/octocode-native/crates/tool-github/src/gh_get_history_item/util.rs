@@ -1,8 +1,8 @@
 //! JSON-value helpers shared across history-item shaping: typed accessors,
 //! the shallow merge, and the provider comment mapper.
+use crate::gh_shared::dates::utc_date;
 use octocode_runtime_base::response::cut::{clean_cut, is_clean_cut};
 use octocode_runtime_base::response::result::remove_nulls;
-use octocode_tools_shared::gh_shared::dates::utc_date;
 use serde_json::{Value, json};
 
 pub(super) fn array(value: Value) -> Vec<Value> {
@@ -23,7 +23,8 @@ pub(super) fn nonzero(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64).filter(|v| *v > 0)
 }
 /// Provider comments (discussion or inline review) as comment rows, in
-/// GitHub's order, a bot's marked `bot`; an inline review comment carries
+/// GitHub's order, a bot's marked `bot` where its login does not say so
+/// ([`marked_bot`]); an inline review comment carries
 /// its `path` and the review it belongs to (`reviewId`, which the review
 /// shaping keeps only where it folds that review into its comments). An
 /// unedited comment states one timestamp: `updatedAt` only when it differs
@@ -39,7 +40,7 @@ pub(super) fn map_comments(values: Vec<Value>) -> Vec<Value> {
             let mut out = json!({
                 "id": v["id"].to_string().trim_matches('"'),
                 "author": str_at(&v, "/user/login").unwrap_or("unknown"),
-                "bot": is_bot(&v).then_some(true),
+                "bot": marked_bot(&v).then_some(true),
                 "body": string(v.get("body")),
                 "createdAt": created,
                 "updatedAt": updated,
@@ -60,6 +61,13 @@ pub(super) fn map_comments(values: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// Whether a row marks its author a bot (`bot`): a bot or app wrote it and
+/// its login does not say so (an app's ends in `[bot]`, which the row's
+/// `author` already shows).
+pub(super) fn marked_bot(comment: &Value) -> bool {
+    is_bot(comment) && !str_at(comment, "/user/login").is_some_and(|login| login.ends_with("[bot]"))
+}
+
 /// Whether a GitHub App or bot account wrote a provider comment: GitHub
 /// types its user `Bot`, and an app's login ends in `[bot]`.
 pub(super) fn is_bot(comment: &Value) -> bool {
@@ -69,8 +77,10 @@ pub(super) fn is_bot(comment: &Value) -> bool {
 
 /// The code a review comment points at, readable with ghGetFileContent at
 /// `commitSha`: the live `line`/`start_line`/`commit_id`, else (an outdated
-/// comment, `line: null`) the `original_*` triple flagged `outdated`. A
-/// file-level comment has no line.
+/// comment, `line: null`) the `original_*` triple flagged `outdated`. The
+/// row states the span as every located row does: `line` its first line,
+/// `endLine` its last when it spans several. A file-level comment has no
+/// line.
 fn review_anchor(raw: &Value, out: &mut Value) {
     let present = |key: &str| raw.get(key).filter(|value| !value.is_null()).cloned();
     let (line, start, commit, outdated) = match (present("line"), present("original_line")) {
@@ -88,10 +98,16 @@ fn review_anchor(raw: &Value, out: &mut Value) {
         ),
         (None, None) => (None, None, present("commit_id"), false),
     };
-    out["line"] = line.clone().unwrap_or(Value::Null);
-    out["startLine"] = start
-        .filter(|start| Some(start) != line.as_ref())
+    let start = start.filter(|start| Some(start) != line.as_ref());
+    out["line"] = start
+        .clone()
+        .or_else(|| line.clone())
         .unwrap_or(Value::Null);
+    out["endLine"] = if start.is_some() {
+        line.unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     out["commitSha"] = commit.unwrap_or(Value::Null);
     if outdated {
         out["outdated"] = Value::Bool(true);

@@ -8,6 +8,9 @@ impl DomainDispatcher {
         context: &ExecutionContext,
         egress: bool,
     ) -> Result<DomainResult, ExecutionError> {
+        // The session uses lspSearch: from now on a row that names a file
+        // warms its server (`lsp.prewarm`).
+        prewarm::open(&self.lsp_execution_config);
         let query: LspSearchQuery = match dispatch::parse_query(query) {
             Ok(query) => query,
             Err(row) => return Ok(*row),

@@ -1,8 +1,8 @@
 //! The `summary` view of a registry row: what the next call needs. A resolve
 //! row keeps the name and version the registry read when they are not the ones
 //! the request named, where its source lives and how the release ref was tied
-//! to the version; a search row keeps the name, the version and the registry's
-//! description. Everything else the registry said is the `details` view
+//! to the version; a search row keeps the name, the version, the registry's
+//! description and its downloads. Everything else the registry said is the `details` view
 //! (`view:"details"`), named in the tool description.
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::ArtifactSearchQuery;
@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Row fields only `details` states, on a resolve and a search row alike.
 /// The advisories a registry lists (PyPI, NuGet) are `securityCheck`'s
 /// question: the summary leads there, and `details` lists them.
-pub(super) const DETAIL_FIELDS: [&str; 10] = [
+pub(super) const DETAIL_FIELDS: [&str; 11] = [
     "advisories",
     "license",
     "homepage",
@@ -22,7 +22,12 @@ pub(super) const DETAIL_FIELDS: [&str; 10] = [
     "requiresPython",
     "rustVersion",
     "downloadsMonthly",
+    "recentDownloads",
 ];
+
+/// The details a search row keeps: each hit's downloads as its registry
+/// counts them with the page (npm monthly, crates.io over 90 days).
+const SEARCH_CHOICES: [&str; 2] = ["downloadsMonthly", "recentDownloads"];
 
 /// Row fields a search row leaves to the resolve of its package, which
 /// states the repository with the release ref that pins it.
@@ -41,8 +46,13 @@ pub(super) fn row(row: &mut Value, query: &ArtifactSearchQuery) {
     let Some(fields) = row.as_object_mut() else {
         return;
     };
+    let search = artifact_search_query::package_name(query).is_none();
     for detail in DETAIL_FIELDS {
-        fields.shift_remove(detail);
+        // What a reader chooses among search hits by, which the registry
+        // states with the page, stays on a search row.
+        if !(search && SEARCH_CHOICES.contains(&detail)) {
+            fields.shift_remove(detail);
+        }
     }
     // The registry page follows from the ecosystem and the name; a registry
     // the request named is where the row was read.

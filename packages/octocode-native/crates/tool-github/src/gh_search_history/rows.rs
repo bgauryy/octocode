@@ -1,9 +1,10 @@
 //! Result rows: provider items mapped to the published row shapes.
+use crate::gh_shared::commit;
+use crate::gh_shared::dates::utc_value;
 use octocode_github::ProviderError;
+use octocode_providers::scan::sanitize_provider_json;
 use octocode_runtime_base::response::result::remove_null_fields;
-use octocode_runtime_base::security::scan::{ContentScan, sanitize_provider_json};
-use octocode_tools_shared::gh_shared::commit::{self, person};
-use octocode_tools_shared::gh_shared::dates::utc_value;
+use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -59,6 +60,8 @@ pub(super) fn map_pr(v: Value) -> Value {
         // is not the default); a search item's is read when picked
         // ([`super::pull_facts`]).
         "baseRef":v.pointer("/base/ref"),
+        // Read only when picked ([`super::pull_facts`]).
+        "mergeCommitSha":v.get(super::pull_facts::MERGE_COMMIT_KEY),
     });
     if row["createdAt"].is_null() {
         row["createdAt"] = json!("");
@@ -73,16 +76,9 @@ pub(super) fn map_pr(v: Value) -> Value {
     row
 }
 
-/// Drop what the query or the row already says: a `state` equal to the
-/// query's `state` filter, and a merged row's `createdAt` (its `mergedAt`
-/// dates it) unless the rows are sorted by creation (`keep_created`). A key
-/// the caller `picked` (`fields`) is what they asked for: it stays.
-pub(super) fn drop_implied(
-    row: &mut Value,
-    state: Option<&str>,
-    keep_created: bool,
-    picked: &[String],
-) {
+/// Drop a `state` equal to the query's `state` filter: the request states
+/// it for every row. A `state` the caller `picked` (`fields`) stays.
+pub(super) fn drop_implied(row: &mut Value, state: Option<&str>, picked: &[String]) {
     let Some(fields) = row.as_object_mut() else {
         return;
     };
@@ -90,20 +86,15 @@ pub(super) fn drop_implied(
     if state.is_some() && !named("state") && fields.get("state").and_then(Value::as_str) == state {
         fields.shift_remove("state");
     }
-    if !keep_created && !named("createdAt") && fields.contains_key("mergedAt") {
-        fields.shift_remove("createdAt");
-    }
 }
 
-/// Drop a listed pull request's `baseRef` when it is the repository's
-/// default branch, which GitHub's REST item names beside it
-/// (`base.repo.default_branch`): a backport's branch stays. A `fields` pick
-/// that names `baseRef` keeps it on every row. A `baseRef` filter runs the
-/// search, whose items carry no branch ([`super::pull_facts`]).
-pub(super) fn drop_default_base(row: &mut Value, item: &Value, picked: &[String]) {
-    if picked.iter().any(|field| field == "baseRef") {
-        return;
-    }
+/// Drop a pull request's `baseRef` when it is the repository's default
+/// branch, which GitHub's REST item names beside it
+/// (`base.repo.default_branch`; a search item's is read with its target,
+/// [`super::pull_facts`]): a backport's branch stays, a `fields` pick that
+/// names `baseRef` included. A target whose default GitHub did not name
+/// stays.
+pub(super) fn drop_default_base(row: &mut Value, item: &Value) {
     let Some(fields) = row.as_object_mut() else {
         return;
     };
@@ -181,17 +172,45 @@ pub(super) fn map_issue(v: Value) -> Value {
     row
 }
 
-/// A commit-list row: headline, date and the author's login; the full
-/// message (and emails) come from the commit read. The committer appears
-/// only when it is a different person (not the GitHub web-flow bot).
+/// A commit person as the value `filters.author` and `filters.committer`
+/// take back: the GitHub login, else the git email (commit filters take an
+/// email), else the git name when the commit carries no email.
+pub(super) fn reusable_person(v: &Value, kind: &str) -> Value {
+    let named = |pointer: String| {
+        v.pointer(&pointer)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
+    named(format!("/{kind}/login"))
+        .or_else(|| named(format!("/commit/{kind}/email")))
+        .or_else(|| named(format!("/commit/{kind}/name")))
+        .map_or(Value::Null, |who| json!(who))
+}
+
+/// A commit-list row: headline, date and the author as a filter takes it
+/// back ([`reusable_person`]); the full message comes from the commit read.
+/// The committer appears only when it is a different person (not the
+/// GitHub web-flow bot).
 pub(super) fn map_commit_list(v: Value) -> Value {
-    let author = person(&v, "author");
-    let committer = person(&v, "committer");
+    let author = reusable_person(&v, "author");
+    let committer = reusable_person(&v, "committer");
+    let same_git = |field: &str| {
+        let at = |kind: &str| v.pointer(&format!("/commit/{kind}/{field}"));
+        at("committer").is_some() && at("committer") == at("author")
+    };
     let same = committer == author
         || committer == "web-flow"
         || v.pointer("/committer/login").and_then(Value::as_str) == Some("web-flow")
-        || v.pointer("/commit/committer/name") == v.pointer("/commit/author/name");
+        || same_git("email")
+        || same_git("name");
     let mut row = commit::row(&v);
+    if author.is_null() {
+        if let Some(row) = row.as_object_mut() {
+            row.shift_remove("author");
+        }
+    } else {
+        row["author"] = author;
+    }
     if !same && !committer.is_null() {
         row["committer"] = committer;
     }

@@ -232,7 +232,11 @@ test('V15: one file, the engine, one option and an outside config each miss exac
     file.chunk('root').reason.detail,
     /^pkg\/a\/b\.ts [0-9a-f]{12} → [0-9a-f]{12}$/
   );
-  assert.equal(file.probes.length, 6, 'a source edit invalidates the repository binding context, including empty answers');
+  assert.equal(
+    file.probes.length,
+    6,
+    'a source edit invalidates the repository binding context, including empty answers'
+  );
   assert.deepEqual(file.summary.cache.lsp, { hit: 0, miss: 6 });
   assert.equal(file.lsp('pkg/a/b.ts').reason.part, 'file');
   assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'context');
@@ -252,7 +256,11 @@ test('V15: one file, the engine, one option and an outside config each miss exac
   const option = build('--exclude', 'generated');
   for (const id of ['root'])
     assert.equal(option.chunk(id).reason.part, 'option exclude');
-  assert.equal(option.probes.length, 6, 'a different snapshot scope invalidates all binding answers');
+  assert.equal(
+    option.probes.length,
+    6,
+    'a different snapshot scope invalidates all binding answers'
+  );
   // Back to the default options: both entries are still there.
   assert.deepEqual(build().summary.cache.chunks, { hit: 1, miss: 0 });
 
@@ -324,7 +332,11 @@ test('V16: cache stats counts entries; prune --max-bytes evicts the least recent
     };
   };
   const stats = run('stats').out;
-  assert.equal(stats.byKind.chunk.entries, 2, 'one shared snapshot per source revision');
+  assert.equal(
+    stats.byKind.chunk.entries,
+    2,
+    'one shared snapshot per source revision'
+  );
   assert.ok(stats.byKind.lsp.entries >= 3);
   assert.equal(
     stats.entries,
@@ -420,8 +432,73 @@ test('the settings digest covers every variable the config contract binds to a s
 
 // registry.ts spells the home resolution itself (the package ships without @octocodeai/config); it must agree.
 test('the registry home resolves OCTOCODE_HOME as the config contract does', async () => {
-  const { registryHome } = await import(new URL('../src/runtime/registry.ts', import.meta.url).href);
+  const { registryHome } = await import(
+    new URL('../src/runtime/registry.ts', import.meta.url).href
+  );
   const { getOctocodeHome } = await import('@octocodeai/config');
-  const cases = [{ OCTOCODE_HOME: '/tmp/oh' }, { OCTOCODE_HOME: '  /tmp/oh  ' }, { OCTOCODE_HOME: '' }, { OCTOCODE_HOME: '   ' }, {}];
-  for (const env of cases) assert.equal(registryHome(env), join(getOctocodeHome(env), 'graph-registry'), JSON.stringify(env));
+  const cases = [
+    { OCTOCODE_HOME: '/tmp/oh' },
+    { OCTOCODE_HOME: '  /tmp/oh  ' },
+    { OCTOCODE_HOME: '' },
+    { OCTOCODE_HOME: '   ' },
+    {},
+  ];
+  for (const env of cases)
+    assert.equal(
+      registryHome(env),
+      join(getOctocodeHome(env), 'graph-registry'),
+      JSON.stringify(env)
+    );
+});
+
+test('uppercase source extensions and JVM/C++ build manifests hash content instead of listed-only', async () => {
+  const { RunCache, packageIdentity } = await import(
+    new URL('../src/runtime/graph-cache.ts', import.meta.url).href
+  );
+  const dir = tempDir('graph-cache-case-');
+  const home = join(dir, 'home');
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'UPPER.TS'), 'export const x = 1;\n');
+  writeFileSync(join(repo, 'CMakeLists.txt'), 'project(demo)\n');
+  const cli = join(dir, 'cli.cjs');
+  writeFileSync(cli, FAKE, { mode: 0o755 });
+  const prev = process.env.OCTOCODE_CLI;
+  const prevWs = process.env.WORKSPACE_ROOT;
+  process.env.OCTOCODE_CLI = `${process.execPath} ${cli}`;
+  process.env.WORKSPACE_ROOT = repo;
+  try {
+    const cache = new RunCache({ enabled: true }, () => {}, home);
+    const req = {
+      id: 'root',
+      section: repo,
+      sectionDir: repo,
+      files: ['UPPER.TS', 'CMakeLists.txt'],
+      extensions: new Set(['ts']),
+      exclude: [],
+      file: null,
+      cross: [],
+    };
+    const first = await cache.chunk(req);
+    writeFileSync(join(repo, 'UPPER.TS'), 'export const x = 2;\n');
+    const afterUpper = await cache.chunk(req);
+    assert.notEqual(
+      afterUpper.key,
+      first.key,
+      'uppercase .TS content edits must invalidate the chunk key'
+    );
+    writeFileSync(join(repo, 'CMakeLists.txt'), 'project(demo2)\n');
+    const afterCmake = await cache.chunk(req);
+    assert.notEqual(
+      afterCmake.key,
+      afterUpper.key,
+      'CMakeLists.txt content edits must invalidate the chunk key'
+    );
+    assert.match(packageIdentity().code, /^[0-9a-f]{64}$/);
+  } finally {
+    if (prev === undefined) delete process.env.OCTOCODE_CLI;
+    else process.env.OCTOCODE_CLI = prev;
+    if (prevWs === undefined) delete process.env.WORKSPACE_ROOT;
+    else process.env.WORKSPACE_ROOT = prevWs;
+  }
 });

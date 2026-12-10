@@ -15,19 +15,37 @@ use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-/// Walk every page of one call in this process and print the joined reply.
+/// Walk every page of one call (using the workspace's warm server for read-only
+/// tools when available, otherwise lazily starting an in-process runtime) and
+/// print the joined reply.
 pub(super) async fn run(tool: &str, input: Value, mode: OutputMode) -> u8 {
-    let runtime = match in_process_runtime(None) {
-        Ok(runtime) => runtime,
-        Err(error) => return start_failed(&error, mode),
-    };
-    let code = walk(&runtime, tool, input, mode).await;
-    runtime.close().await;
+    let mut loaded = None;
+    #[cfg(unix)]
+    let remote = ToolId::from_name(tool)
+        .is_some_and(super::serve::runs_on_server)
+        .then(|| super::serve::Remote::resolve_cli(&mut loaded, mode.json))
+        .flatten();
+    let mut in_process: Option<octocode_native::runtime::ToolRuntime> = None;
+    let code = walk(
+        #[cfg(unix)]
+        remote.as_ref(),
+        &mut loaded,
+        &mut in_process,
+        tool,
+        input,
+        mode,
+    )
+    .await;
+    if let Some(runtime) = in_process {
+        runtime.close().await;
+    }
     code
 }
 
 async fn walk(
-    runtime: &octocode_native::runtime::ToolRuntime,
+    #[cfg(unix)] remote: Option<&super::serve::Remote>,
+    loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
+    in_process: &mut Option<octocode_native::runtime::ToolRuntime>,
     tool: &str,
     input: Value,
     mode: OutputMode,
@@ -36,6 +54,7 @@ async fn walk(
     let mut pages: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
     let (mut call_tool, mut call_input) = (tool.to_owned(), input);
+    let mut first_page = true;
     loop {
         if !seen.insert(format!("{call_tool} {call_input}")) {
             return refused(
@@ -46,8 +65,41 @@ async fn walk(
                 "a continuation repeated; the evidence is incomplete",
             );
         }
-        let printed = match answer(runtime, &call_tool, call_input.clone(), true).await {
-            Answered::Printed(printed) => printed,
+        let warn_now = first_page && !mode.json;
+        first_page = false;
+        #[cfg(unix)]
+        let warm_answer = if let Some(remote) = remote
+            && ToolId::from_name(&call_tool).is_some_and(super::serve::runs_on_server)
+        {
+            remote
+                .call_cli(&call_tool, &call_input, true, warn_now)
+                .await
+        } else {
+            let _ = warn_now;
+            None
+        };
+        #[cfg(not(unix))]
+        let warm_answer: Option<Answered> = {
+            let _ = warn_now;
+            None
+        };
+        let answered = match warm_answer {
+            Some(answered) => answered,
+            None => {
+                if in_process.is_none() {
+                    match in_process_runtime(loaded.take()) {
+                        Ok(runtime) => *in_process = Some(runtime),
+                        Err(error) => return start_failed(&error, mode),
+                    }
+                }
+                let Some(runtime) = in_process.as_ref() else {
+                    return 5;
+                };
+                answer(runtime, &call_tool, call_input.clone(), true).await
+            }
+        };
+        let printed = match answered {
+            Answered::Printed(printed) => *printed,
             Answered::Exit(code) => return code,
         };
         let Ok(page) = serde_json::from_str::<Value>(&printed.body) else {
@@ -173,54 +225,4 @@ fn refused(tool: &str, pages: &[Value], query: &Value, mode: OutputMode, why: &s
 }
 
 #[cfg(test)]
-mod tests {
-    use super::join_pages;
-    use serde_json::json;
-
-    #[test]
-    fn whole_rows_from_every_page_join_once_and_the_walk_envelope_is_dropped() {
-        let pages = [
-            json!({"results": [{"index": 0, "data": {"a": 1}}], "next": {"tool": "localSearch", "input": {"cursor": "c2"}}, "expiresAt": "x"}),
-            json!({"results": [{"index": 1, "data": {"a": 2}}]}),
-        ];
-        let reply = join_pages("localSearch", &pages).expect("joined");
-        assert_eq!(
-            reply["results"],
-            json!([{"index": 0, "data": {"a": 1}}, {"index": 1, "data": {"a": 2}}])
-        );
-        assert_eq!(reply["pages"], 2);
-        assert!(reply.get("next").is_none() && reply.get("expiresAt").is_none());
-    }
-
-    #[test]
-    fn shared_data_fills_each_row_without_overriding_its_own_fields() {
-        let pages = [
-            json!({"shared": {"data": {"path": "p", "kind": "k"}}, "results": [{"index": 0, "data": {"kind": "own"}}]}),
-        ];
-        let reply = join_pages("localSearch", &pages).expect("joined");
-        assert_eq!(
-            reply["results"][0]["data"],
-            json!({"kind": "own", "path": "p"})
-        );
-    }
-
-    #[test]
-    fn a_failed_later_page_keeps_the_rows_read_and_reports_its_error_and_next() {
-        let pages = [
-            json!({"results": [{"index": 0, "data": {"a": 1}}], "next": {"input": {"cursor": "c2"}}}),
-            json!({"error": "expired", "errorCode": "staleSnapshot", "next": {"input": {"restart": true}}}),
-        ];
-        let reply = join_pages("localSearch", &pages).expect("joined");
-        assert_eq!(reply["results"], json!([{"index": 0, "data": {"a": 1}}]));
-        assert_eq!(reply["errorCode"], "staleSnapshot");
-        assert_eq!(reply["next"], json!({"input": {"restart": true}}));
-    }
-
-    #[test]
-    fn a_row_whose_pieces_stop_before_the_last_is_an_error() {
-        let pages = [
-            json!({"results": [{"index": 0, "rowPart": {"part": 1, "of": 2, "text": "/data/text"}, "data": {"text": "ab"}}]}),
-        ];
-        assert!(join_pages("localSearch", &pages).is_err());
-    }
-}
+mod tests;

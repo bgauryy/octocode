@@ -119,7 +119,7 @@ async fn a_captured_source_reaches_the_provider_as_its_reader_shows_it() {
             .run(
                 "view".into(),
                 "localFetch".into(),
-                json!({"queries":[{"path": path}]}),
+                json!({"queries":[{"path": path, "view": "content"}]}),
             )
             .await
             .expect("read")
@@ -129,7 +129,10 @@ async fn a_captured_source_reaches_the_provider_as_its_reader_shows_it() {
             .as_str()
             .unwrap_or_else(|| panic!("no content: {read}"))
             .lines()
-            .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+            .map(|line| {
+                octocode_runtime_base::response::numbered::numbered_row(line)
+                    .map_or(line, |row| row.text)
+            })
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!view.contains(key), "{name}: {view}");
@@ -148,33 +151,32 @@ async fn a_captured_source_reaches_the_provider_as_its_reader_shows_it() {
         );
         views.insert(path.to_string_lossy().into_owned(), (*name, view));
     }
+    // Each file's units name it beside them (`Source: <path>`); their texts,
+    // in order, are the reader's view.
     let bodies = sent(&server).await;
-    assert_eq!(bodies.len(), files.len());
+    let mut judged = std::collections::BTreeMap::<String, String>::new();
     for body in &bodies {
-        let path = body["state"]["source"]["path"].as_str().unwrap_or_default();
+        let state = &body["state"];
+        let context = state["context"]
+            .as_str()
+            .or(state["content"]["context"].as_str())
+            .unwrap_or_default();
+        let path = context
+            .lines()
+            .find_map(|line| line.strip_prefix("Source: "))
+            .unwrap_or_else(|| panic!("no source named: {body}"));
+        judged
+            .entry(path.to_owned())
+            .or_default()
+            .push_str(&super::judged_text(body));
+    }
+    assert_eq!(judged.len(), files.len(), "{judged:?}");
+    for (path, sent_text) in &judged {
         let (name, view) = views
             .iter()
-            .find(|(read, _)| read.ends_with(path) || path.ends_with(read.as_str()))
+            .find(|(read, _)| read.ends_with(path.as_str()) || path.ends_with(read.as_str()))
             .map(|(_, view)| view)
-            .unwrap_or_else(|| panic!("no read for {path}: {body}"));
-        // The text judged whole carries each part between its marker lines
-        // (`<lines 1-40>` … `</lines 1-40>`, `<lines 41-80 continues>`); the
-        // lines between them are the reader's view.
-        let sent_text = body["state"]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .split_inclusive('\n')
-            .filter(|line| {
-                let line = line.trim_end();
-                !line
-                    .strip_prefix("</lines ")
-                    .or_else(|| line.strip_prefix("<lines "))
-                    .and_then(|rest| rest.strip_suffix('>'))
-                    .map(|rest| rest.strip_suffix(" continues").unwrap_or(rest))
-                    .and_then(|rest| rest.split_once('-'))
-                    .is_some_and(|(a, b)| a.parse::<usize>().is_ok() && b.parse::<usize>().is_ok())
-            })
-            .collect::<String>();
+            .unwrap_or_else(|| panic!("no read for {path}"));
         assert_eq!(
             sent_text.trim_end_matches('\n'),
             view.trim_end_matches('\n'),
@@ -215,10 +217,12 @@ async fn a_captured_source_names_its_workspace_path_to_the_provider() {
     assert!(!bodies.is_empty());
     let root = workspace.workspace.to_string_lossy().into_owned();
     for body in &bodies {
-        assert_eq!(
-            body["state"]["source"]["path"], "src/deep/notes.txt",
-            "{body}"
-        );
+        let state = &body["state"];
+        let context = state["context"]
+            .as_str()
+            .or(state["content"]["context"].as_str())
+            .unwrap_or_default();
+        assert_eq!(context, "Source: src/deep/notes.txt", "{body}");
         assert!(!body.to_string().contains(&root), "{body}");
     }
     runtime.close().await;
@@ -247,29 +251,31 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
     let server = provider(1).await;
     let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
     let path = workspace.write("keys.txt", &file);
-    let data = |output: Value| output["results"][0]["data"].clone();
+    let data = |output: Value| crate::support::hit_objects(&output)["results"][0]["data"].clone();
     let read = data(
         runtime
             .run(
                 "view".into(),
                 "localFetch".into(),
-                json!({"queries":[{"path": path}]}),
+                json!({"queries":[{"path": path, "view": "content"}]}),
             )
             .await
             .expect("read")
             .structured_content
             .into_value(),
     );
-    let view: Vec<String> = read["content"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no content: {read}"))
-        .lines()
-        .map(|line| {
-            line.split_once('\t')
-                .map_or(line, |(_, text)| text)
-                .to_owned()
-        })
-        .collect();
+    // The read is one window over the whole file: the numbers it skips are
+    // its empty lines.
+    let view: Vec<String> = crate::support::window_lines(
+        read["content"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no content: {read}"))
+            .lines(),
+        Some(1..=file.lines().count()),
+    )
+    .into_iter()
+    .map(|(_, text)| text)
+    .collect();
     let placeholder = "[REDACTED-PRIVATEKEYFRAGMENT]";
     for (at, line) in file.lines().enumerate() {
         let shown = &view[at];
@@ -312,10 +318,12 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
             .unwrap_or_else(|| panic!("{needle}: {found}"))
         {
             for line in hit["value"].as_str().expect("value").lines() {
-                let Some((number, text)) = line.split_once('\t') else {
+                let Some(row) =
+                    octocode_runtime_base::response::numbered::numbered_row(line.trim_start())
+                else {
                     continue;
                 };
-                let number: usize = number.trim().parse().expect("line number");
+                let (number, text) = (usize::try_from(row.line).expect("line number"), row.text);
                 assert_eq!(text, view[number - 1], "{needle} line {number}: {found}");
                 checked += 1;
             }

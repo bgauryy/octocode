@@ -44,6 +44,12 @@ pub(super) struct WalkScope<'a> {
     pub(super) file_terms: Option<FileTerms>,
     /// Which files the search's judge need not judge.
     pub(super) judge_gate: super::judge_gate::JudgeGate,
+    /// Optional stamp-verified trigram candidate filter for clean settled files.
+    pub(super) trigrams: Option<crate::search::trigram_index::TrigramQuery>,
+    /// Optional single-pass DFA pre-gate over `opts.terms` (`len >= 4`).
+    pub(super) term_set: Option<regex::bytes::RegexSet>,
+    /// Settle clock captured on the calling thread when the walk started.
+    pub(super) settle_now: std::time::SystemTime,
     /// A cancelled walk lets the files it handed out finish and commit
     /// instead of stopping them mid-file (a stream: what it read before the
     /// cut is the same on every run).
@@ -94,6 +100,20 @@ impl WalkScope<'_> {
         files: &mut FileSearcher<'_, M>,
         worker_recs: &mut WorkerRecs<'_>,
     ) {
+        let _ = self.search_entry_stamped(state, path, None, files, worker_recs);
+    }
+
+    /// [`Self::search_entry`] returning the pre-read [`crate::stamp::SourceStamp`]
+    /// observed while checking or opening `path`, avoiding a redundant `lstat`
+    /// in traversal streams.
+    pub(super) fn search_entry_stamped<M: Matcher>(
+        &self,
+        state: &CollectState,
+        path: &Path,
+        known_stamp: Option<crate::stamp::SourceStamp>,
+        files: &mut FileSearcher<'_, M>,
+        worker_recs: &mut WorkerRecs<'_>,
+    ) -> Option<crate::stamp::SourceStamp> {
         let opts = self.opts;
         // A test-code scope leaves out, unread, every file whose location
         // (path or mount) puts it on the other side; a file that may mix
@@ -107,7 +127,7 @@ impl WalkScope<'_> {
             };
             if !searched {
                 state.test_files_excluded.fetch_add(1, Ordering::Relaxed);
-                return;
+                return known_stamp;
             }
         }
         // A line scope leaves out, unread, every file it cannot hold a kept
@@ -118,15 +138,41 @@ impl WalkScope<'_> {
             .is_some_and(|scope| !(scope.holds)(path))
         {
             state.scope_left_out.fetch_add(1, Ordering::Relaxed);
-            return;
+            return known_stamp;
         }
-        let Some((file, meta, outcome)) = self.search_settled(state, files, path) else {
-            return;
+        if !self.keep_unmatched
+            && let Some(trigrams) = &self.trigrams
+            && let Some((file_len, verified_stamp, masked)) =
+                trigrams.proven_absent_stat_or_known(path, known_stamp, opts.index_store.as_deref())
+        {
+            if self.over_ceiling(state, file_len) {
+                return Some(verified_stamp);
+            }
+            if let Some(note) = opts
+                .judge
+                .as_ref()
+                .and_then(|j| j.held.as_ref())
+                .and_then(|h| h.note_judged.as_ref())
+            {
+                note(path);
+            }
+            state.files_searched.fetch_add(1, Ordering::Relaxed);
+            state
+                .masked_spans
+                .fetch_add(u64::from(masked), Ordering::Relaxed);
+            state.bytes_searched.fetch_add(file_len, Ordering::Relaxed);
+            return Some(verified_stamp);
+        }
+        let mut opened_stamp = known_stamp;
+        let Some((file, meta, outcome)) =
+            self.search_settled_stamped(state, files, path, &mut opened_stamp)
+        else {
+            return opened_stamp;
         };
         let file_len = meta.len();
         if self.left_out_whole(path, &outcome) {
             state.test_files_excluded.fetch_add(1, Ordering::Relaxed);
-            return;
+            return opened_stamp;
         }
         state
             .test_lines_excluded
@@ -140,7 +186,7 @@ impl WalkScope<'_> {
             // Binary from its leading bytes: outside a text search, so
             // any bytes that happened to match are not hits.
             state.record_skipped_binary(path);
-            return;
+            return opened_stamp;
         } else if outcome.binary {
             // Text after the NUL was not searched: coverage is partial.
             state.record_binary(path);
@@ -150,12 +196,12 @@ impl WalkScope<'_> {
         // A binary file quit before any match is *unknown*, not "without
         // match": a files-without view never lists it.
         if outcome.binary && !has_match && self.keep_unmatched {
-            return;
+            return opened_stamp;
         }
         if has_match == self.keep_unmatched {
             // Normal/files-only/count modes keep matched files;
             // files-without-match keeps the rest.
-            return;
+            return opened_stamp;
         }
 
         let copied = outcome.copied;
@@ -165,7 +211,7 @@ impl WalkScope<'_> {
             .is_some_and(|terms| !terms.pass(copied, &file))
         {
             state.file_terms_dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+            return opened_stamp;
         }
         // Every kept file, a stopped walk's too, carries the digest of the
         // bytes its values were made from.
@@ -196,6 +242,7 @@ impl WalkScope<'_> {
             utf8_bom: outcome.utf8_bom,
             term_counts: outcome.term_counts,
         });
+        opened_stamp
     }
 
     /// Whether the test-code scope leaves out the searched file `path`
@@ -304,6 +351,7 @@ impl WalkScope<'_> {
         &self,
         state: &CollectState,
         path: &Path,
+        opened_stamp: &mut Option<crate::stamp::SourceStamp>,
     ) -> Option<(std::fs::File, std::fs::Metadata)> {
         // Keep successful files, but report incomplete coverage when
         // opening or matching fails. A skipped file proves no absence.
@@ -320,6 +368,9 @@ impl WalkScope<'_> {
                 return None;
             }
         };
+        if opened_stamp.is_none() {
+            *opened_stamp = crate::stamp::SourceStamp::of(&meta);
+        }
         // Skip files above the byte ceiling before reading them, so a
         // pathological multi-GB file cannot force a giant buffer + lossy
         // copy: the open read nothing, and its `fstat` is the size of what
@@ -343,11 +394,12 @@ impl WalkScope<'_> {
     /// the failure may be the write's. One that never settles is counted as
     /// a file that kept changing while it was read, and none of its hits is
     /// kept. `None` when it is not searched.
-    fn search_settled<M: Matcher>(
+    fn search_settled_stamped<M: Matcher>(
         &self,
         state: &CollectState,
         files: &mut FileSearcher<'_, M>,
         path: &Path,
+        opened_stamp: &mut Option<crate::stamp::SourceStamp>,
     ) -> Option<(std::fs::File, std::fs::Metadata, FileOutcome)> {
         use crate::text::{Proved, Settled};
         let mut settling = crate::text::Settling::default();
@@ -355,9 +407,17 @@ impl WalkScope<'_> {
         let live = || {
             !self.halted() && !stop.load(Ordering::Relaxed) && !cancelled.is_some_and(|gone| gone())
         };
+        let has_stamped_judge = !self.judge_gate.gates()
+            && self
+                .opts
+                .judge
+                .as_ref()
+                .and_then(|j| j.held.as_ref())
+                .and_then(|h| h.stamped.as_ref())
+                .is_some();
         loop {
-            let (file, meta) = self.open_within_ceiling(state, path)?;
-            let outcome = match files.search(&file, path) {
+            let (file, meta) = self.open_within_ceiling(state, path, opened_stamp)?;
+            let outcome = match files.search_with_meta(&file, &meta, self.settle_now, path) {
                 Ok(outcome) => outcome,
                 // A stopped search ends the file it waited or worked on: no
                 // error of the file's own.
@@ -379,8 +439,43 @@ impl WalkScope<'_> {
             };
             // A file no hit matched shows no text of it.
             if outcome.matched_lines == 0 {
+                if !outcome.binary
+                    && !outcome.opaque
+                    && !outcome.served
+                    && let Some(bytes) = files.read.unhashed_whole(meta.len())
+                    && let Some(settled) =
+                        crate::stamp::SourceStamp::settled(&meta, self.settle_now)
+                    && !crate::search::trigram_index::has_entry(path, settled, has_stamped_judge)
+                    && crate::text::unchanged_since(&file, &meta)
+                {
+                    if has_stamped_judge {
+                        crate::search::trigram_index::record_clean_judged_with(
+                            path,
+                            settled,
+                            &crate::digest::LazyDigest::new(bytes),
+                            self.opts.index_store.as_deref(),
+                        );
+                    } else {
+                        crate::search::trigram_index::record_bytes_with(
+                            path,
+                            settled,
+                            bytes,
+                            None,
+                            self.opts.index_store.as_deref(),
+                        );
+                    }
+                }
                 return Some((file, meta, outcome));
             }
+            let settled_index = (!outcome.binary && !outcome.opaque && !outcome.served)
+                .then(|| {
+                    let settled = crate::stamp::SourceStamp::settled(&meta, self.settle_now)?;
+                    if crate::search::trigram_index::has_entry(path, settled, has_stamped_judge) {
+                        return None;
+                    }
+                    Some((settled, files.read.unhashed_whole(meta.len())?.to_vec()))
+                })
+                .flatten();
             // A judged search keeps the hits of a proved prefix only by the
             // judge's verdict on those bytes, held ([`Self::proved_prefix`]),
             // which are admitted until it is made. Without that judgment,
@@ -410,7 +505,27 @@ impl WalkScope<'_> {
                 })
             };
             match settling.settled_read(&file, &meta, taken, &live) {
-                Proved::Whole(_) => return Some((file, meta, outcome)),
+                Proved::Whole(_) => {
+                    if let Some((settled, bytes)) = settled_index {
+                        if has_stamped_judge {
+                            crate::search::trigram_index::record_clean_judged_with(
+                                path,
+                                settled,
+                                &crate::digest::LazyDigest::new(&bytes),
+                                self.opts.index_store.as_deref(),
+                            );
+                        } else {
+                            crate::search::trigram_index::record_bytes_with(
+                                path,
+                                settled,
+                                &bytes,
+                                None,
+                                self.opts.index_store.as_deref(),
+                            );
+                        }
+                    }
+                    return Some((file, meta, outcome));
+                }
                 Proved::Prefix(prefix) => {
                     let kept =
                         Self::proved_prefix(files, path, outcome, (held_judge, &prefix.bytes));

@@ -19,7 +19,7 @@ fn every_view_delivers_each_matching_file_or_line_once_at_multiple_budgets() {
         "countMatches",
         "matchOnly",
     ] {
-        for budget in [2500, 9000] {
+        for budget in [1500, 4500] {
             let term = if view == "filesWithout" {
                 "missing"
             } else {
@@ -69,7 +69,7 @@ fn a_traversal_list_page_fills_its_budget_as_a_sorted_one_does() {
         fs::write(scope.join(format!("f{file:03}.txt")), "needle\n").expect("file");
     }
     for view in ["files", "countLines", "countMatches"] {
-        for budget in [2_500, 9_000] {
+        for budget in [1_500, 4_500] {
             let first_page = |sort: &str| {
                 let (_, pages) = walk_search(
                     root.path(),
@@ -97,7 +97,7 @@ fn a_traversal_list_page_fills_its_budget_as_a_sorted_one_does() {
 #[test]
 fn a_match_only_walk_reaches_every_span_of_a_file_across_its_pages() {
     let root = tempfile::tempdir().expect("fixture");
-    let spans = 2_000;
+    let spans = 5_000;
     fs::write(root.path().join("many.txt"), "n\n".repeat(spans)).expect("file");
     let (walk, pages) = walk_search(
         root.path(),
@@ -175,7 +175,7 @@ fn a_scan_past_its_held_bound_is_refused_with_leads_that_answer() {
 /// not grow with the line or the scan. Every span is delivered once.
 #[test]
 fn a_walk_of_spans_on_one_line_judges_the_line_once() {
-    for spans in [3_000usize, 12_000] {
+    for spans in [6_000usize, 24_000] {
         let root = tempfile::tempdir().expect("fixture");
         fs::write(
             root.path().join("one.txt"),
@@ -273,11 +273,11 @@ fn a_walk_of_many_hits_judges_each_file_once() {
 }
 
 /// A continuation of a stored scan prices about the rows it shows, not
-/// every row of the scan: its cut is the one the scan's first page made.
-/// The bound holds alike for a small and a four times larger scan.
+/// every row of the scan: it cuts its own page from its row offset. The
+/// bound holds alike for a small and a four times larger scan.
 #[test]
 fn a_continuation_prices_its_page_not_the_scan() {
-    for spans in [3_000usize, 12_000] {
+    for spans in [12_000usize, 48_000] {
         let root = tempfile::tempdir().expect("fixture");
         fs::write(
             root.path().join("one.txt"),
@@ -291,14 +291,17 @@ fn a_continuation_prices_its_page_not_the_scan() {
             None,
         );
         let first = search_in(&q, &policy, &security, None).expect("page 1");
-        let snapshot = first.source_snapshot.expect("snapshot");
+        let mut next = crate::test_support::next_page(&first);
         for page in 2..=4u32 {
-            let next = ls_query(
-                serde_json::json!({"snapshot":snapshot,"page":page}),
-                Some(&q),
-            );
             let before = crate::local_search::layout::priced_on_this_thread();
-            let shown = search_in(&next, &policy, &security, None).expect("page");
+            let shown = search_in(
+                next.as_ref().expect("a next page"),
+                &policy,
+                &security,
+                None,
+            )
+            .expect("page");
+            next = crate::test_support::next_page(&shown);
             let priced = crate::local_search::layout::priced_on_this_thread() - before;
             let shown = serde_json::to_value(&shown).expect("page");
             let rows = shown["files"]
@@ -308,8 +311,10 @@ fn a_continuation_prices_its_page_not_the_scan() {
                 .map(|file| file["matches"].as_array().map_or(0, Vec::len))
                 .sum::<usize>();
             assert!(rows > 0, "{spans}: page {page} empty");
+            // The rows it reads to see its page is full, the cut's pass
+            // over them, and the file's rows its pagination looks ahead to.
             assert!(
-                priced <= 2 * rows + 1,
+                priced <= 3 * (rows + 4),
                 "{spans}: page {page} priced {priced} for {rows} rows"
             );
         }
@@ -415,10 +420,10 @@ fn a_file_rewritten_between_pages_reuses_no_earlier_judgment() {
         serde_json::json!({"path":root.path(),"matchString":["a"],"view":"matchOnly"}),
         None,
     );
-    let first = search_in(&q, &policy, &security, None).expect("page 1");
-    let snapshot = first.source_snapshot.expect("snapshot");
-    let page = |n: u32| ls_query(serde_json::json!({"snapshot":snapshot,"page":n}), Some(&q));
-    search_in(&page(2), &policy, &security, None).expect("page 2");
+    let first = search_in(&q, &policy, &security, Some(6_000)).expect("page 1");
+    let second = crate::test_support::next_page(&first).expect("page 2");
+    let second = search_in(&second, &policy, &security, Some(6_000)).expect("page 2");
+    let third = crate::test_support::next_page(&second).expect("page 3");
     let token = " ghp_00ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567 ";
     let rewritten = format!(
         "{}{token}{}\n",
@@ -426,7 +431,7 @@ fn a_file_rewritten_between_pages_reuses_no_earlier_judgment() {
         &line[1_000 + token.len()..]
     );
     rewrite_keeping_stamp(&path, &rewritten);
-    let error = search_in(&page(3), &policy, &security, None).expect_err("changed bytes");
+    let error = search_in(&third, &policy, &security, Some(6_000)).expect_err("changed bytes");
     assert_eq!(
         error.code,
         octocode_contract_types::ErrorCode::StaleSnapshot,
@@ -635,9 +640,17 @@ fn overlapping_context_windows_reconstruct_every_requested_source_line_once() {
             for file in page["files"].as_array().expect("files") {
                 for row in file["matches"].as_array().expect("matches") {
                     for line in row["value"].as_str().expect("value").lines() {
-                        let (number, text) = line.split_once('\t').expect("source coordinate");
-                        let number = number.parse::<usize>().expect("line number");
+                        let row = octocode_runtime_base::response::numbered::numbered_row(line)
+                            .expect("source coordinate");
+                        let (number, text) =
+                            (usize::try_from(row.line).expect("line number"), row.text);
                         assert_eq!(text, source[number - 1]);
+                        // A hit line is a selected row, its context a context row.
+                        assert_eq!(
+                            row.mark == octocode_runtime_base::response::numbered::Mark::Selected,
+                            text.contains("needle"),
+                            "line {number}"
+                        );
                         assert!(
                             seen.insert(number, text.to_owned()).is_none(),
                             "line {number} duplicated"

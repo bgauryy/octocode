@@ -13,68 +13,149 @@ fn group(header: usize, sizes: &[usize]) -> Group {
     }
 }
 
-/// Every match lands on exactly one page, in walk order, and a page
-/// holds at most `limit` matches; a header is charged once per page.
+/// Files built without rows: their rows cost their prices, naming nothing.
+fn unnamed(count: usize) -> Vec<Built> {
+    (0..count)
+        .map(|_| Built {
+            rows: Err(Vec::new()),
+            view: Default::default(),
+        })
+        .collect()
+}
+
+/// One walked page: its rows as `(file, index)`, what it spent, and
+/// whether it outgrew the budget.
+type Walked = (Vec<(usize, usize)>, usize, bool);
+
+/// Walk `groups` page by page from row 0.
+fn walk(groups: &[Group], limit: usize, (budget, census): (usize, usize)) -> Vec<Walked> {
+    let mut pages = Vec::new();
+    let mut local = 0;
+    let spans = Bounds::default().spans(groups);
+    while let Some(start) = locate(&spans, local) {
+        let census = if local == 0 { census } else { 0 };
+        let reach = reach(groups, &spans, start, limit, (budget, census));
+        let built = unnamed(reach.len());
+        let (slices, oversized) = cut_content(
+            &groups[reach.clone()],
+            &spans[reach.clone()],
+            &built,
+            start.1,
+            limit,
+            (budget, census),
+        );
+        let mut rows = Vec::new();
+        let mut used = census;
+        for (at, slice) in slices.iter().enumerate() {
+            let file = reach.start + at;
+            used += groups[file].chars + groups[file].sizes[slice.clone()].iter().sum::<usize>();
+            rows.extend(slice.clone().map(|index| (file, index)));
+        }
+        assert!(!rows.is_empty(), "a page always moves");
+        local += rows.len();
+        pages.push((rows, used, oversized));
+        assert!(pages.len() < 100, "nonterminating walk");
+    }
+    pages
+}
+
+/// Every row lands on exactly one page, in walk order; a page holds at most
+/// `limit` rows within the budget, a file's header charged once per page;
+/// and no page but the last is short by more than the row after it.
 #[test]
-fn every_match_lands_on_one_page_within_limit_and_budget() {
+fn every_row_lands_on_one_page_within_limit_and_budget() {
     let groups = [group(10, &[5, 5, 5]), group(10, &[5]), group(10, &[5, 5])];
     for (limit, budget) in [(1, 1000), (2, 1000), (4, 1000), (usize::MAX, 30), (3, 25)] {
-        let (pages, oversized) = cut(
-            &groups,
-            &Bounds::default().spans(&groups),
-            limit,
-            (budget, 0),
-        );
-        assert!(!oversized, "{limit} {budget}");
-        let mut seen = Vec::new();
-        for &(from, to) in &pages {
-            let (window, slices) = slices(&groups, from, to);
-            let mut used = 0;
-            for (file, slice) in window.zip(slices) {
-                assert!(!slice.is_empty());
-                used +=
-                    groups[file].chars + groups[file].sizes[slice.clone()].iter().sum::<usize>();
-                seen.extend(slice.map(|index| (file, index)));
-            }
-            assert!(used <= budget, "{limit} {budget}: {used}");
-        }
+        let pages = walk(&groups, limit, (budget, 0));
+        let seen = pages
+            .iter()
+            .flat_map(|(rows, ..)| rows.clone())
+            .collect::<Vec<_>>();
         let all = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0), (2, 1)];
         assert_eq!(seen, all, "{limit} {budget}");
-        assert!(pages.iter().all(|&(from, to)| {
-            let (window, slices) = slices(&groups, from, to);
-            window.len() == slices.len()
-                && slices.iter().map(ExactSizeIterator::len).sum::<usize>() <= limit
-        }));
+        for (at, (rows, used, oversized)) in pages.iter().enumerate() {
+            assert!(!oversized && *used <= budget, "{limit} {budget}: {used}");
+            assert!(rows.len() <= limit, "{limit} {budget}");
+            if let Some((next, ..)) = pages.get(at + 1)
+                && rows.len() < limit
+            {
+                let (file, index) = next[0];
+                let header = if file == rows.last().expect("a row").0 {
+                    0
+                } else {
+                    groups[file].chars
+                };
+                assert!(
+                    used + header + groups[file].sizes[index] > budget,
+                    "{limit} {budget}: page {at} short"
+                );
+            }
+        }
     }
+    assert_eq!(walk(&groups, 4, (1000, 0)).len(), 2);
+}
+
+/// A row larger than the budget still takes a page alone, and the cut says
+/// a page outgrew it.
+#[test]
+fn a_row_over_the_budget_takes_a_page_alone_and_is_flagged() {
+    let groups = [group(10, &[5, 500, 5])];
+    let pages = walk(&groups, usize::MAX, (100, 0));
+    let rows = pages
+        .iter()
+        .map(|(rows, ..)| rows.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(rows, [vec![(0, 0)], vec![(0, 1)], vec![(0, 2)]]);
     assert_eq!(
-        cut(&groups, &Bounds::default().spans(&groups), 4, (1000, 0))
-            .0
-            .len(),
-        2
+        pages
+            .iter()
+            .map(|(.., oversized)| *oversized)
+            .collect::<Vec<_>>(),
+        [false, true, false]
     );
 }
 
-/// A match larger than the budget still takes a page alone, and the cut
-/// says a page outgrew it.
+/// Page 1 carries the scan's census besides its rows: it is charged to the
+/// first page, which with it spends no more than the budget, and every row
+/// still lands on exactly one page.
 #[test]
-fn a_match_over_the_budget_takes_a_page_alone_and_is_flagged() {
-    let groups = [group(10, &[5, 500, 5])];
-    let (pages, oversized) = cut(
-        &groups,
-        &Bounds::default().spans(&groups),
-        usize::MAX,
-        (100, 0),
-    );
-    assert!(oversized);
+fn page_one_is_charged_its_census_and_every_row_lands_once() {
+    let groups = [group(10, &[5; 6]), group(10, &[5; 6])];
+    let budget = 40;
+    for census in [0, 5, 12, budget - 15] {
+        let pages = walk(&groups, usize::MAX, (budget, census));
+        for (rows, used, oversized) in &pages {
+            assert!(
+                !oversized && *used <= budget,
+                "census {census}: {rows:?} {used}"
+            );
+        }
+        assert_eq!(pages.iter().map(|(rows, ..)| rows.len()).sum::<usize>(), 12);
+    }
+    // A census that leaves page 1 no room for its first row still moves the
+    // walk: that row takes page 1 alone, flagged over the budget.
+    let pages = walk(&groups, usize::MAX, (budget, budget));
+    assert_eq!(pages[0].0, [(0, 0)]);
+    assert!(pages[0].2);
+}
+
+/// The pagination of a content page states the walk's offset, length and
+/// total; one past the last is out of range.
+#[test]
+fn a_content_page_states_its_place_in_the_walk() {
+    let page = content_pagination(10, 5, 20);
     assert_eq!(
-        pages,
-        [((0, 0), (0, 1)), ((0, 1), (0, 2)), ((0, 2), (1, 0))]
+        (&page["offset"], &page["length"], &page["total"]),
+        (&json_fixture("10"), &json_fixture("5"), &json_fixture("20"))
     );
+    assert_eq!(page["hasMore"], true);
+    assert_eq!(content_pagination(15, 5, 20)["hasMore"], false);
+    assert_eq!(content_pagination(20, 0, 20)["outOfRange"], true);
 }
 
 /// A window's stream starts past the matches of its first file the window
-/// before listed and ends at the page start inside its last file: its pages
-/// list exactly the matches between, each once, every page but the last full.
+/// before listed and ends at the page start inside its last file: walking
+/// its pages lists exactly the matches between, each once.
 #[test]
 fn a_bounded_stream_pages_only_its_own_matches() {
     let groups = [group(10, &[5; 5]), group(10, &[5; 3])];
@@ -83,66 +164,25 @@ fn a_bounded_stream_pages_only_its_own_matches() {
         split: Some(1),
     };
     let spans = bounds.spans(&groups);
-    let (pages, oversized) = cut(&groups, &spans, 2, (1000, 0));
-    assert!(!oversized);
+    assert_eq!(spans, [2..5, 0..1]);
+    assert_eq!(bounds.total(&groups), 4);
     let mut seen = Vec::new();
-    let mut sizes = Vec::new();
-    for &(from, to) in &pages {
-        let (window, slices) = slices(&groups, from, to);
-        sizes.push(slices.iter().map(ExactSizeIterator::len).sum::<usize>());
-        for (file, slice) in window.zip(slices) {
-            seen.extend(slice.map(|index| (file, index)));
+    let mut local = 0;
+    while let Some(start) = locate(&spans, local) {
+        let reach = reach(&groups, &spans, start, 2, (1000, 0));
+        let built = unnamed(reach.len());
+        let (slices, _) = cut_content(
+            &groups[reach.clone()],
+            &spans[reach.clone()],
+            &built,
+            start.1,
+            2,
+            (1000, 0),
+        );
+        for (at, slice) in slices.iter().enumerate() {
+            seen.extend(slice.clone().map(|index| (reach.start + at, index)));
         }
+        local += slices.iter().map(ExactSizeIterator::len).sum::<usize>();
     }
-    let listed = spans
-        .iter()
-        .enumerate()
-        .flat_map(|(file, span)| span.clone().map(move |index| (file, index)))
-        .collect::<Vec<_>>();
-    assert_eq!(seen, listed);
-    assert_eq!(listed.len(), bounds.total(&groups));
-    let (last, whole) = sizes.split_last().expect("a page");
-    assert!(
-        whole.iter().all(|size| *size == 2) && *last <= 2,
-        "{sizes:?}"
-    );
-}
-
-/// Page 1 carries the scan's census besides its rows: the cut charges it
-/// to the stream's first match, so page 1 with its census spends no more
-/// than the budget, every later page cuts as before from where page 1
-/// ended, and every match still lands on exactly one page.
-#[test]
-fn page_one_is_charged_its_census_and_every_match_lands_once() {
-    let groups = [group(10, &[5; 6]), group(10, &[5; 6])];
-    let spans = Bounds::default().spans(&groups);
-    let budget = 40;
-    let (plain, _) = cut(&groups, &spans, usize::MAX, (budget, 0));
-    for census in [0, 5, 12, budget - 15] {
-        let (pages, oversized) = cut(&groups, &spans, usize::MAX, (budget, census));
-        assert!(!oversized, "census {census}");
-        let mut seen = Vec::new();
-        for (at, &(from, to)) in pages.iter().enumerate() {
-            let (window, slices) = slices(&groups, from, to);
-            let mut used = if at == 0 { census } else { 0 };
-            for (file, slice) in window.zip(slices) {
-                used +=
-                    groups[file].chars + groups[file].sizes[slice.clone()].iter().sum::<usize>();
-                seen.extend(slice.map(|index| (file, index)));
-            }
-            assert!(used <= budget, "census {census} page {at}: {used}");
-        }
-        let all = spans
-            .iter()
-            .enumerate()
-            .flat_map(|(file, span)| span.clone().map(move |index| (file, index)))
-            .collect::<Vec<_>>();
-        assert_eq!(seen, all, "census {census}");
-        assert!(pages.len() >= plain.len(), "census {census}");
-    }
-    // A census that leaves page 1 no room for its first match still moves
-    // the walk: that match takes page 1 alone, flagged over the budget.
-    let (pages, oversized) = cut(&groups, &spans, usize::MAX, (budget, budget));
-    assert!(oversized);
-    assert_eq!(pages[0], ((0, 0), (0, 1)));
+    assert_eq!(seen, [(0, 2), (0, 3), (0, 4), (1, 0)]);
 }

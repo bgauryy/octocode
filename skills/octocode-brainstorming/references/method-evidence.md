@@ -2,7 +2,7 @@ Load when choosing, justifying or questioning a thinking method this skill presc
 
 # Method evidence
 
-Each method here, in [self-evaluation, debate and model mix](method-evidence-judging.md) and in [consider the opposite, premortem and competing hypotheses](method-evidence-challenge.md), has a rule in this skill, a status by the [proof bar](proof-bar.md#contradict-and-prove) and its sources. Most studies used product or research ideation with GPT-4-era models, or human groups: a rule built from them is an untested prescription for this skill until a run measures it ([calibrated confidence](proof-bar.md#calibrated-confidence)).
+Each method here, in [self-evaluation, debate and model mix](method-evidence-judging.md) and in [consider the opposite, premortem and competing hypotheses](method-evidence-challenge.md), has a rule in this skill, a status by the [proof bar](proof-bar.md#challenge-and-corroborate) and its sources. Most studies used product or research ideation with GPT-4-era models, or human groups: a rule built from them is an untested prescription for this skill until a run measures it ([calibrated confidence](proof-bar.md#calibrated-confidence)).
 
 Every quote is in [method-evidence.jsonl](method-evidence.jsonl), one row per source passage, grouped by the `decides` id in each heading. Re-check them all, for example before changing a rule:
 
@@ -12,7 +12,9 @@ node <skill-folder>/scripts/verify-claims.mjs --ledger <skill-folder>/references
 
 ## Independent passes
 
-`independent-passes` · **proven** for product and research ideation · rule: [step 3](../SKILL.md#steps), [diverger brief](briefs.md#diverger-brief)
+`independent-passes` · **supported** for product and research ideation · rule: [step 3](../SKILL.md#steps), [diverger brief](briefs.md#diverger-brief)
+
+Apply isolation only when the host provides fresh contexts that do not see other outputs. Same-context passes are separate perspectives; neither fresh contexts nor multiple workers guarantee independent errors or remove shared model/source bias.
 
 An LLM's option set clusters: unprompted GPT-4 idea pools are less diverse than human pools, early outputs anchor later ones, and over-generating mostly yields duplicates. Step-by-step (chain-of-thought) generation, varied personas or constraints, and pooling across vendors close most of the gap; personas alone widen coverage but deepen fixation.
 
@@ -24,7 +26,7 @@ An LLM's option set clusters: unprompted GPT-4 idea pools are less diverse than 
 
 ## Generate alone first
 
-`generate-alone-first` · **proven** for face-to-face human groups · rule: [step 3](../SKILL.md#steps), [independence](judging.md#independence-and-incentives)
+`generate-alone-first` · **supported** for face-to-face human groups · rule: [step 3](../SKILL.md#steps), [independence](judging.md#independence-and-incentives)
 
 People who generate alone and then pool produce more and better ideas than groups brainstorming together, and pick their best ideas better.
 

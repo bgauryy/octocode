@@ -9,7 +9,7 @@
 //! unscoped names on the public registry (last-week downloads) and crates.io
 //! (90-day downloads). Any other registry, a scoped npm name and a
 //! configured npm registry are not checked, and say so by `None`.
-use super::http::{JSON, RegistryClient};
+use super::http::RegistryClient;
 use super::util::{encode_component, endpoint, object_for, parse_url};
 use super::{ArtifactError, ArtifactProviderContext, ResolvedNpmRegistry};
 use futures_util::future::try_join_all;
@@ -60,6 +60,7 @@ pub async fn near_names(
         answers: context.answers,
         reused: context.reused,
         share: context.share,
+        lifetime: Default::default(),
     };
     match kind {
         ArtifactType::Npm => {
@@ -198,9 +199,7 @@ async fn npm_counts(
         let url = parse_url(&format!(
             "https://api.npmjs.org/downloads/point/last-week/{joined}"
         ))?;
-        let answer = client
-            .json(ArtifactType::Npm, url, true, None, None, JSON)
-            .await?;
+        let answer = client.counts(ArtifactType::Npm, url).await?;
         let mut counts = BTreeMap::new();
         if let Some(answer) = answer {
             for (listed, entry) in object_for(&answer, ArtifactType::Npm)? {
@@ -228,9 +227,7 @@ async fn crates_counts(
         let mut params = vec![("per_page", Some(CRATES_PAGE.to_string()))];
         params.extend(chunk.iter().map(|name| ("ids[]", Some(name.clone()))));
         let url = endpoint("https://crates.io/api/v1/crates", &params)?;
-        let answer = client
-            .json(ArtifactType::Crates, url, true, None, None, JSON)
-            .await?;
+        let answer = client.counts(ArtifactType::Crates, url).await?;
         let mut counts = BTreeMap::new();
         let listed = answer
             .as_ref()

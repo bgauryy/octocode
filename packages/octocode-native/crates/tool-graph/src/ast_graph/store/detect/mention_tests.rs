@@ -362,7 +362,17 @@ fn the_mention_memo_covers_every_file_it_read() {
 #[test]
 fn the_mention_memo_keeps_no_unsettled_scan() {
     let dir = tempfile::tempdir().expect("dir");
-    std::fs::write(dir.path().join("a.ts"), "run();\n").expect("write");
+    let path = dir.path().join("a.ts");
+    std::fs::write(&path, "run();\n").expect("write");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| {
+            file.set_modified(
+                octocode_engine::stamp::settle_clock() + std::time::Duration::from_secs(3600),
+            )
+        })
+        .expect("date ahead of settle clock");
     let names = set(&["run"]);
     let stems = BTreeSet::new();
     let first =

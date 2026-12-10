@@ -9,6 +9,7 @@ use crate::cli::ToolPackage;
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::error::McpResult;
 use octocode_native::runtime::{Channel, RuntimeError, ToolRuntime};
+use octocode_runtime_base::config::OutputMcpResult;
 use octocode_runtime_base::security::scrub_error_text;
 use rmcp::ErrorData;
 use rmcp::ServerHandler;
@@ -32,6 +33,7 @@ pub(super) struct Handler {
     warm: Arc<Warm>,
     tools: Vec<Tool>,
     config: ServerConfig,
+    server_meta: Option<MetaObject>,
     next_request: AtomicU64,
 }
 
@@ -67,11 +69,18 @@ impl Handler {
                 Implementation::new(name, crate::cli::build_version()).with_title(title),
             )
             .with_instructions(instructions);
+        let server_meta = serde_json::to_value(&config.server_info).ok().map(|info| {
+            MetaObject(JsonObject::from_iter([(
+                SERVER_INFO_META_KEY.to_owned(),
+                info,
+            )]))
+        });
         Ok(Self {
             runtime,
             warm,
             tools,
             config,
+            server_meta,
             next_request: AtomicU64::new(1),
         })
     }
@@ -79,7 +88,7 @@ impl Handler {
     /// Run one call to completion: on the warm server when it runs there,
     /// else in this process. A cancelled call is cancelled where it runs,
     /// which unwinds its work. Its text is in the session's
-    /// `output.mcpResult` format wherever it ran ([`super::reply`]).
+    /// `output.mcpResult` format wherever it ran ([`super::reply()`]).
     async fn run(
         &self,
         tool: &str,
@@ -89,10 +98,13 @@ impl Handler {
         if let Some(served) = self.warm.call(tool, &input, &cancelled).await {
             return served;
         }
+        // Served here, not by the warm server: what the call grows this
+        // process by and frees goes back to the system after it.
+        let call = octocode_engine::memory::CALLS.start();
         let request = format!("mcp-{}", self.next_request.fetch_add(1, Ordering::Relaxed));
         let admission = self.runtime.admit_with(request.clone(), None);
         let format = self.runtime.config().resolved.output.mcp_result;
-        let query = input.clone();
+        let query = (format == OutputMcpResult::Text).then(|| input.clone());
         let result = match admission {
             Ok(admission) => {
                 let execution =
@@ -109,7 +121,25 @@ impl Handler {
             }
             Err(error) => Err(error),
         };
-        super::reply(tool, result, format, &query)
+        let tool = tool.to_owned();
+        let reply = super::reply::off_reactor(move || {
+            super::reply(
+                &tool,
+                result,
+                format,
+                query.as_ref().unwrap_or(&Value::Null),
+            )
+        })
+        .await
+        .unwrap_or_else(|| Err(RuntimeError::cancelled()));
+        // The last running call that grew the process releases, after its
+        // reply is built and without delaying it.
+        if call.ended() {
+            drop(tokio::task::spawn_blocking(
+                octocode_engine::memory::release_freed_memory,
+            ));
+        }
+        reply
     }
 }
 
@@ -127,6 +157,26 @@ fn protocol_error(tool: &str, error: &RuntimeError) -> ErrorData {
     ErrorData::internal_error(message, None)
 }
 
+/// Whether `version` is a dated MCP protocol version (`YYYY-...`) at or after
+/// `2026-07-28`; `"draft-*"` strings start with letters and never match.
+pub(super) fn uses_response_meta(version: &str) -> bool {
+    version
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
+        && version >= ProtocolVersion::V_2026_07_28.as_str()
+}
+
+fn ensure_no_cursor(request: Option<PaginatedRequestParams>) -> Result<(), ErrorData> {
+    if request
+        .and_then(|params| params.cursor)
+        .is_some_and(|cursor| !cursor.is_empty())
+    {
+        return Err(ErrorData::invalid_params("Unknown cursor", None));
+    }
+    Ok(())
+}
+
 impl Handler {
     /// The response `_meta` a 2026-07-28 request is owed: the server's
     /// identity, which that era carries on every response instead of in an
@@ -134,14 +184,8 @@ impl Handler {
     fn response_meta(&self, context: &RequestContext<RoleServer>) -> Option<MetaObject> {
         let current = context
             .protocol_version()
-            .is_some_and(|version| version.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
-        let info = serde_json::to_value(&self.config.server_info).ok()?;
-        current.then(|| {
-            MetaObject(JsonObject::from_iter([(
-                SERVER_INFO_META_KEY.to_owned(),
-                info,
-            )]))
-        })
+            .is_some_and(|version| uses_response_meta(version.as_str()));
+        current.then(|| self.server_meta.clone()).flatten()
     }
 }
 
@@ -152,9 +196,10 @@ impl ServerHandler for Handler {
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let mut result = ListToolsResult::with_all_items(self.tools.clone());
         result.meta = self.response_meta(&context);
         Ok(result)
@@ -162,9 +207,10 @@ impl ServerHandler for Handler {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let tools = self.tools.iter().map(|tool| tool.name.as_ref());
         let mut result = ListResourcesResult::with_all_items(resources::list(tools));
         result.meta = self.response_meta(&context);
@@ -173,9 +219,10 @@ impl ServerHandler for Handler {
 
     async fn list_resource_templates(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        ensure_no_cursor(request)?;
         let tools = self.tools.iter().map(|tool| tool.name.as_ref());
         let mut result = ListResourceTemplatesResult::with_all_items(resources::templates(tools));
         result.meta = self.response_meta(&context);
@@ -185,7 +232,7 @@ impl ServerHandler for Handler {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let Some(contents) = resources::read(&request.uri, |name| {
             self.tools.iter().any(|tool| tool.name == name)
@@ -195,7 +242,9 @@ impl ServerHandler for Handler {
                 None,
             ));
         };
-        Ok(ReadResourceResult::new(vec![contents]).into())
+        let mut result = ReadResourceResult::new(vec![contents]);
+        result.meta = self.response_meta(&context);
+        Ok(result.into())
     }
 
     /// rmcp hands over any request its types could not read, a known method

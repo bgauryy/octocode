@@ -2,8 +2,7 @@
 //! and the recovery `next` call.
 use super::*;
 use octocode_contract_types::{
-    CaseMode, ContentView, ContextLines, LocalFetchQuery, LocalFetchQueryContentMatchString,
-    RegexEngine,
+    CaseMode, ContextLines, LocalFetchQuery, LocalFetchQueryContentMatchString, RegexEngine,
 };
 use octocode_tools_shared::source_view::local_fetch_query::{outline_lead, read_lead};
 
@@ -24,7 +23,7 @@ fn symbol_read(path: &str, symbol: &str, case_mode: CaseMode) -> Option<LocalFet
             read_progress: None,
             regex_engine: RegexEngine::Literal,
             snapshot: None,
-            view: ContentView::Content,
+            view: None,
         }
         .into(),
     )

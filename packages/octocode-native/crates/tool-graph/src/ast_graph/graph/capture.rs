@@ -35,7 +35,7 @@ impl CapturedSource {
 /// beside the files kept so far: one that fits alone is the scope's
 /// refusal, one that does not is its named skip, the same in any order.
 pub(super) fn fits_alone(
-    view: &octocode_engine::fact_scan::GraphFactsView<'_>,
+    view: &octocode_syntax::fact_scan::GraphFactsView<'_>,
     cancel: &dyn CancellationCheck,
     limits: MapLimits,
 ) -> bool {
@@ -78,7 +78,7 @@ pub(super) enum Uncaptured {
 /// ([`super::super::limits::Limits::source_map`]) and drawn, when the scan
 /// shares its memory, from the file's hold of it (`view.memory`).
 pub(super) fn capture(
-    view: &octocode_engine::fact_scan::GraphFactsView<'_>,
+    view: &octocode_syntax::fact_scan::GraphFactsView<'_>,
     cancel: &dyn CancellationCheck,
     limits: MapLimits,
 ) -> Result<CapturedSource, Uncaptured> {

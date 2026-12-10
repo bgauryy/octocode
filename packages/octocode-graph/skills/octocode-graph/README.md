@@ -14,7 +14,7 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Compare the graph before and after this PR."
 - "Fail CI when `ui` imports from `db`."
 
-For a spelling or literal text, use plain text search, not the graph. For one symbol's users, the agent confirms with `lspSearch`. For reading how code works and why it changed, use `octocode-research`; for a PR verdict, use `octocode-pr-review`.
+For a spelling or literal text, use plain text search, not the graph. For one symbol's users, the agent confirms with `lspSearch`. When installed, use `octocode-research` for reading how code works and why it changed, and `octocode-pr-review` for a PR verdict.
 
 ## Install
 
@@ -73,7 +73,7 @@ The skill has no API keys. Its settings are build and query flags and a few envi
 | `OCTOCODE_CLI` | Path or command of the `octocode-mcp` engine the package runs, instead of its bundled one. | The native binary of the package's `octocode-mcp` dependency |
 | `GRAPH_VIEW_NO_OPEN` | Set to `1` to skip opening the browser when the viewer starts. | Opens the browser |
 
-Engine snapshots live under `.octocode/graph/` by default; change the location through Octocode [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#all-settings-reference). Settings live in the process environment or your MCP client's `env` block; the home `.env` is `~/.octocode/.env`, or `$OCTOCODE_HOME/.env`. Check one with `npx -y octocode-mcp config check KEY`.
+Engine snapshots live under `.octocode/graph/` by default; change the location through Octocode [configuration](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#all-settings-reference). Settings live in the process environment or your MCP client's `env` block; the home `.env` is `~/.octocode/.env`, or `$OCTOCODE_HOME/.env`. Check one with `npx -y @octocodeai/octocode-mcp config check KEY`.
 
 ## What you get
 

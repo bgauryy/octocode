@@ -246,3 +246,46 @@ fn delivered_collections_name_only_fixed_non_empty_slots() {
         ]
     );
 }
+
+/// A folder group's entries are a collection wherever it stands; the fields
+/// of a file row beside it in one list are not, though the list holds both
+/// (`/data/files/*/*~1`: a member whose key ends in `/`).
+#[test]
+fn a_folder_step_takes_a_folder_groups_entries_and_no_file_rows_field() {
+    let routes = CollectionRoutes::new(
+        &[
+            "/data/files".into(),
+            "/data/files/*/matches".into(),
+            "/data/files/*/*~1".into(),
+        ],
+        &[],
+    );
+    let row = json!({"data": {"files": [
+        {"path": "a.rs", "pagination": {"offset": 0, "length": 2}, "termCounts": [1, 2], "matches": ["1:x", "2:y"]},
+        {"src/core/": ["b.rs (2)", "c.rs (1)"]}
+    ]}});
+    for single in [false, true] {
+        let found: Vec<String> = collections(&row, &routes, single)
+            .into_iter()
+            .map(|(pointer, _)| pointer)
+            .collect();
+        if !single {
+            assert_eq!(
+                found,
+                [
+                    "/data/files",
+                    "/data/files/0/matches",
+                    "/data/files/1/src~1core~1"
+                ],
+                "single {single}"
+            );
+        }
+        assert!(
+            found
+                .iter()
+                .all(|pointer| !pointer.ends_with("/pagination")
+                    && !pointer.ends_with("/termCounts")),
+            "single {single}: {found:?}"
+        );
+    }
+}

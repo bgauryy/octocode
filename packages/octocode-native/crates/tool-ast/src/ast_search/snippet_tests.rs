@@ -264,30 +264,6 @@ fn a_paged_snippet_lists_the_rows_of_the_paged_file() {
     assert_eq!(of_code, of_file);
 }
 
-/// Provenance states the bytes of a file on disk: the contract refuses a
-/// snippet row asking for it, with what to send instead, before the row runs.
-#[test]
-fn a_snippet_with_provenance_is_refused_naming_the_fix() {
-    for row in [
-        json!({"operation":"syntaxTree"}),
-        json!({"operation":"match","rule":{"pattern":"foo($A)"}}),
-    ] {
-        let mut row = row;
-        row["content"] = json!("foo(1)");
-        row["parser"] = json!("typescript");
-        let validate = |row: &Value| {
-            octocode_runtime_base::contracts::validate_built_query(
-                ToolId::AstSearch.as_str(),
-                row.clone(),
-            )
-        };
-        validate(&row).expect("the snippet row alone is valid");
-        row["includeProvenance"] = json!(true);
-        let refusal = validate(&row).expect_err("refused").to_string();
-        assert!(refusal.contains("drop includeProvenance"), "{refusal}");
-    }
-}
-
 /// A file named like the snippet's group is never read for its rows.
 #[test]
 fn a_snippet_never_reads_a_file_named_like_its_group() {

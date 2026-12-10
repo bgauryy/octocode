@@ -73,23 +73,62 @@ async fn redirects_requiring_origin_rechecks_do_not_save_a_rename_route() {
     }
 }
 
+/// GitHub answers a repository, issue (and pull request) or commit search
+/// with `no-cache` and no validator, as it answers them live: no origin rule
+/// would ever let one answer again. A search is reused within its disclosed
+/// window as a code search is, stating when it was observed; past the window
+/// it asks again, and with nothing kept (`storage.cache = false`) every
+/// search asks.
 #[tokio::test]
-async fn no_cache_searches_without_validators_always_reach_the_origin() {
-    let server = MockServer::start().await;
-    Mock::given(path("/api/v3/search/repositories"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("cache-control", "no-cache")
-                .set_body_string("{}"),
-        )
-        .mount(&server)
-        .await;
-    let (transport, endpoint, _) = keeping(&server);
-    let spec = || RequestSpec::get(endpoint.rest(&["search", "repositories"]).unwrap());
-    for _ in 0..2 {
-        transport.execute(spec(), &request("t")).await.unwrap();
+async fn no_cache_searches_are_reused_within_the_disclosed_window() {
+    for kind in ["repositories", "issues", "commits"] {
+        let server = MockServer::start().await;
+        Mock::given(path(format!("/api/v3/search/{kind}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("cache-control", "no-cache")
+                    .insert_header(
+                        "vary",
+                        "Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With",
+                    )
+                    .set_body_string("{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"),
+            )
+            .mount(&server)
+            .await;
+        let (transport, endpoint, memory) = keeping(&server);
+        let spec = || RequestSpec::get(endpoint.rest(&["search", kind]).unwrap());
+        let fresh = request("t");
+        transport.execute(spec(), &fresh).await.unwrap();
+        assert_eq!(fresh.reused_since(), None, "{kind}");
+        let before = crate::budget::now_ms();
+        let repeat = request("t");
+        transport.execute(spec(), &repeat).await.unwrap();
+        assert_eq!(
+            requests(&server).await.len(),
+            1,
+            "{kind}: the repeat sends nothing"
+        );
+        let observed = repeat.reused_since().expect("the reuse is disclosed");
+        assert!(observed <= before, "{kind}");
+        memory.age_all(SEARCH_REUSE_WINDOW);
+        let later = request("t");
+        transport.execute(spec(), &later).await.unwrap();
+        assert_eq!(
+            requests(&server).await.len(),
+            2,
+            "{kind}: past the window it asks"
+        );
+        assert_eq!(later.reused_since(), None, "{kind}");
+        let unkept = anonymous_transport(&endpoint);
+        for _ in 0..2 {
+            unkept.execute(spec(), &request("t")).await.unwrap();
+        }
+        assert_eq!(
+            requests(&server).await.len(),
+            4,
+            "{kind}: nothing kept, each asks"
+        );
     }
-    assert_eq!(requests(&server).await.len(), 2);
 }
 
 #[tokio::test]

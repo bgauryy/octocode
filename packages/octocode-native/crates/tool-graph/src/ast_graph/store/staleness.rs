@@ -20,18 +20,7 @@ pub(crate) fn source_matches(
     digest: &str,
     stamp: Option<&SourceStamp>,
 ) -> Option<bool> {
-    // A different size cannot have the recorded digest.
-    let meta = std::fs::metadata(path).ok()?;
-    if stamp.is_some_and(|recorded| recorded.size != meta.len()) {
-        return Some(false);
-    }
-    if stamp.is_some() && SourceStamp::of(&meta).as_ref() == stamp {
-        return Some(true);
-    }
-    // Hashed as it streams: proving a large source holds nothing of it.
-    let mut hash = octocode_engine::digest::HashWriter::default();
-    std::io::copy(&mut std::fs::File::open(path).ok()?, &mut hash).ok()?;
-    Some(hex::encode(hash.finalize()) == digest)
+    octocode_engine::digest::source_matches_stamp_or_sha256(path, digest, stamp)
 }
 
 /// The linking configs a build of the snapshot's files read (see
@@ -297,6 +286,13 @@ impl<'p> Readable<'p> {
     }
 
     pub(super) fn path(&mut self, file: &str) -> Option<PathBuf> {
+        let located = self.located(file)?;
+        readable_at(self.paths, located).map(|(path, _)| path)
+    }
+
+    /// `file` in its directory as the policy resolves it, before the file
+    /// itself is looked at: one resolution per directory.
+    fn located(&mut self, file: &str) -> Option<PathBuf> {
         let relative = Path::new(file);
         if !relative
             .components()
@@ -311,17 +307,115 @@ impl<'p> Readable<'p> {
             let resolved = paths.validate(dir).ok().map(|valid| valid.canonical);
             self.dirs.insert(dir.to_path_buf(), resolved);
         }
-        let path = self.dirs.get(dir)?.as_ref()?.join(name);
-        let entry = std::fs::symlink_metadata(&path).ok()?;
-        if entry.file_type().is_symlink() {
-            return paths.validate_read(&path).ok().map(|valid| valid.canonical);
-        }
-        let withheld = paths.withholds(
-            &path,
-            octocode_runtime_base::policy::discovery::EntryKind::File,
-        );
-        (entry.is_file() && !withheld).then_some(path)
+        Some(self.dirs.get(dir)?.as_ref()?.join(name))
     }
+}
+
+/// The file at `path` ([`Readable::located`]) when the policy lets it be
+/// read, with its `lstat` when it is no link: one `lstat`, and only a
+/// symlinked file is resolved.
+fn readable_at(paths: &PathPolicy, path: PathBuf) -> Option<(PathBuf, Option<std::fs::Metadata>)> {
+    let entry = std::fs::symlink_metadata(&path).ok()?;
+    if entry.file_type().is_symlink() {
+        return paths
+            .validate_read(&path)
+            .ok()
+            .map(|valid| (valid.canonical, None));
+    }
+    let withheld = paths.withholds(
+        &path,
+        octocode_runtime_base::policy::discovery::EntryKind::File,
+    );
+    (entry.is_file() && !withheld).then_some((path, Some(entry)))
+}
+
+/// One source a freshness pass checks against what a build read.
+pub(super) struct Source<'a> {
+    /// Relative to the pass's root.
+    pub file: &'a str,
+    pub digest: &'a str,
+    pub stamp: Option<&'a SourceStamp>,
+}
+
+/// Sources one worker claims at a time: a check is a stat or two (a hash
+/// only when its stamp no longer proves it), a claim one atomic add, and a
+/// snapshot of fewer sources stays on the calling thread.
+const SOURCES_PER_CLAIM: usize = 256;
+
+/// The sources that no longer hold what the build read, by index into
+/// `sources`, in order: `"changed"`, or `"missing"` when unreadable.
+/// Directories resolve once through `readable` on the calling thread; files
+/// are checked on the engine CPU pool, in claims taken in index order. With
+/// `first_only`, claims after the first difference found are skipped, while
+/// every source before it is still checked: the first difference is the
+/// one a sequential pass finds. A stop (`stopped`) leaves sources unchecked:
+/// its caller discards the answer.
+pub(super) fn source_differences(
+    readable: &mut Readable<'_>,
+    sources: &[Source<'_>],
+    first_only: bool,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Vec<(usize, &'static str)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let located = sources
+        .iter()
+        .map(|source| readable.located(source.file))
+        .collect::<Vec<_>>();
+    let paths = readable.paths;
+    let claims = sources.len().div_ceil(SOURCES_PER_CLAIM);
+    let (next, first) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
+    let check = |_| {
+        let mut found = Vec::new();
+        loop {
+            let claim = next.fetch_add(1, Ordering::Relaxed);
+            if claim >= claims || (first_only && claim > first.load(Ordering::Relaxed)) || stopped()
+            {
+                return found;
+            }
+            let end = ((claim + 1) * SOURCES_PER_CLAIM).min(sources.len());
+            for at in claim * SOURCES_PER_CLAIM..end {
+                let source = &sources[at];
+                let matches = located[at]
+                    .clone()
+                    .and_then(|path| readable_at(paths, path))
+                    .and_then(|(path, entry)| match entry {
+                        Some(entry) => octocode_engine::digest::source_matches_metadata(
+                            &path,
+                            &entry,
+                            source.digest,
+                            source.stamp,
+                        ),
+                        None => source_matches(&path, source.digest, source.stamp),
+                    });
+                let status = match matches {
+                    Some(true) => continue,
+                    Some(false) => "changed",
+                    None => "missing",
+                };
+                found.push((at, status));
+                if first_only {
+                    first.fetch_min(claim, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+    };
+    let mut found = match octocode_engine::cpu::run_parallel(claims, check) {
+        Ok(batches) => batches.into_iter().flatten().collect::<Vec<_>>(),
+        Err(panic) => panic.resume_unwind(),
+    };
+    found.sort_unstable_by_key(|(at, _)| *at);
+    if first_only {
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "the caller asked only whether anything changed: the earliest difference answers it"
+            )
+        )]
+        found.truncate(1);
+    }
+    found
 }
 
 pub(crate) struct Freshness {
@@ -347,18 +441,18 @@ pub(crate) fn snapshot_changes(
     let done = |changes: &Vec<Change>| first_only && !changes.is_empty();
     let stamps = tables.stamps_by_node();
     let mut readable = Readable::new(paths, root);
-    for (node, digest) in &tables.digests {
-        let file = tables.str(tables.nodes[*node as usize].key);
-        let matches = readable
-            .path(file)
-            .and_then(|path| source_matches(&path, tables.str(*digest), stamps.get(node)));
-        let status = match matches {
-            None => "missing",
-            Some(true) => continue,
-            Some(false) => "changed",
-        };
+    let sources = tables
+        .digests
+        .iter()
+        .map(|(node, digest)| Source {
+            file: tables.str(tables.nodes[*node as usize].key),
+            digest: tables.str(*digest),
+            stamp: stamps.get(node),
+        })
+        .collect::<Vec<_>>();
+    for (at, status) in source_differences(&mut readable, &sources, first_only, &|| false) {
         changes.push(Change {
-            file: file.to_owned(),
+            file: sources[at].file.to_owned(),
             status,
             config: false,
         });

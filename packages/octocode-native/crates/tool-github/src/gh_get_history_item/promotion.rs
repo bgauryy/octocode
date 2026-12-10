@@ -87,7 +87,12 @@ pub(super) fn promote_pr_continuations(out: &mut Value, q: &HistoryItemRequest) 
     let waiting = waiting_lists(pages);
     let mut unreached = false;
     for (key, entry) in pages.iter_mut() {
-        if entry.get("hasMore").and_then(Value::as_bool) != Some(true) || waiting.contains(key) {
+        // A page whose shaper already built its walk (a commit list read on
+        // through the comparison past GitHub's cap) keeps it.
+        if entry.get("hasMore").and_then(Value::as_bool) != Some(true)
+            || waiting.contains(key)
+            || entry.get("next").is_some()
+        {
             continue;
         }
         let axis = Axis::parse(key);
@@ -119,8 +124,18 @@ pub(super) fn promote_pr_continuations(out: &mut Value, q: &HistoryItemRequest) 
     }
     strip_cursors(pages);
     if unreached {
-        octocode_runtime_base::response::paging::set_partial(out, true);
+        state_unreached(out);
     }
+}
+
+/// A section with more to read that no cursor continues: the row states
+/// the gap as its declared reason (`sectionUnreachable`).
+fn state_unreached(out: &mut Value) {
+    octocode_runtime_base::response::paging::mark_partial(
+        out,
+        octocode_runtime_base::response::paging::PartialReason::SectionUnreachable,
+        &[],
+    );
 }
 
 /// A pull-request continuation of `axis` reads that surface alone. `offset`
@@ -231,7 +246,7 @@ pub(super) fn promote_issue_continuations(
     }
     strip_cursors(pages);
     if unreached {
-        octocode_runtime_base::response::paging::set_partial(out, true);
+        state_unreached(out);
     }
 }
 

@@ -74,6 +74,8 @@ fn settle_value(
     // `content` itself. Numbering precedes validation so an unpaged
     // response is exactly what was checked.
     crate::response::numbered::number_read_rows(tool, structured);
+    // A listing publishes each directory's entries as one folder group.
+    super::hoist::folder_groups(tool, structured);
     // What the rows repeat is stated once, as the contract plans it, before
     // validation checks the hoisted shape and paging cuts it.
     super::hoist::apply(tool, structured);
@@ -248,28 +250,16 @@ pub fn isolate_output_rows(
     let Err(error) = contracts::validate_output_in_place(tool, structured) else {
         return Ok(false);
     };
-    let Some(patched) = contracts::isolate_row_violations(tool, structured, &error) else {
+    // Attach recovery guidance before schema validation so isolated rows
+    // are always schema-verified in their final published shape.
+    let Some(patched) = contracts::isolate_row_violations_with(tool, structured, &error, |data| {
+        if crate::id::ToolId::from_name(tool).is_some() {
+            super::rows::attach_error_hint(&super::output::SharedOutput, data, &Value::Null);
+        }
+    }) else {
         return Err(error);
     };
     *structured = patched;
-    // These errors are created here, after ordinary rows received their
-    // recovery guidance. Keep contract failures actionable as well: the
-    // violation is the runtime's, so the shared recovery answers it.
-    if ToolId::from_name(tool).is_some()
-        && let Some(rows) = structured.get_mut("results").and_then(Value::as_array_mut)
-    {
-        for row in rows {
-            if crate::id::error_code_of(&row["data"])
-                == Some(octocode_contract_types::ErrorCode::OutputContractViolation)
-            {
-                super::rows::attach_error_hint(
-                    &crate::response::output::SharedOutput,
-                    &mut row["data"],
-                    &Value::Null,
-                );
-            }
-        }
-    }
     Ok(true)
 }
 

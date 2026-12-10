@@ -1,6 +1,6 @@
 # Octocode Messages Proxy
 
-Send a message to another running coding agent (Claude, Codex, Cursor, Octocode, Grok, Pi or an A2A peer) and get its reply back, with delivery checked. The agent detects which host it runs in, finds the worker, picks the cheapest route and reports who answered and how the message ended.
+Send a message to another running coding agent (Claude, Codex, Cursor, Octocode, Grok, Pi, Antigravity or an A2A peer), get its reply, or connect ongoing delivery through host hooks or the communication package's Node SDK. The agent reuses a known binding and route, resolves missing information, and reports what delivery or handling was confirmed.
 
 The worker does the task; the proxy only forwards messages. Messages and replies are treated as data, never as authority, and credentials are never relayed.
 
@@ -12,13 +12,15 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Send this note to the Claude agent in the other worktree."
 - "Message every live agent in this repo and tell me who replied."
 - "Relay this question to the reviewer agent and wait for its answer."
+- "Connect ongoing messages to this host's lifecycle hooks."
+- "Embed the communication SDK in our Node agent."
 
 To split one task across agents and track owners, dependencies and recovery, use `octocode-orchestrator`. To design the stages of a process, use `octocode-workflows`.
 
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-messages-proxy --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-messages-proxy --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -27,32 +29,27 @@ npx -y octocode-mcp skill install octocode-messages-proxy --platform codex --pro
 
 ### Set up agent messaging
 
-Agents reach each other through the [agents-communication package](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/README.md): one local SQLite database that every participant shares. Each worker must be bound (have a live identity) in that store before it can be reached.
+For durable store messaging, the [agents-communication package](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/README.md) provides one local SQLite database shared by participants. Each participant uses its own live binding. A known working bound tool or native route can deliver a one-off message without extra host detection, proxy startup or integration work.
 
 ```sh
 npx -y @octocodeai/octocode-agents-communication /cli --help   # standalone operations
 npx -y @octocodeai/octocode-agents-communication --help        # MCP server over stdio
 ```
 
-The bare executable is the MCP server. A host that accepts `mcpServers` can run it with `--managed --name <name> --vendor <host> --workspace <abs path> --database <abs path>`; see the [package README](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/README.md) for the entry to merge. Workers with no binding:
+The bare executable is the MCP server. A session-scoped connection can reuse `--session`; `--managed` gives a connection its own lifecycle. For an ongoing host integration, choose generated hooks, a supported extension/native adapter, or the public Node exports according to the host's capabilities. The [integration guide](references/integration.md) resolves the installed package's `referenceRoot` and routes to its setup, hook, SDK and interface docs.
 
-| Worker host | Bind from its own host |
-|---|---|
-| Cursor or Grok | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok`) `--workspace <repo>` prints hooks. Merge them into `.cursor/hooks.json` or `.grok/hooks/communication.json` and reload the host. Grok also needs a trusted Git project root (`grok inspect --json`). |
-| Pi | Load the package's `pi-inbox` extension. |
-
-The worker is bound once `python3 <skill-folder>/scripts/relay.py peers --workspace <repo>` lists it under `store`. Details: [routes](references/routes.md#bind-a-missing-worker) and [installation](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/docs/INSTALLATION.md).
+Hook previews and SDK imports do not activate a host. Setup happens within the requested scope, using the host's trust and reload flow. Verify the resulting binding and an authorized delivery check. Details: [missing worker routes](references/routes.md#bind-a-missing-worker).
 
 ## Requirements
 
 | Need | Required | Notes |
 |---|---|---|
-| Python 3.10 or later | Yes | Runs `scripts/relay.py`. |
-| Node.js 24.15 or later | Yes | Runs the agents-communication CLI (`node:sqlite`); nothing else to install and no API key. |
-| `@octocodeai/octocode-agents-communication` | Yes | Fetched by `npx -y`; a copy on `PATH` as `octocode-agents-communication` is preferred over `npx`. A build that predates the parts message schema is refused. |
-| A bound worker in the same store and repository scope | Yes | Linked worktrees share a scope; separate clones do not. |
-| Claude CLI signed in (`claude auth status` shows `loggedIn: true`) | For `ask` | Proxy model `haiku`. |
-| Codex CLI signed in (`codex login status`) | For `ask` | Proxy model: the first Luna, Mini or Nano in `codex debug models`. |
+| Python 3.10 or later | For the relay launcher | Runs `scripts/relay.py`; existing bound tools and Node embedding need no Python relay. |
+| Node.js 24.15 or later | For the communication runtime or Node SDK | Runs the agents-communication CLI and built-in `node:sqlite`; no API key. |
+| `@octocodeai/octocode-agents-communication` | For store, hook or SDK routes | Reuse the installed version. The relay uses `octocode-agents-communication` on `PATH` or falls back to `npx -y`. A build that predates the parts message schema is refused. |
+| A bound worker in the same store and repository scope | For store messaging | Linked worktrees share a scope; separate clones do not. |
+| Claude CLI signed in (`claude auth status` shows `loggedIn: true`) | For a Claude proxy | Proxy model `haiku`. |
+| Codex CLI signed in (`codex login status`) | For a Codex proxy | Proxy model: the first Luna, Mini or Nano in `codex debug models`. |
 | `uv` and the official `a2a` CLI | Only for A2A cards | See [routes](references/routes.md#native-a2a-and-cloud). |
 
 Octocode as both operator and worker needs no proxy: the host's `agent` type `message` is used. This skill does not use GitHub.
@@ -66,7 +63,7 @@ The skill reads no API keys and ships no `keys.mjs`. Its settings are script fla
 | `--workspace` | Checkout whose scope the relay uses. | Current folder |
 | `--database PATH` | Shared communication database. All participants must use the same file. | `<OCTOCODE_HOME or ~/.octocode>/agents-communication/communication.sqlite` |
 | `OCTOCODE_HOME` | Moves the home folder that holds the default database. | `~/.octocode` |
-| `--operator-vendor` | Your host (`claude`, `codex`, `cursor`, `octocode`, `grok`, `pi`) when process detection is wrong or finds none. | Detected from parent processes |
+| `--operator-vendor` | Your host (`claude`, `codex`, `cursor`, `octocode`, `grok`, `pi`, `antigravity`) when process detection is wrong or finds none. | Detected from parent processes |
 | `--vendor claude\|codex` | Proxy vendor for `ask`. | `auto`: your CLI if it can host one, then the worker's, then Claude `haiku`, then Codex's smallest model |
 | `--model ID` | Explicit small model for `--vendor`. | Chosen as above |
 | `--timeout` | Seconds to wait for the reply once the proxy is ready. | 600 |
@@ -79,7 +76,7 @@ Processes, not environment variables, decide the host. Settings in `~/.octocode/
 
 ## What you get
 
-The agent returns the worker's reply verbatim first (for a send-only request, the delivery receipt), then the route used, the observed identities, message IDs and the strongest confirmed state. `ask` exits 0 only when the outcome is `completed`.
+The agent returns the requested reply or delivery receipt, the route used, observed identities, message IDs and strongest confirmed state. Relay output preserves the worker's parts; a requested verbatim reply keeps those words intact. `ask` and `wait` exit 0 only when the outcome is `completed`. An uncertain send is inspected before recovery; a timeout can resume waiting on the existing receipt without sending again.
 
 ### Where files go
 
@@ -109,11 +106,11 @@ The launcher also uses `hosts.py`, `ask.py`, `claude_send.py` and `a2a_tools.py`
 | You see | Fix |
 |---|---|
 | `predates the parts message schema` | Put a current build first on `PATH` as `octocode-agents-communication`. |
-| `Expected one live peer` | Use an exact `store[].id` from `peers` ([managed relay](references/managed-relay.md)). |
-| `Proxy failed: Vendor error … usageLimitExceeded` | Rerun with the other `--vendor`. |
-| `No reply within` / `noReply` | The message stays pending: raise `--timeout` or check the worker. |
+| `Expected one live peer` | Pass the exact `store[].id` printed by `relay.py peers` (see [managed relay](references/managed-relay.md)). |
+| `Proxy failed: Vendor error … usageLimitExceeded` | Switch the proxy host by passing the other `--vendor` (`claude` or `codex`). |
+| `No reply within` / `noReply` | Inspect the existing receipt and worker; resume `wait` on the same receipt with a suitable timeout. |
 | `rosterUnread` (exit 1 from `peers`) | One roster was unreadable; the partial lists are still printed. |
-| A worker is missing from `peers` | It has no binding. Bind it from its own host as above. |
+| A worker is missing from `peers` | Check the database, workspace and roster completeness. If it has no store binding, follow the integration guide from that worker's host. |
 | Wrong or `null` operator | Pass `--operator-vendor`; see [hosts](references/hosts.md). |
 
 More: [routes](references/routes.md).
@@ -121,6 +118,6 @@ More: [routes](references/routes.md).
 ## Learn more
 
 - [SKILL.md](SKILL.md): the steps the agent follows.
-- [hosts](references/hosts.md), [routes](references/routes.md), [managed relay](references/managed-relay.md), [proxy prompts](references/proxy-prompts.md).
+- [hosts](references/hosts.md), [routes](references/routes.md), [integration](references/integration.md), [managed relay](references/managed-relay.md), [proxy prompts](references/proxy-prompts.md).
 - [Agents communication package](https://github.com/bgauryy/octocode/blob/main/packages/octocode-agents-communication/README.md).
 - [Octocode documentation](https://github.com/bgauryy/octocode/blob/main/docs/README.md), [MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md), [security](https://github.com/bgauryy/octocode/blob/main/docs/SECURITY.md).

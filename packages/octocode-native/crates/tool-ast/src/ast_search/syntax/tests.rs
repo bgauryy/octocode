@@ -7,8 +7,8 @@ use octocode_test_support::json_fixture;
 /// chunks is a small tree. Production reads [`NODE_CHUNK`] nodes at a time.
 const TEST_CHUNK: u32 = 2_000;
 
-fn inspected(text: &str, limit: u32) -> octocode_engine::structural::SyntaxTreeInspectResult {
-    octocode_engine::structural::inspect_with_extension(
+fn inspected(text: &str, limit: u32) -> octocode_syntax::structural::SyntaxTreeInspectResult {
+    octocode_syntax::structural::inspect_with_extension(
         text,
         "fixture.ts",
         None,
@@ -63,14 +63,15 @@ fn plain_windows_cover_every_node_once_and_price_each_only_once() {
     let total = result.nodes.len();
     let mut prices = pricing::Prices::default();
     let before = pricing::priced_nodes();
-    let windows = pricing::plain_windows(&result, &mut prices, 400, &NeverCancel).expect("windows");
+    let windows =
+        pricing::plain_windows(&result, &mut prices, (0, 400), &NeverCancel).expect("windows");
     assert!(windows.len() > 1, "{windows:?}");
     assert_eq!(windows[0].start, 0);
     assert_eq!(windows[windows.len() - 1].end, total);
     assert!(windows.windows(2).all(|pair| pair[0].end == pair[1].start));
     assert_eq!(pricing::priced_nodes() - before, total);
     assert_eq!(
-        pricing::plain_windows(&result, &mut prices, 400, &NeverCancel).expect("repeat"),
+        pricing::plain_windows(&result, &mut prices, (0, 400), &NeverCancel).expect("repeat"),
         windows
     );
     assert_eq!(
@@ -97,8 +98,15 @@ fn tiny_windows_price_a_large_chunk_without_allocating_each_closure_again() {
     )
     .expect("admitted");
     let mut prices = pricing::Prices::default();
-    let windows = pricing::windows(&result, &mut prices, &admitted, &mut maps, 1, &NeverCancel)
-        .expect("small atomic pages fit retained-state limits");
+    let windows = pricing::windows(
+        &result,
+        &mut prices,
+        &admitted,
+        &mut maps,
+        (0, 1),
+        &NeverCancel,
+    )
+    .expect("small atomic pages fit retained-state limits");
     assert_eq!(windows.len(), TEST_CHUNK as usize);
     assert!(
         windows
@@ -131,14 +139,16 @@ fn recovered_trees_continue_beyond_the_materialized_chunk_without_repricing_old_
     };
     let budget = 131_072;
     let snapshot = path.to_string_lossy().into_owned();
-    let mut page = 1usize;
+    let mut offset = 0usize;
     let mut previous = 0;
+    let mut pages = Vec::new();
     let before = pricing::priced_nodes();
-    loop {
-        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(json!({
-            "operation":"syntaxTree", "path":path, "page":page, "includeProvenance":true,
-        }))
-        .expect("query");
+    let read = |offset: usize| -> TreePage {
+        let mut query = json!({"operation":"syntaxTree", "path":path, "includeProvenance":true});
+        if offset > 0 {
+            query["rowOffset"] = json!(offset);
+        }
+        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(query).expect("query");
         let mut maps = super::super::source::mapping_budget(
             &octocode_runtime_base::execution::cancel::NeverCancel,
             &stop,
@@ -151,18 +161,29 @@ fn recovered_trees_continue_beyond_the_materialized_chunk_without_repricing_old_
             &mut maps,
             &NeverCancel,
         )
-        .expect("continued tree");
+        .expect("continued tree")
+    };
+    loop {
+        let page = read(offset);
         let walked = WALKS
-            .get(&snapshot, &budget.to_string(), std::sync::Arc::clone)
+            .get(&snapshot, "", std::sync::Arc::clone)
             .expect("bounded walk memo");
         assert_eq!(walked.r.status, "partial");
-        assert!(walked.r.nodes.len() > previous);
+        assert!(walked.r.nodes.len() >= previous);
         assert_eq!(
             pricing::priced_nodes() - before,
             walked.r.nodes.len(),
             "each newly read node priced once"
         );
-        if walked.r.next_offset.is_none() {
+        let rows = page
+            .r
+            .nodes
+            .iter()
+            .map(render::node_page_row)
+            .collect::<Vec<_>>();
+        pages.push((offset, rows));
+        previous = walked.r.nodes.len();
+        let Some(next) = page.next else {
             assert!(walked.r.total_nodes > 3 * TEST_CHUNK);
             assert_eq!(walked.r.nodes.len(), walked.r.total_nodes as usize);
             assert!(
@@ -173,57 +194,28 @@ fn recovered_trees_continue_beyond_the_materialized_chunk_without_repricing_old_
                     .enumerate()
                     .all(|(at, node)| node.id == at as u32)
             );
-            let indices = walked
-                .windows
-                .iter()
-                .flat_map(Clone::clone)
-                .collect::<Vec<_>>();
-            assert_eq!(indices, (0..walked.r.nodes.len()).collect::<Vec<_>>());
-            let expected = walked.r.nodes[walked.windows.last().expect("last window").clone()]
-                .iter()
-                .map(render::node_page_row)
-                .collect::<Vec<_>>();
-            let expected_windows = walked.windows.clone();
-            let total = walked.r.total_nodes;
-            let late: AstSearchQuerySyntaxTreePath = serde_json::from_value(json!({
-                "operation":"syntaxTree", "path":path, "page":expected_windows.len(), "includeProvenance":true,
-            }))
-            .expect("late query");
-            WALKS.evict(&snapshot);
-            let priced_before = pricing::priced_nodes();
-            let mut maps = super::super::source::mapping_budget(
-                &octocode_runtime_base::execution::cancel::NeverCancel,
-                &stop,
-            );
-            let cold = read_page(
-                SyntaxQuery::File(&late),
-                &source,
-                budget,
-                &snapshot,
-                &mut maps,
-                &NeverCancel,
-            )
-            .expect("cold late page");
-            assert_eq!(
-                cold.r
-                    .nodes
-                    .iter()
-                    .map(render::node_page_row)
-                    .collect::<Vec<_>>(),
-                expected
-            );
-            assert_eq!(pricing::priced_nodes() - priced_before, total as usize);
-            assert_eq!(
-                WALKS
-                    .get(&snapshot, &budget.to_string(), |walk| walk.windows.clone())
-                    .expect("cold memo"),
-                expected_windows
-            );
             break;
-        }
-        previous = walked.r.nodes.len();
-        page = walked.windows.len() + 1;
+        };
+        assert!(next > offset, "a walk always moves");
+        offset = next;
     }
+    // Every node once, in order, across the pages.
+    let listed = pages.iter().map(|(_, rows)| rows.len()).sum::<usize>();
+    assert_eq!(listed, previous);
+    // A cold late page (no kept walk) reads the same rows.
+    let (late, expected) = pages.last().expect("a page").clone();
+    WALKS.evict(&snapshot);
+    let priced_before = pricing::priced_nodes();
+    let cold = read(late);
+    assert_eq!(
+        cold.r
+            .nodes
+            .iter()
+            .map(render::node_page_row)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(pricing::priced_nodes() - priced_before, previous);
 }
 
 /// Every rendered page of `text`'s syntax tree, read at `budget` characters.
@@ -244,20 +236,23 @@ fn rendered_pages(text: &str, budget: usize) -> Vec<Value> {
     };
     let snapshot = path.to_string_lossy().into_owned();
     let mut pages = Vec::new();
+    let mut offset = 0;
     loop {
-        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(json!({
-            "operation":"syntaxTree", "path":path, "page":pages.len() + 1,
-        }))
-        .expect("query");
+        let mut query = json!({"operation":"syntaxTree", "path":path});
+        if offset > 0 {
+            query["rowOffset"] = json!(offset);
+        }
+        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(query).expect("query");
         let mut maps = super::super::source::mapping_budget(&NeverCancel, &stop);
         let query = SyntaxQuery::File(&query);
         let page =
             read_page(query, &source, budget, &snapshot, &mut maps, &NeverCancel).expect("page");
-        let more = page.more;
+        let next = page.next;
         pages.push(render_tree_page(query, Some("tree.py"), &page, &snapshot));
-        if !more {
+        let Some(next) = next else {
             return pages;
-        }
+        };
+        offset = next;
     }
 }
 

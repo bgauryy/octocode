@@ -201,7 +201,9 @@ pub(super) fn unsearched_files(
     files
         .iter()
         .filter(|file| {
-            file.get("patch").is_none() && file.get("sha").is_some() && scope_only.matches(file)
+            !has_patch_text(file)
+                && file.get("sha").and_then(Value::as_str).is_some()
+                && scope_only.matches(file)
         })
         .filter_map(|file| {
             let reason = missing_patch_reason(file).filter(|r| *r != "binary")?;

@@ -165,8 +165,8 @@ pub(super) fn walk_exactly_once_with(
         // The wire states the walk: `hasMore` exactly when a next call
         // exists.
         let wire = serde_json::to_value(&read).expect("row");
-        // Q4: a page showing every match of a long line leaves the rest of
-        // that line to an optional read of the whole line.
+        // Q4: the page showing the last match of a long line leaves the
+        // rest of that line to an optional read of the whole line.
         let rest = read
             .warnings
             .iter()
@@ -184,10 +184,10 @@ pub(super) fn walk_exactly_once_with(
         pages.push((at, text));
         assert!(pages.len() < 2_000, "the walk ends");
         if let Some(rest) = rest {
-            // The page shows every match window of one long line: the rest
-            // of that line is its optional read, whose walk is the line
-            // once, this page's windows again among it. The required pages
-            // go on after the line.
+            // The page shows the last match window of one long line: the
+            // rest of that line is its optional read, whose walk is the line
+            // once, its windows again among it. The required pages go on
+            // after the line.
             let shown = placed.split_off(mark);
             let first = shown.iter().map(|(at, _)| *at).min().expect("a window");
             let line_start = view[..first].rfind('\n').map_or(0, |at| at + 1);
@@ -200,6 +200,8 @@ pub(super) fn walk_exactly_once_with(
                     .all(|(at, len)| *at >= line_start && at + len <= line_end),
                 "the windows lie in one line"
             );
+            // The line's earlier pages of windows are in that read too.
+            placed.retain(|(at, len)| at + len <= line_start || *at >= line_end);
             pages.extend(walk_exactly_once_with(
                 &rest.query,
                 paths,
@@ -317,8 +319,18 @@ fn a_cold_symbols_view_seeds_the_declarations_from_its_own_parse() {
     let out = fetch(&query, &workspace_policy(dir.path()));
     assert!(out.error.is_none(), "{out:?}");
     let content = out.content.as_deref().expect("outline");
-    assert!(content.contains("1-4\tpub fn first"), "{content}");
-    assert!(content.contains("9-11\t    pub fn origin"), "{content}");
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "1-4\tpub fn first"
+        )),
+        "{content}"
+    );
+    assert!(
+        content.contains(&octocode_runtime_base::response::numbered::fixture_rows(
+            "9-11\t    pub fn origin"
+        )),
+        "{content}"
+    );
     assert!(content.contains("pub struct Point"), "{content}");
 }
 

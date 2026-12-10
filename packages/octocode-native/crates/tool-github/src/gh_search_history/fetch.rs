@@ -48,7 +48,15 @@ pub(super) async fn fetch(
         HistoryOperation::PullRequest if !searching => {
             list_pull_requests(transport, query, page, per, context).await?
         }
-        _ => transport.search_issues(&request, context).await?,
+        HistoryOperation::PullRequest | HistoryOperation::Issue => {
+            transport.search_issues(&request, context).await?
+        }
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {
+            return Err(ProviderError::new(
+                octocode_github::ProviderErrorKind::Validation,
+                "runs, alerts and diff searches are not issue searches",
+            ));
+        }
     };
     let rename = match (
         gh_search_history_query::operation(query),

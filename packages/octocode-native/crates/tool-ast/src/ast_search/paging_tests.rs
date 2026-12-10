@@ -381,7 +381,7 @@ fn a_syntax_tree_page_reuses_its_walk_and_past_the_end_is_out_of_range() {
     );
     assert_eq!(second["pagination"]["offset"], length, "{second}");
     let mut past = next;
-    past["page"] = json!(pages + 5);
+    past["rowOffset"] = json!(total + 5);
     let out = run(past);
     assert!(out.get("errorCode").is_none(), "{out}");
     assert_eq!(out["nodes"], json!([]), "{out}");

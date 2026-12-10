@@ -156,8 +156,10 @@ impl Slicer<'_> {
                 &self.open_evidence,
                 self.window.cancelled,
             )?;
+            // The join puts the pending items before the item in the trial's
+            // first fragment: only one that starts the item takes them.
             if trial[0].1 + pending + extra <= limit
-                && arena.holds_array(&trial[0].0.kind, &self.pointer)
+                && arena.holds_items(&trial[0].0.kind, &self.pointer)
             {
                 out.extend(trial);
                 mark_continuations(&self.pointer, at, index, out);
@@ -189,18 +191,28 @@ impl Slicer<'_> {
             // outgrows its page is worth the extra part when both the
             // excess and what the item's first part sheds are more than the
             // fixed parts that part repeats (its context and envelope).
+            // Beside the whole first context the item may not start on its
+            // first part at all (the context's own sections split off
+            // first): the context then goes alone too, and the item starts
+            // the next part.
             let [first, later] = &arena.splits[self.split].contexts;
             let repeated = later.chars.saturating_add(self.window.envelope);
             let own_page = self
                 .limit(arena, at, index)
                 .max(self.limit(arena, at + 1, index));
-            let cut_inside = parts[0].0.kind.opens_text();
+            // A cut of the item's own strings opens beside the first
+            // context; one that reaches the context's strings sends the
+            // context alone.
+            let cut_inside = parts[0].0.kind.opens_text()
+                && arena.windows_outside(&parts[0].0.kind, &format!("{}/0", self.pointer));
+            let elsewhere = !arena.holds_items(&parts[0].0.kind, &self.pointer);
             if at == self.first
-                && (cut_inside || parts[0].1 > own_page.saturating_add(repeated))
-                && first.chars < self.limit(arena, at, index)
+                && (elsewhere
+                    || ((cut_inside || parts[0].1 > own_page.saturating_add(repeated))
+                        && first.chars < self.limit(arena, at, index)))
             {
                 let later = self.plan_single(arena, index, at + 1)?;
-                if cut_inside || later[0].1.saturating_add(repeated) < parts[0].1 {
+                if elsewhere || cut_inside || later[0].1.saturating_add(repeated) < parts[0].1 {
                     let context = &arena.splits[self.split].contexts[0];
                     out.push((
                         Fragment {

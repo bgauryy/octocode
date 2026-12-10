@@ -32,11 +32,22 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("diagnosticsNotPublished", &[LspSearch]),
     ("documentAnalysisErrors", &[LspSearch]),
     ("dynamicDispatch", &[LspSearch]),
-    ("filesSkipped", &[LocalSearch, AstSearch, GraphQuery]),
+    (
+        "filesSkipped",
+        &[LocalSearch, AstSearch, GraphQuery, GhSearchHistory],
+    ),
     ("filesUnevaluated", &[AstSearch, LspSearch, StructureSearch]),
     (
         "fileTooLarge",
-        &[LocalSearch, LocalFetch, AstSearch, LspSearch],
+        &[
+            LocalSearch,
+            LocalFetch,
+            AstSearch,
+            LspSearch,
+            GhSearchCode,
+            GhSearchHistory,
+            GhGetHistoryItem,
+        ],
     ),
     ("heritageUnread", &[LspSearch]),
     ("hierarchyCandidateLimit", &[LspSearch]),
@@ -74,14 +85,12 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             SecurityCheck,
         ],
     ),
-    // ghSearchRepo states its cap once, as a warning: its rows never carry
-    // this reason (the registry test's `STRIPPED`).
     (
         "providerResultCap",
-        &[GhSearchCode, GhSearchHistory, ArtifactSearch],
+        &[GhSearchCode, GhSearchRepo, GhSearchHistory, ArtifactSearch],
     ),
     ("providerResultsShifted", &[GhSearchCode]),
-    ("regexMatchLimit", &[LocalSearch]),
+    ("regexMatchLimit", &[LocalSearch, GhSearchHistory]),
     (
         "scanBudget",
         &[
@@ -93,6 +102,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
         ],
     ),
     ("scanOnlyImplementations", &[LspSearch]),
+    ("sectionUnreachable", &[GhGetHistoryItem]),
     (
         "securitySelectedViewSizeLimit",
         &[LocalSearch, LocalFetch, GhGetFileContent, LspSearch],

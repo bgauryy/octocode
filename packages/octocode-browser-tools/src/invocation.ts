@@ -29,6 +29,10 @@ import {
   heldPortEnv,
   withPortLocks,
 } from './engine/port-lock.mjs';
+import { propagateOctocodeEnvIfAvailable } from './engine/session-registry.mjs';
+import { BROWSER_COMMANDS } from './engine/firefox/refusal.mjs';
+import { firefoxSessionForArgs } from './engine/firefox/registry.mjs';
+import { safariSessionForArgs } from './engine/safari/registry.mjs';
 import type { WarmJobRequest, WarmJobResponse } from './engine/warm-runner.mjs';
 import type { ChromeInvocation } from './contract/chrome.js';
 import { canRunOffline } from './command-policy.js';
@@ -159,7 +163,9 @@ export function failureSummary(result: FailedResult, withNext = true) {
  * rest. The capture envelope (logs, search scope, artifacts, other continuations) stays behind that
  * continuation; a plan failure or a skipped optional step also keeps its `flow` summary.
  */
-export function failurePayload(result: FailedResult & { ok?: boolean }) {
+export function failurePayload(
+  result: FailedResult & { ok?: boolean; errorCode?: unknown }
+) {
   const next = failureNext(result);
   const flow = result.flow;
   const keepFlow = Boolean(flow?.failure || flow?.failedOptionalSteps?.length);
@@ -175,6 +181,9 @@ export function failurePayload(result: FailedResult & { ok?: boolean }) {
     ok: false,
     exitCode: result.exitCode,
     error: failureCause(result),
+    ...(typeof result.errorCode === 'string' && result.errorCode
+      ? { errorCode: result.errorCode }
+      : {}),
     ...Object.fromEntries(
       Object.entries(status).filter(([, value]) => value === true)
     ),
@@ -182,25 +191,84 @@ export function failurePayload(result: FailedResult & { ok?: boolean }) {
     ...(keepFlow ? { flow } : {}),
   };
 }
+
+export function createCancelledError(reason?: unknown): Error & {
+  errorCode: 'CANCELLED';
+  cancelled: true;
+  structuredContent: {
+    summary: string;
+    ok: false;
+    errorCode: 'CANCELLED';
+    cancelled: true;
+    error: string;
+  };
+} {
+  const detail =
+    reason instanceof Error && reason.message && reason.name !== 'AbortError'
+      ? reason.message
+      : typeof reason === 'string' && reason.trim()
+        ? reason.trim()
+        : 'cancelled';
+  const payload = {
+    summary: `Failed: ${detail}`,
+    ok: false as const,
+    errorCode: 'CANCELLED' as const,
+    cancelled: true as const,
+    error: detail,
+  };
+  const err = new Error(JSON.stringify(payload));
+  err.name = 'AbortError';
+  return Object.assign(err, {
+    errorCode: 'CANCELLED' as const,
+    cancelled: true as const,
+    structuredContent: payload,
+  });
+}
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createCancelledError(signal.reason);
+}
+
 const children = new Map<ChildProcessWithoutNullStreams, () => void>();
 let shuttingDown = false;
 
 // Serialize browser-affecting calls per port (in-process and across OS processes) so concurrent
 // calls cannot race on the same tab while separate ports and offline readers run in parallel.
 const portQueues = new Map<string, Promise<void>>();
+const PORT_VALUE_FLAGS = new Set(['--port', '--from-port', '--to-port']);
 
-function targetPortKeys(input: ChromeInvocation): string[] {
-  const argPortIndex = input.args?.indexOf('--port') ?? -1;
-  const argPort =
-    argPortIndex >= 0 && argPortIndex + 1 < (input.args?.length ?? 0)
-      ? input.args?.[argPortIndex + 1]
-      : undefined;
-  const openCookiePort = (
-    input.cookies as { from?: { port?: number } } | undefined
-  )?.from?.port;
-  const explicit = [input.port, input.connection?.port, openCookiePort, argPort]
+export function targetPortKeys(input: ChromeInvocation): string[] {
+  const argPorts: string[] = [];
+  const args = input.args ?? [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (PORT_VALUE_FLAGS.has(token)) {
+      const next = args[i + 1];
+      if (next !== undefined && next.trim() !== '' && !next.startsWith('-')) {
+        argPorts.push(next.trim());
+        i++;
+      }
+      continue;
+    }
+    const eq = token.indexOf('=');
+    if (eq > 0 && PORT_VALUE_FLAGS.has(token.slice(0, eq))) {
+      const val = token.slice(eq + 1).trim();
+      if (val !== '') argPorts.push(val);
+    }
+  }
+  const openCookieFrom = (
+    input.cookies as
+      { from?: { port?: number; sourcePort?: number } } | undefined
+  )?.from;
+  const explicit = [
+    input.port,
+    input.connection?.port,
+    openCookieFrom?.port,
+    openCookieFrom?.sourcePort,
+    ...argPorts,
+  ]
     .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
-    .map(String);
+    .map(v => String(v).trim());
   return explicit.length ? [...new Set(explicit)].sort() : [defaultPortKey()];
 }
 
@@ -214,7 +282,7 @@ function enqueuePortSlot<T>(
   const key = ports[index];
   const previous = portQueues.get(key) ?? Promise.resolve();
   const next = previous.then(() => {
-    signal?.throwIfAborted();
+    throwIfCancelled(signal);
     return enqueuePortSlot(ports, index + 1, task, signal);
   });
   const settled = next.then(
@@ -233,7 +301,7 @@ function serialized<T>(
   task: () => Promise<T>,
   signal?: AbortSignal
 ): Promise<T> {
-  signal?.throwIfAborted();
+  throwIfCancelled(signal);
   let cancelled: (() => void) | undefined;
   const detach = () => {
     if (cancelled) signal?.removeEventListener('abort', cancelled);
@@ -241,11 +309,23 @@ function serialized<T>(
   const next = enqueuePortSlot(
     ports,
     0,
-    () => {
+    async () => {
       // Once ownership starts, withPortLocks and invokeEngine own cancellation and captured evidence.
       detach();
-      signal?.throwIfAborted();
-      return withPortLocks(ports, task, signal);
+      throwIfCancelled(signal);
+      try {
+        return await withPortLocks(ports, task, signal);
+      } catch (error) {
+        if (
+          signal?.aborted &&
+          error instanceof Error &&
+          error.name === 'AbortError' &&
+          !('structuredContent' in error)
+        ) {
+          throw createCancelledError(signal.reason);
+        }
+        throw error;
+      }
     },
     signal
   );
@@ -253,7 +333,7 @@ function serialized<T>(
   return new Promise<T>((resolve, reject) => {
     cancelled = () => {
       detach();
-      reject(signal.reason);
+      reject(createCancelledError(signal.reason));
     };
     signal.addEventListener('abort', cancelled, { once: true });
     if (signal.aborted) cancelled();
@@ -359,12 +439,38 @@ export function tabsGroupArgs(input: ChromeInvocation): string[] {
     }),
   ];
 }
-/** A `query` call is window mode (an artifact page) when it names a window or a non-row format. */
-const isWindowQuery = (input: ChromeInvocation) =>
-  input.offset !== undefined ||
-  input.length !== undefined ||
-  input.format === 'text' ||
-  input.format === 'binary';
+const inferredQueryFormat = (
+  file: unknown
+): 'jsonl' | 'text' | 'binary' | undefined => {
+  if (typeof file !== 'string') return undefined;
+  if (/\.(?:jsonl|ndjson)$/i.test(file)) return 'jsonl';
+  if (/\.(?:csv|tsv|txt|log|md|html?|mhtml|xml|svg|css|m?js)$/i.test(file))
+    return 'text';
+  if (/\.(?:png|jpe?g|webp|gif|pdf|zip|wasm|bin)$/i.test(file)) return 'binary';
+  return undefined;
+};
+/** A `query` call is window mode (an artifact page) when it names a window, a non-row format, or a plain text/binary capture with no row filters. */
+const isWindowQuery = (input: ChromeInvocation) => {
+  if (
+    input.offset !== undefined ||
+    input.length !== undefined ||
+    input.format === 'text' ||
+    input.format === 'binary'
+  ) {
+    return true;
+  }
+  if (
+    input.format === undefined &&
+    input.where === undefined &&
+    input.select === undefined &&
+    input.cursor === undefined &&
+    input.pointer === undefined
+  ) {
+    const inferred = inferredQueryFormat(input.file);
+    return inferred === 'text' || inferred === 'binary';
+  }
+  return false;
+};
 const WAIT_BROWSER_KEYS = [
   'ref',
   'selector',
@@ -382,14 +488,54 @@ const isPureTimerWait = (input: ChromeInvocation) =>
   typeof input.ms === 'number' &&
   WAIT_BROWSER_KEYS.every(key => input[key] === undefined);
 
+const isPureTimerPlan = (input: ChromeInvocation): number[] | null => {
+  if (input.connection !== undefined) return null;
+  const plan = input.plan as
+    | {
+        steps?: Record<string, unknown>[];
+        observe?: unknown;
+        routeFromHar?: unknown;
+      }
+    | undefined;
+  if (
+    !plan ||
+    plan.observe ||
+    plan.routeFromHar ||
+    !Array.isArray(plan.steps) ||
+    !plan.steps.length
+  )
+    return null;
+  const durations: number[] = [];
+  for (const step of plan.steps) {
+    if (
+      step.op !== 'wait' ||
+      typeof step.ms !== 'number' ||
+      Object.keys(step).some(
+        key => !['op', 'ms', 'timeoutMs', 'optional'].includes(key)
+      )
+    )
+      return null;
+    durations.push(step.ms);
+  }
+  return durations;
+};
+
 /** Engine command, argv and stdin of one typed call. */
 export function engineArgs(command: string, input: ChromeInvocation) {
   // `query` is one MCP tool over two engine readers: row filtering and byte windows.
   if (command === 'query' && isWindowQuery(input)) {
     const { file, format, pointer, offset, length, sha256 } = input;
+    const resolvedFormat = format ?? inferredQueryFormat(input.file);
     return {
       command: 'artifact',
-      args: flags({ file, format, pointer, offset, length, sha256 }),
+      args: flags({
+        file,
+        format: resolvedFormat === 'jsonl' ? 'text' : resolvedFormat,
+        pointer,
+        offset,
+        length,
+        sha256,
+      }),
       stdin: undefined,
     };
   }
@@ -505,20 +651,28 @@ export function engineArgs(command: string, input: ChromeInvocation) {
     args = [...flowArgs(input), ...args];
     if (input.plan !== undefined) stdin = JSON.stringify(input.plan);
     else if (input.params !== undefined) stdin = JSON.stringify(input.params);
-  } else if (command === 'script' && input.file) args.push(input.file);
-  else if (command === 'schema')
+  } else if (command === 'script' && input.file) {
+    args.push(input.file);
+    if (input.acknowledge)
+      args.push('--acknowledge', 'user-acknowledged-mcp-script');
+  } else if (command === 'schema')
     args = [input.command, input.recipe ?? input.operation].filter(
       (value): value is string => value !== undefined
     );
   if (typedFlagCommands.includes(command)) {
     // `open.launch` flattens to the same engine flags the fields once had.
-    const { launch, ...typed } = input;
+    const { launch, remote, ...typed } = input;
     const entries = Object.entries({ ...typed, ...launch }).filter(
       ([key, value]) =>
         value !== undefined &&
         (value !== false || key === 'group' || key === 'headless')
     );
     args.push(...entries.flatMap(([key, value]) => openEntryFlags(key, value)));
+    // A remote browser URL carries an API key: stdin, never argv (ps shows argv).
+    if (command === 'open' && typeof remote === 'string') {
+      args.push('--remote', '-');
+      stdin = remote;
+    }
   }
   if (input.options !== undefined)
     args.push('--options', JSON.stringify(input.options));
@@ -545,9 +699,35 @@ const WARM_COMMANDS = new Set<string>([
 ]);
 const WARM_IDLE_MS = 30_000;
 const MAX_WARM_WORKERS = 4;
+const MAX_TOTAL_WARM_WORKERS = 8;
 const warmPool = new Map<string, WarmWorker>();
+const activeWarmWorkers = new Set<WarmWorker>();
+const warmWorkerWaiters: (() => void)[] = [];
 const ownedIsolatedBrowsers = new Map<string, { cwd: string; port: string }>();
 let warmJobSeq = 0;
+
+function notifyWarmWorkerWaiters() {
+  while (warmWorkerWaiters.length > 0) {
+    warmWorkerWaiters.shift()?.();
+  }
+}
+
+function waitForWarmWorkerSlot(signal?: AbortSignal): Promise<void> {
+  throwIfCancelled(signal);
+  return new Promise<void>((resolve, reject) => {
+    const onWake = () => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      const idx = warmWorkerWaiters.indexOf(onWake);
+      if (idx >= 0) warmWorkerWaiters.splice(idx, 1);
+      reject(createCancelledError(signal?.reason));
+    };
+    warmWorkerWaiters.push(onWake);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 let warmConfigModulePromise:
   | Promise<{ warmSandboxSpawnConfig: (cwd?: string) => WarmSpawnConfig }>
   | undefined;
@@ -580,31 +760,50 @@ function setWorkerRef(child: ChildProcess, referenced: boolean) {
 
 async function getOrSpawnWarmWorker(
   cwd: string,
-  portKey: string
+  portKey: string,
+  signal?: AbortSignal
 ): Promise<WarmWorker> {
   const key = `${cwd}:${portKey}`;
-  const existing = warmPool.get(key);
-  if (
-    existing &&
-    existing.child.connected &&
-    existing.child.exitCode === null &&
-    existing.child.signalCode === null &&
-    !existing.busy
-  ) {
-    return existing;
-  }
-  if (existing && !existing.busy) {
-    warmPool.delete(key);
-    existing.terminate();
-  }
-  if (warmPool.size >= MAX_WARM_WORKERS) {
-    for (const [oldKey, oldWorker] of warmPool) {
-      if (!oldWorker.busy) {
-        warmPool.delete(oldKey);
-        oldWorker.terminate();
-        break;
+  for (;;) {
+    throwIfCancelled(signal);
+    if (shuttingDown) throw Error('Chrome adapter is shutting down');
+    const existing = warmPool.get(key);
+    const existingAlive = Boolean(
+      existing &&
+      existing.child.connected &&
+      existing.child.exitCode === null &&
+      existing.child.signalCode === null
+    );
+    if (existing && existingAlive && !existing.busy) {
+      return existing;
+    }
+    if (existing && !existingAlive && !existing.busy) {
+      warmPool.delete(key);
+      existing.terminate();
+    }
+    if (existing && existingAlive && existing.busy) {
+      await waitForWarmWorkerSlot(signal);
+      continue;
+    }
+    if (
+      warmPool.size >= MAX_WARM_WORKERS ||
+      activeWarmWorkers.size >= MAX_TOTAL_WARM_WORKERS
+    ) {
+      let evicted = false;
+      for (const [oldKey, oldWorker] of warmPool) {
+        if (!oldWorker.busy) {
+          warmPool.delete(oldKey);
+          oldWorker.terminate();
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted && activeWarmWorkers.size >= MAX_TOTAL_WARM_WORKERS) {
+        await waitForWarmWorkerSlot(signal);
+        continue;
       }
     }
+    break;
   }
   const config = await loadWarmConfig(cwd);
   const active = spawn(process.execPath, config.execArgs, {
@@ -627,6 +826,7 @@ async function getOrSpawnWarmWorker(
       force.unref();
     },
   };
+  activeWarmWorkers.add(worker);
   active.stderr?.on('data', (chunk: Buffer) => {
     if (worker.startupErrBytes < 8192) {
       worker.startupErr.push(chunk);
@@ -636,7 +836,9 @@ async function getOrSpawnWarmWorker(
   const evict = () => {
     clearTimeout(worker.idleTimer);
     clearTimeout(force);
+    activeWarmWorkers.delete(worker);
     if (warmPool.get(key) === worker) warmPool.delete(key);
+    notifyWarmWorkerWaiters();
   };
   active.once('exit', evict);
   active.once('error', evict);
@@ -650,8 +852,9 @@ async function invokeWarmEngine(
   signal?: AbortSignal,
   lockedPorts?: readonly string[]
 ) {
-  signal?.throwIfAborted();
+  throwIfCancelled(signal);
   if (shuttingDown) throw Error('Chrome adapter is shutting down');
+  propagateOctocodeEnvIfAvailable(process.cwd());
   const { command, args, stdin } = prepared;
   const directory = join(packageTmpDir(), 'adapter', randomUUID());
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -665,9 +868,10 @@ async function invokeWarmEngine(
   };
   const worker = await getOrSpawnWarmWorker(
     process.cwd(),
-    lockedPorts?.[0] ?? defaultPortKey()
+    lockedPorts?.[0] ?? defaultPortKey(),
+    signal
   );
-  signal?.throwIfAborted();
+  throwIfCancelled(signal);
   if (shuttingDown) throw Error('Chrome adapter is shutting down');
 
   clearTimeout(worker.idleTimer);
@@ -696,10 +900,14 @@ async function invokeWarmEngine(
         if (reply) {
           outputs.stdout.bytes = reply.stdoutBytes;
           outputs.stderr.bytes = reply.stderrBytes;
+          // Clear any buffered startup stderr once a job completes so it never poisons later jobs.
+          worker.startupErr.length = 0;
+          worker.startupErrBytes = 0;
           if (reply.recycle || shuttingDown) {
             if (warmPool.get(worker.key) === worker)
               warmPool.delete(worker.key);
             setWorkerRef(worker.child, false);
+            notifyWarmWorkerWaiters();
           } else {
             worker.busy = false;
             worker.idleTimer = setTimeout(() => {
@@ -710,6 +918,7 @@ async function invokeWarmEngine(
             }, WARM_IDLE_MS);
             worker.idleTimer.unref();
             setWorkerRef(worker.child, false);
+            notifyWarmWorkerWaiters();
           }
         } else {
           if (warmPool.get(worker.key) === worker) warmPool.delete(worker.key);
@@ -730,9 +939,16 @@ async function invokeWarmEngine(
             const extra = err
               ? Buffer.from(err.message)
               : Buffer.concat(worker.startupErr);
-            appendFileSync(stderrFile, extra);
-            outputs.stderr.bytes = extra.length;
+            try {
+              appendFileSync(stderrFile, extra);
+              outputs.stderr.bytes = extra.length;
+            } catch {
+              // Ignore ENOSPC/EPIPE while capturing startup diagnostics.
+            }
           }
+          worker.startupErr.length = 0;
+          worker.startupErrBytes = 0;
+          notifyWarmWorkerWaiters();
         }
         resolve(exitStatus);
       };
@@ -801,10 +1017,13 @@ async function invokeWarmEngine(
       command,
       scripts
     );
-    if (!result.ok)
-      throw Object.assign(Error(JSON.stringify(failurePayload(result))), {
+    if (!result.ok) {
+      const payload = failurePayload(result);
+      throw Object.assign(Error(JSON.stringify(payload)), {
         exitCode: status.exitCode,
+        structuredContent: payload,
       });
+    }
     return result;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
@@ -826,10 +1045,31 @@ async function invokeEngine(
   signal?: AbortSignal,
   lockedPorts?: readonly string[]
 ) {
-  signal?.throwIfAborted();
+  throwIfCancelled(signal);
   if (shuttingDown) throw Error('Chrome adapter is shutting down');
+  propagateOctocodeEnvIfAvailable(process.cwd());
   const { command, args, stdin } = prepared;
   const unstubbed = hasUnstubbedCli();
+  const isOfflineFlow = command === 'flow' && input.action !== 'run';
+  // A port opened with browser "firefox" runs its calls through the Firefox engine (WebDriver BiDi), outside the Chrome runner.
+  const firefoxEntry =
+    !input.dryRun &&
+    !isOfflineFlow &&
+    (BROWSER_COMMANDS as readonly string[]).includes(command) &&
+    existsSync(join(scripts, 'firefox/cli.mjs')) &&
+    firefoxSessionForArgs(args, process.cwd()) !== undefined
+      ? join(scripts, 'firefox/cli.mjs')
+      : undefined;
+  const safariEntry =
+    !input.dryRun &&
+    !isOfflineFlow &&
+    !firefoxEntry &&
+    (BROWSER_COMMANDS as readonly string[]).includes(command) &&
+    existsSync(join(scripts, 'safari/cli.mjs')) &&
+    safariSessionForArgs(args, process.cwd()) !== undefined
+      ? join(scripts, 'safari/cli.mjs')
+      : undefined;
+  const altEngineEntry = firefoxEntry ?? safariEntry;
   const hasRouteFromHar =
     command === 'run' &&
     Boolean(
@@ -837,6 +1077,7 @@ async function invokeEngine(
     );
   if (
     !input.dryRun &&
+    !altEngineEntry &&
     !hasRouteFromHar &&
     unstubbed &&
     WARM_COMMANDS.has(command) &&
@@ -854,8 +1095,9 @@ async function invokeEngine(
     existsSync(join(scripts, 'open-browser.mjs'))
       ? join(scripts, 'open-browser.mjs')
       : undefined;
-  const childArgv =
-    helperEntry && existsSync(helperEntry)
+  const childArgv = altEngineEntry
+    ? [altEngineEntry, command, ...args]
+    : helperEntry && existsSync(helperEntry)
       ? [helperEntry, ...args]
       : openEntry
         ? [openEntry, ...(command === 'cleanup' ? ['--cleanup'] : []), ...args]
@@ -877,9 +1119,13 @@ async function invokeEngine(
   ) as Record<'stdout' | 'stderr', CapturedOutput & { fd: number }>;
   const write = (name: 'stdout' | 'stderr', chunk: Buffer) => {
     const out = outputs[name];
-    for (let at = 0; at < chunk.length;)
-      at += writeSync(out.fd, chunk, at, chunk.length - at);
-    out.bytes += chunk.length;
+    try {
+      for (let at = 0; at < chunk.length;)
+        at += writeSync(out.fd, chunk, at, chunk.length - at);
+      out.bytes += chunk.length;
+    } catch {
+      // ENOSPC / EPIPE while capturing child output must not crash the MCP server.
+    }
   };
   let child: ChildProcessWithoutNullStreams | undefined,
     timer: NodeJS.Timeout | undefined,
@@ -936,17 +1182,26 @@ async function invokeEngine(
       command,
       scripts
     );
-    if (!result.ok)
-      throw Object.assign(Error(JSON.stringify(failurePayload(result))), {
+    if (!result.ok) {
+      const payload = failurePayload(result);
+      throw Object.assign(Error(JSON.stringify(payload)), {
         exitCode: status.exitCode,
+        structuredContent: payload,
       });
+    }
     return result;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
     clearTimeout(timer);
     clearTimeout(force);
     if (child) children.delete(child);
-    for (const out of Object.values(outputs)) closeSync(out.fd);
+    for (const out of Object.values(outputs)) {
+      try {
+        closeSync(out.fd);
+      } catch {
+        // Ignore close error during cleanup.
+      }
+    }
   }
 }
 
@@ -955,10 +1210,57 @@ export const invoke = async (
   input: ChromeInvocation,
   signal?: AbortSignal
 ) => {
+  if (command === 'run') {
+    const timers = isPureTimerPlan(input);
+    if (timers) {
+      throwIfCancelled(signal);
+      let total = 0;
+      const steps = [];
+      try {
+        for (const [index, ms] of timers.entries()) {
+          await sleep(ms, undefined, { signal });
+          total += ms;
+          steps.push({
+            step: index + 1,
+            op: 'wait',
+            status: 'complete',
+            data: { mode: 'timer', waitedMs: ms },
+          });
+        }
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
+          throw createCancelledError(signal?.reason ?? error);
+        }
+        throw error;
+      }
+      return {
+        ok: true,
+        summary: [`[WAIT] timer ${total}ms complete`],
+        flow: {
+          requestedSteps: timers.length,
+          completedSteps: timers.length,
+          steps,
+        },
+      };
+    }
+  }
   if (command === 'wait' && isPureTimerWait(input)) {
-    signal?.throwIfAborted();
+    throwIfCancelled(signal);
     const ms = input.ms!;
-    await sleep(ms, undefined, { signal });
+    try {
+      await sleep(ms, undefined, { signal });
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        throw createCancelledError(signal?.reason ?? error);
+      }
+      throw error;
+    }
     return {
       ok: true,
       summary: [`[WAIT] timer ${ms}ms complete`],
@@ -981,17 +1283,40 @@ export const invoke = async (
         data?: {
           isolated?: boolean;
           defaultBrowser?: boolean;
+          bridgeMode?: string;
           reused?: boolean;
           port?: string | number;
         };
       }
     )?.data;
     if (
-      (data?.isolated === true || data?.defaultBrowser === true) &&
+      (data?.isolated === true ||
+        data?.defaultBrowser === true ||
+        data?.bridgeMode === 'remote') &&
       data?.reused === false &&
       data?.port
     ) {
       const port = String(data.port);
+      ownedIsolatedBrowsers.set(`${cwd}:${port}`, { cwd, port });
+    }
+  } else if (prepared.command === 'dev-check' && !input.dryRun) {
+    const browser = (
+      result as {
+        data?: {
+          browser?: {
+            isolated?: boolean;
+            reused?: boolean;
+            port?: string | number;
+          };
+        };
+      }
+    )?.data?.browser;
+    if (
+      browser?.isolated === true &&
+      browser?.reused === false &&
+      browser?.port
+    ) {
+      const port = String(browser.port);
       ownedIsolatedBrowsers.set(`${cwd}:${port}`, { cwd, port });
     }
   } else if (prepared.command === 'cleanup' && !input.dryRun) {
@@ -1002,8 +1327,10 @@ export const invoke = async (
 export function stopEngine() {
   shuttingDown = true;
   for (const terminate of children.values()) terminate();
+  for (const worker of activeWarmWorkers) worker.terminate();
   for (const worker of warmPool.values()) worker.terminate();
   warmPool.clear();
+  notifyWarmWorkerWaiters();
 }
 export function closeOwnedChromeSync(): void {
   stopEngine();
@@ -1025,42 +1352,71 @@ export function closeOwnedChromeSync(): void {
   }
   shuttingDown = false;
 }
-export async function closeChromeSession(): Promise<void> {
+/** Stops this server's engines; a host that owns browser cleanup can retain Chrome across MCP connections. */
+export async function closeChromeSession(
+  browserLifetime: 'server' | 'host' = 'server'
+): Promise<void> {
+  const activeChildren = [...children.keys()].filter(
+    c => c.exitCode === null && c.signalCode === null
+  );
+  const childrenExited = activeChildren.length
+    ? Promise.race([
+        Promise.allSettled(
+          activeChildren.map(
+            c =>
+              new Promise<void>(resolve => {
+                if (c.exitCode !== null || c.signalCode !== null) resolve();
+                else {
+                  c.once('close', () => resolve());
+                  c.once('error', () => resolve());
+                }
+              })
+          )
+        ),
+        sleep(500),
+      ])
+    : Promise.resolve();
   stopEngine();
+  await childrenExited;
   const owned = [...ownedIsolatedBrowsers.values()];
   ownedIsolatedBrowsers.clear();
+  if (browserLifetime === 'host') return;
   const openScript = join(scripts, 'open-browser.mjs');
   if (owned.length && existsSync(openScript)) {
     await Promise.allSettled(
-      owned.map(
-        ({ cwd, port }) =>
-          new Promise<void>(resolve => {
-            const child = spawn(
-              process.execPath,
-              [openScript, '--cleanup', '--port', port],
-              {
-                cwd: existsSync(cwd) ? cwd : process.cwd(),
-                stdio: 'ignore',
-                env: {
-                  ...process.env,
-                  OCTO_PORT_LOCK_HELD: heldPortEnv([port]),
-                },
-              }
-            );
-            const timer = setTimeout(() => {
-              child.kill('SIGTERM');
-              setTimeout(() => child.kill('SIGKILL'), 1000).unref();
-            }, 6000);
-            timer.unref();
-            child.once('error', () => {
-              clearTimeout(timer);
-              resolve();
-            });
-            child.once('close', () => {
-              clearTimeout(timer);
-              resolve();
-            });
-          })
+      owned.map(({ cwd, port }) =>
+        enqueuePortSlot(
+          [port],
+          0,
+          () =>
+            new Promise<void>(resolve => {
+              const child = spawn(
+                process.execPath,
+                [openScript, '--cleanup', '--port', port],
+                {
+                  cwd: existsSync(cwd) ? cwd : process.cwd(),
+                  stdio: 'ignore',
+                  env: {
+                    ...process.env,
+                    OCTO_PORT_LOCK_HELD: heldPortEnv([port]),
+                  },
+                }
+              );
+              const timer = setTimeout(() => {
+                child.kill('SIGTERM');
+                setTimeout(() => child.kill('SIGKILL'), 1000).unref();
+              }, 6000);
+              timer.unref();
+              child.once('error', () => {
+                clearTimeout(timer);
+                resolve();
+              });
+              child.once('close', () => {
+                clearTimeout(timer);
+                resolve();
+              });
+            })
+        )
       )
     );
   }

@@ -1,7 +1,7 @@
 //! `view:"symbols"` for structured data (JSON, YAML, TOML): an outline of
 //! the document's keys, as a code outline lists declarations. Each line is
-//! the source line that opens a key, with the citation gutter (`N\t`); a key
-//! whose value spans lines carries its span (`start-end\t`), so its value is
+//! the source line that opens a key, with the citation gutter (`N:`); a key
+//! whose value spans lines carries its span (`start-end:`), so its value is
 //! one `ranges` read away. Multi-line containers are listed at every depth
 //! (as a code outline lists nested declarations; the response pages a long
 //! outline), scalars at the top level only, plus the member that names each
@@ -100,12 +100,12 @@ fn render(content: &str, mut entries: Vec<Entry>) -> Option<String> {
         let Some(text) = lines.get(entry.start - 1) else {
             continue;
         };
-        if entry.end > entry.start {
-            out.push_str(&format!("{}-{}\t", entry.start, entry.end));
-        } else {
-            out.push_str(&format!("{}\t", entry.start));
-        }
-        out.push_str(text);
+        octocode_runtime_base::response::numbered::push_span(
+            &mut out,
+            entry.start,
+            entry.end,
+            text,
+        );
         out.push('\n');
     }
     (!out.is_empty()).then_some(out)

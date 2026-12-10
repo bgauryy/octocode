@@ -77,7 +77,7 @@ fn file_nodes(range: std::ops::Range<usize>) -> Vec<Value> {
 /// A connection GraphQL returned in part, with no count to size REST
 /// batches, reads on from its end cursor until the first page is held:
 /// every fetched node stays, and REST is never asked for what GraphQL
-/// already sent.
+/// already sent. The page holds all 150 files, past GraphQL's first 100.
 #[tokio::test]
 async fn an_uncounted_graphql_connection_reads_on_from_its_cursor() {
     let server = MockServer::builder().start().await;
@@ -105,7 +105,7 @@ async fn an_uncounted_graphql_connection_reads_on_from_its_cursor() {
         .with_priority(2)
         .mount(&server)
         .await;
-    let out = read(
+    let out = read_on_page(
         &server,
         json_fixture(
             r#"{
@@ -116,6 +116,7 @@ async fn an_uncounted_graphql_connection_reads_on_from_its_cursor() {
                 "sections": ["files", "comments"]
             }"#,
         ),
+        Some(150 * super::super::inventory::INVENTORY_ROW_CHARS),
     )
     .await;
     let files = out.data["pullRequests"][0]["files"]
@@ -267,7 +268,7 @@ async fn a_graphql_first_page_is_served_though_more_remain() {
     assert_eq!(shown[0]["body"], "comment 0", "{}", out.data);
     assert_eq!(
         out.data
-            .pointer("/pullRequests/0/next/comments/input/queries/0/page"),
+            .pointer("/pullRequests/0/next/nextPage/input/queries/0/page"),
         Some(&json!(2)),
         "{}",
         out.data

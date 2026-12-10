@@ -10,9 +10,9 @@ client starts it, or `octocode-mcp mcp`), which both protocol eras (2025-11-25 a
 reach from the same process. Bare in a terminal, it prints help.
 
 ```sh
-npx -y octocode-mcp --version
-npx -y octocode-mcp schema
-npx -y octocode-mcp schema localSearch --view variants
+npx -y @octocodeai/octocode-mcp --version
+npx -y @octocodeai/octocode-mcp schema
+npx -y @octocodeai/octocode-mcp schema localSearch --view variants
 ```
 
 Every available tool is a command under its canonical name. CLI and MCP accept the
@@ -27,8 +27,8 @@ delegates to it.
 ### npm (recommended)
 
 ```sh
-npx -y octocode-mcp --version    # the CLI
-npx -y octocode-mcp mcp          # the stdio MCP server by hand; an MCP client runs it bare
+npx -y @octocodeai/octocode-mcp --version    # the CLI
+npx -y @octocodeai/octocode-mcp mcp          # the stdio MCP server by hand; an MCP client runs it bare
 ```
 
 The `octocode-mcp` package pins one package per platform in `optionalDependencies`, and npm
@@ -49,10 +49,10 @@ On Linux the launcher picks the musl package when `/usr/bin/ldd` names musl and
 the glibc one when it carries the GNU C Library header; only an `ldd` that names
 neither falls back to Node's glibc report and `ldd --version`.
 
-An installed `octocode-mcp` command is already the binary when its postinstall ran
-([launcher architecture](../octocode-mcp/ARCHITECTURE.md#the-installed-bin)). Other
-scripts that call the binary many times can skip the launcher's Node startup by
-running the binary it would start: `resolveNativeBinaryPath()` from
+An installed `octocode-mcp` command is the Node launcher
+([launcher architecture](../octocode-mcp/ARCHITECTURE.md#the-installed-bin)).
+Scripts that call the binary many times can skip its Node startup by running the
+binary it would start: `resolveNativeBinaryPath()` from
 `bin/resolve-binary.cjs` is the launcher's own resolver and returns that path
 (it throws when the platform package is missing; the launcher then downloads
 it). Keep the launcher when `OCTOCODE_NATIVE_BIN` is set, since it applies that
@@ -91,7 +91,7 @@ through `node packages/octocode-native/scripts/build-slot.cjs -- cargo …`
 
 ## Architecture
 
-Seventeen internal crates (`publish = false`, one workspace version). The last column
+Twenty-one internal crates (`publish = false`, one workspace version). The last column
 lists every Cargo dependency between them.
 
 | Crate | Owns | Depends on |
@@ -99,20 +99,24 @@ lists every Cargo dependency between them.
 | `crates/io` | Cross-crate primitives: owner-only atomic writes, `flock` waits, environment reads, the HTTP client policy, lock-free request cancellation, the in-process memo, keyed single flight, stderr notices ([`lib.rs`](crates/io/src/lib.rs)) | none |
 | `crates/contract-base` | The generated wire types the crates below `contract-types` name (`include!`s `packages/octocode-config/contract/tool_types_base.rs`) | none |
 | `crates/contract-types` | The tool wire types generated from the contract (`include!`s `packages/octocode-config/contract/tool_types.rs`), re-exporting `contract-base` | `contract-base` |
-| `crates/engine` | Reusable algorithms: search, AST, signatures, graph facts, minification, the language-server pool | `io` |
+| `crates/security` (`octocode-security`) | Secret detection and redaction: the known-format pattern list, the build-time prescan gate (`build.rs`), the detector, `sanitize_*`, byte-exact `Edits`. Depends on no Octocode crate, so another project can use it ([README](crates/security/README.md)) | none |
+| `crates/engine` | Grammar-free algorithms: text, walks and text search, graph-fact DTOs, processes, the typed scan errors (`error::GraphScanError`) | `io`, `security` |
+| `crates/syntax` (`octocode-syntax`) | The parse engines over the Tree-sitter grammars and oxc: `signatures` (declarations, graph facts, the grammar registry), `minify`, `structural` (AST search), `fact_scan`; the grammar features | `io`, `engine`, `security` |
+| `crates/lsp` (`octocode-lsp`) | Language-server client, process pool, JSON-RPC transport, server discovery and workspace roots | `io`, `engine`, `syntax`, `security` |
 | `crates/github` | GitHub protocol and transport, retries, `Partition` ([`lib.rs`](crates/github/src/lib.rs)) | `io`, `contract-base` |
-| `crates/runtime-base` (`octocode-runtime-base`) | The layers below the tools: config, credentials, contracts, availability, policy, security, responses, providers; the tools' shared test fixtures (`test_support`, feature `test-support`) | `io`, `contract-types`, `engine`, `github` |
-| `crates/tools-shared` (`octocode-tools-shared`) | Logic two or more tools use, in layers (`SHARED_LAYERS`): walks, bounded processes, judgment, selection, leads, the source view and capture; the `selection_fake` and `read_view` fixtures behind `test-support` | `io`, `contract-types`, `engine`, `github`, `runtime-base` |
-| `crates/tool-ast` (`octocode-tool-ast`) | `astSearch` (`ast_search`) | `io`, `contract-types`, `engine`, `runtime-base`, `tools-shared` |
-| `crates/tool-clasify` (`octocode-tool-clasify`) | `clasify` | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared` |
-| `crates/tool-graph` (`octocode-tool-graph`) | `graphBuild` and `graphQuery` (`ast_graph`) and the persisted code graph | `io`, `contract-types`, `engine`, `runtime-base`, `tools-shared` |
-| `crates/tool-local` (`octocode-tool-local`) | `localSearch`, `structureSearch` and `localFetch` (`local_search`, `structure_search`, `local_fetch`) | `io`, `contract-types`, `engine`, `runtime-base`, `tools-shared` |
-| `crates/tool-lsp` (`octocode-tool-lsp`) | `lspSearch` (`lsp_search`) | `io`, `contract-types`, `engine`, `runtime-base`, `tools-shared` |
-| `crates/tool-packages` (`octocode-tool-packages`) | `securityCheck` and `artifactSearch`, with the package-registry providers they read (`artifact`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared` |
-| `crates/test-support` | Test fixtures no release build links: the wiremock mounts (`mock_http`) and the engine's conformance grammar; a dev-dependency only | `engine` |
-| `crates/tool-github` (`octocode-tool-github`) | The GitHub tools: `ghSearchCode`, `ghSearchRepo`, `ghSearchHistory`, `ghGetHistoryItem`, `ghGetFileContent`, `ghStructure`, `ghCloneRepo` (`gh_*`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared`, `test-support` |
-| `crates/runtime` (`octocode-native`) | `ToolRuntime`: admission, dispatch, the tool catalog and the build identity; the seam-crossing tests | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `tools-shared`, `tool-ast`, `tool-clasify`, `tool-github`, `tool-graph`, `tool-local`, `tool-lsp`, `tool-packages` |
-| `crates/cli` (`octocode-cli`) | The `octocode-mcp` binary: its commands, its warm tool server and the stdio MCP server (bare on a pipe, or `octocode-mcp mcp`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `runtime` |
+| `crates/runtime-base` (`octocode-runtime-base`) | The layers below the tools: config, credentials, contracts, availability, policy, security, responses (with `broaden`), retained work; the tools' shared test fixtures (`test_support`, feature `test-support`) | `io`, `contract-types`, `engine`, `security`, `github` |
+| `crates/providers` (`octocode-providers`) | The network providers: GitHub authentication, login and keychains, the classification provider, the shared HTTP clients, saved provider answers | `io`, `contract-types`, `engine`, `github`, `runtime-base` |
+| `crates/tools-shared` (`octocode-tools-shared`) | Logic two or more tool families use, in layers (`SHARED_LAYERS`): walks, bounded processes, import resolution, leads, clone scopes, the source view; the `read_view` fixture behind `test-support` | `io`, `contract-types`, `engine`, `syntax`, `security`, `github`, `runtime-base`, `providers` |
+| `crates/tool-ast` (`octocode-tool-ast`) | `astSearch` (`ast_search`) | `contract-types`, `engine`, `syntax`, `runtime-base`, `tools-shared` |
+| `crates/tool-clasify` (`octocode-tool-clasify`) | `clasify`, its evaluator and row selection (`judgment`, `selection`), and the source capture it judges (`source_capture`, `source_sections`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `providers`, `tools-shared` |
+| `crates/tool-graph` (`octocode-tool-graph`) | `graphBuild` and `graphQuery` (`ast_graph`) and the persisted code graph | `io`, `contract-types`, `engine`, `syntax`, `security`, `lsp`, `runtime-base`, `tools-shared` |
+| `crates/tool-local` (`octocode-tool-local`) | `localSearch`, `structureSearch` and `localFetch` (`local_search`, `structure_search`, `local_fetch`), and the streamed large-source judgment (`large_source`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `runtime-base`, `tools-shared` |
+| `crates/tool-lsp` (`octocode-tool-lsp`) | `lspSearch` (`lsp_search`) and the editor lock files (`editor_lock`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `lsp`, `runtime-base`, `tools-shared` |
+| `crates/tool-packages` (`octocode-tool-packages`) | `securityCheck` and `artifactSearch`, with the package-registry providers they read (`artifact`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `providers` |
+| `crates/test-support` | Test fixtures no release build links: the wiremock mounts (`mock_http`), the conformance grammar, `TmpDir` and thread CPU time; a dev-dependency only | `engine`, `syntax` |
+| `crates/tool-github` (`octocode-tool-github`) | The GitHub tools: `ghSearchCode`, `ghSearchRepo`, `ghSearchHistory`, `ghGetHistoryItem`, `ghGetFileContent`, `ghStructure`, `ghCloneRepo` (`gh_*`), with their shared helpers (`gh_shared`) and system git (`gh_git`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `github`, `runtime-base`, `providers`, `tools-shared` |
+| `crates/runtime` (`octocode-native`) | `ToolRuntime`: admission, dispatch, the tool catalog and the build identity; the seam-crossing tests | `io`, `contract-types`, `engine`, `syntax`, `lsp`, `github`, `runtime-base`, `providers`, `tools-shared`, `tool-ast`, `tool-clasify`, `tool-github`, `tool-graph`, `tool-local`, `tool-lsp`, `tool-packages` |
+| `crates/cli` (`octocode-cli`) | The `octocode-mcp` binary: its commands, its warm tool server and the stdio MCP server (bare on a pipe, or `octocode-mcp mcp`) | `io`, `contract-types`, `engine`, `security`, `lsp`, `github`, `runtime-base`, `providers`, `runtime` |
 
 Design and invariants: [ARCHITECTURE.md](ARCHITECTURE.md). Languages and what
 each feature supports:
@@ -123,7 +127,7 @@ dependencies: [DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md).
 
 ```
 packages/octocode-native/
-├─ crates/      the 17 crates in the table above
+├─ crates/      the 21 crates in the table above
 ├─ bin/         platform map, binary resolver, registry fallback, signal-forwarding launcher (bundled into `octocode-mcp`)
 ├─ npm/<p>/     one package per platform: the `octocode-mcp` binary
 └─ scripts/     build-native.cjs (build + atomic staging), stage-binary.cjs, platform-packages.cjs (derived manifests),
@@ -135,28 +139,28 @@ publishing: [PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Examples
 
-Inside this repository, `npx octocode-mcp` runs the workspace launcher and the binary
+Inside this repository, `npx @octocodeai/octocode-mcp` runs the workspace launcher and the binary
 `build:dev` staged; elsewhere it runs the published release.
 
 ```sh
 # availability and agent instructions, then one tool's query fields
-npx octocode-mcp schema
-npx octocode-mcp schema ghSearchHistory --view query --select operation=commit
+npx @octocodeai/octocode-mcp schema
+npx @octocodeai/octocode-mcp schema ghSearchHistory --view query --select operation=commit
 
 # local tools (paths relative to packages/octocode-native)
-npx octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
-npx octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
-npx octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
-npx octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
+npx @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
+npx @octocodeai/octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
 # For a definition lookup, pass a returned path and line with symbolName "dispatch" to lspSearch.
 
 # GitHub and packages
-npx octocode-mcp ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
-npx octocode-mcp ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
-npx octocode-mcp artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
+npx @octocodeai/octocode-mcp ghGetFileContent '{"queries":[{"owner":"cli","repo":"cli","path":"README.md"}]}'
+npx @octocodeai/octocode-mcp ghSearchHistory '{"queries":[{"operation":"pullRequest","owner":"bgauryy","repo":"octocode","keywords":["fix"]}]}'
+npx @octocodeai/octocode-mcp artifactSearch '{"queries":[{"operation":"resolve","ecosystem":"crates","packageName":"clap"}]}'
 
 # a long query from a file or stdin
-npx octocode-mcp localSearch --input query.json
+npx @octocodeai/octocode-mcp localSearch --input query.json
 ```
 
 A paged result exits `0`. Copy the `input` from its `next` call to the named tool.
@@ -188,7 +192,7 @@ prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools a
 | `help` | Help for the binary or a command; the binary run bare in a terminal prints it too |
 
 Hidden commands: `serve` (the [warm tool server](#warm-tool-server), started
-automatically) and `__graph` (`graphBuild`, `graphQuery` and `schema` for the
+automatically over a Unix socket or through `serve --stdio` as a persistent multiplexed NDJSON worker for `@octocodeai/octocode-graph`) and `__graph` (`graphBuild`, `graphQuery` and `schema` for the
 `@octocodeai/octocode-graph` launcher; [CODE_GRAPH.md](docs/engine/CODE_GRAPH.md)). Exit codes are printed by
 `octocode-mcp --help` and documented in the
 [CLI guide](../../docs/OCTOCODE_CLI.md#exit-codes).
@@ -246,7 +250,10 @@ client asks.
   config contract declares, the environment GitHub credential's source and
   digest) is the identity a runtime is kept under; a call under another
   configuration, or one whose files changed, gets its own runtime on the same server. A
-  variable no setting declares keys nothing.
+  variable no setting declares keys nothing. An MCP session sends the identity it
+  resolved at start for its whole life, as its own runtime keeps the configuration it
+  read then: a changed file reaches it after an MCP restart, and a server that no
+  longer keeps a runtime under that identity answers `fallback`, so the call runs in process.
 - **Per directory, surface and environment.** A call runs as a CLI (or MCP
   server) started in its own directory with its own environment would: the
   request carries the environment, so credential discovery (`gh` and
@@ -297,7 +304,7 @@ The named limits are constants in
 [`crates/io/src/http.rs`](crates/io/src/http.rs); the
 [`serve.rs`](crates/cli/src/cli/serve.rs) module documentation says how the server keeps these guarantees.
 
-`npx octocode-mcp` (the Node launcher) runs this binary with unchanged arguments and
+`npx @octocodeai/octocode-mcp` (the Node launcher) runs this binary with unchanged arguments and
 inherited stdio.
 Native owns the interactive `install` picker, skill commands, and `config view`.
 

@@ -60,7 +60,7 @@ fn has_outline(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            octocode_engine::signatures::languages::find_entry(&extension.to_ascii_lowercase())
+            octocode_syntax::signatures::languages::find_entry(&extension.to_ascii_lowercase())
                 .is_some()
         })
 }
@@ -101,6 +101,8 @@ fn github_row(
     );
     query.insert("ref".into(), Value::String(resolved_ref.to_owned()));
     query.remove("snapshot");
+    // The read states the view it ran in (the runtime stated the minify
+    // setting's on a row that left it out), so its continuations carry it.
     Value::Object(query)
 }
 
@@ -133,7 +135,15 @@ pub(super) fn rewrite_continuations(
         let call = if continuation["kind"] == "continue" {
             Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": rows}))
         } else {
-            Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}))
+            let related =
+                Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}));
+            // A read the row needs stays needed: the response stage keeps
+            // only those on an evidence row.
+            if continuation[octocode_runtime_base::response::result::REQUIRED_KEY] == true {
+                related.required()
+            } else {
+                related
+            }
         };
         *continuation = call.build();
     }

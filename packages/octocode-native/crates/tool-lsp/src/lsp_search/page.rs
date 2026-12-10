@@ -1,7 +1,7 @@
 //! One page of an operation: the target it runs on, pinned and unpinned
 //! pages, and the per-target run.
 use super::*;
-use octocode_engine::lsp::client::EmptyAnswer;
+use octocode_lsp::client::EmptyAnswer;
 
 /// The request as the server sees it: the canonical file (or root), its
 /// URI, and the discovered server configuration.
@@ -9,7 +9,7 @@ pub(super) struct Target {
     pub(super) path: String,
     pub(super) uri: String,
     pub(super) root_only: bool,
-    pub(super) config: octocode_engine::lsp::types::LspLanguageServerConfig,
+    pub(super) config: octocode_lsp::types::LspLanguageServerConfig,
     /// The server to use when `config` (octocode's native tsgo) fails to
     /// start, routed only when asked: none where there is no substitute.
     pub(super) fallback: Fallback,
@@ -35,7 +35,7 @@ impl Target {
     /// only: a row that fails before any server starts still says whether
     /// one could.
     pub(super) fn server_resolves(&self) -> bool {
-        use octocode_engine::lsp::config::server_command_resolves;
+        use octocode_lsp::config::server_command_resolves;
         server_command_resolves(&self.config)
             || self.fallback.config().is_some_and(server_command_resolves)
     }
@@ -49,17 +49,14 @@ pub(super) struct Fallback {
     pub(super) path: String,
     pub(super) workspace: String,
     pub(super) root_only: bool,
-    pub(super) discovery: octocode_engine::lsp::config::LspDiscoveryOptions,
-    pub(super) routed:
-        std::sync::OnceLock<Option<octocode_engine::lsp::types::LspLanguageServerConfig>>,
+    pub(super) discovery: octocode_lsp::config::LspDiscoveryOptions,
+    pub(super) routed: std::sync::OnceLock<Option<octocode_lsp::types::LspLanguageServerConfig>>,
 }
 
 impl Fallback {
     /// A fallback already routed to `config`.
     #[cfg(test)]
-    pub(super) fn known(
-        config: Option<octocode_engine::lsp::types::LspLanguageServerConfig>,
-    ) -> Self {
+    pub(super) fn known(config: Option<octocode_lsp::types::LspLanguageServerConfig>) -> Self {
         Self {
             path: String::new(),
             workspace: String::new(),
@@ -69,7 +66,7 @@ impl Fallback {
         }
     }
 
-    pub(super) fn config(&self) -> Option<&octocode_engine::lsp::types::LspLanguageServerConfig> {
+    pub(super) fn config(&self) -> Option<&octocode_lsp::types::LspLanguageServerConfig> {
         self.routed
             .get_or_init(|| {
                 if self.root_only {
@@ -103,11 +100,16 @@ pub(super) async fn execute_page(
         Err(failure) => return failure::path_failure(&query, paths, failure),
     };
     // A request without `line` becomes the one that sends the line of the
-    // name's one declaration, before any rung reads it.
-    if let Some(anchored) =
-        anchor::anchored_by_name(&query, &path).map_err(LspFailure::invalid_query)?
-    {
-        query = anchored;
+    // name's one declaration, and a name path the one naming its member at
+    // that member's line, before any rung reads it. A name declared several
+    // times is refused with a related call per candidate.
+    match anchor::anchored_by_name(&query, &path) {
+        Ok(Some(anchored)) => query = anchored,
+        Ok(None) => {}
+        Err(error) => {
+            return anchor::ambiguous_row(&query, &error)
+                .ok_or_else(|| LspFailure::invalid_query(error));
+        }
     }
     // Boxed: the ladder's future is large, and this one holds it.
     let (answered, about) = server_text::naming_files(Box::pin(run_page(
@@ -144,6 +146,7 @@ pub(super) async fn execute_page(
             .await?;
             failure::stamp_coverage(&mut row);
             level::stamp(&mut row);
+            level::omit_healthy_receipt(&mut row);
             Ok(row)
         }
         Err(Exit::Failed(failure)) => Err(failure),
@@ -227,11 +230,15 @@ pub(super) async fn run_target(
     // Read the anchor document once (bounded, regular files only). The same
     // text is sent in didOpen, resolves the anchor, and serves same-file
     // context windows; a bad document or anchor costs no server start.
+    // One request reads each file once, however many responses name it and
+    // whatever reads it (snippets, resolvers, judges, digests).
+    let snippet_policy = snippet_policy(paths).shared_reads();
     let mut sources = SourceCache::new(paths);
+    sources.share_reads_with(&snippet_policy);
     let document = read_anchor_document(query, target, &mut sources).await?;
     let text = document.as_deref().map(|source| source.content.as_str());
     let anchor = anchor::resolve_anchor(query, &target.path, &target.uri, text)
-        .map_err(|error| anchor_unresolved(query, target, text, &error))?;
+        .map_err(|error| anchor_unresolved(query, target, text, &error.to_string()))?;
     // Every code-use check of the scope (the operation's and the one below)
     // bounds the scanned files by the anchor declaration's reach.
     scope.anchor_site(&target.path, anchor.line, anchor.character);
@@ -248,7 +255,14 @@ pub(super) async fn run_target(
     let mut saved = lsp_search_query::snapshot(query)
         .is_none()
         .then(|| {
-            symbol_cache::Lookup::start(saved_symbols, query, target, &scope, document.as_ref())
+            symbol_cache::Lookup::start(
+                saved_symbols,
+                query,
+                target,
+                &scope,
+                document.as_ref(),
+                (anchor.line, anchor.character),
+            )
         })
         .flatten();
     if let Some(lookup) = saved.as_mut()
@@ -265,6 +279,7 @@ pub(super) async fn run_target(
             sources: &mut sources,
             anchor,
             budget: octocode_runtime_base::response::page_windows::page_budget(response_window),
+            security,
             started,
             cancel,
         }
@@ -306,9 +321,6 @@ pub(super) async fn run_target(
     if let Some(row) = memo.as_ref().and_then(|key| key.kept(&session.client)) {
         return Ok(row);
     }
-    // One request reads each snippet file once, however many responses
-    // name it.
-    let snippet_policy = snippet_policy(paths).shared_reads();
     let load_deadline = session.client.load_deadline();
     // The raw answer the operation receives, for the saved answers.
     let received = symbol_cache::Received::default();
@@ -449,11 +461,20 @@ pub(super) async fn run_target(
     )
     .await?;
     let mut row = with_next(query, result);
-    // A continuation page re-proved the revision its first page pinned.
+    // A continuation page re-proved the revision its first page pinned. The
+    // server answered from the anchor text its session sent.
     if lsp_search_query::snapshot(query).is_none()
         && continuations::declares_continuation(&mut row)?
     {
-        seal_scope_revision(query, &scope, document.as_deref(), started, cancel).await?;
+        seal_scope_revision(
+            query,
+            &scope,
+            document.as_deref(),
+            Some(&target.path),
+            started,
+            cancel,
+        )
+        .await?;
     }
     if let Some(key) = memo {
         key.keep(&row, &session.client, cancel);
@@ -463,9 +484,12 @@ pub(super) async fn run_target(
     if let Some(lookup) = saved
         && session.fell_back_from.is_none()
     {
-        lookup
-            .keep(saved_symbols, &row, &session.client, &received, cancel)
-            .await?;
+        // A write the store does after the reply runs on without it.
+        drop(
+            lookup
+                .keep(saved_symbols, &row, &session.client, &received, cancel)
+                .await?,
+        );
     }
     Ok(row)
 }
@@ -483,7 +507,7 @@ fn claims_absence(row: &Value) -> bool {
 pub(super) fn crashed(
     query: &LspSearchQuery,
     canonical_uri: &str,
-    config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+    config: &octocode_lsp::types::LspLanguageServerConfig,
     failure: LspFailure,
 ) -> Exit {
     if !failure.lexical_fallback {

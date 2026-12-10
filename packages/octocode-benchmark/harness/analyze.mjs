@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { HarnessError, cli, codePoints, isMain, isRecord, loadManifest, parseArgs, passPath, questions, readTranscript, runPath, seeded } from './lib.mjs';
+import { RESENT_CLASSES, resentLines } from './resent.mjs';
 
 const HELP = `Usage: node packages/octocode-benchmark/harness/analyze.mjs <round manifest> [--out <dir>] [--json]
 
@@ -15,7 +16,16 @@ Reads every stored run and verdict of the round and writes numbers.json (schemaV
     resampled 10,000 times by a generator seeded from the manifest), and on how many questions each side is lower;
   - the ledger per arm: reply characters and new-input tokens by tool and by output field path, file requests by
     mode, cursor calls, failures by cause (refusals apart from errors), first-call cached tokens;
-  - the price of one more model call, from the round's own usage and cost.
+  - the price of one more model call, from the round's own usage and cost;
+  - per arm, the share of reply characters that resend source lines the session already received (numbered rows
+    by repository or workspace, path, commit and line; span and lead rows are none): within one call, the same
+    tool in a later call, across tools, and across pages of one walk (a paging defect: tables.md opens with a line
+    when an arm has any); an arm with no numbered row (a shell arm, v19) is not measured;
+  - per arm, the host version its sessions ran on (Claude Code's claude_code_version on each init line), the
+    sessions with a rate-limited tool reply, the sessions the runner stopped at its timeout (rc 124) and the
+    sessions that ended without an answer (see NO_ANSWER_BYTES). A round
+    whose sessions ran on more than one host version opens tables.md with a line saying its ratios are not
+    comparable: the host alone moved one binary's cost 2.7x (2026-12-05).
 Tokens per reply are the provider's: a model request's new input is shared between the replies it read (and the
 model's own previous turn) by character count. No tokenizer runs.
 
@@ -27,7 +37,7 @@ export const SCHEMA_VERSION = 2;
 export const RESAMPLES = 10_000;
 /** The metrics a paired ratio is reported for: [key in a run's metrics, label]. */
 export const RATIO_METRICS = [
-  ['cost', 'cost'], ['new', 'new input'], ['cached', 'cached re-reads'], ['output', 'output'], ['modelCalls', 'model calls'],
+  ['cost', 'cost'], ['nonCached', 'non-cached tokens (new + output)'], ['new', 'new input'], ['cached', 'cached re-reads'], ['output', 'output'], ['modelCalls', 'model calls'],
   ['calls', 'tool calls'], ['chars', 'reply characters'],
 ];
 
@@ -105,6 +115,11 @@ export function fitPrices(rows) {
   return { perMillion: Object.fromEntries(keys.map(key => [key, round(perToken[key] * 1e6, 4)])), perToken, sessions: rows.length, worstRelativeError: round(worst, 4) };
 }
 
+/** An error row's `errorCode` or `status: error` line in a YAML or text reply: `errorCode: notFound`, `- errorCode: …`, `# errorCode: …`. */
+const NON_JSON_ERROR = /^(?:# )?[ \t]*(?:- )?(?:errorCode|status: error)\b/m;
+const NON_JSON_CODE = /^(?:# )?[ \t]*(?:- )?errorCode: (?:'|")?(\w+)/m;
+const NON_JSON_CLASS = /^(?:# )?[ \t]*(?:- )?errorClass: (?:'|")?(\w+)/m;
+
 /** Whether a reply reports a failure. Shell arms fail by exit, HTTP status or refusal; tool arms by an error row. */
 export function replyFailed(kind, result) {
   if (result.isError) return true;
@@ -113,11 +128,41 @@ export function replyFailed(kind, result) {
   try {
     reply = JSON.parse(result.text);
   } catch {
-    return /^\s*(result: \d+ \(error\)|status: error)/.test(result.text);
+    // A YAML or text reply (`output.mcpResult`): an error row states its
+    // errorCode or status on a line of its own.
+    return /^\s*(result: \d+ \(error\)|status: error)/.test(result.text) || NON_JSON_ERROR.test(result.text);
   }
   if (!isRecord(reply)) return false;
   if (!Array.isArray(reply.results)) return 'errorCode' in reply || reply.status === 'error';
   return reply.results.some(row => isRecord(row) && (row.status === 'error' || 'errorCode' in row || (isRecord(row.data) && 'errorCode' in row.data)));
+}
+
+/**
+ * A session ended without an answer when its answer is under this many bytes, the host's result stopped at
+ * `end_turn`, and no thinking block came between the last tool result and the final message: the model
+ * announced the answer ("I'm writing up the answer now.") and ended its turn. Measured on 1,931 stored sessions:
+ * 16 hits, no false positive (2026-12-05).
+ */
+export const NO_ANSWER_BYTES = 400;
+
+/** Whether a session ended on an announcement instead of its answer (see NO_ANSWER_BYTES). */
+export function endedWithoutAnswer(answer, stopReason, steps) {
+  if (Buffer.byteLength(answer, 'utf8') >= NO_ANSWER_BYTES || stopReason !== 'end_turn') return false;
+  const lastReply = steps.findLastIndex(step => step.results.length);
+  return !steps.slice(lastReply + 1).some(step => step.blocks.some(block => /thinking/.test(block.type)));
+}
+
+/** The exit status the runner gives a session it stopped at its timeout (`timeout`'s own). */
+export const TIMEOUT_RC = 124;
+const SHELL_RATE_LIMIT = /API rate limit exceeded|secondary rate limit/i;
+
+/**
+ * Whether a reply was refused by a provider's rate limit: a tool arm's `rateLimited` error row (JSON, YAML or
+ * text), a shell arm's GitHub message. A reply's `rateLimit` metadata alone is not one.
+ */
+export function replyRateLimited(kind, result) {
+  if (kind === 'shell') return SHELL_RATE_LIMIT.test(result.text);
+  return /"errorCode":"rateLimited"/.test(result.text) || NON_JSON_CODE.exec(result.text)?.[1] === 'rateLimited';
 }
 
 /** The cause of a failed reply, in words a table can group by. Refusals start with "refused". */
@@ -130,8 +175,8 @@ export function failureCause(kind, result) {
     if (exit) return `error: exit ${exit[1]}`;
     return 'refused: host permission';
   }
-  const code = /"errorCode":"(\w+)"/.exec(result.text)?.[1];
-  const errorClass = /"errorClass":"(\w+)"/.exec(result.text)?.[1];
+  const code = /"errorCode":"(\w+)"/.exec(result.text)?.[1] ?? NON_JSON_CODE.exec(result.text)?.[1];
+  const errorClass = /"errorClass":"(\w+)"/.exec(result.text)?.[1] ?? NON_JSON_CLASS.exec(result.text)?.[1];
   if (code) return `${errorClass === 'refused' ? 'refused' : 'error'}: ${code}`;
   return result.isError ? 'error: host' : 'error: unnamed';
 }
@@ -191,14 +236,17 @@ export function pipeline(command) {
 
 const FLAGS_WITH_VALUE = new Set(['-X', '--method', '-H', '--header', '-q', '--jq', '-f', '-F', '--field', '--raw-field', '-R', '--repo', '-t', '--template', '--json', '-L', '--limit']);
 
-/** A shell call as {tool, filters, fileMode}: the gh command by kind, the filters it is piped through. */
-export function shellCall(command) {
+/** A shell call as {tool, filters, fileMode}: the arm's command by kind (`gh` by default), the filters it is piped through. */
+export function shellCall(command, armCommand = 'gh') {
   const [first = [], ...rest] = pipeline(command);
   // Words that are neither a flag nor the value of a flag that takes one.
   const words = first.filter((word, i) => !word.startsWith('-') && !FLAGS_WITH_VALUE.has(first[i - 1]));
   let tool = words.slice(0, 3).join(' ') || '(empty)';
   let endpoint = '';
-  if (words[0] === 'gh' && words[1] === 'api') {
+  if (armCommand !== 'gh') {
+    // Another command's calls: the command and its first word, the tool or a flag such as --help.
+    tool = first[0] === armCommand ? first.slice(0, 2).join(' ') : `(not a ${armCommand} command)`;
+  } else if (words[0] === 'gh' && words[1] === 'api') {
     endpoint = (words[2] ?? '').replace(/^['"]|['"]$/g, '').replace(/^\//, '').split('?')[0];
     const parts = endpoint.split('/');
     tool = `gh api ${parts[0] === 'repos' ? ['repos/*', ...parts.slice(3, parts[3] === 'git' ? 5 : 4)].join('/') : parts.slice(0, 2).join('/')}`;
@@ -226,20 +274,42 @@ export function readMode(query) {
   return 'whole';
 }
 
+/** The lower-cased extension of the file a call names (its first query's path or uri), or undefined for a folder or none. */
+export function callExtension(input) {
+  const query = Array.isArray(input?.queries) ? input.queries[0] : input;
+  const target = isRecord(query) ? (query.path ?? query.uri) : undefined;
+  const ext = typeof target === 'string' ? path.extname(target).toLowerCase() : '';
+  return ext || undefined;
+}
+
+/** Seconds covered by a set of [start, end] millisecond intervals, overlaps counted once. */
+export function coveredSeconds(intervals) {
+  let total = 0;
+  let end = -Infinity;
+  for (const [from, to] of intervals.toSorted((a, b) => a[0] - b[0])) {
+    if (to <= end) continue;
+    total += to - Math.max(from, end);
+    end = to;
+  }
+  return total / 1000;
+}
+
 const rangeLines = query => sum((Array.isArray(query?.ranges) ? query.ranges : []).map(range => (Number.isFinite(range?.startLine) && Number.isFinite(range?.endLine) ? Math.max(0, range.endLine - range.startLine + 1) : 0)));
 
 /** Everything measured from one stored run. */
-export function runMetrics(dir, kind) {
+export function runMetrics(dir, kind, armCommand = 'gh') {
   const stored = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'));
   const result = stored.result ?? {};
-  const { tools, steps } = readTranscript(path.join(dir, 'transcript.jsonl'));
+  const { tools, steps, host } = readTranscript(path.join(dir, 'transcript.jsonl'));
   const usage = result.usage ?? {};
-  const ledger = { tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 } };
+  const ledger = { tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 }, latency: {} };
+  const intervals = [];
   let calls = 0;
   let failed = 0;
   let chars = 0;
   let callChars = 0;
   let waits = 0;
+  let rateLimited = false;
   const stepsOut = [];
   steps.forEach((step, at) => {
     const uses = new Map(step.blocks.filter(block => block.type === 'tool_use').map(block => [block.id, block]));
@@ -263,13 +333,14 @@ export function runMetrics(dir, kind) {
       ledger.tokens.replies += tokens;
       for (const wait of reply.text.matchAll(/"kind":"\w+","ms":(\d+)/g)) waits += Number(wait[1]) / 1000;
       const isFailed = replyFailed(kind, reply);
+      rateLimited ||= replyRateLimited(kind, reply);
       if (isFailed) {
         failed += 1;
         bump(ledger.failures, failureCause(kind, reply), { calls: 1 });
       }
       let tool = use?.name?.split('__').at(-1) ?? '(unknown)';
       if (kind === 'shell') {
-        const call = shellCall(String(use?.input?.command ?? ''));
+        const call = shellCall(String(use?.input?.command ?? ''), armCommand);
         tool = call.tool;
         bump(ledger.filters, call.filters, { calls: 1, chars: count, tokens });
         if (call.fileMode) bump(ledger.fileReads, call.fileMode, { requests: 1 });
@@ -289,14 +360,27 @@ export function runMetrics(dir, kind) {
         }
       }
       bump(ledger.tools, tool, { calls: 1, failed: isFailed ? 1 : 0, chars: count, tokens });
+      if (Number.isFinite(use?.at) && Number.isFinite(reply.at)) {
+        const ms = Math.max(0, reply.at - use.at);
+        intervals.push([use.at, use.at + ms]);
+        (ledger.latency[tool] ??= []).push(ms);
+        const ext = kind === 'shell' ? undefined : callExtension(use.input);
+        if (ext) (ledger.latency[`${tool} ${ext}`] ??= []).push(ms);
+      }
     });
   });
   const first = stepsOut[0] ?? { cacheRead: 0, cacheWrite: 0 };
   const newInput = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
-  const answerChars = codePoints(fs.readFileSync(path.join(dir, 'answer.md'), 'utf8'));
+  const answer = fs.readFileSync(path.join(dir, 'answer.md'), 'utf8');
+  const answerChars = codePoints(answer);
   return {
     rc: stored.rc,
+    host: host ?? null,
+    rateLimited,
+    timedOut: stored.rc === TIMEOUT_RC,
+    noAnswer: endedWithoutAnswer(answer, result.stop_reason, steps),
     time: stored.wall_s,
+    toolTime: coveredSeconds(intervals),
     turns: result.num_turns,
     calls,
     failed,
@@ -306,6 +390,7 @@ export function runMetrics(dir, kind) {
     cached: usage.cache_read_input_tokens ?? 0,
     input: newInput + (usage.cache_read_input_tokens ?? 0),
     output: usage.output_tokens ?? 0,
+    nonCached: newInput + (usage.output_tokens ?? 0),
     cost: result.total_cost_usd ?? 0,
     firstCallCacheRead: first.cacheRead,
     firstCallCacheWrite: first.cacheWrite,
@@ -317,6 +402,8 @@ export function runMetrics(dir, kind) {
     usage: { input: usage.input_tokens ?? 0, cacheWrite: usage.cache_creation_input_tokens ?? 0, cacheRead: usage.cache_read_input_tokens ?? 0, output: usage.output_tokens ?? 0 },
     steps: stepsOut,
     ledger,
+    // A shell arm's output has no numbered rows: not measured.
+    resent: kind === 'shell' ? null : resentLines(steps),
   };
 }
 
@@ -351,9 +438,34 @@ function mergeLedger(into, from) {
   into.cursor.calls += from.cursor.calls;
   into.cursor.chars += from.cursor.chars;
   for (const key of Object.keys(into.tokens)) into.tokens[key] += from.tokens[key];
+  for (const [key, values] of Object.entries(from.latency)) (into.latency[key] ??= []).push(...values);
 }
 
-const emptyLedger = () => ({ tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 } });
+const emptyLedger = () => ({ tools: {}, fields: {}, filters: {}, fileReads: {}, rangeLines: 0, cursor: { calls: 0, chars: 0 }, failures: {}, tokens: { prompt: 0, modelTurn: 0, replies: 0 }, latency: {} });
+
+/** Sessions per host version, `unknown` for a session whose init line names none. */
+const hostCounts = runs => {
+  const counts = {};
+  for (const run of runs) bump(counts, run.host ?? 'unknown', { n: 1 });
+  return Object.fromEntries(Object.entries(counts).toSorted(([a], [b]) => a.localeCompare(b)).map(([version, { n }]) => [version, n]));
+};
+/** `2.1.334 (1), unknown (1)`: each version with its sessions. */
+const hostText = hosts => Object.entries(hosts).map(([version, n]) => `${version} (${n})`).join(', ');
+
+/** The value at fraction `q` of the sorted values (nearest rank). */
+const quantile = (values, q) => (values.length ? values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(q * values.length) - 1)] : 0);
+
+/**
+ * An arm's resent source lines: characters per class and their share of its reply characters. An arm whose replies
+ * hold no numbered row (a shell arm, a build that numbers no line) is not measured, never zero.
+ */
+function resentSummary(runs) {
+  if (!runs.length || runs.some(run => !run.resent) || !sum(runs.map(run => run.resent.rows))) return { measured: false };
+  const chars = Object.fromEntries(RESENT_CLASSES.map(([key]) => [key, sum(runs.map(run => run.resent.chars[key]))]));
+  chars.any = sum(Object.values(chars));
+  const replyChars = sum(runs.map(run => run.chars));
+  return { measured: true, replyChars, chars, share: Object.fromEntries(Object.entries(chars).map(([key, value]) => [key, replyChars ? value / replyChars : 0])) };
+}
 
 /** One arm over a list of {metrics, judge} rows (one per question and pass). */
 function summarize(arm, rows, others, prices) {
@@ -372,11 +484,14 @@ function summarize(arm, rows, others, prices) {
     failed: sum(runs.map(run => run.failed)),
     modelCalls: sum(runs.map(run => run.modelCalls)),
     time: median(runs.map(run => run.time)),
+    toolTime: round(median(runs.map(run => run.toolTime))),
+    toolTimeTotal: Math.round(sum(runs.map(run => run.toolTime))),
     timeTotal: Math.round(sum(runs.map(run => run.time))),
     input: median(runs.map(run => run.input)),
     new: median(runs.map(run => run.new)),
     cached: median(runs.map(run => run.cached)),
     output: median(runs.map(run => run.output)),
+    nonCached: median(runs.map(run => run.nonCached)),
     chars: median(runs.map(run => run.chars)),
     charsTotal: sum(runs.map(run => run.chars)),
     charsAllTotal: sum(runs.map(run => run.charsAll)),
@@ -384,12 +499,29 @@ function summarize(arm, rows, others, prices) {
     newTotal: sum(runs.map(run => run.new)),
     cachedTotal: sum(runs.map(run => run.cached)),
     outputTotal: sum(runs.map(run => run.output)),
+    nonCachedTotal: sum(runs.map(run => run.nonCached)),
+    totalInclCache: sum(runs.map(run => run.nonCached + run.cached)),
     coldPrompt: runs.filter(run => run.firstCallCacheRead === 0).length,
     firstCallCacheRead: median(runs.map(run => run.firstCallCacheRead)),
     firstCallCacheWrite: median(runs.map(run => run.firstCallCacheWrite)),
     cacheShare: round(sum(runs.map(run => run.cached)) / Math.max(1, sum(runs.map(run => run.input))), 3),
     rcBad: runs.filter(run => run.rc !== 0).length,
+    hosts: hostCounts(runs),
+    rateLimited: runs.filter(run => run.rateLimited).length,
+    timedOut: runs.filter(run => run.timedOut).length,
+    noAnswer: runs.filter(run => run.noAnswer).length,
     waits: Math.round(sum(runs.map(run => run.waits))),
+    resent: resentSummary(runs),
+  };
+  out.smartTokens = {
+    nonCached: out.nonCachedTotal,
+    newInput: out.newTotal,
+    output: out.outputTotal,
+    cachedReread: out.cachedTotal,
+    totalInclCache: out.totalInclCache,
+    perAnswer: out.n ? Math.round(out.nonCachedTotal / out.n) : 0,
+    perQualityPoint: out.quality && out.n ? Math.round(out.nonCachedTotal / (out.quality * out.n)) : null,
+    cacheReadShareOfInput: out.cacheShare,
   };
   if (prices) {
     const { perToken } = prices;
@@ -440,6 +572,7 @@ function summarize(arm, rows, others, prices) {
     failures: { refusals: sum(failures.filter(([cause]) => cause.startsWith('refused')).map(([, row]) => row.calls)), errors: sum(failures.filter(([cause]) => !cause.startsWith('refused')).map(([, row]) => row.calls)), byCause: table(ledger.failures) },
     newInputTokens: { questionAndUncachedPrompt: Math.round(tokens.prompt), modelsOwnTurns: Math.round(tokens.modelTurn), replies: Math.round(tokens.replies), total: Math.round(tokens.prompt + tokens.modelTurn + tokens.replies), providerReported: out.newTotal },
     replyCharsPerToken: tokens.replies ? round(out.charsTotal / tokens.replies) : null,
+    latency: Object.fromEntries(Object.entries(ledger.latency).toSorted(([, a], [, b]) => b.length - a.length).map(([key, values]) => [key, { calls: values.length, medianMs: Math.round(median(values)), p90Ms: Math.round(quantile(values, 0.9)), totalS: round(sum(values) / 1000, 1) }])),
     firstCallCachedTokens: { median: out.firstCallCacheRead, min: Math.min(...runs.map(run => run.firstCallCacheRead)), max: Math.max(...runs.map(run => run.firstCallCacheRead)), cold: out.coldPrompt },
   };
   return out;
@@ -478,7 +611,7 @@ export function analyze(manifest) {
       for (const arm of question.arms) {
         const dir = runPath(manifest, pass, question.set, question.id, arm);
         if (!fs.existsSync(path.join(dir, 'result.json'))) continue;
-        arms[arm] = runMetrics(dir, manifest.arms[arm].kind);
+        arms[arm] = runMetrics(dir, manifest.arms[arm].kind, manifest.arms[arm].command);
         sessions.push({ ...arms[arm].usage, cost: arms[arm].cost });
       }
       if (Object.keys(arms).length) entry.passes[pass] = { arms, judge: judged(path.join(passPath(manifest, pass), 'judge'), question.name, question.arms) ?? null };
@@ -517,20 +650,45 @@ export function analyze(manifest) {
     }
   }
   // Each run's steps and raw ledger served the sums above; the stored per-question rows keep the scalars.
-  for (const entry of Object.values(per)) for (const pass of Object.values(entry.passes)) for (const metrics of Object.values(pass.arms)) for (const key of ['steps', 'ledger', 'usage']) delete metrics[key];
-  return { schemaVersion: SCHEMA_VERSION, round: manifest.round, passes: manifest.passes, resamples: RESAMPLES, prices: prices && { perMillion: prices.perMillion, sessions: prices.sessions, worstRelativeError: prices.worstRelativeError }, groups, per };
+  for (const entry of Object.values(per)) for (const pass of Object.values(entry.passes)) for (const metrics of Object.values(pass.arms)) for (const key of ['steps', 'ledger', 'usage', 'resent']) delete metrics[key];
+  // Every session of the round per arm, and whether they ran on more than one known host version.
+  const hosts = Object.fromEntries(armNames.map(arm => [arm, hostCounts(Object.values(per).flatMap(entry => Object.values(entry.passes).map(pass => pass.arms[arm]).filter(Boolean)))]).filter(([, counts]) => Object.keys(counts).length));
+  const known = new Set(Object.values(hosts).flatMap(counts => Object.keys(counts)).filter(version => version !== 'unknown'));
+  return { schemaVersion: SCHEMA_VERSION, round: manifest.round, passes: manifest.passes, resamples: RESAMPLES, hosts, mixedHosts: known.size > 1, prices: prices && { perMillion: prices.perMillion, sessions: prices.sessions, worstRelativeError: prices.worstRelativeError }, groups, per };
 }
 
 const k = value => `${(value / 1000).toFixed(1)}k`;
 const label = arm => (arm === 'gh' ? '`gh`' : arm);
 const ratioText = stat => (stat.geomean === undefined ? 'no paired question' : `${stat.geomean.toFixed(2)} (${stat.low.toFixed(2)}–${stat.high.toFixed(2)})`);
 
+/** The line a round on several host versions opens with, or undefined. */
+const mixedHostsLine = numbers => (numbers.mixedHosts ? `**Host versions differ: ${Object.entries(numbers.hosts).map(([arm, hosts]) => `${arm} ${hostText(hosts)}`).join('; ')}. Ratios across host versions are not comparable.**` : undefined);
+
+/** The line a round opens with when an arm's walk pages resent a source line (a paging defect), or undefined. */
+const walkPagesLine = numbers => {
+  const arms = new Map();
+  for (const group of Object.values(numbers.groups)) for (const [arm, s] of Object.entries(group.arms)) if (s.resent?.measured && s.resent.chars.walkPages > 0) arms.set(arm, Math.max(arms.get(arm) ?? 0, s.resent.chars.walkPages));
+  return arms.size ? `**Pages of one walk resent source lines (${[...arms].map(([arm, chars]) => `${arm} ${chars.toLocaleString('en-US')} characters`).join('; ')}): a paging defect, a walk's pages must not repeat a line.**` : undefined;
+};
+const percent = share => `${(100 * share).toFixed(2)}%`;
+
 export function tables(numbers) {
   const lines = [`# ${numbers.round}: analysis`, ''];
+  const walkPages = walkPagesLine(numbers);
+  if (walkPages) lines.push(walkPages, '');
+  const mixed = mixedHostsLine(numbers);
+  if (mixed) lines.push(mixed, '');
   if (numbers.prices) lines.push(`Prices fitted from ${numbers.prices.sessions} sessions (US$ per million tokens): ${Object.entries(numbers.prices.perMillion).map(([key, value]) => `${key} ${value}`).join(', ')}; worst session error ${(numbers.prices.worstRelativeError * 100).toFixed(2)}%.`, '');
   for (const [name, group] of Object.entries(numbers.groups)) {
-    lines.push(`## ${name}`, '', '| Arm | Answers | Quality | Tool calls (failed) | Model calls | Reply characters | New input | Cached re-reads | Output | Cost |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
-    for (const [arm, s] of Object.entries(group.arms)) lines.push(`| ${label(arm)} | ${s.n} | ${s.quality ?? '—'} | ${s.calls} (${s.failed}) | ${s.modelCalls} | ${s.charsTotal.toLocaleString('en-US')} | ${s.newTotal.toLocaleString('en-US')} | ${s.cachedTotal.toLocaleString('en-US')} | ${s.outputTotal.toLocaleString('en-US')} | $${s.cost.toFixed(2)} |`);
+    lines.push(`## ${name}`, '', '| Arm | Answers | Quality | Tool calls (failed) | Model calls | Reply characters | Non-cached (new + out) | New input | Cached re-reads | Output | Cost | Host | Rate-limited sessions | Timed out (rc 124) | No answer |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|');
+    for (const [arm, s] of Object.entries(group.arms)) lines.push(`| ${label(arm)} | ${s.n} | ${s.quality ?? '—'} | ${s.calls} (${s.failed}) | ${s.modelCalls} | ${s.charsTotal.toLocaleString('en-US')} | ${s.nonCachedTotal.toLocaleString('en-US')} | ${s.newTotal.toLocaleString('en-US')} | ${s.cachedTotal.toLocaleString('en-US')} | ${s.outputTotal.toLocaleString('en-US')} | $${s.cost.toFixed(2)} | ${hostText(s.hosts)} | ${s.rateLimited} | ${s.timedOut} | ${s.noAnswer} |`);
+    lines.push('', "Resent source lines: reply characters of numbered source rows the session already received (characters, share of the arm's reply characters).", '', `| Arm | Reply characters | ${RESENT_CLASSES.map(([, text]) => text).join(' | ')} | Any |`, `|---|---:|${RESENT_CLASSES.map(() => '---:|').join('')}---:|`);
+    for (const [arm, s] of Object.entries(group.arms)) {
+      const resent = s.resent;
+      const keys = [...RESENT_CLASSES.map(([key]) => key), 'any'];
+      const cells = resent?.measured ? keys.map(key => `${resent.chars[key].toLocaleString('en-US')} (${percent(resent.share[key])})`) : keys.map(() => 'not measured');
+      lines.push(`| ${label(arm)} | ${s.charsTotal.toLocaleString('en-US')} | ${cells.join(' | ')} |`);
+    }
     for (const [pair, stats] of Object.entries(group.ratios)) {
       const [a, b] = pair.split('/');
       lines.push('', `### ${label(a)} / ${label(b)}, per question`, '', `| Measure | Geometric mean (95% interval) | Median | Range | ${label(a)} lower | ${label(b)} lower | Questions |`, '|---|---:|---:|---:|---:|---:|---:|');
@@ -553,6 +711,10 @@ export function tables(numbers) {
         lines.push('', '| Piped through | Calls | Characters |', '|---|---:|---:|');
         for (const [filter, row] of Object.entries(ledger.filters)) lines.push(`| \`${filter.replaceAll('|', '\\|')}\` | ${row.calls} | ${row.chars.toLocaleString('en-US')} |`);
       }
+      if (Object.keys(ledger.latency).length) {
+        lines.push('', `Tool time per question (the host's tool_use to tool_result time, parallel calls counted once): median ${s.toolTime} s, ${s.toolTimeTotal} s in all.`, '', '| Tool (file type) | Calls | Median | 90th percentile | Total |', '|---|---:|---:|---:|---:|');
+        for (const [key, row] of Object.entries(ledger.latency)) lines.push(`| \`${key}\` | ${row.calls} | ${(row.medianMs / 1000).toFixed(2)} s | ${(row.p90Ms / 1000).toFixed(2)} s | ${row.totalS} s |`);
+      }
       const { rangeLines: lineCount, ...modes } = ledger.fileReads;
       lines.push('', `File requests by mode: ${Object.entries(modes).map(([mode, row]) => `${mode} ${row.requests}`).join(', ') || 'none'}${lineCount ? `; ${lineCount.toLocaleString('en-US')} lines asked for by range` : ''}. Cursor calls: ${ledger.cursor.calls} (${ledger.cursor.chars.toLocaleString('en-US')} characters).`);
       lines.push(`Failed calls: ${ledger.failures.refusals} refusals, ${ledger.failures.errors} errors${Object.keys(ledger.failures.byCause).length ? ` (${Object.entries(ledger.failures.byCause).map(([cause, row]) => `${cause} ${row.calls}`).join('; ')})` : ''}.`);
@@ -574,11 +736,17 @@ export function tables(numbers) {
 
 export function summary(numbers) {
   const lines = [];
+  const mixed = mixedHostsLine(numbers);
+  if (mixed) lines.push(mixed.replaceAll('**', ''));
+  const walkPages = walkPagesLine(numbers);
+  if (walkPages) lines.push(walkPages.replaceAll('**', ''));
   for (const [name, group] of Object.entries(numbers.groups)) {
     lines.push(`== ${name} (${group.questions} questions, ${numbers.passes} pass${numbers.passes === 1 ? '' : 'es'})`);
     for (const [arm, s] of Object.entries(group.arms)) {
       const ledger = s.ledger;
-      lines.push(`  ${arm}: ${s.n} answers, quality ${s.quality ?? '—'}, ${s.calls} calls (${s.failed} failed: ${ledger.failures.refusals} refusals, ${ledger.failures.errors} errors), ${s.modelCalls} model calls, ${s.charsTotal.toLocaleString('en-US')} reply characters, new ${s.newTotal.toLocaleString('en-US')}, cached ${s.cachedTotal.toLocaleString('en-US')}, output ${s.outputTotal.toLocaleString('en-US')}, $${s.cost.toFixed(2)}; first-call cached tokens ${ledger.firstCallCachedTokens.median}${s.extraModelCall ? `; one more model call $${s.extraModelCall.withoutNewInput.toFixed(4)}` : ''}`);
+      const resent = s.resent?.measured ? `resent source lines ${RESENT_CLASSES.map(([key, text]) => `${text.toLowerCase()} ${percent(s.resent.share[key])}`).join(', ')}, any ${percent(s.resent.share.any)}` : 'resent source lines not measured';
+      lines.push(`  ${arm}: ${resent}`);
+      lines.push(`  ${arm}: ${s.n} answers, quality ${s.quality ?? '—'}, ${s.calls} calls (${s.failed} failed: ${ledger.failures.refusals} refusals, ${ledger.failures.errors} errors), ${s.modelCalls} model calls, ${s.charsTotal.toLocaleString('en-US')} reply characters, non-cached ${s.nonCachedTotal.toLocaleString('en-US')} (new ${s.newTotal.toLocaleString('en-US')} + out ${s.outputTotal.toLocaleString('en-US')}), cached ${s.cachedTotal.toLocaleString('en-US')}, $${s.cost.toFixed(2)}; host ${hostText(s.hosts)}, ${s.rateLimited} rate-limited, ${s.timedOut} timed out, ${s.noAnswer} without an answer; first-call cached tokens ${ledger.firstCallCachedTokens.median}${s.extraModelCall ? `; one more model call $${s.extraModelCall.withoutNewInput.toFixed(4)}` : ''}`);
     }
     for (const [pair, stats] of Object.entries(group.ratios)) {
       const [a, b] = pair.split('/');

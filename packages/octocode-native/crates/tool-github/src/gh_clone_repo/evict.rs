@@ -42,10 +42,13 @@ pub(super) fn after_clone(context: &GitContext<'_>) {
     }
 }
 
-/// The commit a checkout directory is keyed by (`<commit>__full…`).
+/// The commit a checkout directory is keyed by (`<commit>__…`, the name
+/// any build gave it): a full hexadecimal object id, else no checkout's.
 fn commit_of(dir: &Path) -> Option<&str> {
     let name = dir.file_name()?.to_str()?;
-    name.split_once("__full").map(|(commit, _)| commit)
+    name.split_once("__")
+        .map(|(commit, _)| commit)
+        .filter(|commit| commit.len() >= 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Remove checkouts under `home`, oldest use first, until their total size is

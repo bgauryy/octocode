@@ -2,7 +2,7 @@ Load when identifying a remote PR's head and base, retrieving its diff or checki
 
 # Read a remote PR
 
-Call shapes below run over MCP or CLI (CLI: add `--all-pages` to follow every page). When the next call is unclear, read the tool-flow guide in `octocode-research` (MCP resource `octocode://research/tool-flow`).
+Call shapes below run over MCP or CLI (CLI: add `--all-pages` to follow every page). When the next call is unclear, read `octocode-research`'s tool flow (MCP resource `octocode://research/tool-flow`).
 
 | Need | `ghGetHistoryItem` with `operation:"pullRequest"`, `owner`, `repo`, `number` |
 |---|---|
@@ -14,7 +14,7 @@ Call shapes below run over MCP or CLI (CLI: add `--all-pages` to follow every pa
 
 Then read beyond the diff at the same revision:
 
-- **One span:** `ghGetFileContent` with `ref` set to `headCommitSha`, plus `matchString` and `block:true` or `ranges`.
+- **One span:** cite patch lines by head number; else `ghGetFileContent` at `headCommitSha`, `matchString`+`block:true`.
 - **Search, AST or LSP:** when `git rev-parse HEAD` matches `headCommitSha`, use the local checkout. Otherwise materialize: `ghStructure` with `operation:"tree"`, `ref` set to `headCommitSha`, `include`, `materialize:true`, and follow `next.continueMaterialize` until `coverage.state` is `complete`. Use the returned `location.path` for search and AST. `lspSearch` refuses fetched code unless the user set `lsp.trustFetchedCode`; without it, say cross-file identity at that head is unverified.
 - **Never `ghSearchCode` for PR code:** it searches only the default branch, so it cannot see the head.
 - **CI:** with an authenticated `gh`, read results by the pinned SHA, not the PR number: `gh pr checks` shows the current head and names no commit.

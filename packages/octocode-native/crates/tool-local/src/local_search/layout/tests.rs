@@ -57,6 +57,7 @@ fn stream_pages_price_each_row_and_file_once() {
                 25
             },
             name: &|_, _| RowName::None,
+            rows: &|index| files[index].matches.len(),
         },
         None,
         0,
@@ -71,8 +72,20 @@ fn stream_pages_price_each_row_and_file_once() {
     assert_eq!(seen, 30 * 40, "every row on exactly one page");
 }
 
+/// Chars a row takes in its reply, with its comma: the hit string the
+/// response stage writes it as, or the object it stays.
+fn published_row(row: &impl serde::Serialize) -> usize {
+    let value = serde_json::to_value(row).expect("row");
+    let size =
+        |value: &serde_json::Value| octocode_engine::json_size::utf16_units(value).unwrap_or(0);
+    match octocode_runtime_base::response::symbol_outline::hit_text(&value) {
+        Some(text) => size(&serde_json::Value::String(text)) + 1,
+        None => size(&value) + 1,
+    }
+}
+
 /// A row is priced from its borrowed value exactly as the copy the page
-/// shows serializes, with `column` only where the response keeps it.
+/// shows is published, with `column` only where the response keeps it.
 #[test]
 fn row_chars_price_the_row_as_shown() {
     let mut matched = hit(7);
@@ -83,7 +96,7 @@ fn row_chars_price_the_row_as_shown() {
         assert_eq!(row.column.is_some(), span_columns);
         assert_eq!(
             row_chars(&matched, span_columns),
-            octocode_engine::json_size::utf16_units(&row).unwrap_or(0) + 1,
+            published_row(&row),
             "{span_columns}"
         );
     }
@@ -94,7 +107,7 @@ fn row_chars_price_the_row_as_shown() {
         assert_eq!(row.column, Some(5));
         assert_eq!(
             row_chars(&matched, span_columns),
-            octocode_engine::json_size::utf16_units(&row).unwrap_or(0) + 1,
+            published_row(&row),
             "{span_columns}"
         );
     }
@@ -102,7 +115,7 @@ fn row_chars_price_the_row_as_shown() {
 
 /// A page cut charges a file's names what the reply delivers for them: each
 /// declaration as the outline string the response stage lists it by, with
-/// its comma, and each row's `enclosing` or `declaration` key. The charge is
+/// its comma, and each row's `in` or `declares` tag in its hit string. The charge is
 /// read from the delivered row, so it follows the form the stage sends.
 #[test]
 fn names_are_charged_as_the_declarations_the_reply_delivers() {
@@ -149,16 +162,29 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         source: None,
     };
     let outline = Outline::of(&source, "price-test/names.rs").expect("rust outline");
-    let FilePrice::Owners(owners) = FilePrice::of(&file, Some(&outline)) else {
+    let FilePrice::Owners(owners) = FilePrice::of(&file, Some(&outline), None) else {
         panic!("an outlined file is priced by its owners");
     };
-    let charged = owners.values().map(|owner| owner.full).sum::<usize>();
+    // Charged row by row, as one file entry lists them.
+    let mut listed = super::costs::Listed::default();
+    let charged = file
+        .matches
+        .iter()
+        .map(|m| {
+            listed.charge(
+                owners
+                    .get(&(m.line, m.byte_offset))
+                    .map_or(RowName::None, |owner| RowName::Owned(owner, false)),
+            )
+        })
+        .sum::<usize>();
 
     // The same rows as a page shows them, through the response stage.
     let root = std::path::Path::new("/price-test");
     let mut shown = vec![super::super::types::SearchFile {
         path: file.path.clone(),
         sorted_at: None,
+        ranked: None,
         match_keys: Vec::new(),
         declarations: Vec::new(),
         matches: Some(
@@ -181,6 +207,7 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         &|_| super::super::sources::Expected::Fresh,
         HashMap::from([(root.join(&file.path), Some(outline))]),
         &octocode_runtime_base::security::ContentSecurity::new(),
+        None,
     );
     assert_eq!(note, None);
     let mut data = serde_json::json!({"files": shown})
@@ -198,41 +225,77 @@ fn names_are_charged_as_the_declarations_the_reply_delivers() {
         listed.iter().all(serde_json::Value::is_string),
         "{delivered}"
     );
-    let rows = delivered["matches"].as_array().expect("rows");
+    let sent_rows = delivered["matches"].as_array().expect("rows");
+    assert!(
+        sent_rows.iter().all(serde_json::Value::is_string),
+        "{delivered}"
+    );
+    let rows = octocode_runtime_base::response::symbol_outline::hit_rows(sent_rows).expect("hits");
+    // A row names a declaration by index, or (a hit on the line its
+    // declaration opens on) by that line, which the declaration row states.
+    let opening = listed
+        .iter()
+        .filter_map(|entry| {
+            octocode_runtime_base::response::numbered::span_row(entry.as_str()?)
+                .map(|(line, _, _)| line)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let keys = rows
         .iter()
         .flat_map(|row| {
+            let opens = row.get("declaration").is_none()
+                && row["line"]
+                    .as_u64()
+                    .is_some_and(|line| opening.contains(&line));
             ["enclosing", "declaration"]
                 .into_iter()
                 .filter(|key| row.get(*key).is_some())
+                .chain(opens.then_some("declaration"))
         })
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), names.len(), "{delivered}");
-    let sent = listed
-        .iter()
-        .map(|entry| octocode_engine::json_size::utf16_units(entry).expect("size") + 1)
-        .sum::<usize>()
-        + keys
-            .iter()
-            .map(|key| format!(",\"{key}\":").len())
-            .sum::<usize>();
+    // What the names add: the entry as delivered, less the entry without
+    // its declarations and its rows' indexes, each row as it is published.
+    let mut bare = delivered.clone();
+    bare.as_object_mut()
+        .expect("entry")
+        .shift_remove("declarations");
+    bare["matches"] = rows
+        .into_iter()
+        .map(|mut row| {
+            for key in ["enclosing", "declaration"] {
+                row.as_object_mut().expect("row").shift_remove(key);
+            }
+            octocode_runtime_base::response::symbol_outline::hit_text(&row)
+                .map_or(row, serde_json::Value::String)
+        })
+        .collect();
+    let size =
+        |value: &serde_json::Value| octocode_engine::json_size::utf16_units(value).expect("size");
+    let sent = size(delivered) - size(&bare);
     assert_eq!(charged, sent, "{delivered}");
 }
 
-/// Page `page` of `files` cut over `root` with `known` prices: the
-/// layout, every price known after the cut, and the files it outlined.
-/// Each row's declaration is named on the line before it, unless the
-/// files are `nameless`.
+/// The page of `files` at row `offset` cut over `root` with `known` prices
+/// (by index into `files`), from the file holding that row on, as a ranked
+/// scan's page is: the layout (indexes into `files`), every price known
+/// after the cut, and the files it outlined. Each row's declaration is
+/// named on the line before it, unless the files are `nameless`.
 fn cut_page(
     root: &std::path::Path,
     files: &[TextSearchFile],
-    page: u32,
+    offset: usize,
     known: HashMap<usize, FilePrice>,
     nameless: bool,
 ) -> (Layout, HashMap<usize, FilePrice>, Vec<usize>) {
     let paths = octocode_runtime_base::test_support::workspace_policy(root);
+    let (mut first, mut before) = (0, 0);
+    while first + 1 < files.len() && before + files[first].matches.len() <= offset {
+        before += files[first].matches.len();
+        first += 1;
+    }
     let mut parsed = octocode_engine::types::TextSearchResult {
-        files: files.to_vec(),
+        files: files[first..].to_vec(),
         stats: Default::default(),
     };
     let mut outlined = Vec::new();
@@ -240,40 +303,69 @@ fn cut_page(
         Ok(asked
             .iter()
             .map(|&(index, file)| {
-                outlined.push(index);
+                outlined.push(index + first);
                 let owners = file
                     .matches
                     .iter()
                     .filter(|_| !nameless)
-                    .map(|m| ((m.line, m.byte_offset), Owner { full: 60 }))
+                    .map(|m| {
+                        (
+                            (m.line, m.byte_offset),
+                            Owner {
+                                listed: Box::new([(m.line, 56)]),
+                                enclosing: Some(0),
+                                declared: None,
+                            },
+                        )
+                    })
                     .collect();
                 (index, FilePrice::Owners(Arc::new(owners)))
             })
             .collect())
     };
+    let known = known
+        .into_iter()
+        .filter_map(|(index, price)| Some((index.checked_sub(first)?, price)))
+        .collect();
     let mut pricing = NamePricing::new(known, &mut outline);
-    let request = query(serde_json::json!({"page": page}));
-    let layout = Layout::cut(
+    let request = query(serde_json::json!({}));
+    let mut layout = Layout::cut(
         &request,
         &paths,
         root,
         &mut parsed,
         6_000,
-        (&mut pricing, None, None),
+        (
+            &mut pricing,
+            &Walking {
+                start_row: offset - before,
+                ended: true,
+                totals: Vec::new(),
+            },
+        ),
     )
     .expect("cut");
-    let priced = pricing.priced;
+    layout.placed(offset, files.iter().map(|file| file.matches.len()).sum());
+    for (index, _) in &mut layout.shown {
+        *index += first;
+    }
+    let priced = pricing
+        .priced
+        .into_iter()
+        .map(|(index, price)| (index + first, price))
+        .collect();
     outlined.sort_unstable();
     (layout, priced, outlined)
 }
 
-/// A default page cut outlines only the files that may decide its first
-/// page: those of the first page a cut with free names reaches, and the
-/// row that ends it; never a fixed count of files. Every call of a walk
-/// cuts the same pages: fresh, or from the prices the first page stored,
-/// which outlines nothing more.
+/// A page cut outlines only the files that may decide its page: those of
+/// the page a cut with free names reaches, and the row that ends it; never
+/// a fixed count of files. Each page is cut from its own row offset with
+/// its own files outlined, so a walk by offset reaches every row once, and
+/// a replay with the prices the walk learned cuts alike and outlines
+/// nothing more.
 #[test]
-fn page_cuts_outline_only_the_first_pages_files_and_every_call_cuts_alike() {
+fn page_cuts_outline_only_their_own_pages_files_and_every_call_cuts_alike() {
     let root = tempfile::tempdir().expect("fixture directory");
     let files = (0..100u32)
         .map(|n| TextSearchFile {
@@ -293,34 +385,42 @@ fn page_cuts_outline_only_the_first_pages_files_and_every_call_cuts_alike() {
             .map(|(index, _)| *index)
             .collect::<Vec<_>>()
     };
-    let (first, stored, outlined) = cut_page(root.path(), &files, 1, HashMap::new(), false);
-    let (free, _, _) = cut_page(root.path(), &files, 1, HashMap::new(), true);
-    let (after_free, _, _) = cut_page(root.path(), &files, 2, HashMap::new(), true);
+    let (first, _, outlined) = cut_page(root.path(), &files, 0, HashMap::new(), false);
+    let (free, _, _) = cut_page(root.path(), &files, 0, HashMap::new(), true);
+    let (after_free, _, _) = cut_page(root.path(), &files, free.length, HashMap::new(), true);
     let mut reach = files_of(&free);
     reach.push(after_free.shown[0].0);
     reach.dedup();
     assert_eq!(outlined, reach);
     assert!(outlined.len() < 64, "{outlined:?}");
-    assert!(first.total_pages > 2, "{}", first.total_pages);
-    assert!(
-        files_of(&first)
-            .iter()
-            .all(|index| outlined.contains(index))
-    );
+    assert!(first.more);
     let mut rows = std::collections::BTreeSet::new();
-    for page in 1..=first.total_pages {
-        let (fresh, _, _) = cut_page(root.path(), &files, page, HashMap::new(), false);
-        let (replayed, _, more) = cut_page(root.path(), &files, page, stored.clone(), false);
-        assert!(more.is_empty(), "page {page} outlined {more:?}");
-        assert_eq!(fresh.shown, replayed.shown, "page {page}");
-        assert_eq!(fresh.total_pages, first.total_pages, "page {page}");
-        assert_eq!(replayed.total_pages, first.total_pages, "page {page}");
+    let (mut offset, mut prices, mut pages) = (0, HashMap::new(), 0);
+    loop {
+        let (fresh, learned, outlined) = cut_page(root.path(), &files, offset, prices, false);
+        assert!(
+            files_of(&fresh)
+                .iter()
+                .all(|index| outlined.contains(index) || learned.contains_key(index)),
+            "page {pages} names its own rows exactly"
+        );
+        let (replayed, _, more) = cut_page(root.path(), &files, offset, learned.clone(), false);
+        assert!(more.is_empty(), "page {pages} outlined {more:?}");
+        assert_eq!(fresh.shown, replayed.shown, "page {pages}");
+        assert_eq!(fresh.offset, offset);
         for (index, range) in fresh.shown {
             for row in range {
                 assert!(rows.insert((index, row)), "row {index}:{row} twice");
             }
         }
+        pages += 1;
+        prices = learned;
+        if !fresh.more {
+            break;
+        }
+        offset += fresh.length;
     }
+    assert!(pages > 2, "{pages}");
     assert_eq!(rows.len(), 100 * 30);
 }
 
@@ -374,6 +474,7 @@ fn listed_file_chars_match_the_rendered_entry() {
                 let counted = matches!(view, View::CountMatches | View::CountLines);
                 let rendered = SearchFile {
                     sorted_at: None,
+                    ranked: None,
                     path: file.path.clone(),
                     declarations: Vec::new(),
                     matches: None,
@@ -419,9 +520,94 @@ fn a_whole_page_skips_the_rows_an_earlier_page_showed() {
             file: &|_| 1,
             row: &|_| 1,
             name: &|_, _| RowName::None,
+            rows: &|index| files[index].matches.len(),
         },
         None,
         3,
     );
     assert_eq!(pages, vec![vec![(0, 3..5), (1, 0..5), (2, 0..5)]]);
+}
+
+#[test]
+fn row_chars_with_value_matches_serialized_project_shape() {
+    for span_columns in [false, true] {
+        for window_start in [None, Some(0), Some(128)] {
+            for last_line in [None, Some(10), Some(14)] {
+                for count in [None, Some(1), Some(42)] {
+                    for value in ["plain", "quote\"slash\\\n", "emoji 🚀 café"] {
+                        let matched = TextSearchMatch {
+                            deferred: None,
+                            line: 10,
+                            first_line: 10,
+                            last_line,
+                            column: 7,
+                            byte_offset: 7,
+                            match_len: 4,
+                            value: value.to_owned(),
+                            value_digest: [0; 32],
+                            count,
+                            rank: Some(1),
+                            window_start,
+                        };
+                        let (shape, text) =
+                            super::super::rows::project_shape(&matched, span_columns);
+                        let expected = published_row(&super::super::types::SearchMatch {
+                            value: text.to_owned(),
+                            ..shape
+                        });
+                        assert_eq!(
+                            row_chars_with_value(&matched, value, span_columns),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn single_pass_stream_pages_matches_general_reference() {
+    let files = (0..12u32)
+        .map(|n| TextSearchFile {
+            sort_time: None,
+            term_counts: Vec::new(),
+            path: format!("src/mod_{n}.rs"),
+            match_count: n * 3,
+            counted: Default::default(),
+            matches: (1..=n * 3).map(|line| hit(line * 2)).collect(),
+            source: None,
+        })
+        .collect::<Vec<_>>();
+    for (budget, limit) in [(180usize, None), (10_000, Some(4usize)), (90, Some(3))] {
+        let fast = stream_pages(
+            &files,
+            usize::MAX,
+            false,
+            (budget, limit),
+            StreamCosts {
+                file: &|f| f.path.len() + 20,
+                row: &|r| r.value.len() + 18,
+                name: &|_, _| RowName::None,
+                rows: &|index| files[index].matches.len(),
+            },
+            None,
+            1,
+        );
+        let reference = stream_pages(
+            &files,
+            usize::MAX - 1,
+            false,
+            (budget, limit),
+            StreamCosts {
+                file: &|f| f.path.len() + 20,
+                row: &|r| r.value.len() + 18,
+                name: &|_, _| RowName::None,
+                rows: &|index| files[index].matches.len(),
+            },
+            None,
+            1,
+        );
+        assert_eq!(fast, reference);
+    }
 }

@@ -29,12 +29,16 @@ pub(super) fn validate_query(query: &GhCloneRepoQuery) -> Result<(), GitError> {
             "ref must not be empty",
         ));
     }
+    // The contract takes any path, so one batch row's bad path fails that
+    // row alone: the error names the path and the rule it breaks.
     let sparse = Sparse::of(query);
     for path in sparse.as_ref().map_or(&[][..], Sparse::paths) {
         if !is_sparse_path(path) {
             return Err(GitError::new(
                 ErrorCode::InvalidInput,
-                "paths must contain a non-empty repo-relative path without traversal",
+                format!(
+                    "paths {path:?} is not inside the repository: set a repository-relative path, with forward slashes and no root, drive, \".\" or \"..\" segment"
+                ),
             ));
         }
     }

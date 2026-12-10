@@ -1,5 +1,5 @@
 //! File identity, source-read guidance, and identical evidence at multiple paths.
-use super::super::leads::unsearched_ref_read;
+use super::super::leads::{unsearched_ref_clone, unsearched_ref_read};
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -135,7 +135,7 @@ fn unresolved_code_rows_keep_required_reads_without_inventing_commits() {
         super::super::page_facts::disclose_reads(
             &mut page,
             &reads,
-            &octocode_tools_shared::gh_shared::test_support::default_context(),
+            &crate::gh_shared::test_support::default_context(),
         );
         assert!(
             page["warnings"]
@@ -146,13 +146,27 @@ fn unresolved_code_rows_keep_required_reads_without_inventing_commits() {
         for (row, read) in items.iter().zip(&reads.hits) {
             assert_eq!(row["lineResolved"], false, "{row}");
             assert!(row.get("commitSha").is_none(), "{row}");
-            assert_eq!(read["kind"], "continue", "{read}");
-            let input = &read["input"];
-            octocode_runtime_base::contracts::validate_saved("ghGetFileContent", input.clone())
-                .expect("required read is executable");
-            assert_eq!(input["queries"][0]["path"], row["path"]);
-            assert!(input["queries"][0].get("ref").is_none(), "{read}");
+            let read = serde_json::to_value(read).expect("a read row");
+            octocode_runtime_base::contracts::validate_saved(
+                "ghGetFileContent",
+                json!({"queries": [read]}),
+            )
+            .expect("required read is executable");
+            assert_eq!(read["path"], row["path"]);
+            assert!(read.get("ref").is_none(), "{read}");
         }
+        // The page offers them as one continued ghGetFileContent call.
+        let mut page = json!({});
+        super::super::page_facts::add_reads(&mut page, reads);
+        let call = &page["calls"]["readHits"];
+        assert_eq!(call["kind"], "continue", "{page}");
+        assert_eq!(call["tool"], "ghGetFileContent", "{page}");
+        assert_eq!(
+            call["input"]["queries"].as_array().map(Vec::len),
+            Some(items.len()),
+            "{page}"
+        );
+        assert!(page["calls"].get("readHits2").is_none(), "{page}");
     }
 }
 
@@ -182,6 +196,7 @@ fn shaped_files_retain_repository_and_commit_identity() {
                             FileHits::Lines {
                                 lines: vec!["1\tneedle".into()],
                                 matched: vec![1],
+                                subsets: Box::default(),
                                 best: 1,
                                 total: 1,
                                 line_count: 1,
@@ -254,6 +269,18 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     assert_eq!(
         empty_hints(&both, None),
         ["Code search indexes only the default branch; `dev` was not searched."]
+    );
+    let clone = unsearched_ref_clone(&both, None).expect("clone at ref");
+    assert_eq!(clone["tool"], "ghCloneRepo", "{clone}");
+    assert_eq!(clone["input"]["queries"][0]["ref"], "dev", "{clone}");
+    assert_eq!(
+        clone["input"]["queries"][0]["paths"],
+        json!(["crates/x"]),
+        "{clone}"
+    );
+    assert!(
+        unsearched_ref_clone(&query, None).is_none(),
+        "unscoped repo search never emits an unbounded clone lead"
     );
 }
 

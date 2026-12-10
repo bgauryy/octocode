@@ -4,14 +4,14 @@ Load when questioning or re-checking the evidence behind the rules on considerin
 
 ## Consider the opposite
 
-`consider-the-opposite` · **proven**, with a condition · rule: [thinking with the user](critical-thinking.md#thinking-with-the-user)
+`consider-the-opposite` · **supported**, with a condition · rule: [thinking with the user](critical-thinking.md#thinking-with-the-user)
 
 Asking for a specific opposite possibility corrected bias more than asking people to be fair and unbiased, and a second estimate drawn from different knowledge reduces error. Asked for many reasons that are hard to find, people entrench their first judgment instead.
 
 - [Lord, Lepper, Preston 1984, Considering the opposite](https://europepmc.org/article/MED/6527215)
 - [Herzog, Hertwig 2009, The Wisdom of Many in One Mind](https://journals.sagepub.com/doi/abs/10.1111/j.1467-9280.2009.02271.x)
 - Against: [Schwarz et al., metacognitive experiences and debiasing](https://dornsife.usc.edu/norbert-schwarz/wp-content/uploads/sites/231/2023/11/07_aep_schwarz_et_al_setting-people-straight.pdf): the strategy works only when alternatives come easily.
-- For the model itself, the skill's version is evidence-based: search against the claim ([contradict and prove](proof-bar.md#contradict-and-prove)).
+- For the model itself, the skill's version is evidence-based: search against the claim ([challenge and corroborate](proof-bar.md#challenge-and-corroborate)).
 
 ## Premortem
 
@@ -24,7 +24,7 @@ A premortem reduced plan confidence more than other methods, measured by the met
 
 ## Competing hypotheses
 
-`competing-hypotheses` · **proven** · rule: [hypotheses](critical-thinking.md#hypotheses-before-targeted-search)
+`competing-hypotheses` · **supported** · rule: [hypotheses](critical-thinking.md#hypotheses-before-targeted-search)
 
 Analysis of Competing Hypotheses, run as a full matrix procedure, did not reliably reduce confirmation bias in controlled studies and may add inconsistency. The skill keeps its core question, diagnosticity, as a check on evidence, and gets debiasing from searching against each claim.
 

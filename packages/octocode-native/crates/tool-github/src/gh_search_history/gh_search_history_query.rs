@@ -4,13 +4,14 @@ use octocode_contract_types::{DateRange, GhSearchHistoryQueryPullRequest};
 use octocode_engine::num::saturating_usize;
 use octocode_tools_shared::variant_field::variant_field;
 
-/// Binds `$row` to the query struct of every operation.
+/// Binds `$row` to the query struct of every pull-request, issue and commit
+/// operation: the ones with `fields`; `$other` answers for the rest.
 macro_rules! each_query {
-    ($query:expr, $row:ident => $body:expr) => {
+    ($query:expr, $row:ident => $body:expr, else => $other:expr) => {
         variant_field!($query, each [
             GhSearchHistoryQuery::PullRequest, GhSearchHistoryQuery::Issue,
             GhSearchHistoryQuery::CommitKeywords, GhSearchHistoryQuery::Commit3,
-        ] $row => $body)
+        ] $row => $body, else => $other)
     };
 }
 
@@ -21,7 +22,9 @@ macro_rules! repo_query {
     ($query:expr, $row:ident => $body:expr, else => $other:expr) => {
         variant_field!($query, each [
             GhSearchHistoryQuery::Issue, GhSearchHistoryQuery::CommitKeywords,
-            GhSearchHistoryQuery::Commit3,
+            GhSearchHistoryQuery::Commit3, GhSearchHistoryQuery::WorkflowRun,
+            GhSearchHistoryQuery::CodeScanningAlert, GhSearchHistoryQuery::DependabotAlert,
+            GhSearchHistoryQuery::Diff,
         ] $row => $body, else => $other)
     };
 }
@@ -36,6 +39,11 @@ pub(crate) fn operation(query: &GhSearchHistoryQuery) -> HistoryOperation {
         GhSearchHistoryQuery::CommitKeywords(_) | GhSearchHistoryQuery::Commit3(_) => {
             HistoryOperation::Commit
         }
+        GhSearchHistoryQuery::WorkflowRun(_) => HistoryOperation::WorkflowRun,
+        GhSearchHistoryQuery::CodeScanningAlert(_) | GhSearchHistoryQuery::DependabotAlert(_) => {
+            HistoryOperation::Alert
+        }
+        GhSearchHistoryQuery::Diff(_) => HistoryOperation::Diff,
     }
 }
 pub(crate) fn owner(query: &GhSearchHistoryQuery) -> Option<&str> {
@@ -53,14 +61,25 @@ pub(crate) fn keywords(query: &GhSearchHistoryQuery) -> Vec<&str> {
     ] row => row.keywords.iter().map(|value| value.as_str()).collect(), else => Vec::new())
 }
 pub(crate) fn fields(query: &GhSearchHistoryQuery) -> Vec<String> {
-    each_query!(query, row => row.fields.iter().map(ToString::to_string).collect())
+    each_query!(query, row => row.fields.iter().map(ToString::to_string).collect(), else => Vec::new())
 }
+/// The page a numbered listing reads; `None` for one paged by a cursor
+/// (Dependabot alerts, a diff walk).
 pub(crate) fn page(query: &GhSearchHistoryQuery) -> Option<usize> {
-    each_query!(query, row => Some(saturating_usize(row.page.get())))
+    variant_field!(query, each [
+        GhSearchHistoryQuery::PullRequest, GhSearchHistoryQuery::Issue,
+        GhSearchHistoryQuery::CommitKeywords, GhSearchHistoryQuery::Commit3,
+        GhSearchHistoryQuery::WorkflowRun, GhSearchHistoryQuery::CodeScanningAlert,
+    ] row => Some(saturating_usize(row.page.get())), else => None)
 }
 /// Rows per page: the query's `limit`, its contract default when omitted.
 pub(crate) fn limit(query: &GhSearchHistoryQuery) -> usize {
-    each_query!(query, row => saturating_usize(row.limit.get()))
+    variant_field!(query, each [
+        GhSearchHistoryQuery::PullRequest, GhSearchHistoryQuery::Issue,
+        GhSearchHistoryQuery::CommitKeywords, GhSearchHistoryQuery::Commit3,
+        GhSearchHistoryQuery::WorkflowRun, GhSearchHistoryQuery::CodeScanningAlert,
+        GhSearchHistoryQuery::DependabotAlert, GhSearchHistoryQuery::Diff,
+    ] row => saturating_usize(row.limit.get()))
 }
 pub(crate) fn path(query: &GhSearchHistoryQuery) -> Option<&str> {
     variant_field!(query, each [GhSearchHistoryQuery::Commit3]

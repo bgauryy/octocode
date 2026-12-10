@@ -327,8 +327,8 @@ fn an_outline_leaves_out_gitignored_files_and_leads_to_them() {
 #[test]
 fn a_file_skipped_as_too_large_to_parse_names_the_text_recovery_once() {
     let root = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     std::fs::write(
         root.0.join("dense.js"),
         format!("var a=[{}];\n", "f(1),".repeat(calls)),

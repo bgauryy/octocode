@@ -14,7 +14,7 @@ use octocode_tools_shared::display_name;
 /// ([`octocode_runtime_base::security::SourceLimits::whole_source`]): every parse is
 /// bounded by its work and the request, not by size. `None` when the file
 /// is larger, or when its parse is estimated to need more memory than the
-/// budget ([`octocode_engine::structural::parse_cost`]): a dense one-line
+/// budget ([`octocode_syntax::structural::parse_cost`]): a dense one-line
 /// file within the byte limit holds as many nodes as a far longer file.
 pub(super) fn read_parse_source(path: &std::path::Path) -> Result<Option<Vec<u8>>, ToolError> {
     use octocode_tools_shared::source::read_bounded;
@@ -23,8 +23,8 @@ pub(super) fn read_parse_source(path: &std::path::Path) -> Result<Option<Vec<u8>
         octocode_runtime_base::security::SourceLimits::REAL.whole_source,
     ) {
         Ok(bytes)
-            if octocode_engine::structural::parse_cost(&bytes)
-                > octocode_engine::structural::parse_budget() =>
+            if octocode_syntax::structural::parse_cost(&bytes)
+                > octocode_syntax::structural::parse_budget() =>
         {
             Ok(None)
         }
@@ -71,13 +71,46 @@ pub(super) fn matched_text<'b>(
     Ok(std::borrow::Cow::Owned(matched.text().to_owned()))
 }
 
+/// The first line of `text` (the text a match reads of the source at `path`,
+/// parsed with the grammar of extension `parser`, else its own) that holds a
+/// syntax error, an `ERROR` node of its grammar; `None` when none is found.
+pub(super) fn first_error_line(
+    text: &str,
+    path: &std::path::Path,
+    parser: Option<&str>,
+) -> Option<u32> {
+    octocode_syntax::structural::search_detailed(
+        text,
+        &path.to_string_lossy(),
+        parser,
+        None,
+        Some(&serde_json::json!({"kind": "ERROR"})),
+    )
+    .matches
+    .iter()
+    .map(|found| found.start_line)
+    .min()
+}
+
+/// The first syntax error line of the file at `path` ([`first_error_line`]),
+/// read as a match reads it.
+pub(super) fn first_error_line_of(path: &std::path::Path) -> Option<u32> {
+    let bytes = read_parse_source(path).ok().flatten()?;
+    let text = matched_text(path, &bytes).ok()?;
+    first_error_line(&text, path, None)
+}
+
 /// The spans of `text`, the admitted text of the source at `path`, a read
 /// of it withholds, each with the placeholder the read shows there: the
 /// source's whole-file judgment, by the pass kept of that text (which the
 /// rows' own judging of the same text takes again).
 fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    #[cfg(test)]
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf());
     let security = octocode_runtime_base::security::ContentSecurity::new();
-    let judged = octocode_tools_shared::judged_rows::judged_text(text, path, &security);
+    let judged = octocode_tools_shared::judged_rows::judged_text_cached_at(text, path, &security);
     judged
         .redaction()
         .map(|(clean, edits)| {
@@ -89,13 +122,30 @@ fn hidden(path: &std::path::Path, text: &str) -> Vec<(std::ops::Range<usize>, St
         .unwrap_or_default()
 }
 
+/// Every source a match read as text (absolute), for the tests that count
+/// the files a page reads.
+#[cfg(test)]
+static READ: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// How many distinct files under `root` a match has read as text.
+#[cfg(test)]
+pub(super) fn files_read_under(root: &std::path::Path) -> usize {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|path| path.starts_with(&root))
+        .count()
+}
+
 /// What astSearch parses of every source: the text a read shows, each
-/// placeholder written over in place ([`octocode_engine::structural::JudgeText`]),
+/// placeholder written over in place ([`octocode_syntax::structural::JudgeText`]),
 /// so a match, a count, a `regex` or `range` constraint, a
 /// `follows`/`precedes` rule, a position or a digest never depends on a
 /// hidden byte or its length: every position counts the text a read shows.
-pub(super) fn judge() -> octocode_engine::structural::TextJudge {
-    octocode_engine::structural::TextJudge(std::sync::Arc::new(hidden))
+pub(super) fn judge() -> octocode_syntax::structural::TextJudge {
+    octocode_syntax::structural::TextJudge(std::sync::Arc::new(hidden))
 }
 
 /// The one error of a source refused as text, whichever reader refused it:
@@ -145,7 +195,7 @@ pub(super) fn admitted<'a>(
 
 /// [`admitted`] as a match reads it ([`judge`]): the text a read shows, with
 /// that shown text when a span was hidden, what the match's texts are
-/// restated from ([`octocode_engine::structural::restore_texts`]). Symbols
+/// restated from ([`octocode_syntax::structural::restore_texts`]). Symbols
 /// and syntax trees read it too, so every operation's positions, ranges and
 /// digests count the shown text.
 pub(super) fn admitted_for_match<'a>(
@@ -209,9 +259,9 @@ pub(super) fn no_source() -> ToolError {
 
 /// The bytes inline source parses from, checked as a file's are: `parser`
 /// names its grammar (no file name does), and its parse fits the memory
-/// budget ([`read_parse_source`]). The contract refuses `includeProvenance`
-/// on a snippet row (`ast-search.content-provenance`): provenance states the
-/// bytes of a file on disk, which a snippet is not.
+/// budget ([`read_parse_source`]). Provenance states the bytes of a file on
+/// disk, which a snippet is not: normalization drops `includeProvenance` from
+/// a snippet row, with a warning, before the row runs.
 pub(super) fn inline_source<'a>(
     content: &'a str,
     parser: Option<&str>,
@@ -223,7 +273,7 @@ pub(super) fn inline_source<'a>(
         ));
     }
     let bytes = content.as_bytes();
-    if octocode_engine::structural::parse_cost(bytes) > octocode_engine::structural::parse_budget()
+    if octocode_syntax::structural::parse_cost(bytes) > octocode_syntax::structural::parse_budget()
     {
         return Err(ToolError::new(ErrorCode::FileTooLarge, TOO_LARGE));
     }

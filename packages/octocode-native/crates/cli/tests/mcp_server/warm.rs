@@ -498,3 +498,91 @@ fn an_mcp_session_and_the_cli_share_one_language_server() {
     assert!(server.finish().success());
     assert!(persistent.stop(), "the test's server is stopped");
 }
+
+/// Regression for MF-03: editing `.octocoderc` mid-session updates the MCP
+/// client's tracked identity on the next call so the warm server caches the new
+/// runtime once instead of entering an infinite per-call build+destroy fallback
+/// loop. Also verifies `--all-pages` uses the warm server for read-only tools.
+#[test]
+fn editing_octocoderc_mid_session_refreshes_warm_identity_and_all_pages_uses_warm_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = Workspace::new();
+    let root = workspace.workspace.clone();
+    std::fs::write(root.join("package.json"), "{}\n").unwrap();
+    std::fs::write(root.join("a.ts"), "export function target() {}\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "needle one\nneedle two\n").unwrap();
+    let pids = root.join("lsp-pids-mf03");
+    let script = root.join("fake-lsp-mf03.js");
+    std::fs::write(&script, recording_server(&pids)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        workspace.home.join("lsp-servers.json"),
+        json!({"languageServers": {".ts": {
+            "command": script.to_string_lossy(), "args": [], "languageId": "typescript"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let lsp_query = json!({"queries": [{
+        "operation": "definition", "path": root.join("a.ts").to_string_lossy(),
+        "symbolName": "target", "line": 1}]});
+    let node = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .find(|dir| dir.join("node").is_file())
+        .expect("node on the test's PATH");
+    let path = format!("/usr/bin:/bin:{}", node.display());
+    let persistent = workspace.persistent_cli();
+    let mut server = Server::start_persistent(&persistent, &[("PATH", &path)]);
+    initialize(&mut server);
+
+    let first = server.request(
+        "tools/call",
+        json!({"name": "lspSearch", "arguments": lsp_query}),
+    );
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let warm_pids_before = persistent.server_pids();
+    assert_eq!(warm_pids_before.len(), 1, "one warm daemon running");
+
+    // Edit workspace `.octocoderc` mid-session with a setting proven to change
+    // `call_identity`: without MF-03's refresh, the daemon rejects the stale
+    // identity with `fallback` and the MCP process spawns a second LSP server!
+    let rc_dir = root.join(".octocode");
+    std::fs::create_dir_all(&rc_dir).unwrap();
+    std::fs::write(rc_dir.join(".octocoderc"), r#"{"lsp":{"prewarm":"off"}}"#).unwrap();
+
+    for _ in 0..3 {
+        let after = server.request(
+            "tools/call",
+            json!({"name": "lspSearch", "arguments": lsp_query}),
+        );
+        assert_eq!(after["result"]["isError"], false, "{after}");
+    }
+    assert_eq!(
+        persistent.server_pids(),
+        warm_pids_before,
+        "same warm daemon served post-edit calls"
+    );
+    let started = std::fs::read_to_string(&pids).expect("lsp pids");
+    assert_eq!(
+        started.lines().count(),
+        1,
+        "warm daemon's shared LSP pool stayed at 1 process across .octocoderc edit (no cold fallback storm): {started}"
+    );
+
+    // `--all-pages` on a read-only tool (`lspSearch`) also reuses the warm server's LSP pool!
+    let all_pages_cli = persistent
+        .cli()
+        .env("PATH", &path)
+        .args(["lspSearch", &lsp_query.to_string(), "--all-pages", "--json"])
+        .output()
+        .expect("lspSearch --all-pages");
+    assert_eq!(all_pages_cli.status.code(), Some(0), "{all_pages_cli:?}");
+    let started_after_all_pages = std::fs::read_to_string(&pids).expect("lsp pids");
+    assert_eq!(
+        started_after_all_pages.lines().count(),
+        1,
+        "--all-pages reused the warm server's LSP process instead of cold-spawning: {started_after_all_pages}"
+    );
+
+    assert!(server.finish().success());
+    assert!(persistent.stop(), "the test's server is stopped");
+}

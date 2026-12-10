@@ -126,7 +126,7 @@ fn a_field_at_another_value_stays_as_sent_and_names_the_saved_value() {
 /// validation refuses.
 #[test]
 fn a_private_field_beside_a_cursor_is_never_compared() {
-    for (tool, private) in [("ghSearchRepo", "page"), ("localSearch", "snapshot")] {
+    for (tool, private) in [("ghSearchRepo", "rowOffset"), ("localSearch", "snapshot")] {
         let id = ToolId::from_name(tool).expect("a tool");
         assert!(
             crate::contracts::state_fields(id).contains(private),
@@ -199,5 +199,27 @@ fn a_page_size_keeps_its_note_and_other_request_fields_stay() {
     assert!(
         matches!(&read, BesideCursor::Holds(holds) if holds.contains("`operation`")),
         "{read:?}"
+    );
+}
+
+/// The brief beside a cursor is the continuing call's own: it passes as
+/// sent, compared with nothing, and the call validates.
+#[test]
+fn a_brief_beside_a_cursor_passes_as_sent() {
+    let saved = json!({"queries": [{"path": ".", "matchString": ["x"]}]});
+    let sent = json!({"cursor": "issued", "mainGoal": "g", "reasoning": "r"});
+    let (input, read) = against("localSearch", &sent, &saved);
+    assert_eq!(read, BesideCursor::AsSent);
+    assert_eq!(input, sent);
+    crate::contracts::validate("localSearch", input).expect("a cursor with a brief is valid");
+    let sent = json!({"cursor": "issued", "mainGoal": "g", "path": "."});
+    let (input, read) = against("localSearch", &sent, &saved);
+    assert_eq!(input["mainGoal"], "g", "{input}");
+    let BesideCursor::Held(notes) = read else {
+        panic!("a query field at its saved value is held: {read:?}");
+    };
+    assert!(
+        notes.iter().all(|note| !note.contains("mainGoal")),
+        "{notes:?}"
     );
 }

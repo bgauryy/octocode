@@ -1,7 +1,7 @@
 //! A scan read across an edit, window by window (`next.expandScan`): every
 //! surviving file exactly once, or `staleSnapshot` with its restart. `scanOffset`
 //! is a count of candidates, so a window pins the candidates before it.
-use crate::ast_search::test_rows::run;
+use crate::ast_search::test_rows::{run, run_window};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::test_support::Fixture;
 use serde_json::{Value, json};
@@ -62,7 +62,7 @@ fn walk(root: &Fixture, query: Value, edits_after: usize, edit: impl FnOnce()) -
         if is_stale(&out) {
             let restart = &out["related"][0]["input"]["queries"][0];
             assert!(restart.is_object(), "{out}");
-            for cursor in ["scanOffset", "snapshot", "page"] {
+            for cursor in ["scanOffset", "snapshot", "page", "rowOffset"] {
                 assert!(restart.get(cursor).is_none(), "{cursor}: {out}");
             }
             return Ended::Stale;
@@ -225,19 +225,21 @@ fn an_edit_of_an_earlier_window_restarts_a_later_page() {
     root.write("b.rs", SOURCE);
     root.write("c.rs", format!("{SOURCE}{SOURCE}"));
     root.write("d.rs", SOURCE);
-    let row = json!({"operation":"match","path":root.0,"parser":"rust","limit":1,"rule":{"pattern":"pub fn source() {}"}});
+    let row = json!({"operation":"match","path":root.0,"parser":"rust","rule":{"pattern":"pub fn source() {}"}});
     let _window = super::test_window(2);
+    // Pages of one row each (a one-char window).
+    let page = |query: Value| run_window(&root.0, query, 1);
     // First window: `b.rs`, its one page; the next page is the next window's.
-    let first = run(&root.0, row).expect("page 1");
+    let first = page(row).expect("page 1");
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
     assert!(next.get("scanOffset").is_some(), "{first}");
     // Second window, first page.
-    let second = run(&root.0, next).expect("window 2 page 1");
+    let second = page(next).expect("window 2 page 1");
     assert!(!is_stale(&second), "{second}");
     let next = second["next"]["nextPage"]["input"]["queries"][0].clone();
     assert!(next.is_object(), "{second}");
     std::thread::sleep(Duration::from_millis(20));
     root.write("b.rs", "pub fn source() {}\npub fn other() {}\n");
-    let third = run(&root.0, next).expect("window 2 page 2");
+    let third = page(next).expect("window 2 page 2");
     assert!(is_stale(&third), "{third}");
 }

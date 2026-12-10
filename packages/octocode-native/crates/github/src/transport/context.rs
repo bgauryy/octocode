@@ -93,9 +93,9 @@ impl RequestContext {
     /// cooldown, a `retry-after`): latency the provider did not cause. Routine
     /// spacing between starts is how every request is sent, not news to the
     /// caller: it is left out. Empty when no limit held it.
-    pub fn client_waits(&self) -> Vec<octocode_contract_base::ClientWait> {
+    pub fn client_waits(&self) -> Vec<crate::ClientWait> {
         let mut waits = self.waits.summed();
-        waits.retain(|wait| wait.kind != octocode_contract_base::ClientWaitKind::Spacing);
+        waits.retain(|wait| wait.kind != crate::ClientWaitKind::Spacing);
         waits
     }
 
@@ -142,19 +142,18 @@ impl RequestContext {
         );
     }
 
-    /// When the oldest answer this request reused without asking its origin
+    /// When the oldest answer this request used without asking its origin
     /// was observed (milliseconds since the Unix epoch): what it may not show.
+    /// Only the answers this request itself used count, replayed ones
+    /// included: what else the continuation it resumes holds states its own.
     pub fn reused_since(&self) -> Option<u64> {
-        self.journal.note(REUSED_SINCE)?.parse().ok()
+        self.journal.reused_since()
     }
 
-    /// Remember that an answer observed at `observed_ms` was reused unasked.
-    pub(super) fn record_reused(&self, observed_ms: u64) {
-        let oldest = self
-            .reused_since()
-            .map_or(observed_ms, |known| known.min(observed_ms));
-        self.journal
-            .set_note(REUSED_SINCE.to_owned(), oldest.to_string());
+    /// Remember that the answer to `request` (a request key), observed at
+    /// `observed_ms`, was reused unasked.
+    pub(super) fn record_reused(&self, request: &str, observed_ms: u64) {
+        self.journal.record_reused(request, observed_ms);
     }
 
     /// The listing route this request found for `owner`'s repositories.
@@ -332,12 +331,22 @@ impl RequestContext {
     /// The held not-found answers whose commit has since been proven: GitHub
     /// returned it, or answered a contents read at it with a plain
     /// `Not Found` (no "No commit found") while its repository answered.
+    /// Either proves the commit for every miss held at it, the tree a file
+    /// read asked beside its contents among them.
     pub(super) fn take_proved_missing(&self) -> Vec<super::route::Missing> {
         let held = std::mem::take(&mut *lock(&self.missing));
-        let (proved, waiting): (Vec<_>, Vec<_>) = held.into_iter().partition(|missing| {
-            self.commit_proven(&missing.commit)
-                || (missing.commit.contents && self.answered_for(&missing.url))
-        });
+        for missing in &held {
+            if missing.commit.contents && self.answered_for(&missing.url) {
+                let commit = (
+                    missing.commit.repository.clone(),
+                    missing.commit.sha.clone(),
+                );
+                lock(&self.proven).insert(commit);
+            }
+        }
+        let (proved, waiting): (Vec<_>, Vec<_>) = held
+            .into_iter()
+            .partition(|missing| self.commit_proven(&missing.commit));
         lock(&self.missing).extend(waiting);
         proved
     }
@@ -354,9 +363,6 @@ impl RequestContext {
         Ok(self.budget.check()?)
     }
 }
-
-/// The request fact naming when a reused answer was observed.
-const REUSED_SINCE: &str = "reusedSince";
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

@@ -230,7 +230,7 @@ async fn connections_that_ask_nothing_do_not_keep_a_server_alive() {
             };
             tokio::select! {
                 left = server => left.expect("server"),
-                () = probing => unreachable!("probing never ends"),
+                () = probing => panic!("probing never ends"),
                 () = tokio::time::sleep(Duration::from_secs(5)) => {
                     panic!("probes kept an idle server alive");
                 }
@@ -278,6 +278,54 @@ async fn a_stopped_server_finishes_the_calls_it_took() {
         })
         .await;
     shut_down(&daemon).await;
+}
+
+/// A server whose socket file is gone, or replaced by another file, can
+/// never be asked again: no client reaches it. It leaves at its next check,
+/// as on a stop request, even with a call in flight (which finishes), and
+/// does not live out its idle expiry holding its language servers. A
+/// replacing file is not removed on the way out.
+#[tokio::test]
+async fn a_server_whose_socket_is_gone_or_replaced_leaves() {
+    for replaced in [false, true] {
+        let fixture = Fixture::new();
+        let slow = fixture.slow_dir();
+        let socket = fixture.home.path().join("serve-lost.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let daemon = std::rc::Rc::new(Daemon::with_build(socket.clone(), slow_build));
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (server_daemon, server_left) =
+                    (std::rc::Rc::clone(&daemon), std::rc::Rc::clone(&left));
+                let server = tokio::task::spawn_local(async move {
+                    serve_on(listener, &server_daemon, Duration::from_millis(300), || {
+                        server_left.set(true);
+                    })
+                    .await;
+                });
+                let input =
+                    json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+                let (taken, ()) = tokio::join!(
+                    fixture.ask(&socket, &slow, "localSearch", &input, true),
+                    async {
+                        // A call in flight keeps an idle server running.
+                        until("started the slow build", || slow_builds(&slow) == 1).await;
+                        std::fs::remove_file(&socket).expect("unlink the socket");
+                        if replaced {
+                            std::fs::write(&socket, "another file\n").expect("replace");
+                        }
+                        until("left once its socket was gone", || left.get()).await;
+                        finish_slow_builds(&slow);
+                    },
+                );
+                assert_eq!(taken.expect("taken call").printed.exit, 0);
+                server.await.expect("server");
+            })
+            .await;
+        shut_down(&daemon).await;
+        assert_eq!(socket.exists(), replaced, "replaced: {replaced}");
+    }
 }
 
 #[tokio::test]
@@ -389,7 +437,11 @@ async fn an_mcp_request_is_its_own_runtime_with_mcp_policy_and_bytes() {
                 .ask_mcp(&socket, &cwd, "localSearch", &input)
                 .await
                 .expect("served");
-            assert_eq!(served["mcp"]["text"], json!(expected), "the bytes");
+            assert_eq!(
+                served["mcp"]["raw"],
+                serde_json::from_str::<Value>(&expected).expect("json"),
+                "the unescaped JSON payload"
+            );
             assert_eq!(served["mcp"]["isError"], false);
             // The CLI of that directory is another runtime on the server.
             fixture
@@ -406,7 +458,11 @@ async fn an_mcp_request_is_its_own_runtime_with_mcp_policy_and_bytes() {
                 .await
                 .expect("served");
             assert_eq!(served["mcp"]["isError"], true, "{served}");
-            assert_eq!(served["mcp"]["text"], json!(refused), "the same refusal");
+            assert_eq!(
+                served["mcp"]["raw"],
+                serde_json::from_str::<Value>(&refused).expect("json"),
+                "the same refusal"
+            );
             let cli = fixture
                 .ask(&socket, &cwd, "localSearch", &input, true)
                 .await
@@ -474,6 +530,172 @@ async fn an_mcp_request_is_answered_in_the_sessions_result_format() {
                 .expect("served");
             assert_eq!(served["mcp"]["text"], json!(expected.text), "the bytes");
             assert_eq!(served["mcp"]["isError"], json!(expected.is_error));
+            server.await.expect("server");
+        })
+        .await;
+    shut_down(&daemon).await;
+}
+
+/// Evicting an in-flight runtime on a `current_thread` reactor must suspend on
+/// `Notify` (`0%` CPU spin, reactor parks immediately) instead of spinning in a
+/// `yield_now().await` loop.
+#[test]
+fn evicting_an_active_runtime_parks_the_reactor_without_spinning() {
+    let fixture = Fixture::new();
+    let socket = fixture.home.path().join("evict.sock");
+    let park_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (parked_tx, parked_rx) = tokio::sync::oneshot::channel::<()>();
+    let parked_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(parked_tx)));
+
+    let parks_for_hook = std::sync::Arc::clone(&park_count);
+    let tx_for_hook = std::sync::Arc::clone(&parked_tx);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_park(move || {
+            parks_for_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(tx) = tx_for_hook.lock().expect("park lock").take() {
+                let _ = tx.send(());
+            }
+        })
+        .build()
+        .expect("current_thread runtime");
+
+    rt.block_on(async {
+        let daemon = Daemon::new(socket);
+        daemon.runtimes.borrow_mut().cap = 1;
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let env = served_env(fixture.env.clone());
+                let dir_a = fixture.dir("a");
+                let dir_b = fixture.dir("b");
+                let id_a = fixture.identity(&dir_a);
+                let id_b = fixture.identity(&dir_b);
+
+                let active_a = daemon
+                    .runtime_for(Surface::Cli, &dir_a, env.clone(), &id_a)
+                    .await
+                    .expect("runtime a");
+                let managed_a = std::sync::Arc::clone(active_a.managed());
+                // Evict `dir_a` while `active_a` is still held in flight.
+                let active_b = daemon
+                    .runtime_for(Surface::Cli, &dir_b, env, &id_b)
+                    .await
+                    .expect("runtime b");
+
+                // Clear any parks from `spawn_blocking` during runtime build, then arm
+                // the oneshot so `parked_rx` resolves ONLY if the reactor can park
+                // while `active_a` is still alive. A `yield_now()` spin loop keeps the
+                // ready queue non-empty forever so the reactor never parks.
+                park_count.store(0, std::sync::atomic::Ordering::SeqCst);
+                let (fresh_tx, fresh_rx) = tokio::sync::oneshot::channel::<()>();
+                *parked_tx.lock().expect("park lock") = Some(fresh_tx);
+                drop(parked_rx);
+
+                tokio::time::timeout(Duration::from_millis(150), fresh_rx)
+                    .await
+                    .expect("eviction drain spun on yield_now() instead of parking on Notify")
+                    .expect("parked signal");
+                assert!(park_count.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+                assert_eq!(
+                    managed_a.drain_polls(),
+                    1,
+                    "active eviction drain must poll Notify once and suspend without spinning"
+                );
+
+                drop(active_a);
+                drop(active_b);
+                shut_down(&daemon).await;
+                assert!(
+                    managed_a.drain_polls() <= 2,
+                    "eviction drain must complete in <= 2 poll wakeups, got {}",
+                    managed_a.drain_polls()
+                );
+            })
+            .await;
+    });
+}
+
+/// Hot-path requests debounce `touch` and `server_socket_count` over a `15s`
+/// monotonic window instead of invoking synchronous `utimes` + `read_dir` on
+/// every request.
+#[tokio::test]
+async fn request_socket_metadata_syscalls_are_debounced_until_refresh_window() {
+    thread_local! {
+        static CLOCK_OFFSET: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+        static BASE_INSTANT: std::cell::OnceCell<std::time::Instant> = const { std::cell::OnceCell::new() };
+        static SYSCALLS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    fn fake_now() -> std::time::Instant {
+        let base = BASE_INSTANT.with(|cell| *cell.get_or_init(std::time::Instant::now));
+        base + CLOCK_OFFSET.with(std::cell::Cell::get)
+    }
+    fn fake_touch(_socket: &Path) {
+        SYSCALLS.with(|c| {
+            let (touches, counts) = c.get();
+            c.set((touches + 1, counts));
+        });
+    }
+    fn fake_count(dir: &Path) -> usize {
+        SYSCALLS.with(|c| {
+            let (touches, counts) = c.get();
+            c.set((touches, counts + 1));
+        });
+        server_socket_count(dir)
+    }
+
+    CLOCK_OFFSET.with(|c| c.set(Duration::ZERO));
+    SYSCALLS.with(|c| c.set((0, 0)));
+
+    let fixture = Fixture::new();
+    let socket = fixture.home.path().join("serve-debounce.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::rc::Rc::new(Daemon::with_build_and_ops(
+        socket.clone(),
+        octocode_native::runtime::ToolRuntime::from_host_with_lsp_pool,
+        SocketOps {
+            now: fake_now,
+            touch: fake_touch,
+            socket_count: fake_count,
+        },
+    ));
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let server_daemon = std::rc::Rc::clone(&daemon);
+            let server = tokio::task::spawn_local(async move {
+                serve_on(listener, &server_daemon, Duration::from_millis(300), || {}).await;
+            });
+            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let cwd = fixture.dir("a");
+
+            for step in 0..10u64 {
+                CLOCK_OFFSET.with(|c| c.set(Duration::from_secs(step)));
+                let reply = fixture
+                    .ask(&socket, &cwd, "localSearch", &input, true)
+                    .await
+                    .expect("served");
+                assert_eq!(reply.printed.exit, 0);
+            }
+            assert_eq!(
+                SYSCALLS.with(std::cell::Cell::get),
+                (1, 1),
+                "10 requests inside 15s window should refresh socket metadata once"
+            );
+
+            // Advance monotonic clock to 15s: next request must refresh again.
+            CLOCK_OFFSET.with(|c| c.set(Duration::from_secs(15)));
+            fixture
+                .ask(&socket, &cwd, "localSearch", &input, true)
+                .await
+                .expect("served after window");
+            assert_eq!(
+                SYSCALLS.with(std::cell::Cell::get),
+                (2, 2),
+                "request at +15s refreshes socket metadata again"
+            );
+
+            stop_in(socket.parent().expect("dir"));
             server.await.expect("server");
         })
         .await;

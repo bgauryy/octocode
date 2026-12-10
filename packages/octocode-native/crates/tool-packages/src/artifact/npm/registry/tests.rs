@@ -15,8 +15,8 @@ fn npm_query(registry: Option<&str>) -> ArtifactSearchQuery {
 /// page URL is; only the setting its message names permits the host.
 const REFUSED: ErrorCode = ErrorCode::SecurityValidationFailed;
 
-#[test]
-fn a_refused_registry_host_is_a_refusal_not_an_input_to_correct() {
+#[tokio::test]
+async fn a_refused_registry_host_is_a_refusal_not_an_input_to_correct() {
     use octocode_runtime_base::id::error_codes::{ErrorClass, class};
     assert_eq!(class(REFUSED), ErrorClass::Refused);
     let error = validate_registry(
@@ -24,25 +24,28 @@ fn a_refused_registry_host_is_a_refusal_not_an_input_to_correct() {
         &test_registry("http://localhost:4873/"),
         false,
     )
+    .await
     .expect_err("refused");
     assert_eq!(class(error.code), ErrorClass::Refused, "{}", error.message);
 }
 
-#[test]
-fn rejects_link_local_metadata_registry() {
+#[tokio::test]
+async fn rejects_link_local_metadata_registry() {
     let registry = test_registry("http://169.254.169.254");
     let query = npm_query(Some("http://169.254.169.254"));
-    let err = validate_registry(&query, &registry, false).expect_err("must reject link-local host");
+    let err = validate_registry(&query, &registry, false)
+        .await
+        .expect_err("must reject link-local host");
     // The opt-in escape hatch permits the same host.
-    assert!(validate_registry(&query, &registry, true).is_ok());
+    assert!(validate_registry(&query, &registry, true).await.is_ok());
     assert_eq!(err.code, REFUSED);
 }
 
 /// A custom registry is held to the shared outbound-address policy
 /// ([`octocode_runtime_base::policy::network::is_public`]): an address that is internal,
 /// reserved, or tunnels one is refused, as a literal host or a DNS answer.
-#[test]
-fn a_registry_must_resolve_to_a_public_address() {
+#[tokio::test]
+async fn a_registry_must_resolve_to_a_public_address() {
     for internal in [
         "127.0.0.1",
         "10.0.0.5",
@@ -56,8 +59,9 @@ fn a_registry_must_resolve_to_a_public_address() {
         "[2002:c0a8:101::1]",
     ] {
         let url = format!("https://{internal}/");
-        let error =
-            validate_registry(&npm_query(Some(&url)), &test_registry(&url), false).expect_err(&url);
+        let error = validate_registry(&npm_query(Some(&url)), &test_registry(&url), false)
+            .await
+            .expect_err(&url);
         assert_eq!(error.code, REFUSED, "{url}");
         let ip = internal.trim_matches(['[', ']']).parse().expect("address");
         assert!(
@@ -66,23 +70,32 @@ fn a_registry_must_resolve_to_a_public_address() {
         );
     }
     let public = "https://104.16.0.1/";
-    assert!(validate_registry(&npm_query(Some(public)), &test_registry(public), false).is_ok());
+    assert!(
+        validate_registry(&npm_query(Some(public)), &test_registry(public), false)
+            .await
+            .is_ok()
+    );
 }
 
 /// `localhost` names are refused by name, before DNS: a resolver may map
 /// a `*.localhost` name anywhere (RFC 6761 only says it should not).
-#[test]
-fn a_registry_named_localhost_is_refused_without_resolving_it() {
+#[tokio::test]
+async fn a_registry_named_localhost_is_refused_without_resolving_it() {
     for url in [
         "http://localhost:4873/",
         "https://LOCALHOST./",
         "http://verdaccio.localhost/",
         "https://a.localhost./",
     ] {
-        let error =
-            validate_registry(&npm_query(Some(url)), &test_registry(url), false).expect_err(url);
+        let error = validate_registry(&npm_query(Some(url)), &test_registry(url), false)
+            .await
+            .expect_err(url);
         assert_eq!(error.code, REFUSED, "{url}");
-        assert!(validate_registry(&npm_query(Some(url)), &test_registry(url), true).is_ok());
+        assert!(
+            validate_registry(&npm_query(Some(url)), &test_registry(url), true)
+                .await
+                .is_ok()
+        );
     }
 }
 
@@ -90,13 +103,15 @@ fn a_registry_named_localhost_is_refused_without_resolving_it() {
 /// the same refusal whether the name does not resolve (RFC 6761: `.invalid`
 /// never does) or names a private address, so a caller cannot map an
 /// internal network through it.
-#[test]
-fn an_unresolvable_or_private_registry_gets_one_refusal_naming_the_host() {
-    let refusal = |url: &str| {
-        validate_registry(&npm_query(Some(url)), &test_registry(url), false).expect_err(url)
-    };
-    let unresolvable = refusal("https://registry.example.invalid/");
-    let private = refusal("https://10.0.0.5/");
+#[tokio::test]
+async fn an_unresolvable_or_private_registry_gets_one_refusal_naming_the_host() {
+    async fn refusal(url: &str) -> crate::artifact::ArtifactError {
+        validate_registry(&npm_query(Some(url)), &test_registry(url), false)
+            .await
+            .expect_err(url)
+    }
+    let unresolvable = refusal("https://registry.example.invalid/").await;
+    let private = refusal("https://10.0.0.5/").await;
     for (error, host) in [
         (&unresolvable, "registry.example.invalid"),
         (&private, "10.0.0.5"),

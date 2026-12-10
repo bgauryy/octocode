@@ -307,7 +307,11 @@ test('--provider: reranks the best rows by the provider answer; with no provider
     const resources = Object.fromEntries(Array.from({ length: n }, (_, i) => [`r${i + 1}`, { answers: { answers: { score: i === n - 1 ? 3 : 0 } }, usage: { calls: 1 } }]));
     return { results: [{ data: { model: 'test-model', resources } }] };
   }, cache());
-  assert.equal(args0(request).mainGoal, 'Code search: send request');
+  // The brief is the call's, stated once beside queries; no row holds it.
+  assert.equal(request.mainGoal, 'Code search: send request');
+  assert.match(request.reasoning, /^Rerank/);
+  assert.equal(args0(request).mainGoal, undefined);
+  assert.equal(args0(request).reasoning, undefined);
   assert.equal(Object.keys(args0(request).resources).length, n);
   assert.equal(reranked.rows.length, asked.rows.length);
   const moved = reranked.rows.find(r => r.movedFrom === n);

@@ -8,16 +8,17 @@ use super::inventory::file_page_size;
 use super::patch_hop::{DiffCursors, attach_diff_continuations, commit_query};
 use super::util::{str_at, string};
 use super::window::{
-    COMMIT_FILE_BATCH, MAX_COMMIT_FILE_BATCHES, WindowSpec, commit_file_items, load_window_with,
+    COMMIT_FILE_BATCH, MAX_COMMIT_FILE_BATCHES, WindowSpec, commit_file_items, fit_patches,
+    load_window_with,
 };
 use super::{HistoryItemRequest, ItemOperation, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
+use crate::gh_shared::commit::commit_pull_request;
+use crate::gh_shared::dates::utc_date;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::response::paging::push_warnings;
 use octocode_runtime_base::response::result::{ToolData, remove_nulls};
-use octocode_tools_shared::gh_shared::commit::commit_pull_request;
-use octocode_tools_shared::gh_shared::dates::utc_date;
 use serde_json::{Value, json};
 
 pub(super) async fn commit(
@@ -94,103 +95,117 @@ pub(super) async fn commit(
         && !gh_get_history_item_query::has_file_filter(query)
         && gh_get_history_item_query::match_strings(query).is_none();
     // A walk states the commit once, on its first page: a later file page
-    // or patch window names the commit and carries its rows.
+    // or patch window names the commit and carries its rows. A read that
+    // names its sections asks for them alone: it names the commit beside
+    // them, never the summary's facts.
     let read = if !first_page(query) {
         Header::Continuation
     } else if summary {
         Header::Summary
+    } else if gh_get_history_item_query::has_sections(query) {
+        Header::Named
     } else {
         Header::Section
     };
     let continued = read == Header::Continuation;
-    let mut out = commit_header(&commit, reference, read, listed);
-    // The files read so far are a floor until the list is read whole, and
-    // GitHub's cap ends it early: a count is stated only when exact, and the
-    // cap is said in words where it is reached. A later page states the
-    // count only when the first could not: the list spans provider batches.
-    let exact = state.exhausted && !state.capped;
-    if (!exact || (continued && listed <= COMMIT_FILE_BATCH))
-        && let Some(fields) = out.as_object_mut()
-    {
-        fields.remove("changedFileCount");
-    }
-    if state.capped {
-        push_warnings(
-            &mut out,
-            [format!(
-                "GitHub lists at most {} changed files of a commit and ends the list there: files past them are not listed, so no file count is stated.",
-                super::window::MAX_COMMIT_FILE_BATCHES * super::window::COMMIT_FILE_BATCH
-            )],
-        );
-    }
-    if !continued {
-        out["pullRequest"] = json!(commit_pull_request(
-            commit.message,
-            gh_get_history_item_query::owner(query),
-            gh_get_history_item_query::repo(query),
-        ));
-    }
-    // A filter that left no file is an empty answer, not a bare `files: []`:
-    // the row says so and its leads show.
-    let scope_removed_all = unmatched.is_some();
-    push_warnings(&mut out, unmatched);
-    let page = if summary && !continued {
-        // The summary lists no file: `changedFileCount` states how many
-        // there are (when the count is exact) and `next.files` opens the
-        // list from its first page.
-        // A single supplied patch can be opened directly at this commit.
-        // The provider may omit a binary patch or withhold a renamed path.
-        if exact
-            && let [file] = loaded.items.as_slice()
-            && file
-                .get("patch")
-                .and_then(Value::as_str)
-                .is_some_and(|text| !text.is_empty())
-            && let Some(path) = file.get("filename").and_then(Value::as_str)
-            && !query.withheld_text(path, file.get("previous_filename").and_then(Value::as_str))
+    // The row's patch window fits its share as the row publishes: shaping
+    // the loaded page again costs no request.
+    let out = fit_patches(query, |query| {
+        let mut out = commit_header(&commit, reference, read, listed);
+        // The patches a sections read shows number their removed lines on
+        // the parent's side: the parents are what cites them.
+        if read == Header::Named && query.include_diff() {
+            out["parentCommitShas"] = json!(commit.parents());
+        }
+        // The files read so far are a floor until the list is read whole, and
+        // GitHub's cap ends it early: a count is stated only when exact, and the
+        // cap is said in words where it is reached. A later page states the
+        // count only when the first could not: the list spans provider batches.
+        let exact = state.exhausted && !state.capped;
+        if (!exact || (continued && listed <= COMMIT_FILE_BATCH))
+            && let Some(fields) = out.as_object_mut()
         {
-            let mut patch = commit_query(query, &commit.sha);
-            patch["sections"] = json!(["patches"]);
-            if let Some(call) = super::pr_menu::continuation(patch) {
-                octocode_runtime_base::response::collection::insert_walk(
-                    &mut out["next"],
-                    octocode_runtime_base::id::ToolId::GhGetHistoryItem,
-                    Some("patches"),
-                    call,
-                );
+            fields.remove("changedFileCount");
+        }
+        if state.capped {
+            push_warnings(
+                &mut out,
+                [format!(
+                    "GitHub lists at most {} changed files of a commit and ends the list there: files past them are not listed, so no file count is stated.",
+                    super::window::MAX_COMMIT_FILE_BATCHES * super::window::COMMIT_FILE_BATCH
+                )],
+            );
+        }
+        if read.states_commit() {
+            out["pullRequest"] = json!(commit_pull_request(
+                commit.message,
+                gh_get_history_item_query::owner(query),
+                gh_get_history_item_query::repo(query),
+            ));
+        }
+        // A filter that left no file is an empty answer, not a bare `files: []`:
+        // the row says so and its leads show.
+        let scope_removed_all = unmatched.is_some();
+        push_warnings(&mut out, unmatched.clone());
+        let page = if summary && !continued {
+            // The summary lists no file: `changedFileCount` states how many
+            // there are (when the count is exact) and `next.files` opens the
+            // list from its first page.
+            // A single supplied patch can be opened directly at this commit.
+            // The provider may omit a binary patch or withhold a renamed path.
+            if exact
+                && let [file] = loaded.items.as_slice()
+                && file
+                    .get("patch")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+                && let Some(path) = file.get("filename").and_then(Value::as_str)
+                && !query.withheld_text(path, file.get("previous_filename").and_then(Value::as_str))
+            {
+                let mut patch = commit_query(query, &commit.sha);
+                patch["sections"] = json!(["patches"]);
+                if let Some(call) = super::pr_menu::continuation(patch) {
+                    octocode_runtime_base::response::collection::insert_walk(
+                        &mut out["next"],
+                        octocode_runtime_base::id::ToolId::GhGetHistoryItem,
+                        Some("patches"),
+                        call,
+                    );
+                }
             }
+            FilePage {
+                cursors: DiffCursors {
+                    file_page: (listed > 0).then_some(1),
+                    ..DiffCursors::default()
+                },
+                side_reads: Vec::new(),
+                without_match: None,
+            }
+        } else {
+            let files = filter.page(loaded.items.clone(), state, query, query.include_diff());
+            commit_file_page(&mut out, files, query, &commit)
+        };
+        attach_diff_continuations(
+            &mut out,
+            query,
+            ItemOperation::Commit,
+            Some(&commit.sha),
+            page.cursors,
+        );
+        if scope_removed_all {
+            out["status"] = json!("empty");
         }
-        FilePage {
-            cursors: DiffCursors {
-                file_page: (listed > 0).then_some(1),
-                ..DiffCursors::default()
-            },
-            side_reads: Vec::new(),
-            without_match: None,
+        let leads = commit_leads(query, &commit, page, read);
+        // Which pull request merged the commit is the next fact a reader needs:
+        // when the message names none, the warning says so beside its search,
+        // which the row needs ([`find_pull_request`]).
+        if leads.iter().any(|(name, _)| name == FIND_PULL_REQUEST) {
+            push_warnings(&mut out, [no_pull_request_named(commit.message)]);
         }
-    } else {
-        let files = filter.page(loaded.items, state, query, query.include_diff());
-        commit_file_page(&mut out, files, query, &commit)
-    };
-    attach_diff_continuations(
-        &mut out,
-        query,
-        ItemOperation::Commit,
-        Some(&commit.sha),
-        page.cursors,
-    );
-    if scope_removed_all {
-        out["status"] = json!("empty");
-    }
-    let leads = commit_leads(query, &commit, page, continued);
-    // Which pull request merged the commit is the next fact a reader needs:
-    // when the message names none, the warning says so beside its search,
-    // which the row needs ([`find_pull_request`]).
-    if leads.iter().any(|(name, _)| name == FIND_PULL_REQUEST) {
-        push_warnings(&mut out, [no_pull_request_named(commit.message)]);
-    }
-    lead_first(&mut out, leads);
-    remove_nulls(&mut out);
+        lead_first(&mut out, leads);
+        remove_nulls(&mut out);
+        Ok::<_, ProviderError>(out)
+    })?;
     Ok(ToolData::from(out))
 }
 
@@ -204,6 +219,17 @@ struct CommitFacts<'a> {
 }
 
 impl<'a> CommitFacts<'a> {
+    /// Every parent's SHA, first parent first: a merge's old sides.
+    fn parents(&self) -> Vec<String> {
+        self.raw
+            .get("parents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|parent| str_at(parent, "/sha").map(str::to_owned))
+            .collect()
+    }
+
     fn of(raw: &'a Value) -> Self {
         let message = str_at(raw, "/commit/message").unwrap_or("");
         Self {
@@ -223,26 +249,39 @@ impl<'a> CommitFacts<'a> {
 enum Header {
     /// No section asked: the commit whole, with who wrote and committed it.
     Summary,
-    /// The first page of a files or patches read.
+    /// The first page of a files or patches read a file filter or a
+    /// literal asked for, naming no section.
     Section,
+    /// The first page of a read naming its sections: what they ask for,
+    /// beside the commit's SHA and its file count (and, beside patches,
+    /// the parents whose side numbers a removed line).
+    Named,
     /// A later file page or patch window of a walk: the first page stated
     /// the commit, so this one only names it.
     Continuation,
+}
+
+impl Header {
+    /// Whether the page states the commit itself (message, people,
+    /// parents, line counts, pull request), not only names it.
+    fn states_commit(self) -> bool {
+        matches!(self, Self::Summary | Self::Section)
+    }
 }
 
 /// The commit row before its files. A summary read (no `sections`) is the
 /// commit whole: its message, who wrote and committed it and its parents. A
 /// section read's first page answers with its files or patches: the row
 /// names the commit by its SHA and whole message (issue and pull request
-/// references live past the first line) and dates it (the author's login,
-/// else name, and date). Both keep the upstream parent SHAs: they identify
+/// references live past the first line) and dates it (the author, whole,
+/// and the date). Both keep the upstream parent SHAs: they identify
 /// the old source of a patch, including every parent of a merge, and the
-/// commit's own line counts. A continuation page states none of it again:
-/// it names the commit (`ref`, `commitSha`) and counts its files when the
-/// first page could not.
+/// commit's own line counts. A read naming its sections and a continuation
+/// page state none of it: they name the commit (`ref`, `commitSha`) and
+/// count its files (a continuation only when the first page could not).
 fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed: usize) -> Value {
     let raw = commit.raw;
-    if read == Header::Continuation {
+    if !read.states_commit() {
         let mut out = json!({"ref":reference,"commitSha":commit.sha,"changedFileCount":listed});
         if reference.eq_ignore_ascii_case(&commit.sha)
             && let Some(fields) = out.as_object_mut()
@@ -251,20 +290,16 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
         }
         return out;
     }
-    let summary = read == Header::Summary;
     let author = identity(raw, "author");
     let committer = committer(raw, &author);
-    let parents = raw.get("parents").and_then(Value::as_array).map(|parents| {
-        parents
-            .iter()
-            .filter_map(|parent| str_at(parent, "/sha").map(str::to_owned))
-            .collect::<Vec<_>>()
-    });
+    let parents = raw.get("parents").is_some().then(|| commit.parents());
     let mut out = json!({
         "ref":reference,"commitSha":commit.sha,
         "message":commit.message,
-        "author":if summary { person(&author, AUTHORED_AT) } else { dated(&author) },
-        "committer":committer.map(|committer| person(&committer, COMMITTED_AT)),
+        "author":who(&author),
+        "authoredAt":author.get(DATE),
+        "committer":committer.as_ref().map(who),
+        "committedAt":committer.as_ref().and_then(|committer| committer.get(DATE)),
         "parentCommitShas":parents,
         // Top-level counts always describe the whole commit; a path scope's
         // own count is `sectionPagination.files.total`, and the file
@@ -287,35 +322,31 @@ fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed
     out
 }
 
-/// Who a section read's header names: the login, else the git name, and
-/// when it was authored. The email and the name beside a login are the
-/// summary read's.
-fn dated(author: &Value) -> Value {
-    let who = if author.get("login").is_some() {
-        "login"
-    } else {
-        "name"
-    };
-    let mut out = json!({ who: author.get(who), AUTHORED_AT: author.get(DATE) });
-    remove_nulls(&mut out);
-    out
-}
-
-/// The key a person's date is read under, and the ones a row states it as:
-/// the author's `authoredAt`, the committer's `committedAt`.
+/// The key a person's date is read under; the row states the author's as
+/// `authoredAt` and the committer's as `committedAt`.
 const DATE: &str = "date";
-const AUTHORED_AT: &str = "authoredAt";
-const COMMITTED_AT: &str = "committedAt";
 
-/// A person as the row states it: its date under `dated`.
-fn person(identity: &Value, dated: &str) -> Value {
-    let mut out = identity.clone();
-    if let Some(fields) = out.as_object_mut()
-        && let Some(date) = fields.remove(DATE)
-    {
-        fields.insert(dated.to_owned(), date);
+/// A person whole, in one line: the GitHub login every other row names
+/// one by, then the git name and email the login does not already say,
+/// `login (Name <email>)`; without a login, `Name <email>`. The commit read
+/// is where a commit's identity is stated in full, so nothing GitHub sent
+/// is left out, and nothing it did not send is invented.
+fn who(identity: &Value) -> Value {
+    let text = |key: &str| identity.get(key).and_then(Value::as_str);
+    let (login, name, email) = (text("login"), text("name"), text("email"));
+    let git = match (name, email) {
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        (Some(name), None) => Some(name.to_owned()),
+        (None, Some(email)) => Some(format!("<{email}>")),
+        (None, None) => None,
+    };
+    match (login, git) {
+        (Some(login), Some(_)) if email.is_none() && name == Some(login) => json!(login),
+        (Some(login), Some(git)) => json!(format!("{login} ({git})")),
+        (Some(login), None) => json!(login),
+        (None, Some(git)) => json!(git),
+        (None, None) => Value::Null,
     }
-    out
 }
 
 /// One page of a commit's changed files on `out`: its window of the
@@ -345,7 +376,7 @@ fn commit_file_page(
 const FIND_PULL_REQUEST: &str = "findPullRequest";
 
 /// The note beside [`FIND_PULL_REQUEST`]. It states only what
-/// [`commit_pull_request`](octocode_tools_shared::gh_shared::commit::commit_pull_request)
+/// [`commit_pull_request`]
 /// checks: a message may still mention other pull requests in prose
 /// ("submitted as part of PR #2483"), which say nothing of the one that
 /// holds the commit.
@@ -411,7 +442,7 @@ fn commit_leads(
     query: &HistoryItemRequest,
     commit: &CommitFacts<'_>,
     page: FilePage,
-    continued: bool,
+    read: Header,
 ) -> Vec<Lead> {
     let mut leads = Vec::from_iter(page.without_match);
     let named = commit_pull_request(
@@ -419,9 +450,9 @@ fn commit_leads(
         gh_get_history_item_query::owner(query),
         gh_get_history_item_query::repo(query),
     );
-    // The first page states which pull request holds the commit, or the
-    // search for it: a later page of the walk repeats neither.
-    let pull_request = (named.is_none() && !continued)
+    // The page that states the commit states which pull request holds it,
+    // or the search for it: a later page and a sections read carry neither.
+    let pull_request = (named.is_none() && read.states_commit())
         .then(|| find_pull_request(query, &commit.sha))
         .flatten()
         .map(|find| (FIND_PULL_REQUEST, find));
@@ -468,7 +499,8 @@ fn committer(raw: &Value, author: &Value) -> Option<Value> {
 fn identity(raw: &Value, kind: &str) -> Value {
     let p = format!("/commit/{kind}");
     let login = format!("/{kind}/login");
-    let mut out = json!({"name":str_at(raw,&format!("{p}/name")).unwrap_or("unknown"),"email":str_at(raw,&format!("{p}/email")).unwrap_or(""),"login":str_at(raw,&login),"date":str_at(raw,&format!("{p}/date")).map(|date| utc_date(Some(date)))});
+    let present = |at: &str| str_at(raw, at).filter(|value| !value.is_empty());
+    let mut out = json!({"name":present(&format!("{p}/name")),"email":present(&format!("{p}/email")),"login":present(&login),"date":str_at(raw,&format!("{p}/date")).map(|date| utc_date(Some(date)))});
     remove_nulls(&mut out);
     out
 }

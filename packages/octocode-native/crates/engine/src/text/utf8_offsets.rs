@@ -10,11 +10,17 @@ use crate::num::saturating_u32;
 /// UTF-16 code-unit offset of the first `byte_offset` bytes of `s` (snapped
 /// down to a char boundary). Clamps to the UTF-16 length of `s` if
 /// `byte_offset` exceeds `s.len()`.
-pub(crate) fn byte_to_utf16_offset(s: &str, byte_offset: usize) -> usize {
+#[must_use]
+pub fn byte_to_utf16_offset(s: &str, byte_offset: usize) -> usize {
     let clamped = byte_offset.min(s.len());
-    // Safe: we snap to the nearest valid boundary
+    // Fast path for ASCII prefixes (the overwhelming majority of source lines):
+    // when every byte before `clamped` is ASCII, `clamped` is guaranteed to be
+    // a char boundary and each byte is one UTF-16 code unit.
+    if s.as_bytes().get(..clamped).is_some_and(<[u8]>::is_ascii) {
+        return clamped;
+    }
     let valid_offset = s.floor_char_boundary(clamped);
-    utf16_len(&s[..valid_offset])
+    utf16_len(s.get(..valid_offset).unwrap_or(""))
 }
 
 fn utf16_len(s: &str) -> usize {
@@ -38,9 +44,13 @@ pub fn bom_len(text: &[u8]) -> usize {
 
 /// Hide a leading BOM from a row-0 line: returns the line text without it and
 /// `byte_column` rebased past it. Other rows (and BOM-free text) pass through.
-pub(crate) fn hide_bom_in_line(row: usize, line: &str, byte_column: usize) -> (&str, usize) {
+#[must_use]
+pub fn hide_bom_in_line(row: usize, line: &str, byte_column: usize) -> (&str, usize) {
     match bom_len(line.as_bytes()) {
-        bom if row == 0 && bom > 0 => (&line[bom..], byte_column.saturating_sub(bom)),
+        bom if row == 0 && bom > 0 => (
+            line.get(bom..).unwrap_or(""),
+            byte_column.saturating_sub(bom),
+        ),
         _ => (line, byte_column),
     }
 }
@@ -219,8 +229,15 @@ impl LineIndex {
     }
 
     /// Number of lines, including the empty last line after a final break.
-    pub(crate) fn len(&self) -> usize {
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.line_starts_byte.len()
+    }
+
+    /// Whether the index has zero lines.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.line_starts_byte.is_empty()
     }
 
     /// Number of lines that hold content: the final empty line after a
@@ -235,14 +252,16 @@ impl LineIndex {
     }
 
     /// Text of `line`, without its terminator.
-    pub(crate) fn line<'c>(&self, content: &'c str, line: usize) -> Option<&'c str> {
+    #[must_use]
+    pub fn line<'c>(&self, content: &'c str, line: usize) -> Option<&'c str> {
         let start = *self.line_starts_byte.get(line)? as usize;
         let end = *self.line_ends_byte.get(line)? as usize;
         content.get(start..end)
     }
 
     /// Every line's text, without terminators.
-    pub(crate) fn lines<'c>(&self, content: &'c str) -> Vec<&'c str> {
+    #[must_use]
+    pub fn lines<'c>(&self, content: &'c str) -> Vec<&'c str> {
         (0..self.len())
             .map(|line| self.line(content, line).unwrap_or_default())
             .collect()
@@ -250,7 +269,8 @@ impl LineIndex {
 
     /// `(line, byte column)` of a byte offset. An offset inside a line
     /// terminator maps to the end of its line.
-    pub(crate) fn position_of(&self, byte: usize) -> (usize, usize) {
+    #[must_use]
+    pub fn position_of(&self, byte: usize) -> (usize, usize) {
         let line = self.line_of(byte);
         let start = self.line_starts_byte[line] as usize;
         let end = self.line_ends_byte[line] as usize;
@@ -313,7 +333,8 @@ impl LineIndex {
 
     /// 0-based `(line, UTF-16 column)` for a byte offset into `content`.
     /// Clamps `byte_offset` beyond `content.len()` to the end of content.
-    pub(crate) fn byte_to_position(&self, content: &str, byte_offset: u32) -> (u32, u32) {
+    #[must_use]
+    pub fn byte_to_position(&self, content: &str, byte_offset: u32) -> (u32, u32) {
         let line = self.line_of(byte_offset as usize);
         let line_start = self.line_starts_byte.get(line).copied().unwrap_or(0) as usize;
         // Snap an offset that lands inside a multi-byte character down to that
@@ -328,7 +349,7 @@ impl LineIndex {
         (saturating_u32(line), self.hide_bom(line, character))
     }
 
-    /// Inverse of [`byte_to_position`](Self::byte_to_position): a 0-based
+    /// Inverse of `Self::byte_to_position`: a 0-based
     /// `(line, UTF-16 column)` to a byte offset into `content`. Clamps
     /// out-of-range input to a valid offset.
     pub fn position_to_byte(&self, content: &str, line: u32, character: u32) -> u32 {
@@ -385,7 +406,8 @@ impl LineIndex {
     /// `byte_column` is a byte offset within that row. Clamped to the row's
     /// bounds; a byte inside a character snaps down to the character's start,
     /// as in [`byte_to_position`](Self::byte_to_position).
-    pub(crate) fn row_col_to_utf16_column(&self, content: &str, row: u32, byte_column: u32) -> u32 {
+    #[must_use]
+    pub fn row_col_to_utf16_column(&self, content: &str, row: u32, byte_column: u32) -> u32 {
         let row = row as usize;
         let line_start = self.line_starts_byte.get(row).copied().unwrap_or(0) as usize;
         let line_end = self

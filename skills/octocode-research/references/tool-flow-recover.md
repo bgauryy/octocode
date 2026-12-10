@@ -14,7 +14,7 @@ Build the smallest directory containing both sides of the relationship, and keep
 
 `find` discovers nodes, `candidates` resolves ambiguous references to an exact ID, `witnesses` lists every occurrence behind a relationship, `unresolved` lists missing links with reasons. A `passes` edge is a direct reference in an argument slot, not invocation, scheduling or value propagation. Dynamic imports, feature gates, generated inputs and frameworks can constrain reachability. Test declarations suggest relevance; only test execution establishes a result.
 
-Before an exhaustive claim, finish the pages and branches the claim needs, as the server instructions §3 state. A terminal scan or model limit is not overcome by more pages. A query verifies only the snapshot blocks it reads: for coverage read `scan`, `linkage` and `argumentCoverage` from `stats` and `coverage` on call queries; for currency read `freshness` and the `stale` operation. `extraction.resumedFiles` counts recovered extraction after an interrupted build, and `refresh` ignores checkpoints.
+Before an exhaustive claim, finish the pages and branches the claim needs, as the server's Replies rules state. A terminal scan or model limit is not overcome by more pages. A query verifies only the snapshot blocks it reads: for coverage read `scan`, `linkage` and `argumentCoverage` from `stats` and `coverage` on call queries; for currency read `freshness` and the `stale` operation. `extraction.resumedFiles` counts recovered extraction after an interrupted build, and `refresh` ignores checkpoints.
 
 ## History
 
@@ -34,7 +34,7 @@ Read every row's `errorCode`, message, `hints` and recovery calls, even in a suc
 | Unsupported grammar or declarations | Use the related outline or text read; set `parser` only for source written in that grammar |
 | Missing language server or capability | Inspect related text candidates and report semantic verification as unavailable; retry after configuration changes |
 | Missing path, identifier or revision | Verify the observed identity and access; use an emitted discovery call; never substitute another revision for a claim about it |
-| Timeout or transient provider failure | Retry as `errorClass` and `retryable` direct (server instructions §3) when another attempt can add evidence; follow reported backoff. Stop unchanged failures and state the remaining scope |
+| Timeout or transient provider failure | Retry as `errorClass` and `retryable` direct (server Replies) when another attempt can add evidence; follow reported backoff. Stop unchanged failures and state the remaining scope |
 | Authentication, permission or rate limit | Correct access or wait for the reported reset; repeats do not restore it |
-| Stale or expired continuation | Drop the pages read and send the reply's `next.restart` call. `responseSnapshotExpired` covers unknown or expired saved work; a malformed cursor, or one sent to another tool, is `invalidInput`; the message names the cause |
+| Stale or expired continuation | A stale row (`restart`): drop the pages read and send its `next.restart` call. A cursor that names no saved work (`responseSnapshotExpired`, `correctInput`: unknown, edited or expired) or a malformed one or one sent to another tool (`invalidInput`): send the original request again without `cursor`; the message names the cause |
 | Tool or contract failure | Keep the failing call and error code, use applicable recovery, report the gap |

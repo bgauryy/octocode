@@ -28,7 +28,7 @@ fn task_info(pid: u32) -> Option<libc::proc_taskinfo> {
 /// Memory `pid` holds, in bytes (see [`memory_in_use`]); `None` when the
 /// process is gone or has exited.
 #[cfg(target_os = "macos")]
-pub(super) fn memory_bytes(pid: u32) -> Option<u64> {
+pub(crate) fn memory_bytes(pid: u32) -> Option<u64> {
     let pid = libc::c_int::try_from(pid).ok()?;
     // SAFETY: `rusage_info_v2` is plain data; zero is a valid initial value.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
@@ -90,7 +90,7 @@ fn cpu_time(pid: u32) -> Option<Duration> {
 /// Memory `pid` holds, in bytes (see [`read_proc_memory`]); `None` when the
 /// process is gone.
 #[cfg(target_os = "linux")]
-pub(super) fn memory_bytes(pid: u32) -> Option<u64> {
+pub(crate) fn memory_bytes(pid: u32) -> Option<u64> {
     read_proc_memory(Path::new("/proc"), pid)
 }
 
@@ -115,7 +115,7 @@ fn cpu_time(pid: u32) -> Option<Duration> {
 /// On Linux a reaped child's time also reaches its parent's `cutime`, so it
 /// can be counted twice, once; the clock only has to grow when work was done.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(crate) struct TreeCpuClock {
+pub struct TreeCpuClock {
     root: u32,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     seen: std::sync::Mutex<SeenCpu>,
@@ -132,7 +132,8 @@ pub(super) struct SeenCpu {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl TreeCpuClock {
-    pub(crate) fn new(root: u32) -> Self {
+    #[must_use]
+    pub fn new(root: u32) -> Self {
         Self {
             root,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -142,14 +143,18 @@ impl TreeCpuClock {
 
     /// `None` when the root process itself cannot be read (it exited).
     #[cfg(windows)]
-    pub(crate) fn read(&self) -> Option<Duration> {
+    #[must_use]
+    pub fn read(&self) -> Option<Duration> {
         cpu_time(self.root)
     }
 
     /// `None` when the root process itself cannot be read (it exited).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn read(&self) -> Option<Duration> {
+    #[must_use]
+    pub fn read(&self) -> Option<Duration> {
         let mut now = std::collections::HashMap::from([(self.root, cpu_time(self.root)?)]);
+        // Every process, not a sample: a child a sample missed would read
+        // as exited here, and be counted twice when it is found again.
         for pid in descendants(self.root)
             .into_iter()
             .map(|process| process.pid)
@@ -228,13 +233,15 @@ fn cpu_time(root: u32) -> Option<Duration> {
     })
 }
 
-/// Memory held by `root` plus every descendant, in bytes (see
-/// [`memory_bytes`]); `None` when `root` itself cannot be read (it exited).
+/// Memory held by `root` plus every descendant a sample of the tree finds
+/// ([`super::sampled_descendants`]), in bytes (see [`memory_bytes`]); `None`
+/// when `root` itself cannot be read (it exited).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn tree_memory_bytes(root: u32) -> Option<u64> {
+#[must_use]
+pub fn tree_memory_bytes(root: u32) -> Option<u64> {
     let own = memory_bytes(root)?;
     Some(
-        descendants(root)
+        super::sampled_descendants(root)
             .into_iter()
             .filter_map(|process| memory_bytes(process.pid))
             .fold(own, u64::saturating_add),

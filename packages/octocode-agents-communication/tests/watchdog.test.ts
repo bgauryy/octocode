@@ -147,6 +147,7 @@ process.stdin.on('data', chunk => {
 test('proxy.run starts the watchdog: a SIGKILLed codex worker leaves no vendor processes', { skip: !posix }, async t => {
   const f = fixture(t);
   const directory = tempWorkspace(t, 'watchdog-', { real: true });
+  writeFileSync(join(directory, 'package.json'), '{"type":"commonjs"}');
   const script = join(directory, 'codex');
   writeFileSync(script, FAKE_CODEX);
   chmodSync(script, 0o755);

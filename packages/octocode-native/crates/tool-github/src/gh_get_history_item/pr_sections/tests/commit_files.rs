@@ -1,8 +1,8 @@
 use super::*;
 use crate::gh_get_history_item::Source;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -92,6 +92,7 @@ async fn first_page(
         WindowState::COMPLETE,
         &query,
         &default_context(),
+        &mut Vec::new(),
     )
     .await
     .expect("commit section");

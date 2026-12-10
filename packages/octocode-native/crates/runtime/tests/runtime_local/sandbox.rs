@@ -109,10 +109,16 @@ async fn policy_withheld_files_are_disclosed_never_advised_as_retry_or_spelling(
         .strip_prefix(&workspace.workspace)
         .expect("workspace scope");
     let notice = json!({"cause":"withheld","path":scope,"reason":"credential file"});
+    // A listing names what it skipped from its `path` (here the scope itself).
+    let listed_notice = json!({"cause":"withheld","path":".","reason":"credential file"});
     let disclosed = |outcome: &octocode_runtime_base::response::outcome::ToolOutcome| {
         row_data(outcome)["skippedPaths"]["entries"]
             .as_array()
-            .is_some_and(|entries| entries.contains(&notice))
+            .is_some_and(|entries| {
+                entries.contains(&notice)
+                    || (row_data(outcome)["path"] == json!(scope)
+                        && entries.contains(&listed_notice))
+            })
     };
 
     let searched = call(
@@ -193,7 +199,7 @@ async fn a_path_outside_the_workspace_names_the_relative_path_that_works() {
     assert_eq!(row_status(&outcome), "error");
     let error = row_data(&outcome)["error"].as_str().expect("error");
     assert!(error.contains("\"docs/guide.md\""), "{error}");
-    assert!(error.contains("relative to the workspace root"), "{error}");
+    assert!(error.contains("relative to its root"), "{error}");
     for internal in ["~/clones", "tmp/materialize", "capture/url", "allowed:"] {
         assert!(!error.contains(internal), "{internal} in {error}");
     }

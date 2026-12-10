@@ -14,7 +14,7 @@ async fn clasify_provider_errors_only_on_requested_models_invocation() {
         ),
         (
             ResponseTemplate::new(401),
-            Some(ErrorCode::ClassificationProviderError),
+            Some(ErrorCode::InvalidClassificationConfiguration),
         ),
         (
             ResponseTemplate::new(503),

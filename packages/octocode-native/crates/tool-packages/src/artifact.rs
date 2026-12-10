@@ -20,6 +20,7 @@ pub mod test_http;
 pub mod types;
 mod util;
 mod versions;
+mod view;
 
 use crate::artifact::query::artifact_search_query;
 use crate::artifact::query::artifact_type;
@@ -46,9 +47,10 @@ pub use types::{
 pub use util::release_ref_in;
 pub use util::{github_repository, github_slug};
 
-use http::RegistryClient;
+pub(crate) use http::{RegistryClient, RegistryLifetime, Reread};
 use octocode_io::budget::RequestBudget;
 pub use share::CallShare;
+pub(crate) use share::{Shared, SharedBody};
 use versions::is_range;
 pub use versions::suggested;
 #[cfg(test)]
@@ -64,7 +66,7 @@ pub struct ArtifactProviderContext<'a> {
     /// Registry answers kept across calls; `None` keeps none.
     pub answers: Option<&'a dyn octocode_github::SavedAnswers>,
     /// When an answer this call reused unasked was observed.
-    pub reused: &'a octocode_runtime_base::providers::saved_answers::ReusedSince,
+    pub reused: &'a octocode_providers::saved_answers::ReusedSince,
     /// Upstream release-tag checks through the GitHub API; `None` reads no tags.
     pub tags: Option<&'a dyn ReleaseTags>,
     /// What the rows of this call share; `None` shares nothing.
@@ -94,6 +96,7 @@ pub async fn execute_artifact(
         answers: context.answers,
         reused: context.reused,
         share: context.share,
+        lifetime: Default::default(),
     };
     let state = page_state(query);
     validate_cursor_state(

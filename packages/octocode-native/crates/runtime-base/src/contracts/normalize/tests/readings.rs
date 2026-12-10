@@ -368,11 +368,12 @@ fn a_cursor_in_the_one_row_reads_as_the_cursor_call() {
 
 /// What a call states: a reading that changes no value or meaning (JSON
 /// text, a one-item list, an integral float, an ordered pair, a cursor in
-/// its row) is made silently; a regex bracket read as text changes the
-/// pattern, and bare fields hold one row where `queries` batches several,
-/// so the call says both.
+/// its row, bare fields as one row) is made silently; a regex bracket read
+/// as text changes the pattern, so the call says it. Bare fields were said
+/// until 2026-12-02: after the warning, agents still sent bare fields in
+/// 166 of 176 calls over two benchmark rounds, so it bought no batching.
 #[test]
-fn only_a_reading_that_changes_meaning_or_the_next_call_is_stated() {
+fn only_a_reading_that_changes_meaning_is_stated() {
     for (tool, sent) in [
         (
             "localSearch",
@@ -387,6 +388,7 @@ fn only_a_reading_that_changes_meaning_or_the_next_call_is_stated() {
             json!({"queries": [{"path": "a.rs", "limit": 3.0}]}),
         ),
         ("securityCheck", json!({"queries": [{"cursor": "issued"}]})),
+        ("localFetch", json!({"path": "a.rs", "ranges": [[3, 9]]})),
     ] {
         let (read, said) = normalized_input(tool, sent.clone());
         assert_ne!(read, sent, "{tool}: read");
@@ -400,35 +402,63 @@ fn only_a_reading_that_changes_meaning_or_the_next_call_is_stated() {
         panic!("one warning: {said:?}");
     };
     assert!(note.contains("matchString[0] as `def route\\(`"), "{note}");
-    assert!(note.contains("bare fields as"), "{note}");
-    let (_, said) = normalized_input("localFetch", json!({"path": "a.rs", "ranges": [[3, 9]]}));
-    let [note] = said.as_slice() else {
-        panic!("one warning: {said:?}");
-    };
-    assert!(note.contains("one row: queries batches several"), "{note}");
+    assert!(!note.contains("bare fields"), "{note}");
 }
 
-/// The brief fields a tool other than clasify does not declare are dropped,
-/// beside the request or in a row, and the call says so; clasify keeps them.
+/// The brief is the call's: stated beside `queries` it stays as sent, on
+/// every tool. Sent in a row it is dropped and said, and the note names where
+/// it goes.
 #[test]
-fn a_brief_field_is_dropped_and_said_outside_clasify() {
-    let sent = json!({"mainGoal": "g", "queries": [{"path": ".", "matchString": ["x"], "mainGoal": "g", "reasoning": "r"}]});
-    let (read, said) = normalized_input("localSearch", sent);
-    assert!(read.get("mainGoal").is_none(), "{read}");
-    assert!(
-        read["queries"][0].get("mainGoal").is_none()
-            && read["queries"][0].get("reasoning").is_none(),
-        "{read}"
+fn a_call_brief_stays_and_a_row_brief_is_dropped_naming_the_call() {
+    for tool in ["localSearch", "localFetch", "ghSearchCode", "lspSearch"] {
+        let call = json!({"mainGoal": "g", "reasoning": "r"});
+        let row = json!({"path": ".", "owner": "o", "repo": "r", "matchString": ["x"], "keywords": ["x"]});
+        let mut sent = call.clone();
+        sent["queries"] = json!([row]);
+        let (read, said) = normalized_input(tool, sent.clone());
+        assert_eq!(read["mainGoal"], call["mainGoal"], "{tool}: {read}");
+        assert_eq!(read["reasoning"], call["reasoning"], "{tool}: {read}");
+        assert!(
+            said.iter().all(|note| !note.contains("mainGoal")),
+            "{tool}: {said:?}"
+        );
+        let mut in_row = json!({"queries": [row]});
+        in_row["queries"][0]["mainGoal"] = json!("g");
+        in_row["queries"][0]["reasoning"] = json!("r");
+        let (read, said) = normalized_input(tool, in_row);
+        assert!(
+            read["queries"][0].get("mainGoal").is_none()
+                && read["queries"][0].get("reasoning").is_none(),
+            "{tool}: {read}"
+        );
+        assert!(read.get("mainGoal").is_none(), "moved, not dropped: {read}");
+        let note = said.join(" ");
+        assert!(
+            note.contains("mainGoal, reasoning dropped")
+                && note.contains("once per call, beside queries"),
+            "{tool}: {note}"
+        );
+    }
+}
+
+/// A bare row sent with the brief: the brief is read as the call's, the
+/// row's fields as its one row, silently.
+#[test]
+fn a_bare_row_with_a_brief_reads_the_brief_as_the_calls() {
+    let (read, said) = normalized_input(
+        "localFetch",
+        json!({"path": "a.rs", "mainGoal": "g", "reasoning": "r"}),
     );
-    let [note] = said.as_slice() else {
-        panic!("one warning: {said:?}");
-    };
-    assert!(note.contains("mainGoal, reasoning dropped"), "{note}");
+    assert_eq!(
+        read,
+        json!({"queries": [{"path": "a.rs"}], "mainGoal": "g", "reasoning": "r"})
+    );
+    assert!(said.is_empty(), "{said:?}");
 }
 
 /// An empty `queries` beside row fields holds no row: the bare fields are
-/// its one reading, said like any bare fields (2026-11-24: workflow W3's
-/// first call was refused this way in 3 of 3 runs).
+/// its one reading, made silently like any bare fields (2026-11-24: workflow
+/// W3's first call was refused this way in 3 of 3 runs).
 #[test]
 fn an_empty_queries_beside_row_fields_reads_as_the_bare_row() {
     let sent = json!({"operation": "pullRequest", "owner": "o", "repo": "r", "queries": []});
@@ -437,10 +467,7 @@ fn an_empty_queries_beside_row_fields_reads_as_the_bare_row() {
         input,
         json!({"queries": [{"operation": "pullRequest", "owner": "o", "repo": "r"}]})
     );
-    let [note] = said.as_slice() else {
-        panic!("one warning: {said:?}");
-    };
-    assert!(note.contains("bare fields as"), "{note}");
+    assert!(said.is_empty(), "{said:?}");
     let kept = json!({"queries": []});
     assert_eq!(normalized_input("ghSearchHistory", kept.clone()).0, kept);
 }
@@ -486,5 +513,32 @@ fn a_row_field_repeated_beside_queries_with_the_rows_value_is_dropped() {
     ] {
         let (input, _) = normalized_input("astSearch", kept.clone());
         assert_eq!(input["operation"], kept["operation"], "{input}");
+    }
+}
+
+/// A text `keywords` holding whitespace reads as the one keyword it is, and
+/// says so: the caller may have meant each word as its own keyword, which
+/// searches differently. A one-word text reads as a list silently.
+#[test]
+fn a_keywords_text_with_whitespace_is_read_as_one_keyword_and_said() {
+    for tool in ["ghSearchCode", "ghSearchRepo"] {
+        let row = |keywords: &str| match tool {
+            "ghSearchRepo" => json!({"operation": "search", "keywords": keywords}),
+            _ => json!({"owner": "o", "keywords": keywords}),
+        };
+        let (read, said) = normalized_input(tool, json!({"queries": [row("cache redis")]}));
+        assert_eq!(
+            read["queries"][0]["keywords"],
+            json!(["cache redis"]),
+            "{tool}"
+        );
+        let [note] = said.as_slice() else {
+            panic!("{tool}: one warning: {said:?}");
+        };
+        assert!(note.contains("keywords"), "{tool}: {note}");
+        assert!(note.contains(r#"["cache","redis"]"#), "{tool}: {note}");
+        let (read, said) = normalized_input(tool, json!({"queries": [row("cache")]}));
+        assert_eq!(read["queries"][0]["keywords"], json!(["cache"]), "{tool}");
+        assert!(said.is_empty(), "{tool}: {said:?}");
     }
 }

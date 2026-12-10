@@ -150,7 +150,7 @@ impl<'q> Alternates<'q> {
             || view == View::FilesWithout
             || local_search_query::invert_match(written) == Some(true)
             || local_search_query::snapshot(written).is_some()
-            || local_search_query::page(written) > 1
+            || local_search_query::scan_offset(written).is_some()
         {
             return;
         }

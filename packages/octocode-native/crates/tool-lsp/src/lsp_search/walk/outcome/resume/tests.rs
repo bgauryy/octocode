@@ -19,7 +19,7 @@ fn resume_points_count_occurrences_on_the_servers_lines() {
     let file = dir.path().join("cr.ts");
     std::fs::write(&file, "let a = 1;\rfoo(); foo();\r").expect("source");
     let path = file.to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     let query: LspSearchQuery = serde_json::from_value(json!({
         "operation": "callers", "path": path, "symbolName": "foo", "line": 2,
         "depth": 2, "importerPage": 2
@@ -74,7 +74,7 @@ fn a_utf16_source_resumes_at_its_occurrence() {
     );
     std::fs::write(&file, bytes).expect("source");
     let path = file.to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     let query: LspSearchQuery = serde_json::from_value(json!({
         "operation": "callers", "path": path, "symbolName": "foo", "line": 2, "depth": 2
     }))

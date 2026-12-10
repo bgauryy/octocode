@@ -313,21 +313,30 @@ pub(super) fn discussion() -> Value {
     )
 }
 
-/// `comments` lists [`discussion`] in its order, only the bot's marked.
+/// `comments` lists [`discussion`] in its order, only the bot's known as
+/// one: by its login's `[bot]` suffix, which then carries no `bot` mark.
 pub(super) fn assert_chronological(comments: &Value, served: &Value) {
     let order = comments
         .as_array()
         .into_iter()
         .flatten()
-        .map(|comment| (comment["id"].clone(), comment.get("bot").cloned()))
+        .map(|comment| {
+            let named = comment["author"]
+                .as_str()
+                .is_some_and(|author| author.ends_with("[bot]"));
+            assert!(
+                !(named && comment.get("bot").is_some()),
+                "a login that says bot carries no mark: {served}"
+            );
+            (
+                comment["id"].clone(),
+                named || comment.get("bot") == Some(&json!(true)),
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         order,
-        [
-            (json!("1"), None),
-            (json!("2"), Some(json!(true))),
-            (json!("3"), None)
-        ],
+        [(json!("1"), false), (json!("2"), true), (json!("3"), false)],
         "{served}"
     );
 }

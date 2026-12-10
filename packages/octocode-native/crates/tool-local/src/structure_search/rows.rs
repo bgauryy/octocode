@@ -1,7 +1,6 @@
 //! Listing rows, the one row shape `tree` and `files` share: how a walked
 //! entry becomes a row, how rows sort, group and cost on a page, their line
 //! counts and independently readable entry identities.
-use super::cut::RowCost;
 use octocode_runtime_base::response::result::ToolError;
 use serde_json::{Value, json};
 
@@ -16,7 +15,7 @@ mod window;
 
 #[cfg(test)]
 pub(super) use line_counts::line_count_reads;
-pub(super) use line_counts::{Lines, count_lines};
+pub(super) use line_counts::{FILE_OPEN_WORKERS, Lines, count_lines_with_index};
 pub(super) use window::{Ranking, digest_entry, rows_of};
 
 /// What a listed entry is: anything that is neither a directory nor a
@@ -43,14 +42,6 @@ pub(super) struct Row {
     /// Directory the entry is listed under, relative to the listed path
     /// (`""` is the path itself).
     pub(super) dir: String,
-    /// The entry text inside its directory group ([`entry_text`]).
-    pub(super) entry: String,
-    /// The entry text of the names-only view: its name and kind, and under
-    /// a size, line or time rank the one value it ranks by, so the order is
-    /// readable without the details view.
-    pub(super) ranked: String,
-    /// The name the entry text starts with.
-    pub(super) display_name: String,
     pub(super) kind: EntryKind,
     /// The entry relative to the listed path.
     pub(super) path: String,
@@ -60,6 +51,11 @@ pub(super) struct Row {
     pub(super) name: String,
     pub(super) size: i64,
     pub(super) modified: f64,
+    /// What the entry text states: the content size ([`content_size`]), the
+    /// line count the walk read (a line sort's key), the walk's time, and
+    /// the key a rank lists by. The text is built for the rows a page shows
+    /// ([`Self::entry`], [`Self::ranked`]), not for every walked row.
+    stated: Stated,
     /// The walked entry, for the continuation pages' change check.
     pub(super) source: std::path::PathBuf,
     /// The stamp of the walk's `lstat`; `None` when it read none (a view that
@@ -67,10 +63,73 @@ pub(super) struct Row {
     pub(super) stamp: Option<octocode_engine::stamp::SourceStamp>,
 }
 
+/// The fields a row's entry text is built from ([`entry_text`]).
+#[derive(Clone, Copy)]
+struct Stated {
+    size: Option<i64>,
+    lines: Option<Lines>,
+    /// Whole epoch milliseconds.
+    modified_ms: Option<i64>,
+    key: Option<crate::structure_search::files::SortKey>,
+}
+
 impl Row {
     /// What of the row a snapshot binds: what its page shows and cuts by.
+    /// The entry texts are functions of these fields ([`Self::entry`],
+    /// [`Self::ranked`]), so the fields bind them without building them.
     pub(super) fn shown(&self) -> impl serde::Serialize + '_ {
-        (&self.dir, &self.entry, &self.ranked, &self.path)
+        let Stated {
+            size,
+            lines,
+            modified_ms,
+            key,
+        } = self.stated;
+        (
+            (&self.dir, &self.path, self.kind as u8),
+            (size, Lines::class(lines), Lines::count(lines), modified_ms),
+            key.map(|key| key as u8),
+        )
+    }
+
+    /// The name the entry text starts with: the last part of its listed
+    /// path.
+    pub(super) fn display_name(&self) -> &str {
+        self.path
+            .rsplit_once('/')
+            .map_or(self.path.as_str(), |(_, name)| name)
+    }
+
+    /// The entry text inside its directory group ([`entry_text`]).
+    pub(super) fn entry(&self) -> String {
+        let Stated {
+            size,
+            lines,
+            modified_ms,
+            ..
+        } = self.stated;
+        // The line sort's own key, counted for every file it ranks, is
+        // available to the details view without another read.
+        entry_text(self.display_name(), self.kind, size, lines, modified_ms)
+    }
+
+    /// The entry text of the names-only view: its name and kind, and under
+    /// a size, line or time rank the one value it ranks by, so the order is
+    /// readable without the details view.
+    pub(super) fn ranked(&self) -> String {
+        use crate::structure_search::files::SortKey as Key;
+        let Stated {
+            size,
+            lines,
+            modified_ms,
+            key,
+        } = self.stated;
+        entry_text(
+            self.display_name(),
+            self.kind,
+            size.filter(|_| key == Some(Key::Bytes)),
+            lines.filter(|_| key == Some(Key::TotalLines)),
+            modified_ms.filter(|_| key == Some(Key::ModifiedAt)),
+        )
     }
 
     /// The listed directory itself, which is the listing, never one of its
@@ -111,53 +170,55 @@ impl Row {
         lines: Option<Lines>,
         key: Option<crate::structure_search::files::SortKey>,
     ) -> Self {
-        use crate::structure_search::files::SortKey as Key;
         let kind = EntryKind::from(e.entry_type);
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        let dir = dir.to_owned();
+        let dir = path
+            .rsplit_once('/')
+            .map_or_else(String::new, |(dir, _)| dir.to_owned());
         let modified_ms = e.modified_ms();
-        let modified = modified_ms.unwrap_or(0.0);
         let size = content_size(e);
-        let entry = entry_text(
-            name,
-            kind,
-            size,
-            // The line sort's own key, counted for every file it ranks,
-            // is available to the details view without another read.
-            lines,
-            // Whole epoch milliseconds, shown as an ISO 8601 instant.
-            modified_ms.map(|modified| octocode_runtime_base::num::i64_of_f64(modified.round())),
-        );
-        let ranked = entry_text(
-            name,
-            kind,
-            size.filter(|_| key == Some(Key::Bytes)),
-            lines.filter(|_| key == Some(Key::TotalLines)),
-            modified_ms
-                .filter(|_| key == Some(Key::ModifiedAt))
-                .map(|modified| octocode_runtime_base::num::i64_of_f64(modified.round())),
-        );
         Self {
             dir,
-            entry,
-            ranked,
-            display_name: name.to_owned(),
             kind,
             path,
             redacted,
             name: e.name.clone(),
             size: size.unwrap_or(0),
-            modified,
+            modified: modified_ms.unwrap_or(0.0),
+            stated: Stated {
+                size,
+                lines,
+                // Whole epoch milliseconds, shown as an ISO 8601 instant.
+                modified_ms: modified_ms
+                    .map(|modified| octocode_runtime_base::num::i64_of_f64(modified.round())),
+                key,
+            },
             source: std::path::PathBuf::from(&e.path),
             stamp: e.stamp,
         }
     }
 
+    /// The modification time an entry states, to the second
+    /// (`YYYY-MM-DDTHH:MM:SSZ`).
+    pub(super) fn time(&self) -> String {
+        octocode_runtime_base::civil_date::iso8601_secs(
+            octocode_runtime_base::num::i64_of_f64(self.modified.round()).div_euclid(1_000),
+        )
+    }
+
+    /// Whether the text `view` shows ([`Self::shown_as`]) states the row's
+    /// time ([`Self::time`]): a details entry's, a paths entry's under a time
+    /// rank.
+    pub(super) fn states_time(&self, view: StructureSearchView) -> bool {
+        self.stated.modified_ms.is_some()
+            && (view == StructureSearchView::Details
+                || self.stated.key == Some(crate::structure_search::files::SortKey::ModifiedAt))
+    }
+
     /// The entry text `view` shows before a page reads its details.
-    fn shown_as(&self, view: StructureSearchView) -> &str {
+    pub(super) fn shown_as(&self, view: StructureSearchView) -> String {
         match view {
-            StructureSearchView::Paths => &self.ranked,
-            StructureSearchView::Details => &self.entry,
+            StructureSearchView::Paths => self.ranked(),
+            StructureSearchView::Details => self.entry(),
         }
     }
 }
@@ -228,40 +289,40 @@ impl Tally {
 }
 
 /// The rows of a page as its requested view shows them, each with its
-/// directory: paths keeps names and kinds; with `detail`, file line counts
-/// are read, for this page only.
+/// directory: `shown` are their texts before the page reads details
+/// ([`super::fit::Pricing`]); paths keeps names and kinds; with `detail`,
+/// file line counts are read, for this page only, and each file's text is
+/// built with them.
 pub(super) fn page_entries(
     rows: &[Row],
+    shown: Vec<String>,
     view: StructureSearchView,
     detail: Option<&PathPolicy>,
     cancel: &dyn CancellationCheck,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Vec<(String, String)>, ToolError> {
-    if view == StructureSearchView::Paths {
+    let Some(paths) = detail.filter(|_| view == StructureSearchView::Details) else {
         return Ok(rows
             .iter()
-            .map(|row| (row.dir.clone(), row.ranked.clone()))
-            .collect());
-    }
-    let Some(paths) = detail else {
-        return Ok(rows
-            .iter()
-            .map(|row| (row.dir.clone(), row.entry.clone()))
+            .zip(shown)
+            .map(|(row, text)| (row.dir.clone(), text))
             .collect());
     };
     let files = rows
         .iter()
         .map(|row| (row.kind != EntryKind::Directory).then_some(row.source.as_path()))
         .collect::<Vec<_>>();
-    let (lines, _) = count_lines(&files, paths, cancel, None)?;
+    let (lines, _) = count_lines_with_index(&files, paths, cancel, None, index_store)?;
     Ok(rows
         .iter()
+        .zip(shown)
         .zip(lines)
-        .map(|(row, lines)| {
+        .map(|((row, text), lines)| {
             let entry = if row.kind == EntryKind::Directory {
-                row.entry.clone()
+                text
             } else {
                 entry_text(
-                    &row.display_name,
+                    row.display_name(),
                     row.kind,
                     Some(row.size),
                     lines.and_then(Lines::shown_in_details),
@@ -271,6 +332,75 @@ pub(super) fn page_entries(
             (row.dir.clone(), entry)
         })
         .collect())
+}
+
+/// How many rows from the first share the time a details page of them
+/// states once (`modifiedAt`, its entries leaving it out: [`without_time`]):
+/// two or more, all in the first row's second; 0 when fewer than two do.
+/// Any page of those rows states it; a page listing a row past them states
+/// each entry's own.
+pub(super) fn shared_prefix(rows: &[Row], view: StructureSearchView) -> usize {
+    let mut shared = SharedTime::new(view);
+    let mut prefix = 0;
+    for (at, row) in rows.iter().enumerate() {
+        shared.add(row);
+        if shared.shares() {
+            prefix = at + 1;
+        } else if at > 0 {
+            break;
+        }
+    }
+    prefix
+}
+
+/// Whether the rows added so far, one at a time, share the time a details
+/// page of them states once ([`shared_prefix`]).
+pub(super) struct SharedTime {
+    view: StructureSearchView,
+    rows: usize,
+    /// The first row's second, while every later row states the same one.
+    first: Option<i64>,
+    agree: bool,
+}
+
+impl SharedTime {
+    pub(super) fn new(view: StructureSearchView) -> Self {
+        Self {
+            view,
+            rows: 0,
+            first: None,
+            agree: true,
+        }
+    }
+
+    pub(super) fn add(&mut self, row: &Row) {
+        let second = octocode_runtime_base::num::i64_of_f64(row.modified.round()).div_euclid(1_000);
+        match self.first {
+            None => self.first = Some(second),
+            Some(first) => self.agree &= first == second,
+        }
+        self.rows += 1;
+    }
+
+    /// Whether a page of the rows added so far states their time once.
+    pub(super) fn shares(&self) -> bool {
+        self.view == StructureSearchView::Details
+            && self.rows >= 2
+            && self.agree
+            && self.first.is_some_and(|first| first > 0)
+    }
+}
+
+/// `entry` ([`entry_text`]) without its time field when that is `time`: the
+/// time is an entry's last field.
+pub(super) fn without_time(entry: &str, time: &str) -> String {
+    if let Some(rest) = entry.strip_suffix(&format!(", {time})")) {
+        return format!("{rest})");
+    }
+    entry
+        .strip_suffix(&format!(" ({time})"))
+        .unwrap_or(entry)
+        .to_owned()
 }
 
 /// Group a window's rows (cut from `sort`ed rows) as the page lists them.
@@ -320,7 +450,8 @@ fn flat_entry(prefix: &str, dir: &str, entry: &str) -> String {
 /// `dir + "/" + name` is a path a local tool takes. `flat` ([`lists_flat`],
 /// holding the listed path as rows name it): each entry alone, in rank
 /// order, its name the entry's own row path, the form localSearch and
-/// astSearch rows take. [`costs`] prices the same form.
+/// astSearch rows take. [`super::fit`] prices the form the response names
+/// ([`super::publish::named_rows`]).
 pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>) -> Vec<Value> {
     use octocode_runtime_base::response::groups::{Entry, Order, groups};
     if let Some(flat) = flat {
@@ -338,91 +469,14 @@ pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>
     )
 }
 
-/// A grouped row costs its serialized entry, plus its group's header with
-/// the directory rendered as the response shows it whenever it opens a group
-/// (a page repeats the header of a group it continues). A `flat` row
-/// ([`listed`]) costs its one string and opens nothing. `deferred_detail`
-/// prices each file at the widest details entry a page makes of it
-/// ([`Row::widest_detail`]). Costs are bound by the
-/// snapshot, so every page of it cuts at the same rows.
-pub(super) fn costs(
-    rows: &[Row],
-    prefix: &str,
-    view: StructureSearchView,
-    deferred_detail: bool,
-    flat: Option<&str>,
-) -> Vec<RowCost> {
-    // A file's deferred details are priced before paging, at the widest
-    // entry the page can make of it, so they cannot overflow the window.
-    let deferred = deferred_detail && view == StructureSearchView::Details;
-    let units = |text: &str| octocode_engine::json_size::utf16_units(text).unwrap_or(0);
-    if let Some(flat) = flat {
-        return rows
-            .iter()
-            .map(|row| {
-                let entry = if deferred && row.kind != EntryKind::Directory {
-                    row.widest_detail(&flat_entry(flat, "", &row.path))
-                } else {
-                    units(&flat_entry(flat, &row.dir, row.shown_as(view)))
-                };
-                // The string and the comma after it.
-                RowCost {
-                    entry: entry + 1,
-                    header: 0,
-                    continues: true,
-                }
-            })
-            .collect();
-    }
-    let dirs = rows
-        .iter()
-        .map(|row| super::group_dir(prefix, &row.dir))
-        .collect::<Vec<_>>();
-    octocode_runtime_base::response::groups::costs(dirs.iter().zip(rows).map(|(dir, row)| {
-        let entry = if deferred && row.kind != EntryKind::Directory {
-            row.widest_detail(&row.display_name)
-        } else {
-            units(row.shown_as(view))
-        };
-        (dir.as_str(), entry)
-    }))
-}
-
-impl Row {
-    /// Serialized chars of the widest details entry a page makes of this
-    /// file once it reads its lines ([`page_entries`]): its own size and
-    /// time, and the widest line field it can have. A file holds no more
-    /// lines than bytes, so that is its size's digits, or the longer word a
-    /// file without a count shows ([`Lines::Unreadable`]). The bound is the
-    /// file's own: one fixed reserve for the longest count any file could
-    /// have would leave every page of ordinary files half empty. `name` is
-    /// the name the listing's form spells the entry by.
-    fn widest_detail(&self, name: &str) -> usize {
-        let most_lines = Lines::Counted(usize::try_from(self.size).unwrap_or(0));
-        let widest = [most_lines, Lines::Unreadable]
-            .into_iter()
-            .max_by_key(|lines| lines.field().len())
-            .unwrap_or(most_lines);
-        octocode_engine::json_size::utf16_units(&entry_text(
-            name,
-            self.kind,
-            Some(self.size),
-            Some(widest),
-            Some(octocode_runtime_base::num::i64_of_f64(
-                self.modified.round(),
-            )),
-        ))
-        .unwrap_or(0)
-    }
-}
-
 /// One listed entry inside its directory group: the name, `/` after a
 /// directory, then ` (<fields>)` naming, in this order and as they apply,
 /// the size in bytes (every non-directory entry), `symlink`, the line count
 /// ([`Lines::field`]) and the modification time `<YYYY-MM-DDTHH:MM:SSZ>`
-/// (UTC). Each field says what it is by its place and form: the bytes come
-/// first, a line count is the integer after them (or `binary`,
-/// `unreadable`), the time is the one ISO instant; a paths view's one sort
+/// (UTC; left out when the page states the one every entry shares,
+/// [`shared_prefix`]). Each field says what it is by its place and form: the
+/// bytes come first, a line count says `lines` (or `binary`, `unreadable`),
+/// the time is the one ISO instant; a paths view's one sort
 /// value is the field its `sort.by` names. The fields never contain ` (`, so
 /// the last ` (` of an entry ending in `)` opens them, whatever the name
 /// holds.
@@ -433,6 +487,8 @@ pub(super) fn entry_text(
     line_count: Option<Lines>,
     modified_ms: Option<i64>,
 ) -> String {
+    #[cfg(test)]
+    ENTRY_TEXTS.with(|built| built.set(built.get() + 1));
     let mut fields = Vec::new();
     if let Some(size) = size {
         fields.push(size.to_string());
@@ -451,4 +507,16 @@ pub(super) fn entry_text(
         ));
     }
     octocode_tools_shared::root_read::entry_text(name, kind == EntryKind::Directory, &fields)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Entry texts built on this thread ([`entry_text`]).
+    static ENTRY_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Entry texts built on this thread so far.
+#[cfg(test)]
+pub(super) fn entry_texts_built() -> usize {
+    ENTRY_TEXTS.with(std::cell::Cell::get)
 }

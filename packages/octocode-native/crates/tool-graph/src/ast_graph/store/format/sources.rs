@@ -12,13 +12,17 @@ pub(super) use codec::{decode, encode};
 #[cfg(test)]
 use codec::{decode_admitted, decode_with_budget};
 pub(super) use codec::{encode_parts, read, read_catalog};
+pub(super) use pool::OriginBlock;
 pub(crate) use pool::PackedOrigins;
 #[cfg(test)]
 mod tests;
 
+/// A snapshot's source catalog and the origins read of it. The catalog is
+/// immutable once read, so readers of one snapshot share it; each reader's
+/// pool holds the origin blocks it has read, themselves shareable.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct SourceTable {
-    pub descriptors: SourceDescriptors,
+    pub descriptors: std::sync::Arc<SourceDescriptors>,
     origins: pool::OriginPool,
 }
 
@@ -82,7 +86,7 @@ impl SourceTable {
         cancel: &dyn CancellationCheck,
     ) -> Result<Self, SourceError> {
         let mut output = Self {
-            descriptors,
+            descriptors: std::sync::Arc::new(descriptors),
             ..Default::default()
         };
         let mut budget = budget::Budget::new(cancel, &LIMITS);
@@ -102,7 +106,7 @@ impl SourceTable {
         cancel: &dyn CancellationCheck,
     ) -> Result<Self, SourceError> {
         let mut output = Self {
-            descriptors,
+            descriptors: std::sync::Arc::new(descriptors),
             ..Default::default()
         };
         let mut budget = budget::Budget::new(cancel, &LIMITS);
@@ -363,17 +367,32 @@ impl SourceTable {
         self.origins.has(reference)
     }
 
-    /// Admits one authenticated `SRCO` block of `count` origins starting at
+    /// A table over the checked catalog `descriptors` whose pool of
+    /// `origins` reads its blocks on demand ([`Self::insert_origin_block`]).
+    pub(super) fn sparse(descriptors: std::sync::Arc<SourceDescriptors>, origins: usize) -> Self {
+        Self {
+            descriptors,
+            origins: pool::OriginPool::sparse(origins),
+        }
+    }
+
+    /// One authenticated `SRCO` block of `count` origins starting at
     /// `first`: its entries are checked structurally, its records when read.
-    pub(super) fn insert_origin_block(
-        &mut self,
+    pub(super) fn read_origin_block(
+        &self,
         first: u32,
         count: u32,
         body: &[u8],
         cancel: &dyn CancellationCheck,
-    ) -> Result<(), String> {
+    ) -> Result<OriginBlock, String> {
         self.origins
-            .insert_block(first, count, body, &self.descriptors, cancel)
+            .read_block(first, count, body, &self.descriptors, cancel)
             .map_err(|error| format!("graph source correspondence is invalid: {error}"))
+    }
+
+    /// Admits a block [`Self::read_origin_block`] returned for origins from
+    /// `first`, read by this reader or another of the same snapshot.
+    pub(super) fn insert_origin_block(&mut self, first: u32, block: std::sync::Arc<OriginBlock>) {
+        self.origins.insert_block(first, block);
     }
 }

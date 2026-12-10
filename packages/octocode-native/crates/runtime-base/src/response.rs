@@ -5,6 +5,7 @@
 //! into the envelope a caller receives.
 
 pub(crate) mod answered_leads;
+pub mod broaden;
 pub mod checkout;
 pub mod collection;
 pub mod continuations;
@@ -34,3 +35,4 @@ pub mod stage;
 pub mod symbol_outline;
 pub mod wire;
 pub mod workflow_lead;
+pub mod yaml;

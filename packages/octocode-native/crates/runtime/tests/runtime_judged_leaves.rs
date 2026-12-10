@@ -16,7 +16,7 @@ async fn content(
         .run(
             "judged".into(),
             "localFetch".into(),
-            json!({"queries":[{"path": path, "ranges":[{"startLine": lines.0, "endLine": lines.1}]}]}),
+            json!({"queries":[{"path": path, "view": "content", "ranges":[{"startLine": lines.0, "endLine": lines.1}]}]}),
         )
         .await
         .expect("read")
@@ -167,8 +167,8 @@ async fn view_lines(
         .unwrap_or_else(|| panic!("no content: {output}"))
         .lines()
         .filter_map(|line| {
-            let (number, text) = line.split_once('\t')?;
-            Some((number.parse().ok()?, text.to_owned()))
+            let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+            Some((row.line.try_into().ok()?, row.text.to_owned()))
         })
         .collect()
 }
@@ -786,10 +786,9 @@ async fn a_minified_source_walks_to_its_end() {
             if at == 0 && continues.is_some() {
                 read.push_str(row);
             } else {
-                let (number, text) = row
-                    .split_once('\t')
+                let numbered = octocode_runtime_base::response::numbered::numbered_row(row)
                     .unwrap_or_else(|| panic!("page {pages}: a gutter: {row:.80}"));
-                let line: u64 = number.parse().expect("a line number");
+                let (line, text) = (numbered.line, numbered.text);
                 assert!(continues.is_none_or(|before| line > before), "{data}");
                 read.push_str(text);
             }
@@ -858,8 +857,13 @@ async fn a_views_own_warnings_read_as_written() {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        // No warning carries a placeholder the scan wrote into file text; the
+        // note naming the redacted lines is the tool's own text.
         for warning in &warnings {
-            assert!(!warning.contains("[REDACTED-"), "{view}: {warning}");
+            assert!(
+                !octocode_security::placeholder_regex().is_match(warning),
+                "{view}: {warning}"
+            );
         }
         let content = data["content"].as_str().unwrap_or_default();
         let redacted = data["redacted"] == json!(true);
@@ -868,6 +872,14 @@ async fn a_views_own_warnings_read_as_written() {
             content.contains("[REDACTED-"),
             "{view} {path:?}: {warnings:?} {content}"
         );
+        if !redacted {
+            assert!(
+                warnings
+                    .iter()
+                    .all(|warning| !warning.to_lowercase().contains("redacted")),
+                "{view} {path:?}: a read that replaced nothing states no redaction: {warnings:?}"
+            );
+        }
     }
     runtime.close().await;
 }
@@ -909,12 +921,65 @@ async fn walk_read(
     }
 }
 
-/// The source line numbers the pages of a line walk show, in order.
+/// The source line numbers the pages of a line walk show, in order (excluding
+/// any opening `[...]` lead block ahead of `\n--\n` on page 1).
 fn walked_lines(rows: &[Value]) -> Vec<usize> {
     rows.iter()
         .filter_map(|row| row["content"].as_str())
+        .map(|content| {
+            if content.starts_with('[')
+                && let Some((_, body)) = content.split_once("\n--\n")
+            {
+                body
+            } else {
+                content
+            }
+        })
         .flat_map(str::lines)
-        .filter_map(|line| line.split_once('\t')?.0.parse().ok())
+        .filter_map(|line| {
+            usize::try_from(octocode_runtime_base::response::numbered::numbered_row(line)?.line)
+                .ok()
+        })
+        .collect()
+}
+
+/// The hit line numbers named in page 1's `[hits]` lead block, if any.
+fn lead_hits(rows: &[Value]) -> Vec<usize> {
+    let Some(first) = rows.first().and_then(|row| row["content"].as_str()) else {
+        return Vec::new();
+    };
+    let Some((lead, _)) = first
+        .strip_prefix("[hits]\n")
+        .and_then(|rest| rest.split_once("\n--\n"))
+    else {
+        return Vec::new();
+    };
+    lead.lines()
+        .flat_map(|row| {
+            let (_, _, text) = octocode_runtime_base::response::numbered::span_row(row)
+                .unwrap_or_else(|| panic!("hits span row: {row:?}"));
+            let numbers = text
+                .strip_suffix(')')
+                .and_then(|text| text.rsplit_once("(hits "))
+                .map(|(_, numbers)| numbers)
+                .unwrap_or_else(|| panic!("hits tag: {row:?}"));
+            numbers
+                .split(", ")
+                .map(|n| n.parse::<usize>().expect("hit line"))
+        })
+        .collect()
+}
+
+/// The source line numbers a walk of the one window `span` reads, in
+/// order: the lines its pages show and the empty lines they leave out.
+fn walked_window(rows: &[Value], span: std::ops::RangeInclusive<usize>) -> Vec<usize> {
+    let records = rows
+        .iter()
+        .filter_map(|row| row["content"].as_str())
+        .flat_map(str::lines);
+    crate::support::window_lines(records, Some(span))
+        .into_iter()
+        .map(|(number, _)| number)
         .collect()
 }
 
@@ -957,16 +1022,21 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         ("CONFIGURATION.md", "docs/CONFIGURATION.md", "token"),
         (
             "keys_and_databases.rs",
-            "packages/octocode-native/crates/engine/src/security/patterns/keys_and_databases.rs",
+            "packages/octocode-native/crates/security/src/patterns/keys_and_databases.rs",
             "secret",
         ),
     ] {
         let text = std::fs::read_to_string(root.join(source)).expect("repository source");
         let path = workspace.write(name, &text);
         let total = text.lines().count();
-        let rows = walk_read(&runtime, name, json!({"path": path, "limit": 40})).await;
+        let rows = walk_read(
+            &runtime,
+            name,
+            json!({"path": path, "view": "content", "limit": 40}),
+        )
+        .await;
         assert_eq!(
-            walked_lines(&rows),
+            walked_window(&rows, 1..=total),
             (1..=total).collect::<Vec<_>>(),
             "{name}"
         );
@@ -974,24 +1044,33 @@ async fn real_sources_the_retest_failed_on_walk_to_their_end() {
         let ranged = walk_read(
             &runtime,
             name,
-            json!({"path": path, "ranges": [{"startLine": 1, "endLine": end}], "limit": 25}),
+            json!({"path": path, "view": "content", "ranges": [{"startLine": 1, "endLine": end}], "limit": 25}),
         )
         .await;
         assert_eq!(
-            walked_lines(&ranged),
+            walked_window(&ranged, 1..=end),
             (1..=end).collect::<Vec<_>>(),
             "{name} ranges"
         );
         let matched = walk_read(
             &runtime,
             name,
-            json!({"path": path, "matchString": term, "limit": 10}),
+            json!({"path": path, "view": "content", "matchString": term, "limit": 10}),
         )
         .await;
-        let lines = walked_lines(&matched);
+        let hits = lead_hits(&matched);
+        let shown = walked_lines(&matched);
         assert!(
-            !lines.is_empty() && lines.windows(2).all(|pair| pair[0] < pair[1]),
-            "{name} matchString: {lines:?}"
+            hits.windows(2).all(|pair| pair[0] < pair[1]),
+            "{name} matchString lead hits: {hits:?}"
+        );
+        assert!(
+            !shown.is_empty() && shown.windows(2).all(|pair| pair[0] < pair[1]),
+            "{name} matchString: {shown:?}"
+        );
+        assert!(
+            hits.iter().all(|hit| shown.contains(hit)),
+            "{name} matchString reads every hit its lead names: hits={hits:?} shown={shown:?}"
         );
     }
     runtime.close().await;
@@ -1121,15 +1200,17 @@ async fn every_view_serves_a_key_blocks_armor_and_none_of_its_body() {
     }
     // Each armor span is the request's one term: it is served, never
     // redacted, and states only where it is.
-    let spans: Value = serde_json::from_str(
-        &tool_text(
-            &runtime,
-            "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+    let spans: Value = crate::support::hit_objects(
+        &serde_json::from_str(
+            &tool_text(
+                &runtime,
+                "localSearch",
+                json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+            )
+            .await,
         )
-        .await,
-    )
-    .expect("json");
+        .expect("json"),
+    );
     let files = spans["results"][0]["data"]["files"]
         .as_array()
         .unwrap_or_else(|| panic!("{spans}"));
@@ -1172,7 +1253,8 @@ async fn a_comment_that_quotes_an_armor_reads_whole() {
 }
 
 /// One redaction statement for every tool: a row whose text had a known secret
-/// replaced carries `redacted: true` and no redaction warning or hint; a
+/// replaced carries `redacted: true` and at most one note, naming the line its
+/// placeholder sits on (a read's own page states it; no hint repeats it); a
 /// source that only holds literal placeholder text carries neither.
 #[tokio::test]
 async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
@@ -1229,10 +1311,25 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
             .map(std::string::ToString::to_string)
             .collect::<String>()
             .to_lowercase();
-            assert!(
-                !notes.contains("redact"),
-                "{tool} {extra}: a redaction notice: {notes}"
-            );
+            let statements = notes.matches("redact").count();
+            if flagged {
+                assert!(
+                    statements <= 1,
+                    "{tool} {extra}: the redaction is stated more than once: {notes}"
+                );
+                if statements == 1 {
+                    // The token sits on line 2.
+                    assert!(
+                        notes.contains("line 2 "),
+                        "{tool} {extra}: the note names the redacted line: {notes}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    statements, 0,
+                    "{tool} {extra}: a redaction notice for literal text: {notes}"
+                );
+            }
         }
     }
     runtime.close().await;

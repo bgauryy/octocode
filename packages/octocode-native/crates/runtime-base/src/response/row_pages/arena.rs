@@ -1,8 +1,8 @@
 use super::evidence::{Catalog, DependencyError, DependencySet};
 use super::{
-    Open, Slicer, collection_pointer, continues_chars, empty_declared_siblings, enclosing_element,
-    lean_declared_skeleton, lean_later_context, put_walks, restore_declared, take_enclosing_walks,
-    trailing_siblings_split,
+    Open, Slicer, TrailingSplit, collection_pointer, continues_chars, empty_declared_siblings,
+    enclosing_element, lean_declared_skeleton, lean_later_context, put_walks, restore_declared,
+    take_enclosing_walks, trailing_siblings_split,
 };
 use octocode_io::cancellation::Cancellation;
 use serde_json::Value;
@@ -273,8 +273,11 @@ impl FragmentArena {
             .then(|| collection_pointer(&row, self.collection_routes))
             .flatten();
         if let Some(pointer) = &declared
-            && let Some((head_row, mut tail_row)) =
-                self.trailing_split(&row, window, pointer, catalog)?
+            && let Some(TrailingSplit {
+                head: head_row,
+                tail: mut tail_row,
+                continues,
+            }) = self.trailing_split(&row, window, pointer, catalog)?
         {
             self.plan_in(
                 head_row,
@@ -296,12 +299,24 @@ impl FragmentArena {
                 self.collection_routes,
             );
             restore_declared(&mut tail_row, &source, self.collection_routes);
-            return self.plan_in(
+            // The head delivered the element the large siblings lie in: each
+            // part of the tail continues it.
+            let marker = continues
+                .as_ref()
+                .map_or(0, |(array, index)| continues_chars(array, *index));
+            let tail_start = out.len();
+            self.plan_in(
                 tail_row,
                 catalog,
-                window.with_head(window.later_limit(0)),
+                window.with_head(window.later_limit(marker)),
                 out,
-            );
+            )?;
+            if let Some((array, index)) = &continues {
+                for at in tail_start..out.len() {
+                    mark_continued_element(array, *index, at, out);
+                }
+            }
+            return Ok(());
         }
         // The walks of the elements the split runs through ride its last part.
         let walks = declared
@@ -491,7 +506,7 @@ impl FragmentArena {
         window: Window<'_>,
         pointer: &str,
         catalog: Option<usize>,
-    ) -> Result<Option<(Value, Value)>, DependencyError> {
+    ) -> Result<Option<TrailingSplit>, DependencyError> {
         let price = |value: &Value| {
             Ok(size(value)?
                 + self.evidence_chars(&self.dependencies(catalog, value, window.cancelled)?)?)

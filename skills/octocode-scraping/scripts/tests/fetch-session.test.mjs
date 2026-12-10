@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { safeSessionId, workspaceRootFor } from '../lib/args.mjs';
-import { node, withDir } from './helpers.mjs';
+import { node, outIn, withDir } from './helpers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'fetch.mjs');
@@ -18,8 +18,10 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function run(args, cwd = root) {
-  const res = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd });
+/** Runs fetch in `cwd`, its sessions under `root` unless `defaultOut` tests the default output itself. */
+function run(args, cwd = root, { defaultOut = false } = {}) {
+  const out = defaultOut || args.includes('--out') ? [] : outIn(root);
+  const res = spawnSync(process.execPath, [script, ...args, ...out], { encoding: 'utf8', cwd });
   let parsed = null;
   const text = (res.stdout || '').trim() || (res.stderr || '').trim();
   try { parsed = JSON.parse(text); } catch { /* not JSON: keep parsed null */ }
@@ -54,10 +56,15 @@ test('reusing a populated --session without --append is refused; --append contin
 test('default output climbs out of a .octocode tree instead of nesting sessions', () => {
   const drift = join(root, '.octocode', 'octocode-scraping', 'tmp', 'old-session');
   mkdirSync(drift, { recursive: true });
-  const res = run(mockArgs('https://ex.test/a'), drift);
-  assert.equal(res.status, 0, res.stderr);
-  assert.ok(res.parsed.sessionDir.startsWith(join(realpathSync(root), '.octocode', 'octocode-scraping', 'tmp')), res.parsed.sessionDir);
-  assert.ok(!res.parsed.sessionDir.includes('old-session'), `nested session: ${res.parsed.sessionDir}`);
+  const res = run(mockArgs('https://ex.test/a'), drift, { defaultOut: true });
+  // The workspace is root's, or the one whose .octocode holds root (TMPDIR under test-tmp): remove the session.
+  try {
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.parsed.sessionDir.startsWith(join(workspaceRootFor(realpathSync(root)), '.octocode', 'octocode-scraping', 'tmp')), res.parsed.sessionDir);
+    assert.ok(!res.parsed.sessionDir.includes('old-session'), `nested session: ${res.parsed.sessionDir}`);
+  } finally {
+    if (res.parsed?.sessionDir) rmSync(res.parsed.sessionDir, { recursive: true, force: true });
+  }
 });
 
 test('workspaceRootFor anchors above the first .octocode segment', () => {
@@ -144,7 +151,7 @@ test('an interrupted crawl resumes committed pages without overwriting evidence'
   const fixture = join(root, 'body.html');
   writeFileSync(fixture, '<html><title>Original</title><body><p>Original evidence</p><a href="https://ex.test/next">Next</a></body></html>');
   const sessionDir = join(realpathSync(root), '.octocode/octocode-scraping/tmp/interrupted');
-  const child = spawn(process.execPath, [script, ...mockArgs('https://ex.test/start', ['--session', 'interrupted', '--crawl', '--max-pages', '2', '--delay-ms', '5000'])], { cwd: root, stdio: 'ignore' });
+  const child = spawn(process.execPath, [script, ...mockArgs('https://ex.test/start', ['--session', 'interrupted', '--crawl', '--max-pages', '2', '--delay-ms', '5000']), ...outIn(root)], { cwd: root, stdio: 'ignore' });
   const closed = new Promise(resolve => child.once('close', resolve));
   try {
     const checkpoint = join(sessionDir, '.pending/page-001.json');

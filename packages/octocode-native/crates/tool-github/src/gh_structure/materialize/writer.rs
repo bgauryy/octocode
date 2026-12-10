@@ -92,7 +92,7 @@ impl MaterializeWriter<'_> {
             Acquired::Read(Err(error)) => return Err(error),
         };
         self.cursor += 1;
-        if !octocode_tools_shared::gh_shared::is_repo_relative(&entry.path) {
+        if !crate::gh_shared::is_repo_relative(&entry.path) {
             self.skips.unreadable.push((
                 entry.path.clone(),
                 "the provider path leaves the materialize root or names a git directory".to_owned(),

@@ -7,8 +7,8 @@ use octocode_runtime_base::config::{ConfigInput, FileInput, RuntimeSurface};
 use octocode_runtime_base::execution::RuntimeLimits;
 use octocode_test_support::json_fixture;
 use octocode_tool_github::gh_clone_repo::storage::clones_root;
+use octocode_tool_github::gh_git::store_root;
 use octocode_tool_github::gh_structure::materialize::materialize_root;
-use octocode_tools_shared::gh_git::store_root;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
@@ -150,7 +150,9 @@ fn symbols(path: &Path) -> Value {
 /// call it offers is another `lspSearch`.
 fn assert_refused(row: &Value, world: &World) {
     assert_eq!(row["errorCode"], "policy", "{row}");
-    assert_eq!(row["lsp"]["serverAvailable"], false, "{row}");
+    // No server ran: the receipt's level says so (text), no flag repeats it.
+    assert_eq!(row["lsp"]["level"], "text", "{row}");
+    assert!(row["lsp"].get("serverAvailable").is_none(), "{row}");
     let error = row["error"].as_str().expect("error");
     let trust = octocode_runtime_base::config::field::LSP_TRUST_FETCHED_CODE;
     for named in [

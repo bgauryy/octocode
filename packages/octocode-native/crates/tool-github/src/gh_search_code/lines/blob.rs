@@ -1,7 +1,37 @@
 //! One scanned blob: its keyword hits, their anchor, the listed lines and the declaration a hit names.
-use super::scoring::{covering_window, goal_terms, hit_score};
+use super::scoring::{LoweredLines, covering_window, goal_terms, hit_score};
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_engine::num::saturating_u32;
+use octocode_runtime_base::response::numbered::{Mark, push_row};
+use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
+use octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
+use std::cell::OnceCell;
+
+/// Lazy per-line lowercase cache so non-matching lines never allocate a `String`.
+pub(super) struct Lowered<'a> {
+    raw: &'a [&'a str],
+    lines: Vec<OnceCell<String>>,
+}
+
+impl<'a> Lowered<'a> {
+    pub(super) fn new(raw: &'a [&'a str]) -> Self {
+        let mut lines = Vec::with_capacity(raw.len());
+        lines.resize_with(raw.len(), OnceCell::new);
+        Self { raw, lines }
+    }
+}
+
+impl LoweredLines for Lowered<'_> {
+    fn len(&self) -> usize {
+        self.raw.len()
+    }
+
+    fn line(&self, index: usize) -> &str {
+        self.lines[index]
+            .get_or_init(|| self.raw[index].to_lowercase())
+            .as_str()
+    }
+}
 
 /// Bound an optional matchString anchor; hit evidence itself remains complete.
 const MAX_DECLARATION_ANCHOR_CHARS: usize = 200;
@@ -37,8 +67,12 @@ impl Hit {
 /// outlines on its keyword lines ([`hit_declarations`]; none for a file
 /// type without an outline), sorted by name line.
 pub(super) struct Blob<'a> {
-    pub(super) raw: Vec<&'a str>,
-    pub(super) lowered: Vec<String>,
+    /// The file byte its text starts at, when the text is the file's own
+    /// bytes: only then does a window's byte name the line's
+    /// ([`Windowed::from`](super::Windowed)).
+    pub(super) base: Option<usize>,
+    pub(super) raw: &'a [&'a str],
+    pub(super) lowered: Lowered<'a>,
     /// Its lines in the shared sealed view
     /// (`source_view::prepare::sealed_view`): judged with the whole blob, so
     /// no listed window shows a value whose secrecy lies outside it. Line N
@@ -109,7 +143,7 @@ impl Blob<'_> {
     /// binary search finds the line's declarations, so scoring every hit
     /// costs no pass over the whole outline.
     pub(super) fn declares(&self, index: usize, at: usize) -> Option<&GraphFactDeclaration> {
-        let lower = &self.lowered[index];
+        let lower = self.lowered.line(index);
         let from = self
             .declared
             .partition_point(|declared| name_line(declared) < index + 1);
@@ -182,12 +216,54 @@ impl Blob<'_> {
             .collect()
     }
 
-    /// Every keyword line of the `lowered` lines, in file order, unscored.
-    pub(super) fn find(lowered: &[String], needles: &[String]) -> Vec<Found> {
-        lowered
-            .iter()
-            .enumerate()
-            .filter_map(|(index, lower)| {
+    /// Every keyword line of `text`, in file order, unscored. Uses a single
+    /// byte-level automaton on ASCII text and ASCII lines so non-matching
+    /// lines never materialize lowercase strings.
+    pub(super) fn find(
+        text: &str,
+        lowered: &Lowered<'_>,
+        needles: &[String],
+        ascii_matcher: Option<&regex::bytes::Regex>,
+    ) -> Vec<Found> {
+        if lowered.len() == 0 {
+            return Vec::new();
+        }
+        if text.is_ascii()
+            && let Some(matcher) = ascii_matcher
+        {
+            let base = text.as_ptr() as usize;
+            let mut cursor = 0usize;
+            let mut last = None;
+            let mut found = Vec::new();
+            for matched in matcher.find_iter(text.as_bytes()) {
+                let start = matched.start();
+                cursor += lowered.raw[cursor..]
+                    .partition_point(|line| (line.as_ptr() as usize - base) <= start);
+                let index = cursor.saturating_sub(1);
+                if last == Some(index) || index >= lowered.len() {
+                    continue;
+                }
+                last = Some(index);
+                let lower = lowered.line(index);
+                if let Some((at, needle)) = needles
+                    .iter()
+                    .filter_map(|needle| lower.find(needle.as_str()).map(|at| (at, needle)))
+                    .min()
+                {
+                    found.push((index, at, needle.len()));
+                }
+            }
+            return found;
+        }
+        (0..lowered.len())
+            .filter_map(|index| {
+                if let Some(matcher) = ascii_matcher
+                    && lowered.raw[index].is_ascii()
+                    && !matcher.is_match(lowered.raw[index].as_bytes())
+                {
+                    return None;
+                }
+                let lower = lowered.line(index);
                 let (at, needle) = needles
                     .iter()
                     .filter_map(|needle| lower.find(needle.as_str()).map(|at| (at, needle)))
@@ -197,24 +273,34 @@ impl Blob<'_> {
             .collect()
     }
 
-    /// The `found` keyword lines, scored against the goal.
-    pub(super) fn hits(&self, found: Vec<Found>, needles: &[String], goal: &str) -> Vec<Hit> {
+    /// The `found` keyword lines, scored against the goal; a line holds
+    /// every term when it holds each of `all` and, when `any` is set, one
+    /// of `any`.
+    pub(super) fn hits(
+        &self,
+        found: Vec<Found>,
+        needles: &[String],
+        (all, any): (&[String], &[String]),
+        goal: &str,
+    ) -> Vec<Hit> {
         let terms = goal_terms(goal, needles, &self.lowered);
         found
             .into_iter()
-            .map(|(index, at, length)| Hit {
-                index,
-                at,
-                every: needles
-                    .iter()
-                    .all(|needle| self.lowered[index].contains(needle.as_str())),
-                score: hit_score(
-                    &self.lowered,
+            .map(|(index, at, length)| {
+                let line = self.lowered.line(index);
+                Hit {
                     index,
-                    at + length,
-                    self.declares(index, at).is_some(),
-                    &terms,
-                ),
+                    at,
+                    every: all.iter().all(|term| line.contains(term.as_str()))
+                        && (any.is_empty() || any.iter().any(|term| line.contains(term.as_str()))),
+                    score: hit_score(
+                        &self.lowered,
+                        index,
+                        at + length,
+                        self.declares(index, at).is_some(),
+                        &terms,
+                    ),
+                }
             })
             .collect()
     }
@@ -252,8 +338,17 @@ impl Blob<'_> {
 
     /// Every keyword line with its `window` of context, from the sealed view
     /// before response pagination. Overlapping windows merge: a line lists once.
-    pub(super) fn listing(&self, hits: &[Hit], window: Window) -> Vec<String> {
+    /// A line too long for a byte page is listed as windows of it
+    /// ([`line_windows`]), and its number goes to the second list: its
+    /// row's read reads it whole.
+    pub(super) fn listing(
+        &self,
+        hits: &[Hit],
+        window: Window,
+        needles: &[String],
+    ) -> (Vec<String>, Vec<super::Windowed>) {
         let mut listed = Vec::with_capacity(hits.len());
+        let mut windowed = Vec::new();
         // The first line not yet listed: hits ascend, so windows only advance.
         let mut next = 0;
         for hit in hits {
@@ -263,11 +358,63 @@ impl Blob<'_> {
                 .saturating_add(window.after)
                 .min(self.raw.len().saturating_sub(1));
             for index in from..=to {
-                listed.push(self.numbered(index));
+                // A hit line is a selected row, a line its window adds a
+                // context row.
+                let mark = if hits.binary_search_by_key(&index, |hit| hit.index).is_ok() {
+                    Mark::Selected
+                } else {
+                    Mark::Context
+                };
+                self.list(index, mark, needles, &mut listed, &mut windowed);
             }
             next = next.max(to + 1);
         }
-        listed
+        (listed, windowed)
+    }
+
+    /// Line `index` as listed: one numbered row (`"<number>:<text>"`, `-` for
+    /// a context line, [`push_row`]), or, for a line longer than a byte
+    /// page, one `"<number>:<text> (col N)"` entry per
+    /// window of it ([`line_windows`]), N the 1-based column (UTF-16 units)
+    /// of the window's first hit, as a localSearch hit states its own: `col`
+    /// means a hit's column in every hit string. The keyword locates that
+    /// hit in the window; a window with no keyword in view (the line's head)
+    /// states no column.
+    fn list(
+        &self,
+        index: usize,
+        mark: Mark,
+        needles: &[String],
+        listed: &mut Vec<String>,
+        windowed: &mut Vec<super::Windowed>,
+    ) {
+        let number = saturating_u32(index + 1);
+        let shown = self.shown(index);
+        let Some(windows) = line_windows(&shown, needles) else {
+            let mut entry = String::with_capacity(shown.len() + 8);
+            push_row(&mut entry, number, mark, &shown);
+            listed.push(entry);
+            return;
+        };
+        // The byte of the line the first window starts at: exact only when
+        // the listed text is the line's own bytes, read from the file's own.
+        let from = self
+            .base
+            .filter(|_| *shown == *self.raw[index])
+            .zip(windows.first())
+            .map(|(_, (range, _))| u64::try_from(range.start).unwrap_or(u64::MAX));
+        windowed.push(super::Windowed { line: number, from });
+        for (range, first_hit) in windows {
+            let text = shown.get(range).unwrap_or_default();
+            let mut entry = String::with_capacity(text.len() + 16);
+            push_row(&mut entry, number, mark, text);
+            if let Some(hit) = first_hit {
+                let column =
+                    octocode_engine::text::utf8_offsets::byte_to_utf16_offset(&shown, hit) + 1;
+                entry.push_str(&format!(" (col {column})"));
+            }
+            listed.push(entry);
+        }
     }
 
     /// The placeholders `listed` lines show beyond the source lines they
@@ -276,11 +423,11 @@ impl Blob<'_> {
         listed
             .iter()
             .filter_map(|line| {
-                let (number, shown) =
-                    line.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
+                let row = octocode_runtime_base::response::numbered::numbered_row(line)?;
+                let shown = row.text;
                 let raw = self
                     .raw
-                    .get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
+                    .get(usize::try_from(row.line).ok()?.checked_sub(1)?)?;
                 Some(
                     octocode_runtime_base::security::placeholders(shown)
                         .saturating_sub(octocode_runtime_base::security::placeholders(raw)),
@@ -289,19 +436,14 @@ impl Blob<'_> {
             .sum()
     }
 
-    /// One line as `"<number>\t<text>"`: hidden in a private-key block, its
-    /// sealed view otherwise.
-    fn numbered(&self, index: usize) -> String {
-        let number = saturating_u32(index + 1);
-        let shown = if self.in_key_block(number) {
-            octocode_runtime_base::security::hide_key_line(self.raw[index])
+    /// One line's text as listed: hidden in a private-key block, its sealed
+    /// view otherwise.
+    fn shown(&self, index: usize) -> std::borrow::Cow<'_, str> {
+        if self.in_key_block(saturating_u32(index + 1)) {
+            octocode_runtime_base::security::hide_key_line(self.raw[index]).into()
         } else {
-            self.clean[index].to_owned()
-        };
-        format!(
-            "{number}{}{shown}",
-            octocode_runtime_base::response::numbered::SEPARATOR
-        )
+            self.clean[index].into()
+        }
     }
 
     /// The hit line as a `matchString` when its keyword is the name of a
@@ -316,15 +458,81 @@ impl Blob<'_> {
             return None;
         }
         let needle = head.to_lowercase();
-        if self
-            .lowered
-            .iter()
-            .filter(|other| other.contains(&needle))
-            .count()
-            != 1
-        {
+        let needle_ascii = needle.is_ascii();
+        let matches = (0..self.lowered.len())
+            .filter(|&index| {
+                let raw = self.raw[index];
+                if needle_ascii && raw.is_ascii() {
+                    raw.as_bytes()
+                        .windows(needle.len())
+                        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+                } else {
+                    self.lowered.line(index).contains(&needle)
+                }
+            })
+            .take(2)
+            .count();
+        if matches != 1 {
             return None;
         }
         (self.clean[hit.index] == self.raw[hit.index]).then(|| head.to_owned())
     }
+}
+
+/// The windows a line too long for one byte page is listed as, each with
+/// the byte its first keyword hit starts at: `None` for a line of at most
+/// [`MIN_BYTE_PAGE`] bytes, listed whole. Else the line's text
+/// [`MATCH_MARGIN`] bytes on each side of each keyword in it
+/// (case-insensitive), on character boundaries, overlapping and touching
+/// windows joined, as a localSearch row shows such a line
+/// (`octocode_engine::types::RowWindow`); a line with no keyword in view (a
+/// context line, or one whose keyword the sealed view hides) shows its first
+/// [`MATCH_MARGIN`] bytes, with no hit. `None` too when the windows join
+/// into the whole line.
+pub(super) fn line_windows(
+    text: &str,
+    needles: &[String],
+) -> Option<Vec<(std::ops::Range<usize>, Option<usize>)>> {
+    if text.len() <= MIN_BYTE_PAGE {
+        return None;
+    }
+    // Lowercase copies whose bytes are the line's place each hit; a full
+    // lowercase only for a non-ASCII keyword, and only when it keeps the
+    // line's byte places.
+    let ascii = text.to_ascii_lowercase();
+    let lower = needles
+        .iter()
+        .any(|needle| !needle.is_ascii())
+        .then(|| text.to_lowercase())
+        .filter(|lower| lower.len() == text.len());
+    let mut found = needles
+        .iter()
+        .filter(|needle| !needle.is_empty())
+        .flat_map(|needle| {
+            let haystack = if needle.is_ascii() {
+                Some(ascii.as_str())
+            } else {
+                lower.as_deref()
+            };
+            haystack
+                .into_iter()
+                .flat_map(move |haystack| haystack.match_indices(needle.as_str()))
+                .map(|(at, matched)| at..at + matched.len())
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_key(|hit| (hit.start, hit.end));
+    let mut windows: Vec<(std::ops::Range<usize>, Option<usize>)> = Vec::new();
+    for hit in found {
+        let from = text.floor_char_boundary(hit.start.saturating_sub(MATCH_MARGIN));
+        let to = text.ceil_char_boundary(hit.end.saturating_add(MATCH_MARGIN).min(text.len()));
+        match windows.last_mut() {
+            Some((before, _)) if from <= before.end => before.end = before.end.max(to),
+            _ => windows.push((from..to, Some(hit.start))),
+        }
+    }
+    if windows.is_empty() {
+        windows.push((0..text.ceil_char_boundary(MATCH_MARGIN), None));
+    }
+    let whole = matches!(windows.as_slice(), [(one, _)] if *one == (0..text.len()));
+    (!whole).then_some(windows)
 }

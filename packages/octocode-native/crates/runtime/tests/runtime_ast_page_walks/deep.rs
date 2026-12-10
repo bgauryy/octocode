@@ -175,9 +175,9 @@ async fn a_deep_syntax_tree_walk_reaches_every_node_once_from_every_start_full_m
     a_deep_syntax_tree_walk(true).await;
 }
 
-/// A `responseChars` below a page splits it into row parts; a walk that
-/// reads each page through its parts before `next.nextPage` (which only the
-/// last part carries) still reaches every row once, from either spelling.
+/// A small `responseChars` sizes every page (astSearch pages follow the
+/// caller's size, `rowPageWindow`): no page is split into row parts, and
+/// the walk still reaches every row once, from either spelling.
 /// The row ids of one page of a walk.
 type RowIds = fn(&Value) -> Vec<String>;
 
@@ -198,7 +198,7 @@ async fn split_pages_read_through_their_row_parts(full: bool) {
             let mut first = json!({"queries": [first_row(operation, path)]});
             first["responseChars"] = 3_000.into();
             let walked = super::walk_input(&runtime, mcp, first, page_rows).await;
-            assert!(walked.splits > 0, "{label}: pages split into row parts");
+            assert_eq!(walked.splits, 0, "{label}: pages fit responseChars");
             let rows = walked.rows();
             let total = walked
                 .totals

@@ -27,37 +27,46 @@ pub(super) fn locate(
     }
     let home = graph_home(options.workspace.as_deref(), options.home.as_deref())
         .map_err(|message| fail(ErrorCode::WorkspaceRootInvalid, message))?;
-    let ids = list_snapshots(&home);
     let chosen = match options.graph.as_deref() {
-        Some(spec) => choose_snapshot(&home, &ids, spec)?,
-        None => std::fs::read_to_string(home.join(LATEST_FILE))
-            .ok()
-            .map(|id| id.trim().to_owned())
-            .filter(|id| ids.contains(id))
-            .or_else(|| ids.last().cloned()),
+        Some(spec) => {
+            let ids = list_snapshots(&home);
+            choose_snapshot(&home, &ids, spec)?.ok_or_else(|| {
+                fail(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no graph matches {spec:?} under {}; available: {}",
+                        home.display(),
+                        if ids.is_empty() {
+                            "none".into()
+                        } else {
+                            ids.join(", ")
+                        }
+                    ),
+                )
+            })?
+        }
+        // `latest` alone is checked; the home is listed only without it.
+        None => match super::super::snapshots::latest(&home)
+            .filter(|id| super::super::snapshots::is_published(&home, id))
+            .or_else(|| list_snapshots(&home).pop())
+        {
+            Some(id) => id,
+            None => {
+                return Err(fail(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no graph under {}: workspace {} has no snapshot. Build one with graphBuild for the path, then query it with the same path",
+                        home.display(),
+                        home.parent()
+                            .and_then(Path::parent)
+                            .unwrap_or(&home)
+                            .display()
+                    ),
+                ));
+            }
+        },
     };
-    chosen.map(|id| (home.join(id), false)).ok_or_else(|| {
-        let message = match options.graph.as_deref() {
-            Some(spec) => format!(
-                "no graph matches {spec:?} under {}; available: {}",
-                home.display(),
-                if ids.is_empty() {
-                    "none".into()
-                } else {
-                    ids.join(", ")
-                }
-            ),
-            None => format!(
-                "no graph under {}: workspace {} has no snapshot. Build one with graphBuild for the path, then query it with the same path",
-                home.display(),
-                home.parent()
-                    .and_then(Path::parent)
-                    .unwrap_or(&home)
-                    .display()
-            ),
-        };
-        fail(ErrorCode::NotFound, message)
-    })
+    Ok((home.join(chosen), false))
 }
 
 /// The snapshot `spec` names among `ids` (oldest first): the id itself, else
@@ -160,16 +169,12 @@ pub(super) fn load_with(
         .validate_output(&dir)
         .map_err(|error| fail(error.shared_code(), error.message))?
         .canonical;
-    let manifest = std::fs::read(dir.join(MANIFEST_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(super::super::snapshots::evidence_manifest)
-        .ok_or_else(|| {
-            integrity_failure(
-                format!("{} has no readable manifest", dir.display()),
-                &Value::Null,
-            )
-        })?;
+    let manifest = super::super::snapshots::shared_manifest(&dir).ok_or_else(|| {
+        integrity_failure(
+            format!("{} has no readable manifest", dir.display()),
+            &Value::Null,
+        )
+    })?;
     let valid_registry = manifest["registryIdentity"]
         .as_str()
         .is_some_and(|identity| {
@@ -238,9 +243,17 @@ pub(super) fn load_with(
                         .map(Into::into),
                 }
             } else if point {
-                reader
-                    .point_tables(matches!(options.op.as_str(), "node" | "find"), cancel)
-                    .map(Into::into)
+                match options
+                    .snapshots
+                    .as_ref()
+                    .and_then(|reads| reads.retained_topology(&dir, &manifest))
+                {
+                    // The whole topology answers what its lookup would.
+                    Some(tables) => Ok(tables),
+                    None => reader
+                        .point_tables(matches!(options.op.as_str(), "node" | "find"), cancel)
+                        .map(Into::into),
+                }
             } else {
                 match &options.snapshots {
                     Some(reads) => reads.read(&dir, &manifest, &options.op, &mut reader, cancel),

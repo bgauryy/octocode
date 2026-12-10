@@ -1,22 +1,24 @@
-use super::schema::{validate_read_only, validate_schema};
+use super::schema::{validate_read_only_ref, validate_schema};
 use super::{ContractValidationError, contract_tool};
 use serde_json::Value;
 
 /// Validates a completed structured response, exactly as a client receives
-/// it, against the canonical generated output contract. Validation uses a
-/// clone because schema defaults, if ever introduced by the contract owner,
-/// must not mutate an already produced result.
+/// it, against the canonical generated output contract. Validation clones
+/// only when the output schema declares defaults, so the caller's value is
+/// never mutated.
 pub fn validate_output(tool_name: &str, output: &Value) -> Result<(), ContractValidationError> {
     let (id, tool) = contract_tool(tool_name)?;
     let schema = &tool["outputSchema"];
-    let mut candidate = output.clone();
     if id.output_has_defaults() {
+        let mut candidate = output.clone();
         validate_schema(schema, schema, &mut candidate, &mut Vec::new())?;
+        #[cfg(test)]
+        undeclared_check(schema, &candidate)?;
     } else {
-        validate_read_only(schema, schema, &mut candidate, &mut Vec::new())?;
+        validate_read_only_ref(schema, schema, output, &mut Vec::new())?;
+        #[cfg(test)]
+        undeclared_check(schema, output)?;
     }
-    #[cfg(test)]
-    undeclared_check(schema, &candidate)?;
     Ok(())
 }
 
@@ -50,7 +52,7 @@ fn undeclared_check(schema: &Value, output: &Value) -> Result<(), ContractValida
 /// output: the tool's output schema declares no defaults to insert, so the
 /// read-only mode writes nothing (`not` probes and union branches check the
 /// response itself) and it stays byte-identical, walked once.
-pub(crate) fn validate_output_in_place(
+pub fn validate_output_in_place(
     tool_name: &str,
     output: &mut Value,
 ) -> Result<(), ContractValidationError> {
@@ -59,7 +61,7 @@ pub(crate) fn validate_output_in_place(
     if id.output_has_defaults() {
         return validate_output(tool_name, output);
     }
-    validate_read_only(schema, schema, output, &mut Vec::new())?;
+    validate_read_only_ref(schema, schema, output, &mut Vec::new())?;
     #[cfg(test)]
     undeclared_check(schema, output)?;
     Ok(())

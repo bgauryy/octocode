@@ -14,19 +14,39 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
     ("io", &[]),
     ("contract-base", &[]),
     ("contract-types", &["contract-base"]),
-    ("engine", &["io"]),
+    ("security", &[]),
+    ("engine", &["io", "security"]),
+    ("syntax", &["io", "engine", "security"]),
+    ("lsp", &["io", "engine", "syntax", "security"]),
     ("github", &["io", "contract-base"]),
     (
         "runtime-base",
-        &["io", "contract-types", "engine", "github"],
+        &["io", "contract-types", "engine", "security"],
     ),
     (
-        "tools-shared",
+        "providers",
         &["io", "contract-types", "engine", "github", "runtime-base"],
     ),
     (
+        "tools-shared",
+        &[
+            "io",
+            "contract-types",
+            "engine",
+            "syntax",
+            "security",
+            "runtime-base",
+        ],
+    ),
+    (
         "tool-ast",
-        &["contract-types", "engine", "runtime-base", "tools-shared"],
+        &[
+            "contract-types",
+            "engine",
+            "syntax",
+            "runtime-base",
+            "tools-shared",
+        ],
     ),
     (
         "tool-clasify",
@@ -34,7 +54,9 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "github",
             "runtime-base",
+            "providers",
             "tools-shared",
         ],
     ),
@@ -44,13 +66,24 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "syntax",
+            "security",
+            "lsp",
             "runtime-base",
             "tools-shared",
         ],
     ),
     (
         "tool-local",
-        &["contract-types", "engine", "runtime-base", "tools-shared"],
+        &[
+            "io",
+            "contract-types",
+            "engine",
+            "syntax",
+            "security",
+            "runtime-base",
+            "tools-shared",
+        ],
     ),
     (
         "tool-lsp",
@@ -58,6 +91,9 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "syntax",
+            "security",
+            "lsp",
             "runtime-base",
             "tools-shared",
         ],
@@ -70,20 +106,22 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "engine",
             "github",
             "runtime-base",
-            "tools-shared",
+            "providers",
         ],
     ),
-    ("test-support", &["engine"]),
+    ("test-support", &["engine", "syntax"]),
     (
         "tool-github",
         &[
             "io",
             "contract-types",
             "engine",
+            "syntax",
+            "security",
             "github",
             "runtime-base",
+            "providers",
             "tools-shared",
-            "test-support",
         ],
     ),
     (
@@ -92,8 +130,11 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "syntax",
+            "lsp",
             "github",
             "runtime-base",
+            "providers",
             "tools-shared",
             "tool-ast",
             "tool-clasify",
@@ -110,8 +151,11 @@ const CRATE_EDGES: &[(&str, &[&str])] = &[
             "io",
             "contract-types",
             "engine",
+            "security",
+            "lsp",
             "github",
             "runtime-base",
+            "providers",
             "runtime",
         ],
     ),
@@ -290,4 +334,125 @@ fn every_allowlisted_response_file_still_names_a_tool() {
             "{name} no longer needs its allowlist entry"
         );
     }
+}
+
+/// Every unit-test module in production `crates/*/src/**/*.rs` sits in its own
+/// `tests.rs` file (`#[cfg(test)] mod tests;`), never as an inline
+/// `#[cfg(test)] mod tests { ... }` block inside a production module.
+#[test]
+fn production_modules_declare_sibling_test_files_not_inline_test_blocks() {
+    let inline = regex::Regex::new(r"(?s)#\[cfg\(test\)\]\s*mod\s+tests\s*\{").expect("pattern");
+    let mut offenders = Vec::new();
+    for (krate, _) in CRATE_EDGES {
+        let src = crates_dir().join(krate).join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        for file in files {
+            let shown = file
+                .strip_prefix(crates_dir())
+                .expect("under crates/")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if shown.contains("/tests/")
+                || shown.contains("_tests/")
+                || shown.ends_with("/tests.rs")
+                || shown.ends_with("_tests.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&file).expect("read source");
+            let stripped = code_only(&source);
+            if inline.is_match(&stripped) {
+                offenders.push(shown);
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "inline `#[cfg(test)] mod tests {{ ... }}` in production modules (move to sibling `tests.rs`): {offenders:?}"
+    );
+}
+
+/// Every direct dependency declared in `crates/*/Cargo.toml` (normal, build,
+/// dev, and target-specific) must be documented in that crate's section of
+/// `docs/DEPENDENCY_AUDIT.md`.
+#[test]
+fn dependency_audit_doc_lists_every_manifest_dependency() {
+    let audit = std::fs::read_to_string(crates_dir().join("../docs/DEPENDENCY_AUDIT.md"))
+        .expect("read docs/DEPENDENCY_AUDIT.md");
+    let mut sections: BTreeMap<String, String> = BTreeMap::new();
+    for part in audit.split("\n## ").skip(1) {
+        let first_line = part.lines().next().unwrap_or("");
+        if let Some((_, rest)) = first_line.split_once("`crates/")
+            && let Some((dir, _)) = rest.split_once('`')
+        {
+            sections.insert(dir.to_owned(), part.to_owned());
+        } else if first_line.starts_with("Other crates") {
+            let mut cur_dir: Option<String> = None;
+            for line in part.lines().skip(1) {
+                if let Some(rest) = line.strip_prefix("- `octocode-")
+                    && let Some((suffix, _)) = rest.split_once('`')
+                {
+                    let dir = if suffix == "native" {
+                        "runtime".to_owned()
+                    } else {
+                        suffix.to_owned()
+                    };
+                    cur_dir = Some(dir);
+                } else if line.starts_with("## ") {
+                    break;
+                }
+                if let Some(dir) = &cur_dir {
+                    let entry = sections.entry(dir.clone()).or_default();
+                    entry.push_str(line);
+                    entry.push('\n');
+                }
+            }
+        }
+    }
+
+    let mut missing = Vec::new();
+    for (krate, _) in CRATE_EDGES {
+        let sec = sections
+            .get(*krate)
+            .unwrap_or_else(|| panic!("`{krate}` has no section in docs/DEPENDENCY_AUDIT.md"));
+        let text = std::fs::read_to_string(crates_dir().join(krate).join("Cargo.toml"))
+            .expect("read Cargo.toml");
+        let manifest: toml::Value = toml::from_str(&text).expect("manifest parses");
+        let mut dep_tables = vec![
+            manifest.get("dependencies"),
+            manifest.get("dev-dependencies"),
+            manifest.get("build-dependencies"),
+        ];
+        if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+            for target in targets.values() {
+                dep_tables.push(target.get("dependencies"));
+                dep_tables.push(target.get("dev-dependencies"));
+                dep_tables.push(target.get("build-dependencies"));
+            }
+        }
+        for dep in dep_tables
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_table)
+            .flat_map(toml::map::Map::keys)
+        {
+            let spelled = format!("`{dep}`");
+            let grammar_shorthand = dep
+                .strip_prefix("tree-sitter-")
+                .is_some_and(|lang| sec.contains(&format!("`-{lang}`")));
+            if !sec.contains(&spelled) && !grammar_shorthand {
+                missing.push(format!("{krate}: `{dep}`"));
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "dependencies missing from their crate section in docs/DEPENDENCY_AUDIT.md: {missing:?}"
+    );
 }

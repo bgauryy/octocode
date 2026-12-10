@@ -94,21 +94,12 @@ fn split_key_window_does_not_leak_through_sanitize_text() {
 }
 
 #[test]
-fn body_only_pem_window_does_not_leak_through_sanitize_text() {
+fn a_filename_does_not_identify_a_body_only_key() {
     let policy = ContentSecurity::new();
-    let key_body = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStUvWxYz0123456789AbCdEfGhIjKlMn";
-    let result = policy.sanitize_text(key_body, Some(Path::new("secrets/deploy-key.pem")));
-    assert!(result.has_secrets, "body-only PEM window must be flagged");
-    assert!(
-        !result.content.contains(key_body),
-        "key body leaked from a body-only search/read window: {}",
-        result.content
-    );
-    assert_eq!(
-        result.content.lines().count(),
-        key_body.lines().count(),
-        "redaction must preserve source-line mapping"
-    );
+    let body = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStUvWxYz0123456789AbCdEfGhIjKlMn";
+    let result = policy.sanitize_text(body, Some(Path::new("secrets/deploy-key.pem")));
+    assert!(!result.has_secrets);
+    assert_eq!(result.content, body);
 }
 
 #[test]
@@ -117,17 +108,10 @@ fn body_only_pem_window_does_not_leak_through_sanitize_text() {
 /// mostly-UTF-8 text keeps UTF-8 with stray bytes replaced.
 fn non_utf8_text_decodes_like_local_fetch_reads() {
     let policy = ContentSecurity::new();
+    let mostly_utf8 = ["é".as_bytes(), &[0xff]].concat();
     for (bytes, expected) in [
         (&[b'a', 0xff, b'b'][..], "a\u{ff}b"),
-        (
-            "é".as_bytes()
-                .iter()
-                .chain(&[0xff])
-                .copied()
-                .collect::<Vec<_>>()
-                .leak(),
-            "é\u{fffd}",
-        ),
+        (&mostly_utf8[..], "é\u{fffd}"),
     ] {
         let result = policy
             .validate_text_bytes(bytes, None, 8)
@@ -152,7 +136,7 @@ fn builtin_sanitization_result_is_lossless_through_policy_wrapper() {
         ),
     ];
     for (content, path) in corpus {
-        let expected = octocode_engine::security::sanitizer::sanitize_content_in(
+        let expected = octocode_security::sanitizer::sanitize_content_in(
             &content,
             crate::security::content::value_form(path),
         )
@@ -285,7 +269,7 @@ fn the_provider_reads_a_shown_source_as_it_was_shown() {
         assert!(shown.contains("\\r\\n\";"), "{path}: {shown}");
         assert!(shown.contains("Host: example.com"), "{path}: {shown}");
         let mut state = serde_json::json!({"content": shown.clone()});
-        policy.sanitize_data(&mut state);
+        screen_provider_state(&policy, &mut state);
         assert_eq!(
             state["content"],
             shown.as_str(),
@@ -306,6 +290,32 @@ fn the_provider_reads_a_shown_source_as_it_was_shown() {
             "{path}: the gate's view"
         );
     }
+}
+
+#[test]
+fn captured_source_keys_pass_the_same_gate_as_values() {
+    let token = format!("ghp_{}", "x".repeat(36));
+    let mut state = serde_json::json!({
+        "source": {"path": "src/config.rs"},
+        "text": "const OPTIONS: &str = \"public\";",
+        (token.clone()): {"next": {"tool": token.clone()}},
+    });
+    screen_provider_state(&ContentSecurity::new(), &mut state);
+    assert!(!state.to_string().contains(&token));
+    assert_eq!(state["text"], "const OPTIONS: &str = \"public\";");
+    assert_eq!(state.as_object().unwrap().len(), 3);
+}
+
+#[test]
+fn captured_source_redaction_also_protects_repeated_values() {
+    let secret = "syntheticPasswordValue83";
+    let mut state = serde_json::json!({
+        "source": {"path": "config/settings.yaml"},
+        "text": format!("password: {secret}\n"),
+        "capture": secret,
+    });
+    screen_provider_state(&ContentSecurity::new(), &mut state);
+    assert!(!state.to_string().contains(secret));
 }
 
 /// D6 (round 13): clasify's inline content reaches the provider judged as a
@@ -333,12 +343,12 @@ fn the_provider_reads_inline_content_as_a_pathless_read_shows_it() {
         serde_json::json!({"context": "  Research context\n", "content": {"file": {"text": read.clone()}}}),
     ] {
         let before = state.clone();
-        policy.sanitize_data(&mut state);
+        screen_provider_state(&policy, &mut state);
         assert_eq!(state, before, "the provider's view is the read's");
     }
     // The raw text, never admitted, is judged the same way at the boundary.
     let mut raw = serde_json::json!({"content": content});
-    policy.sanitize_data(&mut raw);
+    screen_provider_state(&policy, &mut raw);
     assert_eq!(raw["content"], read.as_str());
 }
 
@@ -353,12 +363,12 @@ fn a_stored_leaf_is_judged_by_its_own_source_path() {
         ("password: letmein", Some("conf/app.yaml.bak"), "letmein"),
         ("password=letmein1", Some("app.properties"), "letmein1"),
         (
-            "https://raw.example/o/r/main/README.md?token=ABTH2BQWERTYUIOP",
+            "https://raw.example/o/r/main/README.md?access_token=ABTH2BQWERTYUIOP",
             Some("README.md"),
             "ABTH2BQWERTYUIOP",
         ),
         (
-            "fetch(\"/x?token=ABTH2BQWERTYUIOP\")",
+            "fetch(\"/x?access_token=ABTH2BQWERTYUIOP\")",
             None,
             "ABTH2BQWERTYUIOP",
         ),
@@ -414,4 +424,73 @@ fn an_unproven_row_is_judged_by_its_source_path() {
             "{row} {path:?}"
         );
     }
+}
+
+#[test]
+fn ordinary_multiline_values_stay_and_known_tokens_are_hidden() {
+    let security = ContentSecurity::new();
+    let token = format!("ghp_{}", "a".repeat(36));
+    for quote in ['"', '\'', '`'] {
+        let source = format!("MESSAGE={quote}first line\n{token}\nlast line{quote}\nVISIBLE=1\n");
+        let hidden =
+            super::super::row_shown_unchecked(&security, &source, Some(Path::new(".env.example")));
+        assert!(!hidden.contains(&token));
+        for kept in ["first line", "last line", "VISIBLE=1"] {
+            assert!(hidden.contains(kept), "{hidden}");
+        }
+        assert_eq!(hidden.lines().count(), source.lines().count());
+    }
+}
+
+#[test]
+fn known_secret_policy_keeps_ordinary_dotenv_values() {
+    let security = ContentSecurity::new();
+    let text = "PORT=3000\nNODE_ENV=development\nFEATURE_ENABLED=true\nPUBLIC_ORIGIN=https://example.com\nMESSAGE=\"hello\nworld\"\n";
+    for name in [".env", ".env.example", "service.env", ".env.local.bak"] {
+        let scanned = security.sanitize_text(text, Some(Path::new(name)));
+        assert_eq!(scanned.content, text, "{name}");
+        assert!(!scanned.has_secrets, "{name}");
+    }
+}
+
+#[test]
+fn known_secret_policy_keeps_public_key_material_regardless_of_filename() {
+    let security = ContentSecurity::new();
+    let body = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5YWJjZGVmZ2hpamts";
+    for text in [
+        body.to_owned(),
+        format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n"),
+    ] {
+        for name in [
+            "public.pem",
+            "public.key",
+            "public.p8",
+            "id_rsa",
+            "plain.txt",
+        ] {
+            let scanned = security.sanitize_text(&text, Some(Path::new(name)));
+            assert_eq!(scanned.content, text, "{name}");
+            assert_eq!(
+                security.sanitize_stored_leaf(&text, Some(name)),
+                None,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn known_secret_policy_unverified_rows_do_not_guess_from_base64() {
+    let security = ContentSecurity::new();
+    let text = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5YWJjZGVmZ2hpamts";
+    assert_eq!(
+        super::super::row_shown_unchecked(&security, text, Some(Path::new("data.txt"))),
+        text
+    );
+}
+
+fn screen_provider_state(policy: &ContentSecurity, state: &mut serde_json::Value) {
+    let mut request = serde_json::json!({"state": state.take()});
+    policy.sanitize_request_data(&mut request);
+    *state = request["state"].take();
 }

@@ -33,7 +33,16 @@ function createIdentity(host: SessionHost, input: JoinInput): CommandResults['jo
   if ('vendorSession' in input) catalog.text(input, 'vendorSession');
   const expires = now() + SESSION_TTL_MS;
   execute(host.db, 'INSERT INTO sessions(id,workspace,name,vendor,vendorSession,branch,expiresAt,task,status) VALUES(?,?,?,?,?,?,?,?,?)', [id, host.workspace, name, vendor, input.vendorSession ?? null, branch, expires, input.task ?? '', input.status ?? 'unknown']);
-  return { id, name, vendor, vendorSession: input.vendorSession, expiresAt: expires };
+  return {
+    id,
+    name,
+    vendor,
+    vendorSession: input.vendorSession,
+    expiresAt: expires,
+    hints: [
+      'Presence expires in 60s unless renewed via heartbeat (or listen); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.',
+    ],
+  };
 }
 
 export function join(host: SessionHost, input: JoinInput): CommandResults['join'] {
@@ -50,6 +59,16 @@ export function initialize(host: SessionHost, input: JoinInput): { session: stri
   });
 }
 
+/** Resolve or create an automatic MCP session; only its delivery owner may revive an expired identity. */
+export function autoInitialize(host: SessionHost, input: JoinInput): { session: string; created: boolean } {
+  return transaction(host.db, () => {
+    const matches = input.vendorSession === undefined ? [] : host.hostIdentities(input.vendor, input.vendorSession);
+    if (matches.length > 1) throw new ValidationError('Ambiguous host binding; supply the exact session at MCP startup');
+    if (matches.length === 1) return { session: host.known(matches[0].id, false).id, created: false };
+    return { session: createIdentity(host, input).id, created: true };
+  });
+}
+
 export function resume(host: SessionHost, session: string, input: ResumeInput): CommandResults['resume'] {
   return transaction(host.db, () => {
     const row = host.known(session, false);
@@ -59,11 +78,10 @@ export function resume(host: SessionHost, session: string, input: ResumeInput): 
   });
 }
 
-/** Recovers an expired identity as a new presence: no leases, no claims, a free name. */
+/** Recovers an expired identity as a new presence, releases its leases and reserves a free name. */
 function revive(host: SessionHost, session: string, row: Session): void {
   execute(host.db, 'DELETE FROM leases WHERE owner=?', [session]);
   execute(host.db, 'DELETE FROM lease_waits WHERE owner=?', [session]);
-  execute(host.db, 'UPDATE deliveries SET claimUntil=0,claimedBy=NULL WHERE recipient=? AND acknowledgedAt IS NULL', [session]);
   execute(host.db, 'UPDATE sessions SET expiresAt=?,name=? WHERE id=?', [now() + SESSION_TTL_MS, host.uniqueName(row.name, session), session]);
   grantWaits(host, now());
 }
@@ -127,7 +145,6 @@ export function leave(host: SessionHost, session: string): CommandResults['leave
     execute(host.db, 'DELETE FROM leases WHERE owner=?', [session]);
     execute(host.db, 'DELETE FROM lease_waits WHERE owner=?', [session]);
     execute(host.db, 'DELETE FROM subscriptions WHERE session=?', [session]);
-    execute(host.db, 'UPDATE deliveries SET claimUntil=0,claimedBy=NULL WHERE recipient=? AND acknowledgedAt IS NULL', [session]);
     // Never raises expiresAt, so the trigger's `NEW<OLD AND NEW<=now` arm always appends coordinate.out, which `reclaim` reads as the end.
     execute(host.db, 'UPDATE sessions SET expiresAt=min(?,expiresAt-1) WHERE id=?', [now(), session]);
     grantWaits(host, now());

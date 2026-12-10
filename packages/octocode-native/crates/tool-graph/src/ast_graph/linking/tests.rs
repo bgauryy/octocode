@@ -21,7 +21,7 @@ fn linkers_follow_the_registry_grammar() {
     ] {
         assert_eq!(Linker::of(file), linker, "{file}");
     }
-    let cuda = octocode_engine::signatures::languages::find_entry("cuh").is_some();
+    let cuda = octocode_syntax::signatures::languages::find_entry("cuh").is_some();
     assert_eq!(
         Linker::of("a.cuh"),
         if cuda {

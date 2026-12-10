@@ -1,13 +1,13 @@
 //! Line-anchored hits for repo-scoped code searches. GitHub's code index
 //! returns at most a few unnumbered fragments per file, so every file of the
 //! page is read (core API quota) and its keyword
-//! lines are listed as `"<line>\t<text>"` (the numbered-line form), the way
+//! lines are listed as numbered rows (`"<line>:<text>"`), the way
 //! `grep -n` would: every line holding any requested keyword.
 use crate::gh_search_code::Withholds;
+use crate::gh_shared::text::file_text;
 use futures_util::{FutureExt as _, StreamExt as _, stream::FuturesUnordered};
 use octocode_github::{GitHubProvider, ProviderError, ProviderErrorKind, RequestContext};
 use octocode_runtime_base::security::scan::ContentScan;
-use octocode_tools_shared::gh_shared::text::file_text;
 use std::path::Path;
 
 mod blob;
@@ -15,9 +15,10 @@ mod budget;
 mod kept;
 mod scoring;
 
+use super::lines::scoring::LoweredLines as _;
 pub(super) use blob::Declared;
 pub(super) use blob::Window;
-use blob::{Blob, Hit, hit_declarations};
+use blob::{Blob, Hit, Lowered, hit_declarations};
 use budget::{SCANS, fan_out, scan_weight};
 use kept::{KeptKey, scan_keeping};
 
@@ -25,12 +26,51 @@ use kept::{KeptKey, scan_keeping};
 /// many bytes: a larger body is never downloaded whole ([`resolve_files`]).
 pub(super) const MAX_SCAN_BYTES: usize = 2 * 1024 * 1024;
 
-/// What each file's listing is built from: the requested keywords, the goal
-/// that ranks their hits and the context listed around each.
+/// What each file's listing is built from: the requested keywords and
+/// `matchString` alternatives, the goal that ranks their hits and the
+/// context listed around each.
 pub(super) struct Listing<'a> {
     pub(super) keywords: &'a [String],
+    /// A hit line may hold one of these instead of a keyword.
+    pub(super) alternatives: &'a [String],
     pub(super) goal: &'a str,
     pub(super) window: Window,
+}
+
+/// What a scan looks for: a hit line holds any term; one holding every
+/// `all` term and, when `any` is set, one of `any` holds every term (a cut
+/// row lists those first).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Terms<'a> {
+    pub(super) all: &'a [String],
+    pub(super) any: &'a [String],
+}
+
+/// The hit lines of a [`FileHits::Lines`] listing that a cut or a read
+/// treats apart, ascending: boxed, so a file whose read failed (every other
+/// [`FileHits`] variant) holds no room for them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Subsets {
+    /// The hit lines (of `matched`) that hold only some of several
+    /// keywords: a cut row lists every line holding all of them before any
+    /// of these ([`super::cut::Ranked`]).
+    pub(super) partial: Vec<u32>,
+    /// The listed lines too long for a byte page: `lines` lists windows of
+    /// each ([`blob::line_windows`]), and the row's read reads each on from
+    /// its first window.
+    pub(super) windowed: Vec<Windowed>,
+}
+
+/// A listed line too long for a byte page ([`Subsets::windowed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Windowed {
+    /// Its 1-based number.
+    pub(super) line: u32,
+    /// The byte of the line its first window starts at, when the listed
+    /// text is the file's own bytes (no redaction, a UTF-8 body): the read of
+    /// the line starts there (a read of one line's range counts its bytes
+    /// from the line's start). `None`: it starts at the line.
+    pub(super) from: Option<u64>,
 }
 
 /// One file's hits at a resolved commit.
@@ -42,6 +82,8 @@ pub(super) enum FileHits {
         /// The hit lines' numbers, ascending: `lines` also lists context
         /// when it holds more entries than this.
         matched: Vec<u32>,
+        /// The partial and windowed hit lines ([`Subsets`]).
+        subsets: Box<Subsets>,
         /// The hit that best fits the goal ([`hit_score`](scoring::hit_score)):
         /// a cut row lists the hits around it.
         best: u32,
@@ -182,7 +224,7 @@ pub(super) fn read_bound(context: &RequestContext) -> RequestContext {
     bounded
 }
 
-/// [`scan`] of each `(bytes, path)`, in order, on scoped threads within the
+/// [`scan_terms`] of each `(bytes, path)`, in order, on scoped threads within the
 /// process's scan budget ([`SCANS`]). A scan that panics leaves its file
 /// `Unavailable` (its index fragments stay) rather than failing the row.
 fn scan_all(
@@ -193,9 +235,14 @@ fn scan_all(
 ) -> Result<Vec<FileHits>, ProviderError> {
     let Listing {
         keywords,
+        alternatives,
         goal,
         window,
     } = *listing;
+    let terms = Terms {
+        all: keywords,
+        any: alternatives,
+    };
     // This scan computes on this host: it counts toward the process's CPU
     // budget while it runs and fans out to its share of the cores.
     let _computing = octocode_engine::cpu::host().enter();
@@ -204,7 +251,7 @@ fn scan_all(
     let mut out = Vec::with_capacity(files.len());
     let mut unkept = Vec::new();
     for (at, &(bytes, path)) in files.iter().enumerate() {
-        let key = KeptKey::of(bytes, path, keywords, goal, window, security);
+        let key = KeptKey::of(bytes, path, terms, goal, window, security);
         match key.as_ref().and_then(KeptKey::kept) {
             Some(hits) => out.push(Some(hits)),
             None => {
@@ -221,7 +268,7 @@ fn scan_all(
         &unkept,
         |&(_, bytes, _, _)| scan_weight(bytes),
         |(_, bytes, path, key)| {
-            scan_keeping(bytes, path, keywords, goal, window, security, key.clone())
+            scan_keeping(bytes, path, terms, goal, window, security, key.clone())
         },
     )?;
     for ((at, ..), hits) in unkept.iter().zip(scanned) {
@@ -235,10 +282,28 @@ fn scan_all(
 
 /// Case-insensitive keyword lines of one blob with `window` lines of
 /// context around each, numbered from 1.
+#[cfg(test)]
 pub(super) fn scan(
     bytes: &[u8],
     path: &str,
     keywords: &[String],
+    goal: &str,
+    window: Window,
+    security: &impl ContentScan,
+) -> FileHits {
+    let terms = Terms {
+        all: keywords,
+        any: &[],
+    };
+    scan_terms(bytes, path, terms, goal, window, security)
+}
+
+/// Case-insensitive lines of one blob holding any of `terms`, with `window`
+/// lines of context around each, numbered from 1.
+pub(super) fn scan_terms(
+    bytes: &[u8],
+    path: &str,
+    terms: Terms<'_>,
     goal: &str,
     window: Window,
     security: &impl ContentScan,
@@ -249,16 +314,48 @@ pub(super) fn scan(
     let Ok(text) = file_text(bytes) else {
         return FileHits::Unavailable;
     };
-    let needles: Vec<String> = keywords
-        .iter()
-        .map(|keyword| keyword.trim().to_lowercase())
-        .filter(|keyword| !keyword.is_empty())
-        .collect();
+    let lowered = |terms: &[String]| {
+        terms
+            .iter()
+            .map(|term| octocode_github::unquoted_search_keyword(term).to_lowercase())
+            .filter(|term| !term.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let (all, any) = (lowered(terms.all), lowered(terms.any));
+    let mut needles = all.clone();
+    for term in &any {
+        if !needles.contains(term) {
+            needles.push(term.clone());
+        }
+    }
     if needles.is_empty() {
         return FileHits::Unmatched;
     }
-    let lowered: Vec<String> = text.lines().map(str::to_lowercase).collect();
-    let found = Blob::find(&lowered, &needles);
+    let ascii_matcher = needles
+        .iter()
+        .all(|needle| needle.is_ascii() && !needle.contains(['\r', '\n']))
+        .then(|| {
+            let pattern = needles
+                .iter()
+                .map(|needle| regex::escape(needle))
+                .collect::<Vec<_>>()
+                .join("|");
+            regex::bytes::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .ok()
+        })
+        .flatten();
+    if text.is_ascii()
+        && let Some(matcher) = &ascii_matcher
+        && !matcher.is_match(text.as_bytes())
+    {
+        return FileHits::Unmatched;
+    }
+    let raw: Vec<&str> = text.lines().collect();
+    let lowered = Lowered::new(&raw);
+    let found = Blob::find(&text, &lowered, &needles, ascii_matcher.as_ref());
     if found.is_empty() {
         return FileHits::Unmatched;
     }
@@ -270,8 +367,17 @@ pub(super) fn scan(
     else {
         return FileHits::Unavailable;
     };
+    // Where the text's bytes sit in the file: its own bytes when it borrows
+    // them (a BOM aside), else unknown (a decoded body).
+    let base = match &text {
+        std::borrow::Cow::Borrowed(own) => {
+            (own.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)
+        }
+        std::borrow::Cow::Owned(_) => None,
+    };
     let mut blob = Blob {
-        raw: text.lines().collect(),
+        base,
+        raw: &raw,
         lowered,
         clean: sealed.text.lines().collect(),
         key_blocks: octocode_runtime_base::security::private_key_block_line_ranges(&text),
@@ -286,7 +392,7 @@ pub(super) fn scan(
     // outline only when that walk cannot tell.
     let found_lines = found.iter().map(|&(index, _, _)| index).collect::<Vec<_>>();
     let near =
-        octocode_engine::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
+        octocode_syntax::signatures::graph_facts::declarations_on_lines(&text, path, &found_lines);
     let outline = near
         .is_none()
         .then(|| octocode_tools_shared::declarations::file_document(&text, path))
@@ -297,9 +403,9 @@ pub(super) fn scan(
         (None, None) => &[],
     };
     blob.declared = hit_declarations(declarations, &found);
-    let hits = blob.hits(found, &needles, goal);
-    let best = blob.anchor(&hits, &needles);
-    let lines = blob.listing(&hits, window);
+    let hits = blob.hits(found, &needles, (&all, &any), goal);
+    let best = blob.anchor(&hits, &all);
+    let (lines, windowed) = blob.listing(&hits, window, &needles);
     let redacted = blob.redactions(&lines);
     // A Markdown file's outline is its sections, the one a block read uses.
     let declared = match octocode_tools_shared::source_view::sections::sections(&text, path) {
@@ -311,6 +417,14 @@ pub(super) fn scan(
         declared,
         lines,
         matched: hits.iter().map(Hit::number).collect(),
+        subsets: Box::new(Subsets {
+            partial: hits
+                .iter()
+                .filter(|hit| !hit.every)
+                .map(Hit::number)
+                .collect(),
+            windowed,
+        }),
         best,
         total: hits.len(),
         line_count: blob.lowered.len(),

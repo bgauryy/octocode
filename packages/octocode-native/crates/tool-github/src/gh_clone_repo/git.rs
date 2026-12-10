@@ -2,9 +2,9 @@ mod sparse;
 mod store_config;
 
 use super::{GitContext, GitError, GitRunRequest, control, storage};
+use crate::gh_git::step::{hardened, run, scoped, step_timeout};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::policy::discovery::is_sensitive_repository_file;
-use octocode_tools_shared::gh_git::step::{hardened, run, scoped, step_timeout};
 use sparse::{sparse_set_args, withhold_args};
 use std::ffi::OsString;
 use std::path::Path;
@@ -595,60 +595,7 @@ fn ensure_commit(
     // A store this row made holds nothing yet.
     let fetching = created || !holds_commit(context, store, commit)?;
     if fetching {
-        // Every checkout is a partial one: blobs arrive only when a checkout
-        // needs them, so a credential-named file left out is never fetched.
-        // The fetch carries `--filter`, and a filtered fetch registers the
-        // remote as a promisor with that filter itself
-        // (`remote.origin.promisor`, `remote.origin.partialclonefilter`).
-        let mut fetch = scoped(
-            store,
-            &[
-                "fetch",
-                "--atomic",
-                "--prune",
-                "--no-tags",
-                "--filter",
-                "blob:none",
-                "--",
-                "origin",
-                commit,
-            ],
-        );
-        // Separate managed tags from local tags: pruning a remote ref must
-        // never delete a tag the user created in a linked worktree.
-        fetch.extend([
-            "+refs/heads/*:refs/remotes/origin/*".into(),
-            "+refs/tags/*:refs/octocode/tags/*".into(),
-        ]);
-        storage::begin_history_fetch(store)?;
-        let fetched = run(
-            context,
-            fetch,
-            step_timeout(context),
-            "fetch requested commit",
-            Some(repository_url),
-        )?;
-        if fetched
-            .stderr
-            .contains("filtering not recognized by server")
-        {
-            return Err(GitError::new(
-                ErrorCode::GitFailed,
-                "The remote ignored the partial-clone blob filter. A shared history store requires a remote that supports partial clone.",
-            ));
-        }
-        // Git can reject shallow refs with exit status zero and leave no
-        // shallow file. The explicit history fetch alone must supply ancestry.
-        if fetched
-            .stderr
-            .contains("shallow roots are not allowed to be updated")
-        {
-            return Err(GitError::new(
-                ErrorCode::GitFailed,
-                "The remote supplied shallow history. Use a source with complete ancestry.",
-            ));
-        }
-        storage::verify_history_fetch(store)?;
+        fetch_commit(context, store, repository_url, commit)?;
     }
     let TreeListing {
         withheld: listed,
@@ -682,6 +629,96 @@ fn ensure_commit(
         prepare_stage(&staged)?;
     }
     Ok(Some(staged))
+}
+
+/// Fetch `commit` into `store`: one filtered fetch of the remote's branches,
+/// tags and the exact pin, with every commit and tree of their history and
+/// no blob. Every checkout is a partial one: blobs arrive only when a
+/// checkout needs them, so a credential-named file left out is never
+/// fetched. The fetch carries `--filter`, and a filtered fetch registers the
+/// remote as a promisor with that filter itself (`remote.origin.promisor`,
+/// `remote.origin.partialclonefilter`).
+fn fetch_commit(
+    context: &GitContext<'_>,
+    store: &Path,
+    repository_url: &str,
+    commit: &str,
+) -> Result<(), GitError> {
+    let mut fetch = scoped(
+        store,
+        &[
+            "fetch",
+            "--atomic",
+            "--prune",
+            "--no-tags",
+            "--filter",
+            "blob:none",
+            "--",
+            "origin",
+            commit,
+        ],
+    );
+    // Separate managed tags from local tags: pruning a remote ref must
+    // never delete a tag the user created in a linked worktree.
+    fetch.extend([
+        "+refs/heads/*:refs/remotes/origin/*".into(),
+        "+refs/tags/*:refs/octocode/tags/*".into(),
+    ]);
+    storage::begin_history_fetch(store)?;
+    let fetched = run(
+        context,
+        fetch,
+        step_timeout(context),
+        "fetch requested commit",
+        Some(repository_url),
+    )?;
+    if fetched
+        .stderr
+        .contains("filtering not recognized by server")
+    {
+        return Err(GitError::new(
+            ErrorCode::GitFailed,
+            "The remote ignored the partial-clone blob filter. A shared history store requires a remote that supports partial clone.",
+        ));
+    }
+    // Git can reject shallow refs with exit status zero and leave no
+    // shallow file. The explicit history fetch alone must supply ancestry.
+    if fetched
+        .stderr
+        .contains("shallow roots are not allowed to be updated")
+    {
+        return Err(GitError::new(
+            ErrorCode::GitFailed,
+            "The remote supplied shallow history. Use a source with complete ancestry.",
+        ));
+    }
+    storage::verify_history_fetch(store)
+}
+
+/// The shared store at `store` holding `commit` with its whole history of
+/// commits and trees, for a read of that history (a diff search), not a
+/// checkout: made and fetched as a clone's is ([`ensure_store`],
+/// [`fetch_commit`]). `false` when an existing store has no verified history
+/// (an interrupted first fetch): the caller reads a fresh generation.
+pub(super) fn history(
+    context: &GitContext<'_>,
+    repository_url: &str,
+    store: &Path,
+    commit: &str,
+) -> Result<bool, GitError> {
+    let existed = store.exists();
+    let created = ensure_store(context, store, repository_url)?;
+    if !created && !storage::has_verified_history(store) {
+        return Ok(false);
+    }
+    if created || !holds_commit(context, store, commit)? {
+        fetch_commit(context, store, repository_url, commit).inspect_err(|_| {
+            if !existed && storage::has_no_worktrees(store) {
+                storage::remove_dir(store);
+            }
+        })?;
+    }
+    Ok(true)
 }
 
 /// A complete commit graph needs only a presence check at the pinned tip.

@@ -37,7 +37,7 @@ use super::source::SourceCache;
 use crate::lsp_search::lsp_search_query;
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::client::{NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::client::{NativeLspClient, SnippetReadPolicy};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::{Value, json};
@@ -323,7 +323,7 @@ impl Window {
 /// on a server that answers them only from what it has opened: tsserver's
 /// program, and clangd's dynamic index until a background index covers the file.
 pub(super) fn applies(language_id: Option<&str>, operation: &str) -> bool {
-    use octocode_engine::lsp::family::{is_c_family, is_typescript_family};
+    use octocode_lsp::family::{is_c_family, is_typescript_family};
     (is_typescript_family(language_id) || is_c_family(language_id))
         && matches!(operation, "references" | "callers")
 }
@@ -335,7 +335,7 @@ pub(super) fn occurrences(content: &str, symbol: &str) -> Vec<(u32, u32, bool)> 
     let mut found = Vec::new();
     for (line_index, line) in content.lines().enumerate() {
         let mut from = 0;
-        while let Some(offset) = line[from..].find(symbol) {
+        while let Some(offset) = line.get(from..).and_then(|tail| tail.find(symbol)) {
             let start = from + offset;
             let end = start + symbol.len();
             from = end;
@@ -344,11 +344,15 @@ pub(super) fn occurrences(content: &str, symbol: &str) -> Vec<(u32, u32, bool)> 
             }
             let (Ok(line_number), Ok(character)) = (
                 u32::try_from(line_index),
-                u32::try_from(line[..start].encode_utf16().count()),
+                u32::try_from(line.get(..start).unwrap_or_default().encode_utf16().count()),
             ) else {
                 continue;
             };
-            let is_call = line[end..].trim_start().starts_with('(');
+            let is_call = line
+                .get(end..)
+                .unwrap_or_default()
+                .trim_start()
+                .starts_with('(');
             found.push((line_number, character, is_call));
         }
     }

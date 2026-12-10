@@ -21,7 +21,7 @@ Pick the rows whose promise or failure the target can exhibit and run their prov
 
 ## Pick the tool
 
-Read a tool's schema before its first call; do not invent query fields. Read the checkout's evidence before any remote comparison.
+Run each probe with the [research loop](research-loop.md). Read the checkout's evidence before any remote comparison.
 
 | Need | Tool / next step |
 |---|---|
@@ -33,4 +33,4 @@ Read a tool's schema before its first call; do not invent query fields. Read the
 | Scout evidence too broad for exact searches | `clasify` if enabled → exact-read candidates; classification is not proof or exhaustive coverage. |
 | Explain an upstream decision or dependency | Relevant GitHub history tools or `artifactSearch`; use `securityCheck` for known vulnerability claims. |
 
-Batch independent lookups. Apply the [entry’s paging, absence, coverage-disclosure](../SKILL.md#hunt) and [read-only](../SKILL.md#rank-write-deliver) rules.
+Apply the [entry’s paging, absence, coverage-disclosure](../SKILL.md#hunt) and [read-only](../SKILL.md#rank-write-deliver) rules.

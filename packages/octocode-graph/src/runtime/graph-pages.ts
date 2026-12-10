@@ -1,5 +1,6 @@
 import { posix, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { fileOf } from '../ids.ts';
 import { isInteger, isRecord, octocode } from './lib.ts';
 import { readResponse } from './tools.ts';
 import type {
@@ -134,6 +135,29 @@ export async function graphBuild(
         'graphBuild returned no published snapshot or resume continuation'
       );
     return data;
+  }
+}
+
+/** The node fields a graph page states once when every row shares them. */
+const SHARED_NODE_FIELDS = ['kind', 'language'] as const;
+
+/**
+ * Each row as the engine knows it: a node field the page stated once (no row states it) back on every row, and a
+ * symbol node's file and name, which its id (`file#name`, a member `file#Parent.name`) names, as `path` and
+ * `symbolName` where the row leaves them to the id.
+ */
+function restoreRows(data: GraphPage) {
+  const rows = (data.rows ?? []).filter(isRecord);
+  for (const field of SHARED_NODE_FIELDS) {
+    const shared = data[field];
+    if (shared === undefined || rows.some(row => field in row)) continue;
+    for (const row of rows) row[field] = shared;
+  }
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || !row.id.includes('#')) continue;
+    const member = row.id.slice(row.id.indexOf('#') + 1);
+    row.path ??= fileOf(row.id);
+    row.symbolName ??= member.split('.').pop() ?? member;
   }
 }
 
@@ -372,6 +396,7 @@ export async function readGraphs(
           for (const edge of data.rows as { from?: unknown }[])
             edge.from ??= data.from;
         }
+        if (Array.isArray(data.rows)) restoreRows(data);
         onPage(data, index);
       },
     });

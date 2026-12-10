@@ -107,7 +107,7 @@ async fn a_listing_states_each_file_size() {
     .expect("listing");
     let data = row_data(&outcome);
     assert_eq!(
-        data["files"][0]["files"],
+        data["files"],
         json_fixture(r#"["big (1).bin (400000)", "small.rs (10)", "src/"]"#),
         "{data}"
     );
@@ -125,10 +125,10 @@ async fn caller_supplied_progress_is_rejected_before_provider_dispatch() {
     let workspace = Workspace::new();
     let runtime = github(&workspace, &server);
     for (operation, field) in [
-        ("tree", "page"),
+        ("tree", "rowOffset"),
         ("tree", "pageSize"),
         ("tree", "materializeOffset"),
-        ("refs", "page"),
+        ("refs", "rowOffset"),
     ] {
         let mut query = json!({"operation":operation,"owner":"a","repo":"b"});
         query[field] = json!(2);
@@ -339,10 +339,9 @@ async fn a_busy_answer_cache_leaves_the_response_whole_and_quiet() {
             .contains(&workspace.home.display().to_string()),
         "{envelope}"
     );
+    // The root's own entries are names in `files`.
     assert_eq!(
-        row_data(&outcome)["files"][0]["files"]
-            .as_array()
-            .map(Vec::len),
+        row_data(&outcome)["files"].as_array().map(Vec::len),
         Some(2)
     );
     runtime.close().await;

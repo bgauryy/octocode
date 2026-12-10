@@ -29,7 +29,7 @@ fn context_lines_list_the_neighbours_of_each_hit() {
     );
     assert_eq!(
         lines,
-        ["2\tb", "3\tneedle", "4\tc", "6\te", "7\tneedle"],
+        ["2-\tb", "3\tneedle", "4-\tc", "6-\te", "7\tneedle"].map(fixture_rows),
         "the window clamps at the file end"
     );
     assert_eq!(total, 2);
@@ -50,9 +50,8 @@ fn overlapping_context_windows_merge() {
     let numbers: Vec<u32> = lines
         .iter()
         .map(|line| {
-            line.split('\t')
-                .next()
-                .and_then(|n| n.parse().ok())
+            numbered_row(line)
+                .and_then(|row| u32::try_from(row.line).ok())
                 .expect("number")
         })
         .collect();
@@ -68,7 +67,7 @@ fn overlapping_context_windows_merge() {
     );
     assert_eq!(
         lines,
-        ["1\ta", "2\tneedle", "3\tneedle", "5\tc", "6\tneedle"]
+        ["1-\ta", "2\tneedle", "3\tneedle", "5-\tc", "6\tneedle"].map(fixture_rows)
     );
 }
 

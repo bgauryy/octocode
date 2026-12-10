@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { connectStdio, spec } from '../../dist/runtime.js';
+import { spec } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   chromeCommands,
   chromeGuideTopics,
@@ -33,6 +34,7 @@ const tools = async () => {
     };
     for (const args of [
       { command: 'run' },
+      { command: 'wait' },
       { command: 'check', recipe: 'nope' },
       { topic: 'operating', length: 500 },
       ...Object.keys(chromeRecipeOptionNames).map(recipe => ({
@@ -41,6 +43,14 @@ const tools = async () => {
       })),
     ])
       await result.call('schema', args);
+    await result.call('run', {
+      plan: {
+        steps: [
+          { op: 'wait', ms: 15 },
+          { op: 'wait', ms: 10 },
+        ],
+      },
+    });
     cached = result;
     return result;
   } finally {
@@ -182,6 +192,60 @@ test('tabs takes port as a top-level field and refuses connection', () => {
   assert.equal(tabs.safeParse({ action: 'groups', port: 9222 }).success, true);
   assert.equal(
     tabs.safeParse({ action: 'list', connection: { port: 9222 } }).success,
+    false
+  );
+});
+
+test('wait advertises a compact schema while validating all 15 fields, and pure-timer run needs no browser', async () => {
+  const surface = await tools();
+  const waitProps = shape(surface, 'wait').properties;
+  assert.ok('ms' in waitProps && 'selector' in waitProps && 'ref' in waitProps);
+  for (const omitted of [
+    'nth',
+    'exact',
+    'value',
+    'expression',
+    'idleMs',
+    'frame',
+  ])
+    assert.equal(omitted in waitProps, false, omitted);
+  const waitGuide = reply(await surface.call('schema', { command: 'wait' }))
+    .data.wait;
+  for (const field of [
+    'nth',
+    'exact',
+    'value',
+    'expression',
+    'idleMs',
+    'frame',
+  ])
+    assert.ok(field in waitGuide.fields, field);
+  assert.equal(
+    command('wait').schema.safeParse({
+      expression: 'window.ready === true',
+      timeoutMs: 1000,
+    }).success,
+    true
+  );
+  const pureTimer = reply(
+    await surface.call('run', {
+      plan: {
+        steps: [
+          { op: 'wait', ms: 15 },
+          { op: 'wait', ms: 10 },
+        ],
+      },
+    })
+  );
+  assert.equal(pureTimer.ok, true);
+  assert.equal(pureTimer.flow.completedSteps, 2);
+  const openSchema = command('open').schema;
+  assert.equal(
+    openSchema.safeParse({ browser: 'safari', headless: false }).success,
+    true
+  );
+  assert.equal(
+    openSchema.safeParse({ browser: 'safari', headless: true }).success,
     false
   );
 });

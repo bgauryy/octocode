@@ -9,7 +9,7 @@ fn asks(question: Question, name: &str, source: &str) -> (bool, usize) {
     std::fs::write(&file, source).expect("write");
     let path = file.to_string_lossy().into_owned();
     let occurrences =
-        octocode_engine::lsp::resolver::code_occurrences(&path, source, name).expect("occurrences");
+        octocode_lsp::resolver::code_occurrences(&path, source, name).expect("occurrences");
     let answer = question.may_answer(name, &path, source, &occurrences);
     (answer, parses::facts_of(&path))
 }
@@ -70,7 +70,7 @@ fn a_free_items_uses_exclude_member_access() {
     );
     let answers = |source: &str| {
         let occurrences =
-            octocode_engine::lsp::resolver::code_occurrences("/w/b.rs", source, "write_atomic")
+            octocode_lsp::resolver::code_occurrences("/w/b.rs", source, "write_atomic")
                 .expect("occurrences");
         Question::ItemUses.may_answer("write_atomic", "/w/b.rs", source, &occurrences)
     };
@@ -116,12 +116,9 @@ fn a_rust_types_implementations_are_its_heritage_sites() {
     assert_eq!(at(1, 5), Question::Heritage);
     assert_eq!(at(2, 13), Question::Implementations);
     let answers = |source: &str| {
-        let occurrences = octocode_engine::lsp::resolver::code_occurrences(
-            "/w/b.rs",
-            source,
-            "CancellationCheck",
-        )
-        .expect("occurrences");
+        let occurrences =
+            octocode_lsp::resolver::code_occurrences("/w/b.rs", source, "CancellationCheck")
+                .expect("occurrences");
         Question::Heritage.may_answer("CancellationCheck", "/w/b.rs", source, &occurrences)
     };
     assert!(!answers(

@@ -481,10 +481,10 @@ fn a_live_record_keeps_the_advisory_live_beside_a_withdrawn_duplicate() {
     assert!(Standing::of(&[&also, &duplicate]).is_withdrawn());
 }
 
-/// A brief row leads with what decides an upgrade and names none of the record's
-/// internals; the whole record stays one call away.
+/// A brief row leads with its one-line title and what decides an upgrade, and
+/// names none of the record's internals; the whole record stays one call away.
 #[test]
-fn a_brief_row_states_only_what_decides_an_upgrade() {
+fn a_brief_row_states_its_title_and_what_decides_an_upgrade() {
     let item = row(
         json_fixture(
             r#"{
@@ -517,6 +517,7 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
         json_fixture(
             r#"{
                 "id": "GHSA-29mw-wpgm-hmr9",
+                "summary": "ReDoS",
                 "cves": ["CVE-2020-28500"],
                 "severity": "moderate",
                 "fixedIn": ["4.17.21"],
@@ -524,7 +525,8 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
             }"#
         )
     );
-    // No severity word: the vector as published. No text is on a list row.
+    // No severity word: the vector as published. No summary: the first line
+    // of its details is its title, whole.
     let bare = row(
         json_fixture(
             r#"{
@@ -536,13 +538,64 @@ fn a_brief_row_states_only_what_decides_an_upgrade() {
         ArtifactType::Pypi,
         "x",
     );
-    assert!(bare.brief().get("summary").is_none());
+    assert_eq!(bare.brief()["summary"], "First line.");
     assert_eq!(bare.brief()["cvss"][0]["vector"], "CVSS:3.1/AV:L");
     assert!(
         bare.brief()["cvss"][0].get("score").is_none(),
         "none computed"
     );
     assert!(bare.brief().get("severity").is_none());
+}
+
+/// A Debian CVE record states no title, only its description: one long
+/// paragraph line, several sentences, then more paragraphs.
+fn untitled(id: &str) -> SecurityAdvisory {
+    let sentence = |n: usize| {
+        format!(
+            "Sentence {n} of a long description names the flaw, its impact and the affected versions 1.0.2 to 3.0.13"
+        )
+    };
+    let paragraph = (0..12).map(sentence).collect::<Vec<_>>().join(". ");
+    SecurityAdvisory {
+        id: id.to_owned(),
+        details: Some(format!(
+            "{paragraph}.\n\nImpact summary: {paragraph}.\n\nSee the upstream advisory."
+        )),
+        link: format!("https://osv.dev/vulnerability/{id}"),
+        ..SecurityAdvisory::default()
+    }
+}
+
+/// A title is one line: with no summary, the record's details give their
+/// first sentence, cut at its end (never mid-word), and the whole text stays
+/// in `details`. So a list of untitled records grows by a sentence each, not
+/// by each description (Debian openssl: 62 advisories, 81.7K chars of
+/// descriptions as titles).
+#[test]
+fn an_untitled_record_is_titled_by_its_first_sentence() {
+    let record = untitled("DEBIAN-CVE-2024-0001");
+    let details = record.details.clone().expect("details");
+    assert_eq!(
+        record.brief()["summary"],
+        "Sentence 0 of a long description names the flaw, its impact and the affected versions 1.0.2 to 3.0.13."
+    );
+    assert_eq!(
+        serde_json::to_value(&record).expect("row")["details"],
+        details
+    );
+    let records = (0..62)
+        .map(|n| untitled(&format!("DEBIAN-CVE-2024-{n:04}")))
+        .collect::<Vec<_>>();
+    let rows = records
+        .iter()
+        .map(SecurityAdvisory::brief)
+        .collect::<Vec<_>>();
+    let chars = serde_json::to_string(&rows).expect("rows").chars().count();
+    let longest = details.chars().count();
+    assert!(
+        chars < records.len() * 300,
+        "62 brief rows take {chars} chars (one description is {longest})"
+    );
 }
 
 /// What OSV really sends. A record's whole row holds its vectors and its word.
@@ -884,4 +937,108 @@ fn a_brief_row_lists_no_cve_that_is_only_its_id() {
     )
     .brief();
     assert_eq!(alias["cves"], json!(["CVE-2021-23337"]), "{alias}");
+}
+
+/// A commit row's brief names where each advisory is fixed: every repository
+/// its records' GIT ranges name, once (a `.git` spelling is the same
+/// repository), a GitHub one as owner and repo, each with its fix commits in
+/// the order the records state them.
+#[test]
+fn a_commit_brief_names_each_repository_and_its_fix_commits() {
+    let all = |record: &str| advisory(&json_fixture(record), &Selection::All).expect("record");
+    let cve = all(r#"{
+        "id": "CVE-2026-22693",
+        "details": "Null pointer dereference.",
+        "affected": [{"ranges": [
+            {"type": "GIT", "repo": "https://github.com/harfbuzz/harfbuzz",
+             "events": [{"introduced": "0"}, {"fixed": "b0af59229cc233a66106c696534ac39be56093d8"}, {"fixed": "1265ff8d990284f04d8768f35b0e20ae5f60daae"}]},
+            {"type": "GIT", "repo": "https://git.example.org/mirror.git",
+             "events": [{"introduced": "0"}, {"fixed": "cc8e9a436fa408a1c63f4b9afb7643cea76a079c"}]},
+            {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "12.3.0"}]}
+        ]}]
+    }"#);
+    let twin = all(r#"{
+        "id": "GHSA-xvjr-f2r9-c7ww",
+        "aliases": ["CVE-2026-22693"],
+        "summary": "Null Pointer Dereference in SubtableUnicodesCache::create",
+        "affected": [{"ranges": [
+            {"type": "GIT", "repo": "https://github.com/harfbuzz/harfbuzz.git",
+             "events": [{"introduced": "0"}, {"fixed": "1265ff8d990284f04d8768f35b0e20ae5f60daae"}]}
+        ]}]
+    }"#);
+    let row = commit_brief(&[&cve, &twin]);
+    assert_eq!(
+        row["fixCommits"],
+        json!([
+            {"owner": "harfbuzz", "repo": "harfbuzz", "fixed": [
+                "b0af59229cc233a66106c696534ac39be56093d8",
+                "1265ff8d990284f04d8768f35b0e20ae5f60daae"
+            ]},
+            {"url": "https://git.example.org/mirror.git", "fixed": ["cc8e9a436fa408a1c63f4b9afb7643cea76a079c"]}
+        ]),
+        "{row}"
+    );
+    // The title is the first record stating a summary, before any record's
+    // details.
+    assert_eq!(
+        row["summary"], "Null Pointer Dereference in SubtableUnicodesCache::create",
+        "{row}"
+    );
+    // A package row's brief names no commit.
+    assert!(group_brief(&[&cve, &twin]).get("fixCommits").is_none());
+}
+
+/// A later record of an id whose text `textSameAs` points at states only
+/// the references that record lacks, when it holds every one of that
+/// record's too: the earlier list, then these, rebuild its own exactly as
+/// a set. A record whose references are not a superset keeps its own whole.
+#[test]
+fn a_twin_record_states_only_the_references_its_text_holder_lacks() {
+    let reference = |url: &str| json!({"type": "WEB", "url": url});
+    let shared = (0..14)
+        .map(|n| reference(&format!("https://example/{n}")))
+        .collect::<Vec<_>>();
+    let mut extended = shared.clone();
+    extended.push(reference("https://github.com/advisories/GHSA-a"));
+    let mut fewer = shared.clone();
+    fewer.pop();
+    let mut rows = vec![
+        json!({"id": "GHSA-a", "link": "https://osv.dev/vulnerability/GHSA-a",
+            "summary": "S", "details": "D", "references": shared}),
+        json!({"id": "GHSA-a", "link": "https://github.com/advisories/GHSA-a",
+            "summary": "S", "details": "D", "references": extended}),
+        json!({"id": "GHSA-a", "link": "https://github.com/o/r/security/advisories/GHSA-a",
+            "summary": "S", "details": "D", "references": fewer}),
+    ];
+    let before = rows.clone();
+    drop_restated_text(&mut rows);
+    let set = |list: &Value| {
+        let mut urls = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        urls.sort();
+        urls
+    };
+    // The superset states only what the holder lacks; joined, its own set.
+    assert_eq!(rows[1]["textSameAs"], rows[0]["link"], "{}", rows[1]);
+    let own = rows[1]["references"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(own.len(), 1, "{}", rows[1]);
+    let mut rebuilt = rows[0]["references"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    rebuilt.extend(own);
+    assert_eq!(set(&json!(rebuilt)), set(&before[1]["references"]));
+    // A record lacking one of the holder's keeps its own list whole.
+    assert_eq!(
+        rows[2]["references"], before[2]["references"],
+        "{}",
+        rows[2]
+    );
 }

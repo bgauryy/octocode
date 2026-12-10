@@ -78,3 +78,79 @@ fn remembered_checks_answer_as_the_checks_they_stand_for() {
         }
     }
 }
+
+#[test]
+fn oversized_inputs_bypass_memo_and_recompute_directly() {
+    let budget = octocode_tools_shared::test_budget!(512);
+    let memo: Remembered<usize> = Remembered::with_budget(budget);
+    let runs = Cell::new(0);
+    let large_text = "x".repeat(budget.limit() + 128);
+    let large = json!({"queries": [{"content": large_text}]});
+    for expected_runs in 1..=2 {
+        let out = memo.get_or(
+            "checked-tests-oversized",
+            &large,
+            || {
+                runs.set(runs.get() + 1);
+                42
+            },
+            |_| 8,
+        );
+        assert_eq!(out, 42);
+        assert_eq!(runs.get(), expected_runs);
+    }
+}
+
+#[test]
+fn large_single_input_within_process_budget_bypasses_memo_without_evicting_small_entries() {
+    let budget = octocode_tools_shared::test_budget!(4 * 1024 * 1024);
+    let memo: Remembered<usize> = Remembered::with_budget(budget);
+    let small_runs = Cell::new(0);
+    let small = json!({"queries": [{"path": "src/lib.rs"}]});
+    assert_eq!(
+        memo.get_or(
+            "checked-tests-per-entry-cap",
+            &small,
+            || {
+                small_runs.set(small_runs.get() + 1);
+                7
+            },
+            |_| 32,
+        ),
+        7
+    );
+    let large_runs = Cell::new(0);
+    let large = json!({"queries": [{"content": "x".repeat(512 * 1024)}]});
+    for expected in 1..=2 {
+        assert_eq!(
+            memo.get_or(
+                "checked-tests-per-entry-cap",
+                &large,
+                || {
+                    large_runs.set(large_runs.get() + 1);
+                    99
+                },
+                |_| 512 * 1024,
+            ),
+            99
+        );
+        assert_eq!(large_runs.get(), expected);
+    }
+    assert_eq!(
+        memo.get_or(
+            "checked-tests-per-entry-cap",
+            &small,
+            || {
+                small_runs.set(small_runs.get() + 1);
+                7
+            },
+            |_| 32,
+        ),
+        7
+    );
+    assert_eq!(
+        small_runs.get(),
+        1,
+        "small cached entry must survive oversized bypass"
+    );
+}

@@ -89,7 +89,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     "queries": [{"path": ".", "matchString": ["x"], "view": "file"}]
                 }"#,
             ),
-            r#"queries.0.view: Value "file" is outside the allowed enum; use "files"; allowed: content, files, filesWithout, countLines, countMatches, matchOnly"#,
+            r#"queries.0.view: Value "file" is outside the allowed enum; use "files"; allowed: content, files, filesWithout, countLines, countMatches, relevance, matchOnly"#,
         ),
         (
             "localFetch",
@@ -100,6 +100,12 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localFetch",
             json_fixture(r#"{"queries": [{"path": 5}]}"#),
             r#"queries.0.path: Expected string; send "5", not 5"#,
+        ),
+        (
+            // A boolean is a switch: its quoted form is no value the field means.
+            "localFetch",
+            json_fixture(r#"{"queries": [{"path": true}]}"#),
+            "queries.0.path: Expected string, not a boolean",
         ),
         (
             "localFetch",
@@ -150,10 +156,10 @@ fn every_misuse_shape_gets_a_one_line_repair() {
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": ".", "matchString": ["x"], "page": 2}]
+                    "queries": [{"path": ".", "matchString": ["x"], "scanOffset": 2}]
                 }"#,
             ),
-            "queries.0.page: page is private progress; copy the issued cursor from next.*.",
+            "queries.0.scanOffset: scanOffset is private progress; copy the issued cursor from next.*.",
         ),
         (
             "localFetch",
@@ -694,8 +700,8 @@ fn a_field_of_a_named_tool_says_which_tool_takes_it() {
         // The owner is named among the tools that take the field (a
         // description may name more than one partner tool).
         let named = line
-            .split_once("it is a ")
-            .and_then(|(_, rest)| rest.split_once(" field"))
+            .split_once("it belongs to ")
+            .and_then(|(_, rest)| rest.split_once(", not "))
             .map_or("", |(tools, _)| tools);
         assert!(
             named.split(" or ").any(|name| name == owner),
@@ -770,11 +776,6 @@ fn a_dropped_field_normalizes_warns_keeps_the_row_and_validates() {
             "graphQuery",
             json!({"operation": "stats", "path": ".", "depth": 2}),
             "depth",
-        ),
-        (
-            "lspSearch",
-            json!({"operation": "diagnostic", "path": "a.ts", "locals": true}),
-            "locals",
         ),
         (
             "ghSearchCode",
@@ -1156,8 +1157,7 @@ fn a_nested_unknown_field_gets_the_name_suggestion_a_direct_call_gets() {
 /// The example also keeps each field the row sent without an issue that
 /// core's example of the form leaves out: a graphQuery `hubs` of a package
 /// with a misspelt field is shown a `hubs` of that package, and a `deps`
-/// keeps its `target` and `path`. The row's brief (`mainGoal`, `reasoning`)
-/// describes the call, not its form, and stays out of the example.
+/// keeps its `target` and `path`.
 #[test]
 fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
     for (row, shown) in [
@@ -1166,8 +1166,7 @@ fn the_example_keeps_the_rows_fields_its_form_example_leaves_out() {
             r#"{"operation": "hubs", "path": "packages/app"}"#,
         ),
         (
-            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1,
-                "mainGoal": "What core.js imports", "reasoning": "deps lists them"}"#,
+            r#"{"operation": "deps", "target": "core.js", "path": "packages/app", "bogus": 1}"#,
             r#"{"operation": "deps", "target": "core.js", "path": "packages/app"}"#,
         ),
     ] {
@@ -1563,17 +1562,32 @@ fn a_one_field_scalar_repair_does_not_offer_an_incomplete_object() {
     }
 }
 
-/// R10: a renamed field that then needs another the row lacks is still shown
-/// holding the value sent, beside a value the missing field accepts.
+/// R10: a renamed field is shown holding the value sent. When the row also
+/// lacks a field its other fields leave open (a parser for a snippet: any
+/// literal would read as the caller's choice, `typescript` beside Rust), no
+/// example picks it: the rename is still said and the field's values listed.
 #[test]
 fn a_renamed_field_keeps_its_value_when_the_row_lacks_another_field() {
     let shown = shown_example(
         "astSearch",
-        json!({"operation": "syntaxTree", "snippet": "fn a() {}"}),
+        json!({"operation": "syntaxTree", "snippet": "fn a() {}", "parser": "rust"}),
     );
     assert_eq!(shown["content"], "fn a() {}", "{shown}");
-    assert!(shown["parser"].is_string(), "{shown}");
+    assert_eq!(shown["parser"], "rust", "{shown}");
     assert!(shown.get("path").is_none(), "{shown}");
+    let (_, lines) = answered(
+        "astSearch",
+        &json!({"queries": [{"operation": "syntaxTree", "snippet": "fn a() {}"}]}),
+    );
+    assert!(lines[0].contains("'content'"), "{lines:?}");
+    assert!(
+        lines.iter().any(|line| line.starts_with("parser: one of ")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("Example: ")),
+        "{lines:?}"
+    );
 }
 
 /// R10: an example applies the fix its cause states. A number sent for an
@@ -1615,6 +1629,25 @@ fn a_refused_text_is_shown_repaired_by_its_own_constraint() {
     assert_eq!(shown["extensions"], json!(["js", "ts"]), "{shown}");
 }
 
+/// A repair example never invents a value: the constraint may trim refused
+/// characters off the ends of the text sent, never out of its middle (a
+/// name "Jun Yang" is not the login "JunYang").
+#[test]
+fn a_refused_text_is_never_repaired_by_removing_its_inner_characters() {
+    let shown = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "pullRequest", "owner": "cli", "repo": "cli",
+            "filters": {"author": "Jun Yang"}}),
+    );
+    assert_ne!(shown["filters"]["author"], "JunYang", "{shown}");
+    let trimmed = shown_example(
+        "ghSearchHistory",
+        json!({"operation": "pullRequest", "owner": "cli", "repo": "cli",
+            "filters": {"author": " octocat "}}),
+    );
+    assert_eq!(trimmed["filters"]["author"], "octocat", "{trimmed}");
+}
+
 /// A value outside an enum that names a boolean sibling of the same object
 /// (`state: "merged"` and `isMerged`) is shown as that sibling, true, with
 /// the refused field left out.
@@ -1645,4 +1678,17 @@ fn an_unknown_key_in_a_required_range_keeps_the_field_with_a_declared_key() {
     let range = shown["modifiedAt"].as_object().expect("modifiedAt kept");
     assert!(range.contains_key("from"), "{shown}");
     assert!(!range.contains_key("after"), "{shown}");
+}
+
+/// Inline source sent to a form that reads files (`astSearch` symbols): the
+/// example names the file it means, never the walk's default root, which
+/// would outline a whole repository.
+#[test]
+fn an_inline_source_example_names_a_file_path() {
+    let input = serde_json::json!({"queries":[{"operation":"symbols","content":"function foo() {}","parser":"typescript"}]});
+    let example = example_of("astSearch", &input);
+    let row = &example["queries"][0];
+    assert_eq!(row["operation"], "symbols", "{example}");
+    assert!(row["path"].is_string(), "{example}");
+    assert!(row.get("content").is_none(), "{example}");
 }

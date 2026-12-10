@@ -102,7 +102,8 @@ pub struct NextCalls {
     /// Offset-zero recovery for a page requested past the end of the view.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub restart: Option<FetchCall>,
-    /// A structureSearch tree of a path that is a directory, not a file.
+    /// A structureSearch of a path that is no text file: the tree of a
+    /// directory, or a binary file's own entry with its metadata.
     #[serde(rename = "viewTree", skip_serializing_if = "Option::is_none", default)]
     pub view_tree: Option<serde_json::Value>,
     /// The same read matched case-insensitively, after a case-sensitive

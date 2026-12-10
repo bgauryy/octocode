@@ -43,7 +43,7 @@ fn span_collection_keeps_every_span_its_held_bound_admits() {
     assert_eq!(offsets, (0..spans).map(|n| n * 7).collect::<Vec<_>>());
 }
 
-/// Spans inside one line past [`crate::security::LONG_LINE_BYTES`] are
+/// Spans inside one line past [`octocode_security::LONG_LINE_BYTES`] are
 /// collected by the long-line path, and held as every other span is: one
 /// byte past the bound refuses the search instead of cutting it.
 #[test]
@@ -52,7 +52,7 @@ fn long_line_spans_are_held_against_the_bound() {
     let spans = 100;
     let line = format!(
         "{}{}\n",
-        "x".repeat(crate::security::LONG_LINE_BYTES),
+        "x".repeat(octocode_security::LONG_LINE_BYTES),
         " needle".repeat(spans)
     );
     t.write("long.txt", line);

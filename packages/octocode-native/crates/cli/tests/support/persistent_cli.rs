@@ -11,11 +11,17 @@ pub(crate) struct PersistentCli<'a> {
 
 impl<'a> PersistentCli<'a> {
     pub(super) fn new(workspace: &'a Workspace) -> Self {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("oc");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
         Self {
             workspace,
             // Short enough for sockaddr_un on macOS as well as Linux.
-            sockets: tempfile::Builder::new()
-                .prefix("oc")
+            sockets: builder
                 .tempdir_in("/tmp")
                 .expect("private socket directory"),
         }

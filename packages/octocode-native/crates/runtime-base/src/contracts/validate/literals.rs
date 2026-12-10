@@ -23,7 +23,16 @@ pub(super) fn enum_message(
         .filter(|meant| !meant.is_empty())
         .map(|meant| format!("use {}; ", quoted_choice(&meant)))
         .unwrap_or_default();
-    let sent = received.map_or_else(String::new, |value| format!(" {value}"));
+    const MAX_SHOWN_VALUE_CHARS: usize = 120;
+    let sent = received.map_or_else(String::new, |value| {
+        let rendered = value.to_string();
+        if rendered.chars().count() > MAX_SHOWN_VALUE_CHARS {
+            let shown: String = rendered.chars().take(MAX_SHOWN_VALUE_CHARS).collect();
+            format!(" {shown}...")
+        } else {
+            format!(" {rendered}")
+        }
+    });
     format!("Value{sent} is outside the allowed enum; {meant}allowed: {allowed}")
 }
 
@@ -40,12 +49,23 @@ fn quoted_choice(names: &[String]) -> String {
     }
 }
 
+/// Words other tools use for a literal in a selector enum (`tags` / `branches`
+/// for `ghStructure`'s `refs`), applied only when the enum declares the target
+/// literal and not the word sent.
+const FOREIGN_LITERALS: &[(&str, &str)] = &[
+    ("tag", "refs"),
+    ("tags", "refs"),
+    ("branch", "refs"),
+    ("branches", "refs"),
+];
+
 /// The literals `sent` means. First the value the contract says a former
 /// one is now (`x-replacedValues`, in any case or separator style). For the
 /// ecosystem enum, the contract's purl type of that name (`cargo`, `golang`,
 /// `deb`, `rpm`): its ecosystems, all of them when the type spans several
-/// distributions. Else the nearest spelling, else the one literal it is the
-/// start of (`rocky` for `Rocky Linux`).
+/// distributions. Else a foreign word whose target this enum declares, else
+/// the nearest spelling, else the one literal it is the start of (`rocky` for
+/// `Rocky Linux`).
 fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String> {
     let names = || literals.iter().filter_map(Value::as_str);
     if let Some(now) = replaced
@@ -60,6 +80,13 @@ fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String
     }
     if let Some(named) = purl_ecosystems(sent, literals) {
         return named;
+    }
+    if let Some((_, target)) = FOREIGN_LITERALS.iter().find(|(word, target)| {
+        super::repair::same_name(word, sent)
+            && names().any(|name| name == *target)
+            && !names().any(|name| super::repair::same_name(name, word))
+    }) {
+        return vec![(*target).to_owned()];
     }
     if let Some(near) = super::repair::closest(sent, names()) {
         return vec![near.to_owned()];

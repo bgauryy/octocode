@@ -13,6 +13,7 @@ use support::{Workspace, call, row_data, row_status};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod cache_off;
 mod github_reads;
 mod storage;
 
@@ -38,12 +39,17 @@ fn sha(ch: char) -> String {
 #[tokio::test]
 async fn ghsearchhistory_reads_the_provider_on_every_call_without_cache_telemetry() {
     let server = MockServer::builder().start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/o/r/pulls"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(2)
-        .mount(&server)
-        .await;
+    // Each call reads the first page; the list's size read beside it may
+    // go unsent when that page is the whole list.
+    for (size_read, sent) in [(false, 2..=2), (true, 0..=2)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/o/r/pulls"))
+            .and(support::list_size_read(size_read))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
 
     let workspace = Workspace::new();
     let settings = support::github_api(&server);
@@ -67,10 +73,11 @@ async fn ghsearchhistory_reads_the_provider_on_every_call_without_cache_telemetr
 
 // ─── artifactSearch ──────────────────────────────────────────────────────────
 
-/// Every artifact call reads the registry, in the same runtime or a new one,
-/// and no storage mode persists those responses.
+/// A registry answer that states no lifetime answers again inside one runtime
+/// for the disclosed reuse window; memory storage persists nothing, so a new
+/// runtime reads the registry again.
 #[tokio::test]
-async fn artifactsearch_reads_the_registry_on_every_call_and_persists_nothing() {
+async fn artifactsearch_reuses_a_lifetimeless_answer_in_one_runtime_and_persists_nothing() {
     let server = MockServer::builder().start().await;
     let pkg = "memory-cache-fixture";
     // The npm `exact` code fetches `/{name}/{spec}` where spec defaults to
@@ -86,7 +93,7 @@ async fn artifactsearch_reads_the_registry_on_every_call_and_persists_nothing() 
             "description": "memory cache fixture",
             "_npmOperationalInternal": {"tmp": format!("tmp/{pkg}_1.0.0_1789341914484_0.59")},
         })))
-        .expect(3)
+        .expect(2)
         .mount(&server)
         .await;
 
@@ -115,12 +122,12 @@ async fn artifactsearch_reads_the_registry_on_every_call_and_persists_nothing() 
             "call {call_n} must succeed"
         );
     }
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
     runtime.close().await;
     let restarted = workspace.runtime(&settings);
     let outcome = call(&restarted, "artifactSearch", query).await.unwrap();
     assert_eq!(row_status(&outcome), "success");
-    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
     assert!(!workspace.home.join("tmp/artifact").exists());
     restarted.close().await;
 }

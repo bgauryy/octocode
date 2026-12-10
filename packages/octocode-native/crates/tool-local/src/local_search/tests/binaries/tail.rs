@@ -50,6 +50,7 @@ fn materialize_first_row_as<C: CancellationCheck>(
         security,
         cancel,
         judged: &verify::JudgedWindows::default(),
+        outlines: None,
     };
     verify::materialize(&scope, file, 0..1)
 }
@@ -100,8 +101,7 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
     let result = executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &request,
-        &policy,
-        &security,
+        (&policy, &security),
         &NeverCancel,
         scan,
         &alternates,
@@ -124,8 +124,7 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
     let owned = executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &request,
-        &policy,
-        &security,
+        (&policy, &security),
         &NeverCancel,
         owned_scan,
         &alternates,

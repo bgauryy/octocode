@@ -83,7 +83,7 @@ export class Channel {
 
   constructor(readonly socket: Socket, closedMessage: string) {
     socket.on('data', chunk => {
-      this.buffer = Buffer.concat([this.buffer, chunk]);
+      this.buffer = Buffer.concat([this.buffer, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk]);
       if (this.buffer.length > HIGH_WATER) socket.pause();
       this.wake();
     });

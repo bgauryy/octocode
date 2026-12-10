@@ -1,4 +1,4 @@
-use super::{Scope, carried, raise, raise_among};
+use super::{Audience, Scope, carried, raise, raise_among};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -195,4 +195,31 @@ fn a_scope_carries_its_progress_listener() {
     listener("parsed 1/2 files");
     assert_eq!(*seen.lock().expect("lines"), ["parsed 1/2 files"]);
     assert!(Scope::default().progress().is_none());
+}
+
+/// A notice about one owner's state raised outside every call (a write that
+/// outlived its call) reaches the live calls that used that owner, never
+/// another owner's calls.
+#[tokio::test]
+async fn an_owners_unscoped_notice_reaches_only_its_own_calls() {
+    let (mine, other) = (Audience::default(), Audience::default());
+    let (a, b) = (Scope::default(), Scope::default());
+    a.run(async { mine.join_current() }).await;
+    b.run(async { other.join_current() }).await;
+    let raising = mine.clone();
+    std::thread::spawn(move || {
+        raising.raise("notice-test-owner", "notice-test-owner: mine");
+    })
+    .join()
+    .expect("thread");
+    assert_eq!(of(&a, "notice-test-owner"), ["notice-test-owner: mine"]);
+    assert!(
+        of(&b, "notice-test-owner").is_empty(),
+        "another owner's call"
+    );
+    // In a call's scope it is that call's alone, as any notice.
+    b.run(async { mine.raise("notice-test-owner-scoped", "notice-test-owner-scoped: b") })
+        .await;
+    assert_eq!(of(&b, "notice-test-owner-scoped").len(), 1);
+    assert!(of(&a, "notice-test-owner-scoped").is_empty());
 }

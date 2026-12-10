@@ -222,7 +222,7 @@ function stageBinary(platform, explicitTarget, release, dir, packageDir = join(R
     verify = candidate => {
       const reported = verifyBinaryRuns(candidate, version);
       if (reported !== expected) {
-        throw new Error(`Binary contract fingerprint mismatch for ${source}: reports '${reported}', expected '${expected}' from generated provenance. Rebuild the native host against the current contract.`);
+        throw new Error(`Binary contract fingerprint mismatch for ${source}: reports '${reported}', expected '${expected}' from the generated tool contract. Rebuild the native host against the current contract.`);
       }
     };
   }
@@ -254,6 +254,22 @@ function buildDirToDrop(platform, explicitTarget, options) {
  * cargo-xwin job holds this machine-wide lock for its whole run.
  */
 const XWIN_LOCK = { kind: 'xwin', count: 1 };
+
+/**
+ * Queue order for concurrent builds: `win32-*` targets share the one xwin lock, so back to back they
+ * would leave a worker waiting. Alternate them with the other targets (windows first, as the slowest);
+ * each group keeps its own order, and any windows left over once the others run out stay together.
+ */
+function orderTargetsForParallelism(targets) {
+  const windows = targets.filter(target => target.startsWith('win32-'));
+  const others = targets.filter(target => !target.startsWith('win32-'));
+  const ordered = [];
+  for (let i = 0; i < windows.length || i < others.length; i++) {
+    if (i < windows.length) ordered.push(windows[i]);
+    if (i < others.length) ordered.push(others[i]);
+  }
+  return ordered;
+}
 
 /** The machine-wide lock a job's cross tool needs beside its build slot, else null. */
 function crossToolLock({ command, args }) {
@@ -320,7 +336,7 @@ async function main() {
     if (!options.targets.length) {
       await buildPlatform(hostPlatform, false, options);
     } else {
-      const queue = [...options.targets];
+      const queue = orderTargetsForParallelism(options.targets);
       const jobs = options.jobs ?? defaultJobs(queue.length);
       console.log(`${options.check ? 'checking' : 'building'} ${queue.join(', ')} with ${jobs} concurrent platform job(s)`);
       await Promise.all(
@@ -338,4 +354,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { GLIBC_FLOOR, MACOS_FLOOR, buildDirToDrop, crossToolLock, hostsCommand, stageBinary, targetDir };
+else module.exports = { GLIBC_FLOOR, MACOS_FLOOR, buildDirToDrop, crossToolLock, hostsCommand, orderTargetsForParallelism, stageBinary, targetDir };

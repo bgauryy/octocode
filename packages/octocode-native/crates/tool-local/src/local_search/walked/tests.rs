@@ -184,3 +184,18 @@ fn directory_ignore_inputs_are_read_when_the_record_is_taken() {
         assert!(walked.entries.contains(&nested.join(".gitignore")));
     }
 }
+
+#[test]
+fn a_small_walk_reads_its_directory_inputs_on_the_calling_thread() {
+    // A thread is worth at least STATS_PER_THREAD lookups.
+    let small = STATS_PER_THREAD / STATS_PER_DIRECTORY - 1;
+    assert_eq!(input_threads(0), 1);
+    assert_eq!(input_threads(2), 1);
+    assert_eq!(input_threads(small), 1);
+    for dirs in [STATS_PER_THREAD, 10 * STATS_PER_THREAD] {
+        let threads = input_threads(dirs);
+        assert!(threads >= 1);
+        assert!(threads * STATS_PER_THREAD <= dirs * STATS_PER_DIRECTORY);
+        assert!(threads <= octocode_engine::cpu::host_cores());
+    }
+}

@@ -57,7 +57,7 @@ fn output_equivalence_preserves_the_public_undeclared_field_check() {
                     "data": {
                         "operation": "hover",
                         "path": "source.ts",
-                        "lsp": {"serverAvailable": true, "provider": "hoverProvider"},
+                        "lsp": {"level": "syntax"},
                         "hover": {
                             "contents": {"kind": "plaintext", "value": "function example(): void"}
                         }

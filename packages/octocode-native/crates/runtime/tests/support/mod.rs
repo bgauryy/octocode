@@ -17,16 +17,51 @@ use octocode_runtime_base::contracts::{partial_reasons, validate, validate_outpu
 pub mod checks;
 
 mod cursor;
+pub mod display;
 mod providers;
 pub mod recorded;
+mod source_lines;
 mod workspace;
 
 pub use cursor::assert_cursor_only;
 pub use providers::{
     LONG_WINDOW_TOKENS, PROVIDER_LIMITS, WINDOW_TOKENS, capture_allowed, clasify_runtime,
-    github_api, provider_env,
+    github_api, list_size_read, provider_env,
 };
+pub use source_lines::window_lines;
 pub use workspace::Workspace;
+
+/// `output` with every localSearch hit string (`files[].matches`, groups'
+/// `files[].files[].matches`) read back as the row object it states
+/// (`response::symbol_outline::hit_row`), for a test that reads hit fields.
+pub fn hit_objects(output: &Value) -> Value {
+    // Each hit is read back alone: a later part may open with the rest of
+    // a hit string its `rowPart.text` continues, which is no hit string.
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(Value::Array(items)) = fields.get_mut("matches") {
+                    items.iter_mut().for_each(|item| *item = hit_object(item));
+                }
+                fields.values_mut().for_each(walk);
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut output = output.clone();
+    walk(&mut output);
+    output
+}
+
+/// One hit as its row object: a hit string read back
+/// (`response::symbol_outline::hit_row`), anything else as it is (an
+/// object, or the rest of a hit string a later part continues).
+pub fn hit_object(hit: &Value) -> Value {
+    hit.as_str()
+        .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+        .unwrap_or_else(|| hit.clone())
+}
 
 /// The internal limits fixtures run under: no retries, a 5 s network
 /// timeout so a test that reaches an endpoint it did not mock fails fast,
@@ -37,6 +72,7 @@ pub const FIXTURE_LIMITS: RuntimeLimits = RuntimeLimits {
     network_timeout: std::time::Duration::from_secs(5),
     classification_timeout: Some(std::time::Duration::from_secs(5)),
     github_pacing: octocode_github::GitHubPacing::Unpaced,
+    deps_dev_api: UNMOCKED_DEPS_DEV_API,
     ..RuntimeLimits::DEFAULT
 };
 
@@ -50,6 +86,12 @@ pub const PACED_LIMITS: RuntimeLimits = RuntimeLimits {
 /// a test that reaches GitHub without mounting a mock fails fast with a
 /// connection error and never calls api.github.com. Mocked tests override it.
 pub const UNMOCKED_GITHUB_API_URL: &str = "http://127.0.0.1:1/api/v3";
+
+/// deps.dev's API base every fixture starts from, closed as
+/// [`UNMOCKED_GITHUB_API_URL`] is: a securityCheck row that reads a public
+/// repository's Scorecard without a mock fails fast and never calls
+/// api.deps.dev. Mocked tests override it.
+pub const UNMOCKED_DEPS_DEV_API: &str = "http://127.0.0.1:1/v3";
 
 // Mock servers are bare (`MockServer::builder().start()`), never wiremock's
 // pooled `MockServer::start()`: process-wide state keyed by the endpoint
@@ -74,6 +116,16 @@ pub fn next_input(output: &Value) -> Option<Value> {
         );
     }
     output.pointer("/next/input").cloned()
+}
+
+/// How many matches of at most `hit_chars` rendered characters one
+/// automatic page of the fixture runtime holds whole: a fixture that size
+/// is one page of a search at the automatic page. (A smaller
+/// `responseChars` pages a search by its own walk, which reads the source
+/// again: a fixture of saved display pages is [`display`].)
+pub fn hits_in_one_window(hit_chars: usize) -> usize {
+    octocode_runtime_base::response::page_windows::page_budget(Some(FIXTURE_LIMITS.auto_page_chars))
+        / hit_chars
 }
 
 /// A clasify call as this suite reads it: each fresh row that states no
@@ -323,6 +375,50 @@ pub fn row_data(outcome: &ToolOutcome) -> &Value {
         .unwrap_or(&Value::Null)
 }
 
+/// Each entry a structureSearch row (`data`) lists, as its row path: a flat
+/// entry is one, a group's entry is its `dir` + "/" + name (the root's `dir`,
+/// `.`, adds nothing); the fields after a name are dropped and a directory
+/// keeps its `/`. A ranked listing's flat entries read the same way.
+pub fn listed_paths(data: &Value) -> Vec<String> {
+    let join = |dir: &str, entry: &str| {
+        let name = octocode_runtime_base::response::groups::entry_name(entry);
+        match dir {
+            "" | "." => name.to_owned(),
+            dir => format!("{dir}/{name}"),
+        }
+    };
+    data["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|item| match item {
+            Value::String(entry) => vec![join("", entry)],
+            // A published folder group: entry path = folder + name.
+            Value::Object(group) if !group.contains_key("dir") => group
+                .iter()
+                .flat_map(|(folder, entries)| {
+                    let dir = folder.trim_end_matches('/');
+                    entries
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|entry| join(dir, entry.as_str().expect("entry text")))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            group => {
+                let dir = group["dir"].as_str().expect("group dir");
+                group["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| join(dir, entry.as_str().expect("entry text")))
+                    .collect()
+            }
+        })
+        .collect()
+}
+
 pub fn row_status(outcome: &ToolOutcome) -> &str {
     outcome
         .structured_content
@@ -368,6 +464,12 @@ impl std::ops::Deref for Row {
 impl Row {
     pub fn data(&self) -> &Value {
         row_data(&self.outcome)
+    }
+
+    /// [`Self::data`] with every hit string read back as its row object
+    /// ([`hit_objects`]), for a test that reads hit fields.
+    pub fn hit_data(&self) -> Value {
+        hit_objects(self.data())
     }
 
     pub fn status(&self) -> &str {

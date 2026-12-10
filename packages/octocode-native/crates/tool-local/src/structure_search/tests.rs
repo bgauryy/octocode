@@ -15,19 +15,24 @@ use serde_json::{Value, json};
 mod budget;
 mod costs;
 mod files;
+mod fill;
 mod filter_freshness;
+mod first_page_memo;
 mod guidance_by_row_type;
 mod ignore;
 mod inputs;
+mod kept_counts;
 mod limit;
 mod lines;
 mod listing;
+mod missing;
 mod page_cuts;
 mod pages;
 mod probes;
 mod read_leads;
 mod roles;
 mod scans;
+mod skip_groups;
 mod skips;
 mod summaries;
 mod test_code;
@@ -246,7 +251,11 @@ fn listed(out: &Value) -> Vec<Value> {
             format!("{root}/{dir}")
         }
     };
-    out["files"]
+    // The time every entry shares, stated once by the row.
+    let shared = out["modifiedAt"]
+        .as_str()
+        .and_then(octocode_runtime_base::civil_date::rfc3339_millis);
+    let rows: Vec<Value> = out["files"]
         .as_array()
         .unwrap_or_else(|| panic!("files groups: {out}"))
         .iter()
@@ -264,6 +273,16 @@ fn listed(out: &Value) -> Vec<Value> {
                     .map(|entry| listed_entry(&dir, entry.as_str().expect("entry text")))
                     .collect()
             }
+        })
+        .collect();
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(time) = shared
+                && row.get("modifiedMs").is_none()
+            {
+                row["modifiedMs"] = json!(time);
+            }
+            row
         })
         .collect()
 }
@@ -286,17 +305,47 @@ fn listed_entry(dir: &str, entry: &str) -> Value {
         ("", name) => name.to_owned(),
         (dir, name) => format!("{dir}/{name}"),
     });
+    // A directory's one integer is the count of the entries it holds (a
+    // folder at the depth limit).
+    if row["type"] == "directory"
+        && let Some(entries) = fields.first().and_then(|first| first.parse::<u64>().ok())
+    {
+        row["entries"] = json!(entries);
+    }
     // Positional fields: the bytes, then the line count, each an integer;
     // the time is the one ISO instant. A paths view's one sort value stands
     // alone, and the request's `sort.by` names it: it is read as both.
+    // A bare integer is the size; a line count says `lines`, so a details
+    // entry of an empty file (`(0)`) states its size alone.
     if let [only] = fields.as_slice()
+        && row["type"] != "directory"
         && let Ok(value) = only.parse::<u64>()
+    {
+        row["size"] = json!(value);
+        return row;
+    }
+    if let [only] = fields.as_slice()
+        && row["type"] != "directory"
+        && let Ok(value) = only
+            .strip_suffix(" lines")
+            .or_else(|| only.strip_suffix(" line"))
+            .unwrap_or(only)
+            .parse::<u64>()
     {
         row["size"] = json!(value);
         row["totalLines"] = json!(value);
         return row;
     }
     for field in fields {
+        // A line count says it is one: `3137 lines`, `1 line`.
+        if let Some(count) = field
+            .strip_suffix(" lines")
+            .or_else(|| field.strip_suffix(" line"))
+            .and_then(|count| count.parse::<u64>().ok())
+        {
+            row["totalLines"] = json!(count);
+            continue;
+        }
         if field == "symlink" {
             row["type"] = json!("symlink");
         } else if matches!(field, "binary" | "unreadable") {
@@ -305,7 +354,9 @@ fn listed_entry(dir: &str, entry: &str) -> Value {
             .filter(|_| field.ends_with('Z'))
         {
             row["modifiedMs"] = json!(modified);
-        } else if row.get("size").is_none() && row["type"] != "directory" {
+        } else if row["type"] == "directory" {
+            // The entry count read above.
+        } else if row.get("size").is_none() {
             row["size"] = json!(field.parse::<i64>().expect("size"));
         } else {
             row["totalLines"] = json!(field.parse::<u64>().expect("totalLines"));

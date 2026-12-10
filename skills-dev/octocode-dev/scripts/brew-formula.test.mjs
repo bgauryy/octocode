@@ -25,8 +25,19 @@ test('the generated Homebrew smoke query executes against the built CLI', () => 
       cwd: directory, env: { ...env, OCTOCODE_ENABLE_LOCAL: 'true' }, encoding: 'utf8', timeout: 30_000,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    // The formula's own assertion holds on the real reply: a Ruby
+    // single-quoted literal, where only `\\` and `\'` are escapes.
+    const expected = /assert_match '((?:[^'\\]|\\.)*)', shell_output\("#\{bin\}\/octocode-mcp localSearch/.exec(formula)?.[1];
+    assert.ok(expected, 'the formula asserts the smoke reply');
+    assert.ok(result.stdout.includes(expected.replace(/\\([\\'])/g, '$1')), `${expected} in ${result.stdout}`);
+    // The one hit is line 2, its text the matched line: a hit string
+    // `"<line>:<value>"`, the first `:` after the line number its mark.
     const output = JSON.parse(result.stdout);
-    assert.deepEqual(output.results[0].data.files[0].matches.map(({ line, value }) => ({ line, value })), [{ line: 2, value: 'needle beta' }]);
+    const hits = output.results[0].data.files[0].matches.map(hit => {
+      const [, line, value] = /^(\d+):(.*)$/s.exec(hit) ?? [];
+      return { line: Number(line), value };
+    });
+    assert.deepEqual(hits, [{ line: 2, value: 'needle beta' }]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
     rmSync(env.OCTOCODE_HOME, { recursive: true, force: true });

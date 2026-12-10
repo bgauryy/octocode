@@ -1,6 +1,8 @@
 //! Pull request continuations: identity-only headers, pinned heads, merge state, verbatim views and file-page grids.
 
-use super::{SHA, mount_file_batches, mount_pr, numbered, pr, raw_patch, rest_file, run};
+use super::{
+    SHA, mount_file_batches, mount_pr, numbered, pr, raw_patch, rest_file, run, run_with_exit,
+};
 use crate::support::{self, Run as _};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -75,7 +77,7 @@ async fn patch_window_does_not_repeat_the_file_cursor_in_content_pagination() {
         Duration::ZERO,
     )
     .await;
-    let data = run(
+    let (data, exit) = run_with_exit(
         &server,
         json_fixture(r#"{"sections": ["patches"], "include": ["src/big.rs"]}"#),
     )
@@ -90,16 +92,15 @@ async fn patch_window_does_not_repeat_the_file_cursor_in_content_pagination() {
     assert!(pages.get("files").is_none(), "{pages}");
     assert_eq!(pages["patches"]["offset"], 0, "{pages}");
     assert!(pages["patches"].get("totalChars").is_none(), "{pages}");
-    assert!(
-        data["pullRequests"][0]["next"]["patches"].is_object(),
-        "{data}"
-    );
+    // The patch walk is the reply's one exit, not a row's branch.
+    assert!(exit["input"]["cursor"].is_string(), "{exit}");
+    assert!(row.get("next").is_none(), "{row}");
 }
 
-/// The default PR view is GitHub's verbatim text: a body's HTML comment
-/// is evidence and stays, with no raw re-read to chase; code hunks are
-/// never minified either: every context line arrives, numbered on the new
-/// side.
+/// The default PR view is the text as GitHub shows it: a body's HTML
+/// comment, which GitHub does not render, is left out and every rendered
+/// line stays; code hunks are never minified: every context line arrives,
+/// numbered on the new side.
 #[tokio::test]
 async fn pr_views_are_verbatim_by_default() {
     let server = MockServer::builder().start().await;
@@ -129,7 +130,7 @@ async fn pr_views_are_verbatim_by_default() {
     )
     .await;
     let row = &data["pullRequests"][0];
-    assert_eq!(row["body"], raw_body, "{row}");
+    assert_eq!(row["body"], "Fixes the cache.\n\nDetails here.", "{row}");
     assert!(row.get("bodyView").is_none(), "{row}");
     let files = row["files"].as_array().expect("files");
     let whole = files
@@ -200,7 +201,11 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
     ] {
         let data = run(&server, query).await;
         let row = &data["pullRequests"][0];
-        assert_eq!(row["state"], "merged", "{label}: {row}");
+        // Merged: `mergedAt` says it, or `state` where the row states no date.
+        match row.get("mergedAt") {
+            Some(_) => assert!(row.get("state").is_none(), "{label}: {row}"),
+            None => assert_eq!(row["state"], "merged", "{label}: {row}"),
+        }
         assert_eq!(
             row["mergeCommitSha"], "fedcba9876543210fedcba9876543210fedcba98",
             "{label}: {row}"
@@ -223,7 +228,7 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
     }
 }
 
-/// A file page pins the head it read (`headSha` in the row's `next.files` call);
+/// A file page pins the head it read (`headSha` in the reply's `next` call);
 /// replayed after the head moved, the page is a stale snapshot whose
 /// restart is the first page without the pin, never a mix of two heads.
 #[tokio::test]
@@ -254,7 +259,7 @@ async fn inventory_cursor_replay_returns_the_same_pinned_file_page() {
         ),
     )
     .await;
-    let next = first.data()["pullRequests"][0]["next"]["files"]["input"].clone();
+    let next = first.structured_content["next"]["input"].clone();
     assert!(next["cursor"].is_string());
     let second = support::run(&runtime, "ghGetHistoryItem", next.clone()).await;
     let replay = support::run(&runtime, "ghGetHistoryItem", next).await;
