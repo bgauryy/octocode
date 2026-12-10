@@ -42,7 +42,7 @@ pub const PUBLIC_TOOL_REQUEST: &str = "tinyeditor/publicToolRequest";
 
 use fs::split_command;
 pub use types::{
-    AcpCapabilities, AcpEvent, FsAccess, PermissionOption, PromptKind, SessionSummary, ToolUpdate,
+    AcpCapabilities, AcpEvent, FsAccess, PermissionOption, PromptKind, SessionSummary, ToolMetadata, ToolStatus, ToolUpdate,
 };
 use worker::{PendingKind, Shared, read_stderr, read_stdout};
 

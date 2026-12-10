@@ -23,12 +23,11 @@ pub(super) fn show(
         "Reasoning summary"
     };
     let ink = mix(muted, text, 0.36);
-    let font = TextStyle::Body.resolve(ui.style());
+    let font = TextStyle::Small.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
     let indent = super::GUTTER;
     ui.spacing_mut().indent = indent;
-    // While the agent thinks, its wave pulses after the words, a clear gap apart, so the
-    // band of light crossing the words and the wave read as two marks.
+    // A single wave beside steady text signals active thinking.
     let wave_room = if active {
         design::loader::THINKING_WAVE_WIDTH + WAVE_GAP
     } else {
@@ -68,7 +67,7 @@ pub(super) fn show(
         );
         let line = egui::Rect::from_min_size(pos, galley.size()).intersect(rect);
         let after = line.right() + WAVE_GAP;
-        design::loader::text_sweep(ui, pos, &galley, line, (ink, text), active);
+        ui.painter().with_clip_rect(line).galley(pos, galley, ink);
         if active {
             let cell = egui::Rect::from_min_size(
                 egui::pos2(after, rect.center().y - design::ICON / 2.0),

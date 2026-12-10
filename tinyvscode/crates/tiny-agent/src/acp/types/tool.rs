@@ -1,4 +1,4 @@
-use super::{Outcome, Path, ToolUpdate, Value, relativize};
+use super::{Outcome, Path, ToolMetadata, ToolStatus, ToolUpdate, Value, relativize};
 pub(super) fn parse_tool_update(update: &Value, root: &Path) -> Option<ToolUpdate> {
     let id = update
         .get("toolCallId")
@@ -64,6 +64,18 @@ pub(super) fn parse_tool_update(update: &Value, root: &Path) -> Option<ToolUpdat
         .collect::<Vec<_>>()
         .join("\n");
     Some(ToolUpdate {
+        metadata: ToolMetadata {
+            name: update["name"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            kind: update["kind"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            status: match update["status"].as_str() {
+                Some("pending") => Some(ToolStatus::Pending),
+                Some("in_progress") => Some(ToolStatus::Running),
+                Some("completed") => Some(ToolStatus::Completed),
+                Some("failed") => Some(ToolStatus::Failed),
+                _ if update["sessionUpdate"] == "tool_call" => Some(ToolStatus::Pending),
+                _ => None,
+            },
+        },
         id,
         title,
         outcome,

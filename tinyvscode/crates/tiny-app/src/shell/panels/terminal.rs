@@ -22,6 +22,10 @@ impl App {
         let enough_width_for_sidebar = ui.available_width() >= 360.0;
         let show_sidebar_list = self.show_terminal_list && enough_width_for_sidebar;
 
+        if self.bottom_view == BottomView::DebugConsole {
+            self.bottom_panel_header(ui, can_use_shells, false);
+            return self.debug_console(ui);
+        }
         if self.bottom_view == BottomView::Problems {
             self.bottom_panel_header(ui, can_use_shells, false);
             return self.problems_panel_view(ui);

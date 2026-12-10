@@ -20,6 +20,7 @@ pub enum BottomView {
     #[default]
     Terminal,
     Problems,
+    DebugConsole,
 }
 
 /// A command of the palette that acts on the tab on show and its file.
@@ -69,6 +70,11 @@ pub enum Action {
     /// List the errors and warnings the language servers report.
     ShowProblems,
     ShowDebugger,
+    DebugStartContinue,
+    DebugControl(&'static str),
+    DebugToggleBreakpoint,
+    DebugBreakpointAt(PathBuf, u32),
+    ShowDebugConsole,
     OpenExcerptSource(PathBuf, u32),
     /// Show what a commit changed.
     ShowCommit {

@@ -75,6 +75,7 @@ impl App {
         for (view, label, count) in [
             (BottomView::Terminal, "Terminal", 0usize),
             (BottomView::Problems, "Problems", total_problems),
+            (BottomView::DebugConsole, "Debug Console", 0),
         ] {
             let active = self.bottom_view == view;
             let text_col = if active {

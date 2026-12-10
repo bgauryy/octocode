@@ -13,7 +13,6 @@ const ARC: f32 = 13.0;
 enum Indicator {
     Still,
     WaitArc,
-    TextSweep,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,9 +74,9 @@ pub(super) fn current(
             _ => None,
         });
     let (text, indicator) = match running {
-        Some(tool) => (tool, Indicator::TextSweep),
+        Some(tool) => (tool, Indicator::Still),
         None if entries.last().and_then(ChatEntry::role) == Some(Role::Agent) => {
-            ("Responding…", Indicator::TextSweep)
+            ("Responding…", Indicator::Still)
         }
         None => ("Thinking…", Indicator::WaitArc),
     };
@@ -96,7 +95,7 @@ impl Activity<'_> {
         }
     }
 
-    fn label(&self, ui: &mut Ui, base: Color32, highlight: Color32) {
+    fn label(&self, ui: &mut Ui, base: Color32, _highlight: Color32) {
         let label = Label::new(
             RichText::new(self.text)
                 .size(design::STATUS_TEXT)
@@ -109,14 +108,9 @@ impl Activity<'_> {
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_live(egui::accesskit::Live::Polite);
         });
-        loader::text_sweep(
-            ui,
-            pos,
-            &galley,
-            response.rect,
-            (base, highlight),
-            self.indicator == Indicator::TextSweep,
-        );
+        ui.painter()
+            .with_clip_rect(response.rect)
+            .galley(pos, galley, base);
     }
 }
 
@@ -127,6 +121,7 @@ mod tests {
 
     fn tool(outcome: Outcome) -> ChatEntry {
         ChatEntry::Tool(ToolUpdate {
+            metadata: Default::default(),
             id: "call".into(),
             title: "Search workspace symbols".into(),
             outcome,
@@ -173,7 +168,7 @@ mod tests {
         );
         let active = [tool(Outcome::Running)];
         let activity = current(AcpPhase::Busy, None, &active, false).unwrap();
-        assert_eq!(activity.indicator, Indicator::TextSweep);
+        assert_eq!(activity.indicator, Indicator::Still);
         assert_eq!(activity.text, "Search workspace symbols");
         assert_eq!(
             current(

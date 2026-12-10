@@ -5,6 +5,7 @@ use tiny_core::agent::acp::ToolUpdate;
 #[test]
 fn tool_receipts_open_independently_in_compact_and_wide_chats() {
     let card = ToolUpdate {
+        metadata: Default::default(),
         id: "synthetic".into(),
         title: "Activate skill · workspace/qa".into(),
         outcome: tiny_core::agent::event::Outcome::Ok(String::new()),

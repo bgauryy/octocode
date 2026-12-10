@@ -36,6 +36,7 @@ impl App {
 
     pub(super) fn session_controls(&mut self, ui: &mut Ui, width: f32, compact: bool) {
         use design::toolbar::{TARGET, control, icon};
+        let parallel = self.parallel_chat_navigation();
         let slot = self.agent.acp.clamp_active_slot();
         if self.authentication_controls(ui, slot) {
             return;
@@ -44,7 +45,7 @@ impl App {
             return;
         };
         let connected = state.client.is_some();
-        let idle = *state.phase == AcpPhase::Idle;
+        let idle = *state.phase == AcpPhase::Idle || parallel;
         if connected {
             let new = ui
                 .add_enabled_ui(idle, |ui| icon(ui, icons::NEW, "New Chat"))
@@ -147,6 +148,19 @@ impl App {
     }
 
     fn session_list(&mut self, ui: &mut Ui, narrow: bool) {
+        let parallel = self.parallel_chat_navigation();
+        for (id, title, status) in self.open_chat_choices() {
+            let response = ui
+                .add(egui::Button::new(format!("{title} · {status}")).truncate())
+                .on_hover_text(format!(
+                    "Switch to {title}. The current agent keeps running."
+                ));
+            publish_button(ui.ctx(), &format!("open-chat:{id}"), response.rect);
+            if response.clicked() {
+                self.restore_parallel_chat(id);
+                return;
+            }
+        }
         let slot = self.agent.acp.clamp_active_slot();
         let namespace = self.agent_history_key();
         let session = &mut self.agent.acp;
@@ -186,6 +200,7 @@ impl App {
         let source = Source {
             connected: client.is_some(),
             idle: phase == AcpPhase::Idle,
+            parallel,
             caps,
             rows,
             current: current.as_deref(),
@@ -211,23 +226,8 @@ impl App {
     }
 }
 
-struct Source<'a> {
-    connected: bool,
-    idle: bool,
-    caps: &'a tiny_core::agent::acp::AcpCapabilities,
-    rows: &'a [tiny_core::agent::acp::SessionSummary],
-    current: Option<&'a str>,
-    path: &'a std::path::Path,
-    namespace: &'a str,
-    store: Option<&'a tiny_core::config::Store>,
-}
-
-enum Selection {
-    New,
-    Fork,
-    Refresh,
-    Open(String),
-}
+mod source;
+use source::{Selection, Source};
 
 impl SessionBrowser {
     pub(super) fn mark_stale(&mut self, slot: usize) {
@@ -260,7 +260,7 @@ impl SessionBrowser {
                     self.archive_rev = self.archive_rev.wrapping_add(1);
                     selection = Some(Selection::Refresh);
                 }
-                let can_create = source.connected && source.idle;
+                let can_create = source.connected && (source.idle || source.parallel);
                 let create = ui.add_enabled(can_create, IconButton::new(icons::NEW, "New Session"));
                 create.widget_info(|| WidgetInfo::labeled(Role::Button, can_create, "New Session"));
                 publish_button(ui.ctx(), "New Session", create.rect);
@@ -268,7 +268,7 @@ impl SessionBrowser {
                     selection = Some(Selection::New);
                 }
                 if source.caps.can_compact_session {
-                    let can_fork = can_create && source.current.is_some();
+                    let can_fork = source.connected && source.idle && source.current.is_some();
                     let icon = IconButton::new(icons::BRANCH, "Fork current session");
                     let fork = ui.add_enabled(can_fork, icon);
                     publish_button(ui.ctx(), "Fork Session", fork.rect);

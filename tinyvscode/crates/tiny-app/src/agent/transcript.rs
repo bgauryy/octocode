@@ -22,6 +22,9 @@ mod long;
 #[cfg(test)]
 mod message_tests;
 mod plan;
+mod permission;
+#[cfg(test)]
+mod permission_tests;
 #[cfg(test)]
 mod receipt_tests;
 mod reply_copy;
@@ -273,28 +276,9 @@ pub(super) fn draw_permission_card(
 ) {
     design::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        if kind == tiny_core::agent::acp::PromptKind::Question {
-            ui.label(
-                RichText::new("Question")
-                    .small()
-                    .color(ui.visuals().hyperlink_color),
-            );
-        }
-        ui.add(Label::new(RichText::new(title).strong()).wrap());
-        ui.add_space(design::UNIT);
-        ui.horizontal_wrapped(|ui| {
-            for opt in options {
-                let button = ui.add(
-                    Button::new(&opt.name)
-                        .min_size(vec2(0.0, design::BUTTON))
-                        .corner_radius(design::RADIUS_CARD),
-                );
-                publish_button(ui.ctx(), &format!("acp-perm:{}", opt.name), button.rect);
-                if button.clicked() {
-                    *choice = Some(PromptReply::Select(request_id, opt.option_id.clone()));
-                }
-            }
-        });
+        permission::description(ui, kind, title);
+        ui.add_space(design::UNIT * 2.0);
+        permission::choices(ui, request_id, options, choice);
         if kind == tiny_core::agent::acp::PromptKind::Question {
             ui.add_space(design::UNIT * 0.75);
             ui.horizontal(|ui| {

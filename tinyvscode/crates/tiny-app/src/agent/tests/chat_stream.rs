@@ -13,6 +13,7 @@ pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
     let tool = |title: &str, outcome, locations, has_diff| AcpEvent::ToolCall {
         session_id: s.clone(),
         update: ToolUpdate {
+            metadata: Default::default(),
             id: "tc-1".into(),
             title: title.into(),
             outcome,
@@ -75,6 +76,7 @@ fn cancelled_tools_keep_an_unknown_outcome_and_the_next_turn_can_reuse_an_id() {
     let tool = |outcome| AcpEvent::ToolCall {
         session_id: id.into(),
         update: ToolUpdate {
+            metadata: Default::default(),
             id: "same".into(),
             title: "Read".into(),
             outcome,
@@ -174,6 +176,7 @@ fn reopening_history_settles_unfinished_tools_in_every_replayed_turn() {
     let tool = |id: &str, outcome| AcpEvent::ToolCall {
         session_id: session_id.into(),
         update: ToolUpdate {
+            metadata: Default::default(),
             id: id.into(),
             title: id.into(),
             outcome,
@@ -241,6 +244,7 @@ fn late_tool_detail_preserves_the_chat_card_and_activity_status() {
         let update = |title: &str, outcome, output: Option<&str>| AcpEvent::ToolCall {
             session_id: sid.into(),
             update: ToolUpdate {
+                metadata: Default::default(),
                 id: id.into(),
                 title: title.into(),
                 outcome,

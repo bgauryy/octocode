@@ -86,10 +86,11 @@ def scene(words=(), motion=None, chat=None, sweep=False, **smoke):
 
 
 SCENES = {
-    "debugger-help": scene(["Debug with confidence", "JavaScript", "Optional language adapters", "Download CodeLLDB"], ACTION="debugger:help"),
+    "debugger-live": scene(["VARIABLES", "CALL STACK", "BREAKPOINTS", "answer", "41", "Debug Console"], FILE="main.js", ACTION="debugger-live"),
+    "debugger-help": scene(["Debug with confidence", "JavaScript"], ACTION="debugger:help"),
     "debugger-inspect": scene(["BREAKPOINTS", "CALL STACK", "VARIABLES"], ACTION="debugger:inspect"),
     "debugger-output": scene(["Debuggee output", "discarded"], ACTION="debugger:output"),
-    "debugger": scene(["RUN AND DEBUG", "Node.js", "sourceMap", "Start debugging", "Program to debug"], ACTION="debugger"),
+    "debugger": scene(["Run and Debug", "Configure launch", "BREAKPOINTS", "CALL STACK", "VARIABLES"], ACTION="debugger"),
     "empty": scene(["tinyeditor", "By Octocode", "Go to File", "Show All Commands"]),
     # The design system on one page: every token and shared control.
     "gallery": scene(["Hero", "Title", "background", "accent", "Primary", "Danger", "Selected row",
@@ -126,10 +127,10 @@ SCENES = {
     # one, with what must move in it.
     "chat-empty": scene(["What would you like to work on", "Summarize this workspace"], chat="empty"),
     "chat-done": scene(["serializer", "Copy", "Context", "Send"], motion="still", chat="done"),
-    "chat-thinking": scene(["Thinking"], motion="moving", sweep=True, chat="thinking"),
+    "chat-thinking": scene(["Thinking"], motion="moving", chat="thinking"),
     "chat-tool": scene(["Tasks", "In progress", "Request", "Find the commands table"],
-                       motion="moving", sweep=True, chat="tool"),
-    "chat-streaming": scene(["Responding"], motion="moving", sweep=True, chat="streaming"),
+                       motion="moving", chat="tool"),
+    "chat-streaming": scene(["Responding"], motion="moving", chat="streaming"),
     "chat-ask": scene(["Allow once", "Deny", "Question", "Reply", "Waiting for approval"],
                       motion="still", chat="ask"),
     "chat-connecting": scene(["Connecting to agent"], motion="moving", chat="connecting"),
@@ -153,14 +154,15 @@ SCENES = {
     # The end of the reply: a numbered list, a quote, a diagram and a picture.
     "chat-editor-end": scene(["Parse the flag", "The table stays the default", "serializer", "Context"],
                              chat="done:editor"),
-    "chat-editor-tool": scene(["Tasks", "In progress"], motion="moving", sweep=True, chat="tool:editor"),
-    "chat-editor-ask": scene(["Allow once", "Question", "Reply", "reason"], chat="ask:editor"),
+    "chat-editor-tool": scene(["Tasks", "In progress"], motion="moving", chat="tool:editor"),
+    "chat-editor-ask": scene(["Allow once", "Your input is needed", "Reply", "reason"], chat="ask:editor"),
 }
 
 
 def fixture(root):
     """A small repository: one commit, then a changed file, an ignored folder and a new file."""
     (root / "src").mkdir(parents=True)
+    (root / "main.js").write_text("let answer = 41;\nanswer += 1;\nconsole.log(answer);\n")
     (root / "docs").mkdir()
     (root / "target/debug").mkdir(parents=True)
     body = "".join(

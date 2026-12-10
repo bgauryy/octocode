@@ -245,7 +245,7 @@ fn draft_input(
     let hint = if ui.available_width() < 4.0 * design::TAB_MIN {
         "Message…"
     } else {
-        "Message the agent · / for skills and commands · @ for files"
+        "Message · / commands · @ files"
     };
     let empty = draft.is_empty();
     let edit = TextEdit::multiline(draft)

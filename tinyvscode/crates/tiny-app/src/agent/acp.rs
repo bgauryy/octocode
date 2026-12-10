@@ -88,6 +88,7 @@ pub(crate) struct AcpSession {
     pub(super) models: Option<tiny_core::agent::acp::ModelOptions>,
     pub(super) cache_policies: Option<tiny_core::agent::acp::ModeOptions>,
     pub(crate) session_id: Option<String>,
+    pub(super) fresh_session: bool,
     pub(crate) sessions: Vec<SessionSummary>,
     pub(super) browser: super::sessions_view::SessionBrowser,
     pub(super) pending: Vec<Permission>,
@@ -329,68 +330,7 @@ impl App {
         }
     }
 
-    /// Starts a fresh `ACP` session on the active slot (`New Session` in the panel header).
-    pub(crate) fn start_new_acp_session(&mut self) {
-        let slot = self.agent.acp.clamp_active_slot();
-        let res = self.agent.acp.slot_mut(slot).and_then(|mut s| {
-            if *s.phase != AcpPhase::Idle {
-                return None;
-            }
-            s.switch_draft(None);
-            let client = s.client.as_ref()?;
-            s.entries.clear();
-            *s.omitted_entries = 0;
-            *s.models = None;
-            *s.cache_policies = None;
-            *s.session_id = None;
-            *s.phase = AcpPhase::Starting;
-            Some(client.new_session())
-        });
-        if let Some(Err(err)) = res {
-            self.fail(err);
-        }
-    }
 
-    /// Forks the active idle `ACP` session into a new durable `sessionId` sharing its warm prefix.
-    pub(crate) fn fork_active_acp_session(&mut self) {
-        let slot = self.agent.acp.clamp_active_slot();
-        let res = self.agent.acp.slot_mut(slot).and_then(|s| {
-            if *s.phase != AcpPhase::Idle || !s.capabilities.can_compact_session {
-                return None;
-            }
-            let sid = s.session_id.clone()?;
-            let client = s.client.as_ref()?;
-            *s.phase = AcpPhase::Configuring;
-            Some(client.fork_session(&sid))
-        });
-        if let Some(Err(err)) = res {
-            self.fail(err);
-        }
-    }
-
-    /// Switches to a previously saved `ACP` session on the active slot (`session/load`).
-    pub(crate) fn switch_acp_session(&mut self, session_id: &str) {
-        let slot = self.agent.acp.clamp_active_slot();
-        let res = self.agent.acp.slot_mut(slot).and_then(|mut s| {
-            if *s.phase != AcpPhase::Idle {
-                return None;
-            }
-            s.switch_draft(Some(session_id));
-            let client = s.client.as_ref()?;
-            s.entries.clear();
-            *s.omitted_entries = 0;
-            *s.models = None;
-            *s.cache_policies = None;
-            *s.session_id = Some(session_id.to_owned());
-            *s.phase = AcpPhase::LoadingSaved;
-            Some(client.load_session(session_id))
-        });
-        if let Some(Err(err)) = res {
-            self.fail(err);
-        }
-    }
-
-    /// Handles one streamed `AcpEvent` for the root workspace slot on the UI thread.
     pub(crate) fn on_acp_event(&mut self, event: AcpEvent) {
         self.drain_worktree_acp_events();
         self.apply_acp_event(0, event);

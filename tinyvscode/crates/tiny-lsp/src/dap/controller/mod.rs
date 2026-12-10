@@ -43,6 +43,12 @@ impl std::ops::DerefMut for Debugger {
     }
 }
 impl Debugger {
+    /// Return to the user launch configuration after child targets have finished.
+    pub fn select_launch_configuration(&mut self) {
+        if !self.is_active() {
+            self.selected = 0;
+        }
+    }
     pub fn is_active(&self) -> bool {
         self.targets.iter().any(|target| target.session.is_some())
     }
@@ -55,7 +61,7 @@ impl Debugger {
             self.status = "Stop the current session before starting another".into();
             return;
         }
-        let target = std::mem::take(&mut self.targets[self.selected]);
+        let target = std::mem::take(&mut self.targets[0]);
         self.targets = vec![target];
         self.selected = 0;
         self.wake = ArcWake(wake.clone());
@@ -184,5 +190,35 @@ impl Debugger {
         }
         result["targets"] = self.target_summaries();
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn relaunch_retains_the_root_configuration_instead_of_a_child_endpoint() {
+        let mut debug = Debugger {
+            targets: vec![
+                Target {
+                    command: "javascript".into(),
+                    arguments: json!({"program":"main.js"}).to_string(),
+                    ..Target::default()
+                },
+                Target {
+                    command: "tcp://127.0.0.1:1".into(),
+                    ..Target::default()
+                },
+            ],
+            selected: 1,
+            ..Debugger::default()
+        };
+        debug.start(PathBuf::new(), false, Arc::new(|| {}));
+        assert_eq!(debug.command, "javascript");
+        assert_eq!(
+            serde_json::from_str::<Value>(&debug.arguments).unwrap()["program"],
+            "main.js"
+        );
+        assert_eq!(debug.targets.len(), 1);
     }
 }

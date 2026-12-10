@@ -60,14 +60,16 @@ pub enum SideView {
     SourceControl,
     Files,
     Search,
+    Debug,
     Plugins,
 }
 
 impl SideView {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::SourceControl,
         Self::Files,
         Self::Search,
+        Self::Debug,
         Self::Plugins,
     ];
 
@@ -77,6 +79,7 @@ impl SideView {
             Self::SourceControl => "scm",
             Self::Files => "files",
             Self::Search => "search",
+            Self::Debug => "debug",
             Self::Plugins => "plugins",
         }
     }
@@ -90,6 +93,7 @@ impl SideView {
             Self::SourceControl => "Source Control",
             Self::Files => "Files",
             Self::Search => "Search",
+            Self::Debug => "Run and Debug",
             Self::Plugins => "Plugins",
         }
     }

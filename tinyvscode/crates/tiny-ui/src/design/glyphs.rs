@@ -18,6 +18,29 @@ pub enum StepMark {
     Skipped,
 }
 
+/// Paints the Run and Debug triangle without adding a font dependency.
+pub fn run(painter: &Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    painter.add(Shape::closed_line(
+        vec![
+            c + vec2(-5.0, -7.0),
+            c + vec2(7.0, 0.0),
+            c + vec2(-5.0, 7.0),
+        ],
+        Stroke::new(GLYPH_STROKE, color),
+    ));
+}
+
+/// Breakpoint dot and current-execution arrow in the editor margin.
+pub fn breakpoint(painter: &Painter, rect: Rect, color: Color32, present: bool, paused: bool) {
+    if present {
+        painter.circle_filled(rect.center(), 4.5, color);
+    }
+    if paused {
+        run(painter, rect, Color32::from_rgb(230, 181, 30));
+    }
+}
+
 /// Paints a crisp `[|]` side-by-side split-pane icon inside `rect`.
 pub fn split_pane(painter: &Painter, rect: Rect, color: Color32) {
     let box_rect = Rect::from_center_size(rect.center(), Vec2::new(12.5, 10.5));
@@ -126,8 +149,11 @@ pub fn step_mark(painter: &Painter, center: Pos2, mark: StepMark, color: Color32
 #[cfg(any(test, feature = "gallery"))]
 pub(super) fn gallery_specimens(ui: &mut egui::Ui) {
     type GlyphPaint = fn(&Painter, Rect, Color32);
+    super::debug_controls::gallery(ui);
     let ink = ui.visuals().text_color();
-    let specs: [(&str, GlyphPaint); 12] = [
+    let specs: [(&str, GlyphPaint); 14] = [
+        ("Breakpoint", |p, r, c| breakpoint(p, r, c, true, true)),
+        ("Run and Debug", run),
         ("Split pane", split_pane),
         ("Chevron up", |p, r, c| chevron(p, r, c, true)),
         ("Chevron down", |p, r, c| chevron(p, r, c, false)),
@@ -175,6 +201,7 @@ mod tests {
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
             let p = ui.painter();
             let c = Color32::WHITE;
+            run(p, slot, c);
             split_pane(p, slot, c);
             chevron(p, slot, c, true);
             chevron(p, slot, c, false);

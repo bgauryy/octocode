@@ -5,73 +5,115 @@ use eframe::egui;
 use serde_json::json;
 use tiny_ui::design;
 impl App {
+    pub(super) fn prepare_debug_config(&self, debug: &mut Debugger) {
+        if !debug.arguments.is_empty() {
+            return;
+        }
+        let program = self.tabs.get(self.focused_tab_index()).and_then(Tab::path);
+        if !debug.initialized {
+            let extension = program.and_then(|p| p.extension()).and_then(|s| s.to_str());
+            debug.command = match extension {
+                Some("py") => "python3 -m debugpy.adapter",
+                Some("rs" | "c" | "cpp") => tiny_core::lsp::dap::packages::rust_command(),
+                _ => "javascript",
+            }
+            .into();
+            debug.initialized = true;
+        }
+        let source_needs_build = program
+            .and_then(|p| p.extension())
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| matches!(ext, "rs" | "c" | "cpp" | "ts" | "tsx" | "jsx"));
+        let program = if source_needs_build { None } else { program };
+        let args = if debug.attach {
+            json!({})
+        } else {
+            json!({"program":program,"cwd":self.root})
+        };
+        debug.arguments = serde_json::to_string_pretty(&args).unwrap_or_default();
+    }
     pub(super) fn debug_setup(&mut self, ui: &mut egui::Ui, debug: &mut Debugger) {
-        ui.label(egui::RichText::new("Launch a program").size(design::TITLE));
-        ui.weak("Choose an adapter and program, then set a breakpoint in the editor.");
-        ui.add_space(2.0 * design::UNIT);
-        design::card(ui).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;
         ui.add_enabled_ui(!debug.is_active(), |ui| {
+            if !debug.configure {
+                ui.weak("Open a program, set a breakpoint with F9, then press F5.");
+                if design::button(ui, "Configure launch…").clicked() {
+                    debug.configure = true;
+                }
+                return;
+            }
+            debug.select_launch_configuration();
+
             let previous = debug.command.clone();
-            egui::ComboBox::from_label("Adapter")
+            egui::ComboBox::from_id_salt("debug-adapter")
+                .width(ui.available_width())
                 .selected_text(adapter_label(&debug.command))
                 .show_ui(ui, |ui| {
                     for (command, label) in [
-                        ("javascript", "JavaScript / TypeScript · built in"),
+                        ("javascript", "JavaScript / TypeScript"),
                         ("python3 -m debugpy.adapter", "Python · debugpy"),
-                        (tiny_core::lsp::dap::packages::rust_command(), "Rust / native · system LLDB"),
-                        ("codelldb", "Rust / C++ · CodeLLDB (optional)"),
+                        (
+                            tiny_core::lsp::dap::packages::rust_command(),
+                            "Rust · system LLDB",
+                        ),
+                        ("codelldb", "Rust / C++ · CodeLLDB"),
                     ] {
                         ui.selectable_value(&mut debug.command, command.into(), label);
                     }
                     for plugin in self.plugins.iter().filter(|p| p.is_enabled()) {
                         for adapter in &plugin.manifest.adapters {
-                            ui.selectable_value(&mut debug.command, adapter.command.clone(), &adapter.name);
+                            ui.selectable_value(
+                                &mut debug.command,
+                                adapter.command.clone(),
+                                &adapter.name,
+                            );
                         }
                     }
                 });
-            let changed = ui.checkbox(&mut debug.attach, "Attach to an existing process").changed();
-            if previous != debug.command || changed {
+            if previous != debug.command {
                 debug.arguments.clear();
+                self.prepare_debug_config(debug);
             }
-            if debug.arguments.is_empty() {
-                let program = self.tabs.get(self.focused_tab_index()).and_then(Tab::path);
-                let mut args = if debug.attach { json!({}) } else { json!({"program":program,"cwd":self.root}) };
-                if debug.command == "javascript" {
-                    args["type"] = json!("pwa-node");
-                    args["sourceMaps"] = json!(true);
-                    args["console"] = json!("internalConsole");
-                }
-                debug.arguments = serde_json::to_string_pretty(&args).unwrap_or_default();
+            if ui
+                .checkbox(&mut debug.attach, "Attach to a running process")
+                .changed()
+            {
+                debug.arguments.clear();
+                self.prepare_debug_config(debug);
             }
-            setup_tips(ui, &debug.command, debug.attach);
             program_field(ui, debug);
-            egui::CollapsingHeader::new("Advanced launch settings").show(ui, |ui| {
-                ui.label("Adapter command");
-                ui.text_edit_singleline(&mut debug.command)
-                    .on_hover_text("Built-in name, package:NAME, executable with arguments, or tcp://IP:port. No shell evaluation.");
-                ui.label("Launch / attach arguments (JSON)");
-                tiny_ui::scroll::vertical().id_salt("debug-json").max_height(150.0).show(ui, |ui| {
-                    ui.add(egui::TextEdit::multiline(&mut debug.arguments).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-                });
+            setup_tips(ui, &debug.command, debug.attach);
+            egui::CollapsingHeader::new("Adapter and launch JSON").show(ui, |ui| {
+                ui.text_edit_singleline(&mut debug.command);
+                tiny_ui::scroll::vertical()
+                    .id_salt("debug-json")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut debug.arguments)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    });
             });
-
+            if design::button(ui, "Done").clicked() {
+                debug.configure = false;
+            }
         });
-        });
-        ui.add_space(2.0 * design::UNIT);
-        if self.restricted {
-            ui.label("Trust this folder before starting a debug adapter.");
-        }
     }
-    pub(super) fn debug_start_button(&mut self, ui: &mut egui::Ui, debug: &mut Debugger) {
+    pub(super) fn debug_start_button(&mut self, ui: &mut egui::Ui, _debug: &mut Debugger) {
         if ui
             .add_enabled_ui(!self.restricted, |ui| {
-                design::primary_button(ui, "Start debugging", self.theme.on_accent(), 0.0)
+                design::primary_button(
+                    ui,
+                    "Run and Debug · F5",
+                    self.theme.on_accent(),
+                    ui.available_width(),
+                )
             })
             .inner
             .clicked()
         {
-            debug.start(ui.ctx(), self.root.clone(), !self.restricted);
+            self.actions.push(Action::DebugStartContinue);
         }
     }
     pub(super) fn debug_help(&mut self, ui: &mut egui::Ui) {
@@ -81,7 +123,7 @@ impl App {
         for (heading, body) in [
             (
                 "JavaScript / TypeScript",
-                "The adapter is bundled; install Node.js on PATH. For TypeScript, compile with sourceMap: true, choose the emitted .js program and set outFiles to its output glob in Advanced launch settings. Breakpoints belong in the original .ts file.",
+                "The adapter is bundled; install Node.js on PATH. For TypeScript, compile with sourceMap: true, choose the emitted .js program and set outFiles to its output glob in Adapter and launch JSON. Breakpoints belong in the original .ts file.",
             ),
             (
                 "Rust / C++",
@@ -97,9 +139,9 @@ impl App {
             });
         }
         egui::CollapsingHeader::new("Debugging tips").show(ui, |ui| {
-            ui.label("Breakpoints: place the editor cursor on an executable line and use Toggle breakpoint in Launch or Inspect. Wait for Verified before continuing.");
+            ui.label("Breakpoints: place the editor cursor on an executable line and use Toggle at cursor or press F9. Wait for Verified before continuing.");
             ui.label("Step over runs the current line. Step into enters a call. Step out returns to its caller.");
-            ui.label("Select a stack frame to inspect its scopes; expand variables to see child values. The Output tab retains recent program output.");
+            ui.label("Select a stack frame to inspect its scopes; expand variables to see child values. The Debug Console retains recent program output.");
             ui.label("Node subprocesses appear as separate targets. Select the paused target to inspect it. Stop closes the session group.");
             ui.label("Tiny Agent can use the same debug tool. Execution controls require approval; status reads do not.");
             ui.label("Add another language: tinyeditor --debuggers add recipe.json, then --debuggers install NAME. Select package:NAME as the adapter. Registration alone downloads nothing.");
@@ -164,7 +206,7 @@ fn setup_tips(ui: &mut egui::Ui, command: &str, attach: bool) {
             ui.weak("Requires Node.js on PATH");
         });
         if attach {
-            ui.weak("Start Node with --inspect; set its port in Advanced launch settings.");
+            ui.weak("Start Node with --inspect; set its port in Adapter and launch JSON.");
         } else {
             ui.weak(
                 "TypeScript: compile sourceMap files first, then choose the emitted JavaScript.",
@@ -184,7 +226,7 @@ fn program_field(ui: &mut egui::Ui, debug: &mut Debugger) {
         return;
     }
     let Ok(mut args) = serde_json::from_str::<serde_json::Value>(&debug.arguments) else {
-        ui.label("Fix the JSON in Advanced launch settings before starting.");
+        ui.label("Fix the JSON in Adapter and launch JSON before starting.");
         return;
     };
     if !args.is_object() {

@@ -3,6 +3,7 @@
 //! `100k`-line files) with sparse `256`-line syntax checkpoints.
 
 mod edit;
+mod gutter;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -132,36 +133,6 @@ pub fn layout_viewport_window(
         section.format.valign = egui::Align::Center;
     }
     ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "line counts up to 16M fit smoothly in f32 pixel coordinates"
-)]
-fn paint_window_gutter(
-    ui: &mut Ui,
-    win_start: usize,
-    win_line_count: usize,
-    gutter: f32,
-    row: f32,
-    font: &FontId,
-    colors: &CodeColors,
-) {
-    let (gutter_rect, _) = ui.allocate_exact_size(
-        egui::vec2(gutter, (win_line_count as f32) * row),
-        egui::Sense::hover(),
-    );
-    for offset in 0..win_line_count {
-        let line_no = win_start + offset + 1;
-        let y = gutter_rect.top() + (offset as f32 + 0.5) * row;
-        ui.painter().text(
-            egui::pos2(gutter_rect.right() - 8.0, y),
-            egui::Align2::RIGHT_CENTER,
-            line_no.to_string(),
-            font.clone(),
-            colors.plain.gamma_multiply(0.55),
-        );
-    }
 }
 
 fn sync_window_cursor(
@@ -315,14 +286,14 @@ pub(super) fn show_windowed_editor(
         let viewport = ui.clip_rect();
 
         ui.horizontal_top(|ui| {
-            paint_window_gutter(
+            gutter::paint_window_gutter(
                 ui,
                 win_start,
                 win_end - win_start,
-                gutter,
-                row,
+                Geometry { gutter, row },
                 font,
                 &colors,
+                &mut editor.view.debug_marks,
             );
 
             let window_galley = &mut editor.view.window_galley;

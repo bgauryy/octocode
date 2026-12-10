@@ -16,6 +16,7 @@ const ARC: f32 = 13.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
     Running,
+    Waiting,
     AwaitingOutcome,
     Unknown,
     Completed,
@@ -44,6 +45,7 @@ impl Status {
         muted: Color32,
     ) -> (&'static str, &'static str, Color32) {
         match self {
+            Self::Waiting => ("Approval pending", icons::MORE, ui.visuals().warn_fg_color),
             Self::Running => ("In progress", icons::MORE, ui.visuals().hyperlink_color),
             Self::AwaitingOutcome => ("Awaiting outcome", icons::MORE, muted),
             Self::Unknown => ("Outcome unknown", icons::MORE, ui.visuals().warn_fg_color),
@@ -62,7 +64,11 @@ pub(super) fn show(
     (ink, muted, added): (Color32, Color32, Color32),
     target: &mut Option<Target>,
 ) {
-    let status = Status::from_outcome(&tool.outcome, phase);
+    let status = if phase == AcpPhase::Busy && !live && tool.outcome == Outcome::Running {
+        Status::Waiting
+    } else {
+        Status::from_outcome(&tool.outcome, phase)
+    };
     let (label, glyph, tone) = status.appearance(ui, added, muted);
     ui.spacing_mut().indent = super::GUTTER;
     ui.horizontal(|ui| {
@@ -77,7 +83,9 @@ pub(super) fn show(
         let title_width = (ui.available_width() - status_width - gap).max(0.0);
         ui.scope(|ui| {
             ui.set_max_width(title_width);
-            title(ui, &tool.title, (ink, muted), running);
+            title(ui, &tool.title, (ink, muted));
+            ui.response()
+                .on_hover_text(format!("Tool call: {}", tool.id));
         });
         let spare = (ui.available_width() - status_width).max(gap);
         ui.add_space(spare);
@@ -113,23 +121,19 @@ fn mark(ui: &mut Ui, running: bool, glyph: &str, tone: Color32) {
 }
 
 /// The title of a tool row: what the tool does, then (after the first ` · `) what the call
-/// is for, in a quieter ink. While the tool runs a band of light sweeps across the words,
-/// as it does across the status under the conversation.
-fn title(ui: &mut Ui, text: &str, (ink, muted): (Color32, Color32), running: bool) {
-    let font = TextStyle::Body.resolve(ui.style());
+/// is for, in a quieter ink. The gutter owns the running animation.
+fn title(ui: &mut Ui, text: &str, (ink, muted): (Color32, Color32)) {
+    let font = TextStyle::Small.resolve(ui.style());
     let (action, purpose) = text.split_once(" · ").unwrap_or((text, ""));
     let mut job = LayoutJob::default();
     job.append(action, 0.0, TextFormat::simple(font.clone(), ink));
     if !purpose.is_empty() {
         let quiet = mix(ink, muted, 0.55);
-        job.append(" · ", 0.0, TextFormat::simple(font.clone(), quiet));
+        job.append("\n", 0.0, TextFormat::simple(font.clone(), quiet));
         job.append(purpose, 0.0, TextFormat::simple(font, quiet));
     }
-    let (pos, galley, response) = Label::new(job).truncate().layout_in_ui(ui);
-    if running {
-        let rest = mix(muted, ink, 0.36);
-        design::loader::text_sweep(ui, pos, &galley, response.rect, (rest, ink), true);
-    } else if ui.is_rect_visible(response.rect) {
+    let (pos, galley, response) = Label::new(job).wrap().layout_in_ui(ui);
+    if ui.is_rect_visible(response.rect) {
         ui.painter().galley(pos, galley, ink);
     }
     response.on_hover_text(text);
@@ -167,6 +171,17 @@ fn details(
         });
         for receipt in receipts.iter_mut().flatten() {
             receipt.body(ui);
+        }
+        if let Some(output) = tool
+            .output
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            && receipts[1]
+                .as_ref()
+                .is_some_and(|receipt| !receipt.state.is_open())
+        {
+            ui.label(RichText::new("Latest output").small().color(muted));
+            ui.add(Label::new(RichText::new(output_tail(output)).monospace().small()).wrap());
         }
     });
 }
@@ -243,11 +258,19 @@ impl<'a> Receipt<'a> {
             design::card(ui)
                 .inner_margin(Margin::symmetric(design::PAD, design::PAD / 2))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(label).small().strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).small().strong());
+                        let copy = ui
+                            .small_button("Copy")
+                            .on_hover_text(format!("Copy full {label}"));
+                        if copy.clicked() {
+                            ui.ctx().copy_text(text.to_owned());
+                        }
+                    });
                     // The outer transcript keeps its own scroll position when details are opened.
                     tiny_ui::scroll::vertical()
                         .id_salt(id)
-                        .max_height(180.0)
+                        .max_height(240.0)
                         .show(ui, |ui| {
                             ui.add(
                                 Label::new(RichText::new(text).monospace().small())
@@ -260,9 +283,30 @@ impl<'a> Receipt<'a> {
     }
 }
 
+/// Only a preview: the disclosure and Copy retain the complete original output.
+fn output_tail(text: &str) -> &str {
+    let text = text.trim_end_matches(['\r', '\n']);
+    let lines = text.rmatch_indices('\n').nth(2).map_or(0, |(at, _)| at + 1);
+    let bytes = text
+        .char_indices()
+        .rev()
+        .nth(240)
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    &text[lines.max(bytes)..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_preview_keeps_latest_lines_and_unicode_boundaries() {
+        assert_eq!(output_tail("old\none\ntwo\nthree\n"), "one\ntwo\nthree");
+        assert_eq!(output_tail(""), "");
+        let long = "🦀".repeat(300);
+        assert_eq!(output_tail(&long).chars().count(), 240);
+        assert!(long.ends_with(output_tail(&long)));
+    }
 
     #[test]
     fn pending_stop_and_missing_final_result_have_different_labels() {

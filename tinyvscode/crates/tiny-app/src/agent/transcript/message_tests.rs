@@ -70,6 +70,7 @@ fn reply_cue_is_quiet_for_permission_tool_and_stop_states() {
     }
     let tool_index = slot.entries.len();
     slot.push_entry(ChatEntry::Tool(ToolUpdate {
+        metadata: Default::default(),
         id: "read".into(),
         title: "Read example".into(),
         outcome: Outcome::Running,

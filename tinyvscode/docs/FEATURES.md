@@ -57,11 +57,11 @@ Search and Problems each have an **Edit … excerpts** button. The virtual list 
 
 See the [debugger guide and quality assessment](DEBUGGING.md) for supported operations, tested adapters, and current limits.
 
-In a trusted workspace, open **Debug: Open Debugger** from the command palette. The initial adapter is `python3 -m debugpy.adapter`; **Install debugpy** runs its installation in the integrated terminal. You can also select an enabled plugin's `[[adapter]]` or enter an installed adapter command.
+In a trusted workspace, open **Run and Debug** from the left activity rail or **Cmd/Ctrl+Shift+D**. JavaScript/TypeScript uses the bundled adapter and needs Node.js on PATH. The active file selects a language default; **Configure launch…** exposes program, attach and adapter settings. Python uses an installed debugpy; Rust uses system LLDB or an explicitly downloaded CodeLLDB. Other language adapters can be registered and downloaded through the opt-in catalog.
 
-Open the Python file, review the launch arguments, toggle a breakpoint at the editor cursor, and choose **Start debugging**. When paused, use **Continue**, **Step over**, **Step into**, or **Step out**. Select a stack frame to open its source and inspect its variables; select a variable to inspect its children. **Attach to an existing process** accepts adapter-specific JSON arguments (debugpy defaults to a local server on port 5678).
+Click the source margin or press **F9** to toggle a breakpoint, then **F5** to start or continue. The paused source line is highlighted. Inspect **VARIABLES**, **CALL STACK** and **BREAKPOINTS** in the sidebar; use the icon controls or **F10**, **F11**, **Shift+F11** to step. Recent output appears in the bottom **Debug Console**. The info button provides language and setup tips without covering the source editor.
 
-**Stop** ends the session. Changing workspaces also stops the adapter and rejects replies from the old session. Adapters run as external processes and cannot start in restricted folders. The first slice uses the adapter's internal console; terminal-launch reverse requests are refused.
+**Stop** / **Shift+F5** requests termination for launch or detachment for attach and waits for adapter acknowledgement. Changing workspaces tears down the session group. Adapters cannot start in restricted folders. Node child targets share the approved parent endpoint; arbitrary terminal-launch reverse requests remain refused. See the debugger guide for current limitations and live integration coverage.
 
 ## Persistent terminals and tasks
 

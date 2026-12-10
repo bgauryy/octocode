@@ -14,10 +14,23 @@ use super::super::tabs::{SideView, Tab};
 use super::Scripted;
 
 impl App {
+    fn scripted_live_debugger(&mut self) -> Scripted {
+        self.ui_state.debugger.command = "javascript".into();
+        self.ui_state.debugger.arguments =
+            serde_json::json!({"program":self.root.join("main.js")}).to_string();
+        self.debug_breakpoint_at(&self.root.join("main.js"), 2);
+        Scripted::Act(Action::DebugStartContinue)
+    }
+
     pub(super) fn scripted_step(&mut self, name: &str, argument: &str) -> Scripted {
         match name {
+            "debugger-live" => self.scripted_live_debugger(),
             "debugger" => {
-                self.ui_state.debugger.scripted_pane(argument);
+                self.ui_state.debugger.help = argument == "help";
+                self.ui_state.debugger.configure = argument == "settings";
+                if argument == "output" {
+                    return Scripted::Act(Action::ShowDebugConsole);
+                }
                 Scripted::Act(Action::ShowDebugger)
             }
             "definition" => {

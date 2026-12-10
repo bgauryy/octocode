@@ -94,7 +94,8 @@ impl App {
             .slot_mut(slot)
             .and_then(|s| s.session_id.clone());
         let can_list = caps.can_list_sessions;
-        let saved = if !caps.can_load_session {
+        let fresh = slot == 0 && std::mem::take(&mut self.agent.acp.fresh_session);
+        let saved = if fresh || !caps.can_load_session {
             None
         } else if previous.is_some() || slot != 0 {
             previous.clone()

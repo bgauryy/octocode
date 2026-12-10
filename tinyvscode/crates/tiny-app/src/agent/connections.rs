@@ -11,6 +11,8 @@ pub(crate) use tiny_core::agent::launch::{
 use tiny_core::config::AgentProfile;
 use tiny_core::config::{AgentKind, AgentProtocol, Config};
 
+mod chats;
+mod session_ops;
 mod split;
 
 #[derive(Default)]
@@ -20,6 +22,7 @@ pub(crate) struct Connections {
     configured_default: Option<String>,
     inactive: HashMap<String, (AcpSession, Option<u64>)>,
     docked: HashMap<String, AcpSession>,
+    parked_chats: HashMap<(String, u64), AcpSession>,
     generation: u64,
     dock: Option<split::DockBinding>,
     drawing_dock: bool,
@@ -32,6 +35,7 @@ impl Connections {
             .values_mut()
             .map(|(session, _)| session)
             .chain(self.docked.values_mut())
+            .chain(self.parked_chats.values_mut())
         {
             acp.reviews.remove_client(client);
             for slot in &mut acp.worktree_slots {
@@ -57,6 +61,7 @@ impl Connections {
             .values_mut()
             .map(|(session, _)| session)
             .chain(self.docked.values_mut())
+            .chain(self.parked_chats.values_mut())
             .find(|session| session.connection_id == generation)
     }
 }
@@ -120,6 +125,11 @@ impl super::Agent {
         );
         self.connections.inactive.retain(|k, _| valid.contains(k));
         self.connections.docked.retain(|k, _| valid.contains(k));
+        self.connections.parked_chats.retain(|(namespace, _), _| {
+            valid
+                .iter()
+                .any(|key| namespace.starts_with(&format!("agent.session.v2:{key}:")))
+        });
         if self
             .connections
             .dock
@@ -154,20 +164,22 @@ impl App {
     /// Apply worktree events even when there is no chat view to draw.
     pub(crate) fn poll_chat_events(&mut self) {
         self.drain_worktree_acp_events();
-        let connections = &self.agent.connections;
-        if connections
-            .dock
-            .as_ref()
-            .and_then(|dock| connections.docked.get(&dock.key))
-            .is_some_and(|session| {
-                !session.worktree_slots.is_empty() || !session.pending_events.is_empty()
-            })
-        {
-            self.with_dock_chat(Self::drain_worktree_acp_events);
+        self.poll_parked_chats();
+        if self.agent.connections.dock.is_some() {
+            self.with_dock_chat(|app| {
+                app.drain_worktree_acp_events();
+                app.poll_parked_chats();
+            });
         }
     }
 
     pub(crate) fn route_acp_event(&mut self, generation: u64, event: AcpEvent) {
+        if let Some(key) = self.parked_chat_key(generation)
+            && key.0 == self.agent_session_key()
+        {
+            self.with_parked_chat(&key, |app| app.on_acp_event(event));
+            return;
+        }
         if self.agent.acp.connection_id == generation {
             self.on_acp_event(event);
         } else if self

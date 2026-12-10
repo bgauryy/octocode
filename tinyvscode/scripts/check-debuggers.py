@@ -114,7 +114,7 @@ class Workspace:
                 self.process.wait()
 
 def exercise(workspace, label, adapter, source, program, line, extra=None):
-    args = dict(program=str(WS / program), cwd=str(WS), stopOnEntry=True)
+    args = dict(program=program, stopOnEntry=True)
     args.update(extra or {})
     workspace.tool(dict(action='start', adapter=adapter, arguments=args))
     workspace.paused()
@@ -138,10 +138,10 @@ if __name__ == '__main__':
     workspace = Workspace()
     try:
         js = dict(type='pwa-node', console='internalConsole', sourceMaps=True)
-        exercise(workspace, 'JavaScript', 'javascript', 'main.js', 'main.js', 2, js)
+        exercise(workspace, 'JavaScript', 'javascript', 'main.js', 'main.js', 2)
         exercise(workspace, 'TypeScript', 'javascript', 'main.ts', 'out/main.js', 2,
                  dict(js, outFiles=[str(WS / 'out/**/*.js')]))
         adapter = os.environ.get('TINYEDITOR_TEST_RUST_ADAPTER', 'xcrun lldb-dap' if sys.platform == 'darwin' else 'lldb-dap')
-        exercise(workspace, 'Rust', adapter, 'main.rs', 'rust-example', 3)
+        exercise(workspace, 'Rust', adapter, 'main.rs', 'rust-example', 3, dict(program=str(WS / 'rust-example'), cwd=str(WS)))
     finally:
         workspace.close()

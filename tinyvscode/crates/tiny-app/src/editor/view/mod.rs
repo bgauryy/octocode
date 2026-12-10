@@ -2,6 +2,7 @@
 
 mod bar;
 mod conflicts;
+mod debug_marks;
 mod decor;
 pub(crate) mod fold;
 mod line_index;
@@ -44,6 +45,7 @@ type StickyCache = ((u64, usize), Arc<Vec<crate::editor::sticky::StickyHeader>>)
 
 #[derive(Default)]
 pub struct Cache {
+    pub debug_marks: debug_marks::DebugMarks,
     galley: Option<Box<(Key, Arc<Galley>)>>,
     /// The chunks the galley was joined from: an edit lays out one of them again.
     chunks: design::long_text::ChunkedLayout,

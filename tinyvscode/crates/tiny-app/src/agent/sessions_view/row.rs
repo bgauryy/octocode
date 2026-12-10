@@ -39,7 +39,7 @@ pub(super) fn session_row(
                     })
                     .inner;
                 publish_button(ui.ctx(), action, toggle.rect);
-                let enabled = active || (source.idle && source.caps.can_load_session);
+                let enabled = active || ((source.idle || source.parallel) && source.caps.can_load_session);
                 let text_opacity = ui.opacity();
                 let response = ui
                     .add_enabled_ui(enabled, |ui| {

@@ -68,3 +68,6 @@ fn handshake_preserves_unsent_text_and_stale_session_updates_are_ignored() {
 
 #[cfg(unix)]
 mod split;
+
+#[cfg(unix)]
+mod parallel;

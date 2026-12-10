@@ -21,6 +21,7 @@ impl App {
                 SideView::SourceControl => (icons::BRANCH, changes),
                 SideView::Files => (icons::FILES, 0),
                 SideView::Search => (icons::SEARCH, 0),
+                SideView::Debug => (icons::FORWARD, 0),
                 SideView::Plugins => (icons::PLUGINS, 0),
             };
             let active =
@@ -34,13 +35,17 @@ impl App {
             // The active view sits on a rounded wash of the accent, its icon in the accent.
             let inks = (self.theme.link, self.theme.text, self.theme.weak_text);
             let color = design::rail_item(ui, rect, &response, active, inks);
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                icon,
-                FontId::proportional(design::RAIL_ICON),
-                color,
-            );
+            if view == SideView::Debug {
+                design::glyphs::run(ui.painter(), rect, color);
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    icon,
+                    FontId::proportional(design::RAIL_ICON),
+                    color,
+                );
+            }
             if badge > 0 {
                 let text = if badge > 99 {
                     "99+".to_owned()
@@ -71,6 +76,7 @@ impl App {
                 SideView::SourceControl => "View: Show Source Control",
                 SideView::Files => "View: Show Files",
                 SideView::Search => "Search: Find in Files",
+                SideView::Debug => "Debug: Open Debugger",
                 SideView::Plugins => "View: Show Plugins",
             };
             if response
@@ -103,6 +109,7 @@ impl App {
             SideView::SourceControl => self.scm_panel(ui),
             SideView::Files => self.files_panel(ui),
             SideView::Search => self.search_view(ui),
+            SideView::Debug => self.debug_sidebar(ui),
             SideView::Plugins => self.plugins_view(ui),
         }
     }
@@ -211,6 +218,23 @@ impl App {
                     .clicked()
                 {
                     self.load_plugins();
+                }
+            }
+            SideView::Debug => {
+                if ui
+                    .add(IconButton::new(icons::SETTINGS, "Debug launch settings"))
+                    .clicked()
+                {
+                    self.ui_state.debugger.configure = !self.ui_state.debugger.configure;
+                }
+                if ui
+                    .add(IconButton::new(
+                        icons::INFO,
+                        "Debugger help and optional adapters",
+                    ))
+                    .clicked()
+                {
+                    self.ui_state.debugger.help = !self.ui_state.debugger.help;
                 }
             }
             SideView::SourceControl => {}

@@ -55,6 +55,7 @@ pub struct PermissionOption {
 /// Normalized `tool_call` or `tool_call_update` notification from `session/update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolUpdate {
+    pub metadata: ToolMetadata,
     pub id: String,
     pub title: String,
     pub outcome: Outcome,
@@ -64,11 +65,38 @@ pub struct ToolUpdate {
     pub output: Option<std::sync::Arc<str>>,
 }
 
+/// Optional provider metadata survives sparse updates without guessing an executable name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolMetadata {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<ToolStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+}
+
 impl ToolUpdate {
     /// ACP detail updates often omit status, so keep an existing outcome until a final update.
     pub fn inherit(&mut self, previous: &Self) {
         if self.outcome == Outcome::Running {
             self.outcome.clone_from(&previous.outcome);
+        }
+        if self.metadata.name.is_none() {
+            self.metadata.name.clone_from(&previous.metadata.name);
+        }
+        if self.metadata.kind.is_none() {
+            self.metadata.kind.clone_from(&previous.metadata.kind);
+        }
+        if self.metadata.status.is_none()
+            || matches!(previous.metadata.status, Some(ToolStatus::Completed | ToolStatus::Failed))
+        {
+            self.metadata.status = previous.metadata.status;
         }
         if self.title.is_empty() {
             self.title.clone_from(&previous.title);

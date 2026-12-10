@@ -195,9 +195,17 @@ impl App {
                 viewer.show(ui, self.theme.text, self.theme.weak_text);
             }
             Some(Tab::Editor(editor)) => {
+                editor
+                    .view
+                    .debug_marks
+                    .sync(&self.ui_state.debugger, &editor.path);
                 if let Some(choice) = crate::editor::view::show(ui, editor) {
                     let p = editor.path.clone();
                     self.actions.push(Action::OnDisk(p, choice));
+                }
+                if let Some(line) = editor.view.debug_marks.toggle.take() {
+                    self.actions
+                        .push(Action::DebugBreakpointAt(editor.path.clone(), line));
                 }
             }
             Some(Tab::Commit(view)) => {

@@ -5,11 +5,13 @@ Tinyeditor bundles its debugger UI, Tiny Agent debug tool and the Microsoft JS/T
 ## Start and inspect
 
 1. Trust the workspace. For JavaScript/TypeScript, install Node.js on PATH; the adapter itself is already bundled. For Rust, use system `lldb-dap` or choose **Download CodeLLDB (optional)**. Python users can choose **Install debugpy (Python)** or use their existing environment.
-2. Run **Debug: Open Debugger** from the Command Palette. Choose an adapter and set **Program to debug**. Open **Advanced launch settings** for the complete JSON and custom adapter command. The panel explains prerequisites; choose **Help → Debugging tips** for breakpoint, step, target and agent guidance. Custom commands can use `/absolute/venv/bin/python -m debugpy.adapter`, `package:NAME`, or a plugin-declared adapter.
-3. Review the launch JSON, toggle a breakpoint at the editor cursor, then choose **Start debugging**. For an existing Python debug server, select **Attach**, set the adapter to `tcp://127.0.0.1:5678` (your server address), and review the attach JSON. TCP connects to the existing adapter; it does not spawn a second one.
-4. Check each breakpoint's **Verified** or **Unverified** result, actual line and adapter message. Requested lines alone do not prove a breakpoint is active.
-5. Use **Continue**, **Step over**, **Step into** and **Step out**. Select a stack frame and expand scopes and nested variables. Types and parent values remain visible in **Inspect**; retained console events are in **Output**.
-6. **Stop** requests disconnect and waits for acknowledgement. Launch requests termination; attach requests detachment. Node child processes appear as selectable targets, and Stop closes the session group. A rejected control keeps the paused values and displays the adapter error.
+2. Open **Run and Debug** from the left activity rail or press **Cmd/Ctrl+Shift+D**. Open a JavaScript file and press **F5**. Choose **Configure launch…** for another program, attach settings or adapter; **Adapter and launch JSON** exposes the complete configuration. The gear opens settings and the info button opens language tips and explicit optional downloads.
+3. Click the editor margin beside an executable line, or place the cursor there and press **F9**, to toggle its breakpoint. For an existing Python debug server, configure Attach and `tcp://127.0.0.1:5678`; this connects to the existing adapter.
+4. Check **BREAKPOINTS** for **Verified** or **Unverified**, the actual line and adapter message. Requested lines alone do not prove a breakpoint is active.
+5. The sidebar keeps **VARIABLES**, **CALL STACK** and **BREAKPOINTS** beside the source. A pause reveals the source location with a yellow execution-line highlight; select a stack frame to inspect its scopes and expand nested values. **F5** continues, **F10** steps over, **F11** steps into and **Shift+F11** steps out. Recent output appears in the bottom **Debug Console**.
+6. **Stop** / **Shift+F5** requests disconnect and waits for acknowledgement. Launch requests termination; attach requests detachment. Node child processes appear as selectable targets, and Stop closes the session group. A rejected control keeps the paused values and displays the adapter error.
+
+The layout follows [VS Code's Run and Debug flow](https://code.visualstudio.com/docs/debugtest/debugging): persistent sidebar, docked controls and a separate Debug Console. Launch settings and help stay inside the sidebar instead of covering the editor.
 
 Adapter commands are parsed into executable arguments without shell evaluation. Restricted workspaces refuse startup. The [transport](../crates/tiny-lsp/src/dap/mod.rs) runs process I/O off the UI thread; the [controller](../crates/tiny-lsp/src/dap/controller/mod.rs) owns lifecycle and inspection state.
 
@@ -37,7 +39,7 @@ The `debug` tool is advertised when Tiny Agent has an attached workspace socket.
 | `output` | Page retained output. Offsets count from the beginning of the session; discarded entries are disclosed. |
 | `stop` | Request termination for launch or detachment for attach. |
 
-Every action except `status` and `start` requires the current `sessionId` and `generation` from `status`. Execution commands enqueue work; their immediate result is not a success acknowledgement from the adapter. Poll `status` until the relevant pending command completes, then inspect the resulting status. Follow returned `next` arguments to retrieve remaining rows; a changed generation requires a fresh query.
+Every action except `status` and `start` requires the current `sessionId` and `generation` from `status`. Execution commands enqueue work; their immediate result is not a success acknowledgement from the adapter. The `completion` field explicitly distinguishes pending work from an idle request queue; idle alone does not mean the program is paused. Poll `status` until the relevant pending command completes, then inspect the resulting status. Follow returned `next` arguments to retrieve remaining rows; a changed generation requires a fresh query.
 
 ```json
 {"action":"status"}
@@ -70,13 +72,15 @@ Remaining limits: no watches/evaluate, conditional or function breakpoint editor
 
 ## JavaScript and TypeScript
 
-Select **JavaScript / TypeScript · built in** (`javascript` for the tool). Start a JavaScript file with:
+Select **JavaScript / TypeScript** (`javascript` for the tool). Start a JavaScript file with:
 
 ```json
 {"type":"pwa-node","program":"/absolute/workspace/main.js","cwd":"/absolute/workspace","console":"internalConsole","sourceMaps":true}
 ```
 
 For TypeScript, enable `sourceMap: true` in `tsconfig.json` and compile first. Set `program` to the emitted JavaScript file and `outFiles` to the output glob, for example `["/absolute/workspace/out/**/*.js"]`. Keep breakpoints in the original `.ts` file. Source maps must match the current build. For Node attach, start Node with `--inspect`, enable Attach, and provide `{"type":"pwa-node","port":9229}`.
+
+Minimal JS launches accept `{"program":"main.js"}`: the controller resolves relative paths against the workspace (or supplied `cwd`) and supplies `type: pwa-node`, `console: internalConsole` and `sourceMaps: true`. Explicit values are preserved.
 
 The shared controller defaults `pauseForSourceMap` to `true` for the bundled adapter so short programs do not outrun source-map loading. An explicit value in launch/attach JSON overrides this default. The live `javascript_debugger` tests cover child sessions, original TypeScript source locations, verified breakpoints, locals, stepping and stopping the session group; run `cargo test -p tiny-lsp --test javascript_debugger -- --ignored` through the repository build-slot wrapper with Node.js on PATH.
 
@@ -124,6 +128,6 @@ The macOS system LLDB adapter can emit a later `verified: false` breakpoint even
 
 The bundled JS runtime excludes upstream artwork and unrelated platform helpers but retains the runtime and license. Its upstream archive is 1,249,566 bytes. See [vendoring provenance](../crates/tiny-lsp/assets/README.md) and [regeneration script](../scripts/vendor-js-debug.py).
 
-Live checks: [workspace launch / JS / compiled TS / Rust](../scripts/check-debuggers.py) and [Tiny Agent ACP with a local fixture provider and real JS adapter](../scripts/check-debugger-agent.py). Run from the monorepo root after building; `--dev` selects the debug binary. The fixture provider proves the agent tool and approval route, not external model quality. Real debugpy tests remain separately opt-in.
+Live checks: [workspace launch / JS / compiled TS / Rust](../scripts/check-debuggers.py) and [Tiny Agent ACP with a local fixture provider and real JS adapter](../scripts/check-debugger-agent.py). Run from the monorepo root after building; `--dev` selects the debug binary. The fixture provider proves the agent tool and approval route, not external model quality. A separate configured Tiny Agent ACP review using the real Anthropic profile completed breakpoint verification, locals 41 → 42, stepping, retained stdout `42`, and group termination. Its initial minimal-launch failure drove shared JS defaults, clearer session IDs, adapter stderr retention and pending-command wording. Output rows include telemetry alongside stdout/stderr; inspect `category`. Real debugpy tests remain separately opt-in.
 
 Sources: [JS adapter release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.1), [child-session implementation](https://github.com/microsoft/vscode-js-debug/blob/v1.140.1/src/dapDebugServer.ts), [TypeScript source maps](https://code.visualstudio.com/docs/typescript/typescript-debugging), [CodeLLDB](https://github.com/vadimcn/codelldb), [Java debug setup](https://github.com/microsoft/java-debug).

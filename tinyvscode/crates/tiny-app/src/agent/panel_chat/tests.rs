@@ -56,9 +56,9 @@ mod cards {
     }
 
     /// In a short dock the cards keep the room above the composer: a question's own answer
-    /// field and its Reply button stay in view instead of under the transcript.
+    /// field and Reply remain reachable by scrolling without covering the composer.
     #[test]
-    fn a_short_dock_shows_every_control_of_the_cards() {
+    fn a_short_dock_scrolls_to_every_control_without_covering_the_composer() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let mut app = App::for_test(home.path().into(), root.path().into(), true);
@@ -82,7 +82,36 @@ mod cards {
                 "acp-ask-custom-input",
                 "acp-ask-custom-reply",
             ] {
-                let control = button_rect(&ctx, label).unwrap();
+                let mut control = button_rect(&ctx, label).unwrap();
+                if !shown.contains_rect(control) {
+                    for frame in 0..12 {
+                        let events = if frame == 0 {
+                            vec![
+                                egui::Event::PointerMoved(shown.center()),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    phase: egui::TouchPhase::Move,
+                                    source: egui::MouseWheelSource::Unknown,
+                                    delta: egui::vec2(0.0, -500.0),
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ]
+                        } else {
+                            vec![]
+                        };
+                        ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(bounds),
+                                events,
+                                time: Some(f64::from(frame + 1) / 10.0),
+                                ..Default::default()
+                            },
+                            |ui| app.agent_chat_body(ui),
+                        )
+                        .drop_without_applying_deltas();
+                    }
+                    control = button_rect(&ctx, label).unwrap();
+                }
                 assert!(
                     shown.contains_rect(control),
                     "at {width}: {label} {control:?} is outside the cards in view {shown:?}"

@@ -357,6 +357,7 @@ mod tests {
             session_ready: false,
         };
         let update = |title: &str, outcome, output: Option<&str>| ToolUpdate {
+            metadata: Default::default(),
             id: "test-tool".into(),
             title: title.into(),
             outcome,

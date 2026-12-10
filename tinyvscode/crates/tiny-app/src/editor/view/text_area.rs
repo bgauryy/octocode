@@ -39,6 +39,7 @@ pub(super) fn gutter_width(ui: &Ui, font: &FontId, editor: &Editor) -> f32 {
     let digits = lines.to_string().len().max(2);
     f32::from(u8::try_from(digits).unwrap_or(u8::MAX)) * char_w
         + f32::from(design::PAD)
+        + design::ICON_BUTTON
         + design::GUTTER_GAP
 }
 
@@ -184,6 +185,28 @@ fn decorate(
         (galley.text(), editor.view.text_hash),
         backdrop,
     );
+    for (row, line) in galley.rows.iter().zip(&editor.view.row_lines) {
+        if let Some(line) = line {
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(gutter.left(), origin.y + row.min_y()),
+                egui::pos2(gutter.left() + design::ICON_BUTTON, origin.y + row.max_y()),
+            );
+            editor.view.debug_marks.row(ui, rect, *line);
+            if editor.view.debug_marks.paused == Some(*line) {
+                ui.painter().set(
+                    backdrop,
+                    egui::Shape::rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(origin.x, rect.top()),
+                            egui::pos2(viewport.right(), rect.bottom()),
+                        ),
+                        0,
+                        design::debug_controls::execution_fill(),
+                    ),
+                );
+            }
+        }
+    }
     if let Some((line, instant)) = text.reveal {
         reveal_line(ui, galley, origin, &editor.view.row_lines, line, instant);
     }

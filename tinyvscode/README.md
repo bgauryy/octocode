@@ -353,6 +353,13 @@ Open the Command Palette with `Cmd+Shift+P` (`Ctrl+Shift+P` on Windows and Linux
 | Clear terminal (while a terminal has focus) | Cmd+K | Ctrl+Shift+K |
 | Switch to terminal `1`–`9` | Cmd+1 … 9 | Ctrl+1 … 9 |
 | Open Settings | Cmd+, | Ctrl+, |
+| Run and Debug sidebar | Cmd+Shift+D | Ctrl+Shift+D |
+| Debug: start or continue | F5 | F5 |
+| Toggle breakpoint | F9 | F9 |
+| Debug: step over | F10 | F10 |
+| Debug: step into | F11 | F11 |
+| Debug: step out | Shift+F11 | Shift+F11 |
+| Debug: stop | Shift+F5 | Shift+F5 |
 | Keyboard shortcuts | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
 | Color theme | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
 | Zoom in | Cmd+= | Ctrl+= |

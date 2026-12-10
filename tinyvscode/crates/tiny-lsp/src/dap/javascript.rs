@@ -41,12 +41,26 @@ impl Session {
                     .current_dir(root)
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null());
+                    .stderr(Stdio::piped());
                 let mut child = Adapter(
                     crate::process::own_group(&mut command)
                         .spawn()
                         .context("JS/TS debugging requires Node.js on PATH")?,
                 );
+                if let Some(stderr) = child.0.stderr.take() {
+                    let errors = events.clone();
+                    let wake = wake.clone();
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                            let event = serde_json::json!({"type":"event","event":"output",
+                                "body":{"category":"stderr","output":format!("{line}\n")}});
+                            if errors.send(Ok(event)).is_err() {
+                                break;
+                            }
+                            wake();
+                        }
+                    });
+                }
                 let mut stdout = BufReader::new(child.0.stdout.take().context("adapter stdout")?);
                 let mut line = String::new();
                 stdout.read_line(&mut line)?;

@@ -13,6 +13,7 @@
 
 mod badge;
 mod controls;
+pub mod debug_controls;
 #[cfg(any(test, feature = "gallery"))]
 pub mod gallery;
 pub mod glyphs;
