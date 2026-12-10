@@ -5,6 +5,8 @@ mod output;
 mod process;
 mod reader;
 mod status;
+pub mod tally;
+mod usage;
 pub use process::{Run, start};
 pub use status::{STATUS_TIMEOUT, SignInState, check_sign_in, sign_in_state};
 use std::path::PathBuf;
@@ -158,30 +160,60 @@ pub struct Request {
     pub key_ref: Option<String>,
 }
 
-/// A turn's tokens as its CLI reports them. `input` counts the whole prompt, `cached` the
-/// part of it read from the vendor's cache; `cost_usd` only where the CLI states a cost.
+/// Tokens as a CLI reports them. `input` counts the whole prompt, `cached` the part of it read
+/// from the vendor's cache and `cache_write` the part written to it; `cost_usd` only where the
+/// CLI states a cost.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Usage {
     pub input: u64,
-    pub cached: u64,
+    pub cached: Option<u64>,
+    pub cache_write: Option<u64>,
     pub output: u64,
     pub cost_usd: Option<f64>,
 }
 
-/// Two reports of one turn added up (`OpenCode` reports each step).
+/// Two reports added up (`OpenCode` reports each step).
 impl std::ops::Add for Usage {
     type Output = Self;
     fn add(self, other: Self) -> Self {
         Self {
-            input: self.input + other.input,
-            cached: self.cached + other.cached,
-            output: self.output + other.output,
+            input: self.input.saturating_add(other.input),
+            cached: self
+                .cached
+                .zip(other.cached)
+                .map(|(a, b)| a.saturating_add(b)),
+            cache_write: self
+                .cache_write
+                .zip(other.cache_write)
+                .map(|(a, b)| a.saturating_add(b)),
+            output: self.output.saturating_add(other.output),
             cost_usd: match (self.cost_usd, other.cost_usd) {
                 (None, None) => None,
                 (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
             },
         }
     }
+}
+
+/// What a usage report covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// One model request: its prompt is what the context window holds now.
+    Request,
+    /// The whole turn.
+    Turn,
+    /// The whole conversation so far (Codex's `turn.completed`, Antigravity's `result`).
+    Session,
+}
+
+/// One usage report: its tokens, what they cover, and for a request its model and the id
+/// a CLI repeats when it reports the same request again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub usage: Usage,
+    pub scope: Scope,
+    pub model: Option<String>,
+    pub id: Option<String>,
 }
 
 /// The credential a CLI reported using: a plan's sign-in or an API key.
@@ -198,8 +230,13 @@ pub enum Event {
     Detail(String),
     /// A step the CLI started (a tool, a command, an edit), for the live status line.
     Activity(String),
-    /// What the turn used, when the CLI reports it at the end.
-    Usage(Usage),
+    /// What a request, the turn or the conversation used, as the CLI reports it.
+    Usage(Report),
+    /// The context window of `model` the CLI states (Claude's `modelUsage.<model>.contextWindow`).
+    Window {
+        model: String,
+        size: u64,
+    },
     /// Which credential the CLI says it runs on (Claude's and Cursor's `apiKeySource`).
     Credential(Credential),
     Error(String),
@@ -215,5 +252,7 @@ mod auth_tests;
 mod decode_tests;
 #[cfg(test)]
 mod status_tests;
+#[cfg(test)]
+mod tally_tests;
 #[cfg(test)]
 mod tests;

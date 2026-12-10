@@ -174,7 +174,7 @@ SCENES = {
     # Copy shows under the pointer and usage sits in the meter, so neither is in the picture.
     "chat-done": scene(["serializer", "Send"], motion="still", chat="done"),
     "chat-thinking": scene(["Thinking"], motion="moving", chat="thinking"),
-    "chat-tool": scene(["Tasks", "Find the commands table"],
+    "chat-tool": scene(["Plan", "Find the commands table"],
                        motion="moving", chat="tool"),
     "chat-streaming": scene(["Responding"], motion="moving", chat="streaming"),
     # OCR does not read the white label of the primary answer ("Allow once") on the accent.
@@ -193,10 +193,12 @@ SCENES = {
     "chat-draft": scene(["Explain how the flag is parsed"], chat="done",
                         ACTION="click:acp-input;;text:Explain how the flag is parsed;;click-at:1090,445"),
     "chat-sessions": scene(["Chat history", "Recent", "Archived"], chat="done", ACTION="click:Chat history"),
+    "chat-unified-sessions": scene(["Sessions", "Review the parser", "Recent", "Update the guide", "Archived"],
+                                   chat="sessions", ACTION="click:Sessions"),
     "chat-model-menu": scene(["Claude Haiku 5.5"], chat="done", ACTION="click:Session model"),
     "chat-activity": scene(["Activity", "Run the status"], chat="done", ACTION="click:Activity tab"),
     # The chat as an editor tab: the same conversation at the width of the editor.
-    "chat-editor-top": scene(["Reasoning summary", "Tasks", "2 tool calls", "Failed", "Denied"],
+    "chat-editor-top": scene(["Reasoning summary", "Plan", "2 tool calls", "Failed", "Denied"],
                              chat="done:editor", ACTION="scroll:640,300,-60"),
     # The reasoning and a tool's request and output, opened: the folded run of finished
     # calls first, then the long output cut to its preview.
@@ -209,7 +211,7 @@ SCENES = {
     "chat-editor-output": scene(["Output", "table_remains_default"], motion="moving", chat="tool-output:editor",
                                 ACTION="click:acp-call:shell-live;;scroll:640,500,30;;click:acp-output:shell-live;;scroll:640,500,30"),
     "chat-image-open": scene(["Image preview"], chat="done:editor", ACTION="scroll:640,500,60;;click:Enlarge image preview"),
-    "chat-editor-tool": scene(["Tasks", "Search workspace"], motion="moving", chat="tool:editor"),
+    "chat-editor-tool": scene(["Plan", "Search workspace"], motion="moving", chat="tool:editor"),
     "chat-editor-ask": scene(["Allow once", "Your input is needed", "Reply", "reason"], chat="ask:editor"),
 }
 
@@ -282,6 +284,14 @@ def shoot(binary, work, theme, name, spec):
     home = work / f"home-{stem}"
     home.mkdir()
     (home / "config.toml").write_text(f'theme = "{theme}"\n{spec["config"]}')
+    workspace = work / "ws"
+    if spec["motion"]:
+        # These specimens supply their own chat and gallery data. A language-server
+        # install toast from the editor fixture would obscure them and animate independently.
+        workspace = work / "motion" / "ws"
+        if not workspace.exists():
+            workspace.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(workspace)], check=True)
     picture = work / "audit" / f"{stem}.png"
     burst = [picture] + [picture.with_suffix(f".f{at}.png") for at in range(1, BURST)]
     pictures = burst if spec["motion"] else [picture]
@@ -303,7 +313,7 @@ def shoot(binary, work, theme, name, spec):
     for _ in range(TRIES):
         with open(log_path, "w") as log:
             run = subprocess.Popen(
-                [binary, "--trust", str(work / "ws")], env=env, stdout=log, stderr=log, cwd=work
+                [binary, "--trust", str(workspace)], env=env, stdout=log, stderr=log, cwd=work
             )
             try:
                 deadline = time.monotonic() + (BURST_SECONDS if spec["motion"] else RUN_SECONDS)

@@ -75,6 +75,9 @@ impl Curve {
     /// its `x` is `t`, found by bisection (both control `x`s lie in `0..=1`, so `x` rises).
     pub fn at(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 || t >= 1.0 {
+            return t;
+        }
         let bezier = |a: f32, b: f32, s: f32| {
             let r = 1.0 - s;
             3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
@@ -357,7 +360,7 @@ mod tests {
     fn every_curve_runs_from_rest_to_rest_and_never_turns_back() {
         for motion in [PANEL, DRAWER, SNAP, SMART] {
             let curve = motion.curve;
-            assert!(curve.at(0.0).abs() < 1e-3 && (curve.at(1.0) - 1.0).abs() < 1e-3);
+            assert_eq!((curve.at(0.0), curve.at(1.0)), (0.0, 1.0));
             let mut last = 0.0;
             for step in 1..=50_u8 {
                 let y = curve.at(f32::from(step) / 50.0);

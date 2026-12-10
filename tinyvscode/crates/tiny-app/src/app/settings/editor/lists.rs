@@ -47,6 +47,10 @@ impl SettingsEditor {
             // A field left and a choice clicked on one frame are saved together.
             let cli = &settings.config.cli_chat;
             let edit = self.clis.show(ui, cli);
+            if let Some(super::detected::CliEdit::Api(preset)) = edit {
+                self.form = Some(catalog_editor::for_preset(settings, preset));
+                return;
+            }
             if let Some(super::detected::CliEdit::Key(executable, key)) = edit {
                 self.work(ui.ctx(), Change::CliKey(executable.to_owned(), key));
                 return;

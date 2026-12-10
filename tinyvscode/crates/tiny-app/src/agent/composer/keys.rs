@@ -1,6 +1,8 @@
 //! The draft's keys. Enter sends and Shift+Enter breaks the line; Cmd/Ctrl+Enter sends too.
 //! A `/` or `@` list open above the draft takes Enter first, and Enter that ends an input
 //! method's composition never sends.
+use std::sync::Arc;
+
 use egui::{Context, Id, Key, KeyboardShortcut, Modifiers};
 
 use super::skill_picker;
@@ -40,7 +42,7 @@ pub(super) fn submit(
     ctx: &Context,
     input: Id,
     draft: &mut String,
-    lists: Option<(&skill_picker::Slash<'_>, &[String])>,
+    lists: Option<(&skill_picker::Slash<'_>, &Arc<[String]>)>,
     (focused, running): (bool, bool),
 ) -> Asked {
     if !focused {

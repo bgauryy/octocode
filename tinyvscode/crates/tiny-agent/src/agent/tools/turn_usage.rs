@@ -25,12 +25,28 @@ pub(in crate::agent) fn frame(state: &Mutex<State>, model: &str) -> Value {
         "model": model,
         "elapsedMs": elapsed,
         "modelRequests": usage.responses.unwrap_or(0),
-        "inputTokens": usage.input.tokens,
-        "outputTokens": usage.output.tokens,
-        "cacheReadTokens": usage.cache_read.tokens,
-        "cacheWriteTokens": usage.cache_write.tokens,
+        "inputTokens": usage.exact(usage.input),
+        "outputTokens": usage.exact(usage.output),
+        "cacheReadTokens": usage.exact(usage.cache_read),
+        "cacheWriteTokens": usage.exact(usage.cache_write),
         "activeSubagents": state.swarm_workers.len(),
+        "contextUsed": state.cache.last_prompt,
+        "contextSize": state.cache.context.map(|c| c.size),
     })
+}
+
+/// After a model request: the window gauge is the request's prompt against the input-token
+/// limit the provider's catalog states, and no gauge size when the catalog states none.
+pub(in crate::agent) fn gauge(request: &super::Request, state: &Mutex<State>) {
+    let used = state.lock().expect("turn state mutex").cache.last_prompt;
+    let size =
+        used.and_then(|_| crate::agent::providers::discover::input_token_limit(request, state));
+    let mut st = state.lock().expect("turn state mutex");
+    st.cache.context = st
+        .cache
+        .last_prompt
+        .zip(size)
+        .map(|(used, size)| crate::usage::ContextWindow { used, size });
 }
 
 /// Sends a frame when at least [`MIN_GAP`] passed since `last` (or always, when `force`).

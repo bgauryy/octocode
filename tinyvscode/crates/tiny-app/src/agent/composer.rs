@@ -1,4 +1,6 @@
 //! A compact chat footer. Long drafts scroll independently from its actions and transcript.
+use std::sync::Arc;
+
 use eframe::egui::{self, Ui};
 use tiny_core::config::AgentKind;
 
@@ -86,7 +88,7 @@ pub(super) fn list_keys(
     ctx: &egui::Context,
     input: egui::Id,
     draft: &mut String,
-    (slash, files): (&Slash<'_>, &[String]),
+    (slash, files): (&Slash<'_>, &Arc<[String]>),
 ) -> bool {
     !tiny_ui::input::composing(ctx, input)
         && (skill_picker::keys(ctx, input, draft, slash)
@@ -100,7 +102,7 @@ pub(super) fn show_lists(
     input: &egui::Response,
     look: &Look,
     draft: &mut String,
-    (slash, files): (&Slash<'_>, Option<&[String]>),
+    (slash, files): (&Slash<'_>, Option<&Arc<[String]>>),
 ) {
     skill_picker::show(ui, input, look, draft, slash);
     file_picker::show(ui, input, look, draft, files);
@@ -149,13 +151,28 @@ impl App {
         let compact_context = self.draw_editor_context(ui);
         let slot = self.agent.acp.clamp_active_slot();
         self.chat_drawn(slot);
-        let direct = self.direct_chat_profile().is_some();
+        let profile = self
+            .current_profile_name()
+            .and_then(|id| self.config.agent.profiles.get(id))
+            .filter(|p| p.kind == AgentKind::Api);
+        let direct = profile.is_some();
         let trusted = !self.restricted && !self.workspace_spec.is_empty();
         let connection = self.agent.acp.connection_id;
         let focus = std::mem::take(&mut self.agent.acp.focus_input);
         let workspace = self.chat_slot_root(slot).to_owned();
         let state = self.agent.acp.slot_mut(slot).expect("clamped slot");
-        let (draft, phase, meter) = (state.draft, *state.phase, state.turn.context());
+        let size = profile.and_then(|profile| {
+            let model = state
+                .models
+                .as_ref()
+                .map(|m| &m.current)
+                .or(profile.default_model.as_ref())
+                .or_else(|| profile.models.first())?;
+            profile.model_windows.get(model).copied()
+        });
+        let meter =
+            super::context_meter::for_model(state.turn.context(), size, state.entries.is_empty());
+        let (draft, phase) = (state.draft, *state.phase);
         let queued = queue_rows::show(ui, &self.theme, state.queue, phase);
         let queue_full = state.queue.len() >= MAX_QUEUED;
         let awaiting = state.pending.first().map(|p| p.kind);
@@ -165,7 +182,7 @@ impl App {
         let focused = ui.memory(|memory| memory.has_focus(input_id));
         let sessions = state.capabilities.can_compact_session;
         let slash = Slash::new(direct, sessions, &workspace, &self.home);
-        let lists = trusted.then_some((&slash, self.files.as_slice()));
+        let lists = trusted.then_some((&slash, &self.files));
         let busy = phase == AcpPhase::Busy;
         let asked = keys::submit(ui.ctx(), input_id, draft, lists, (focused, busy));
         let recalled = (asked == keys::Asked::Recall)
@@ -178,7 +195,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = design::UNIT;
             let input = draft_input(ui, draft, input_id, focus, chat);
             if trusted {
-                let files = (!self.files.is_empty()).then_some(self.files.as_slice());
+                let files = (!self.files.is_empty()).then_some(&self.files);
                 show_lists(ui, &input, &Look::of(&self.theme), draft, (&slash, files));
             }
             let can_send = trusted && !queue_full && !draft.trim().is_empty();
@@ -198,11 +215,7 @@ impl App {
                 ui,
                 &self.theme,
                 // The model lives in the chat header; the row says what the turn does.
-                |ui| {
-                    if let Some(activity) = &activity {
-                        activity.show(ui, self.theme.weak_text, self.theme.text);
-                    }
-                },
+                activity.as_ref(),
                 &spec,
             );
             sent = can_send && (asked == keys::Asked::Send || clicks.send);

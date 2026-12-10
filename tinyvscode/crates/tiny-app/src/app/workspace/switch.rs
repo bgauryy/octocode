@@ -104,7 +104,7 @@ impl App {
         }
         self.focused.store(false, Ordering::Relaxed);
         self.search.cancel_running();
-        self.files = Vec::new();
+        self.files = Arc::default();
         self.branches = Vec::new();
 
         let (fresh_tx, fresh_rx) = channel();
@@ -280,7 +280,7 @@ impl App {
         self.poller = None;
         self.tabs = vec![Tab::Welcome];
         self.active_tab = 0;
-        self.files.clear();
+        self.files = Arc::default();
         self.branches.clear();
         self.lsp = crate::app::servers::Servers::default();
         self.diagnostics.clear();
@@ -351,7 +351,7 @@ impl App {
         self.tree_stale = false;
         self.tabs = Vec::new();
         self.active_tab = 0;
-        self.files = Vec::new();
+        self.files = Arc::default();
         self.branches = Vec::new();
         self.lsp = crate::app::servers::Servers::default();
         self.diagnostics = BTreeMap::new();

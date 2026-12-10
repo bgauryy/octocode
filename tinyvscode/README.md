@@ -41,18 +41,17 @@ tinyeditor brings your editor, coding agent, debugger, Git tools, terminals, and
 
 ### Small on disk. Light while you work
 
-The latest measured build includes the coding agent and JS/TS debugger. One native launch of the tinyvscode workspace recorded:
+The Apple silicon release build includes the coding agent and JS/TS debugger. All three launches on the budget script's scratch workspace passed.
 
-| Metric | Measured result |
-|---|---:|
-| Native executable | **10.60 MiB** |
-| First frame | **126 ms** |
-| First presentation | **155 ms** |
-| RAM with a shell | **111.97 MiB** |
-| Idle CPU time | **20 ms over 6 seconds** |
-| Leaked child processes | **0** |
+| Metric | Measured result | Budget |
+|---|---:|---:|
+| Native executable | 10,747,152 bytes | 11,272,192 bytes |
+| First frame | 128–152 ms | 200 ms |
+| RAM with a shell | 105,056–105,664 KiB | 153,600 KiB |
+| Idle CPU time over 6 seconds | 0 ms at the sampler's resolution | 50 ms |
+| Leaked child processes | 0 | 0 |
 
-All four runtime limits passed. The executable was **101.4 KiB above** the 10.5 MiB size target of that run; the ceiling is now 10.75 MiB (see `scripts/budget.sh` for the measured reason). This was a shared-host run, not a controlled before/after speed comparison. [Build, workload, and validation details](docs/DEBUGGER_VALIDATION.md#core-optimization-follow-up).
+Run the [budget check](scripts/budget.sh) against a default release build to repeat these measurements.
 
 ### Responsive rendering, efficient background work
 
@@ -183,7 +182,7 @@ A complete workbench for editing, agent-assisted development, debugging, and rev
 | Connection | Supported integration | What to know |
 |---|---|---|
 | **Tiny Agent + direct APIs** | OpenAI Chat-compatible, Anthropic Messages, and Gemini GenerateContent endpoints | Saved models and profiles, OS credential storage, HTTPS remote endpoints, and unauthenticated loopback endpoints for compatible local models. |
-| **CLI chat** | Claude Code, Codex, Cursor (`cursor-agent`), and Google Antigravity (`agy`) | Installed vendor CLIs run headless in the trusted workspace with their own login. Full access by default (edits, Bash, every tool), your MCP servers and your own arguments, all set in **Settings → Installed CLIs**. Up to 8 independent CLI sessions, streaming replies, execution details, resume IDs and Stop. |
+| **CLI chat** | Claude Code, Codex, Cursor (`cursor-agent`), Google Antigravity (`agy`), and OpenCode | Installed vendor CLIs run headless in the trusted workspace with their own login. Full access by default (edits, Bash, every tool), your MCP servers and your own arguments, all set in **Settings → Providers**. Up to 8 independent CLI sessions, streaming replies, execution details, resume IDs and Stop. |
 | **Terminal agents** | Any configured installed CLI; common choices include Claude, Codex, Gemini and Cursor | Persistent PTY tabs with the workspace socket available. Terminal integration does not imply native structured-chat support. |
 | **ACP v1** | Configurable ACP-compatible commands; documented examples include Gemini ACP, Cursor, Antigravity and FreeHand | Native structured chat over stdio, capability negotiation, auth, tool updates, plans, permission requests, and supported session operations. |
 | **Codex app-server** | Native Codex bridge using the installed Codex executable | Structured chat with an isolated Codex home for the account/workspace. |
@@ -205,6 +204,8 @@ Vendor executables and credentials are separate prerequisites. Session history, 
 [Chat controls and workflows](docs/AGENTS.md#connect-from-settings) · [Complete tool catalog](crates/tiny-agent/TINY_AGENT.md#complete-tool-catalog) · [Permissions and isolation](docs/isolation.md)
 
 ### Pi models.json support
+
+Open **Settings → Providers** to sign in to a CLI or open the API setup for its vendor. **API Providers & Models** also supports custom hosts and model IDs. New API providers are saved in `~/.tinyeditor/models.json`. See the [catalog and credential settings](docs/CONFIGURATION.md#modelsjson-tinyeditors-own-model-catalog).
 
 Link `~/.pi/agent/models.json`, `$PI_CODING_AGENT_DIR/models.json`, or a selected personal file from **Settings → API Providers & Models**. A one-time import is available too.
 
@@ -291,7 +292,7 @@ flowchart TB
 
 `tiny-core` owns workspace roots, the piece-table buffer, syntax, the plugin host, and the bridge to the window. Git, search, language servers, the terminal, and the agent are engines behind that core. They run on workers. The window paints and takes input, and applies a worker result only when the workspace and the file revision still match. Idle repaint is off.
 
-The release build uses link-time optimization across the whole binary, one codegen unit, `panic = abort`, stripped symbols, and `opt-level = "z"` on the app, the agent, and the core. Hot drawing, text shaping, regular expressions, and the terminal stay at `-Os`. Nine library crates forbid `unsafe` code.
+The release build uses link-time optimization across the whole binary, one codegen unit, `panic = abort`, stripped symbols, and `opt-level = "z"` across the workspace and its dependencies. Nine library crates forbid `unsafe` code.
 
 ### Plugin mechanics
 

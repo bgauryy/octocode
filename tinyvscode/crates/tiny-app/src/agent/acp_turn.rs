@@ -6,27 +6,18 @@ use std::time::{Duration, Instant};
 use tiny_core::agent::acp::{AcpEvent, LiveUsage};
 use tiny_core::agent::usage::TurnUsage;
 
-/// The context window the agent last reported: tokens in use and the window's size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The context gauge the agent last reported: the last request's prompt, the window when the
+/// agent states it, and the turn's tokens behind them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ContextMeter {
     pub used: u64,
-    pub size: u64,
+    pub size: Option<u64>,
+    pub turn: super::super::context_meter::Breakdown,
 }
 
 impl ContextMeter {
-    /// The share of the window in use, `0.0..=1.0`.
-    pub(crate) fn fill(self) -> f32 {
-        if self.size == 0 {
-            return 0.0;
-        }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a share for a meter: f64 holds token counts far past any window"
-        )]
-        let share = self.used as f64 / self.size as f64;
-        #[expect(clippy::cast_possible_truncation, reason = "clamped to 0..=1 first")]
-        let share = share.clamp(0.0, 1.0) as f32;
-        share
+    pub(crate) fn tooltip(self) -> String {
+        super::super::context_meter::tooltip(self.used, self.size, &self.turn)
     }
 }
 
@@ -68,12 +59,18 @@ impl TurnState {
         self.context
     }
 
-    /// Takes what a usage report says about the context window.
+    /// Takes what a usage report says about the context window and the turn's tokens.
     pub(crate) fn report(&mut self, usage: &TurnUsage) {
-        if let Some(window) = usage.context {
+        if let Some((used, size)) = usage.gauge() {
             self.context = Some(ContextMeter {
-                used: window.used,
-                size: window.size,
+                used,
+                size,
+                turn: super::super::context_meter::Breakdown {
+                    input: usage.exact(usage.input),
+                    cached: usage.exact(usage.cache_read),
+                    cache_write: usage.exact(usage.cache_write),
+                    output: usage.exact(usage.output),
+                },
             });
         }
     }
@@ -89,6 +86,18 @@ impl TurnState {
     }
 
     pub(crate) fn live_report(&mut self, usage: LiveUsage) {
+        if let Some(used) = usage.context_used {
+            self.context = Some(ContextMeter {
+                used,
+                size: usage.context_size,
+                turn: super::super::context_meter::Breakdown {
+                    input: usage.input_tokens,
+                    cached: usage.cache_read_tokens,
+                    cache_write: usage.cache_write_tokens,
+                    output: usage.output_tokens,
+                },
+            });
+        }
         self.live = Some(usage);
     }
 
@@ -249,16 +258,39 @@ mod tests {
             size: 200_000,
         });
         turn.report(&usage);
+        let meter = turn.context().unwrap();
+        assert_eq!((meter.used, meter.size), (50_000, Some(200_000)));
         assert_eq!(
-            turn.context(),
-            Some(ContextMeter {
-                used: 50_000,
-                size: 200_000
-            })
+            crate::agent::context_meter::label(meter.used, meter.size),
+            "50k / 200k"
         );
-        assert!((turn.context().unwrap().fill() - 0.25).abs() < f32::EPSILON);
-        assert!((ContextMeter { used: 9, size: 0 }.fill()).abs() < f32::EPSILON);
-        assert!((ContextMeter { used: 9, size: 3 }.fill() - 1.0).abs() < f32::EPSILON);
+        assert!(
+            (crate::agent::context_meter::share(meter.used, meter.size).unwrap() - 0.25).abs()
+                < f32::EPSILON
+        );
+        // The Tiny Agent with no catalog window: the last prompt alone, no fill to claim room.
+        let no_window = tiny_core::agent::usage::TurnUsage {
+            last_prompt: Some(48_213),
+            ..Default::default()
+        };
+        turn.report(&no_window);
+        let meter = turn.context().unwrap();
+        assert_eq!(
+            (
+                crate::agent::context_meter::label(meter.used, meter.size),
+                crate::agent::context_meter::share(meter.used, meter.size)
+            ),
+            ("48.2k used".to_owned(), None)
+        );
+        let zero = ContextMeter {
+            used: 9,
+            size: Some(0),
+            ..ContextMeter::default()
+        };
+        assert_eq!(
+            crate::agent::context_meter::share(zero.used, zero.size),
+            None
+        );
         turn.reset();
         assert!(turn.context().is_none());
     }
@@ -296,5 +328,35 @@ mod tests {
         );
         turn.turn_started();
         assert!(turn.live().is_none());
+    }
+
+    /// A live frame moves the gauge each round: the last request, never the turn's sum.
+    #[test]
+    fn a_live_frame_with_a_gauge_moves_the_meter_with_the_turns_cache_figures() {
+        let mut turn = TurnState::default();
+        turn.live_report(tiny_core::agent::acp::LiveUsage {
+            input_tokens: Some(120_000),
+            cache_read_tokens: Some(96_000),
+            cache_write_tokens: Some(4_000),
+            output_tokens: Some(900),
+            context_used: Some(48_213),
+            context_size: Some(1_000_000),
+            ..Default::default()
+        });
+        let meter = turn.context().unwrap();
+        assert_eq!(
+            crate::agent::context_meter::label(meter.used, meter.size),
+            "48.2k / 1M"
+        );
+        assert_eq!(meter.turn.hit_rate(), Some(80));
+        assert!(meter.tooltip().contains(
+            "This turn · 120k in · 96k cached · 4k cache write · 20k uncached · 900 out · 80% hit"
+        ));
+        turn.live_report(tiny_core::agent::acp::LiveUsage::default());
+        assert_eq!(
+            turn.context().map(|m| m.used),
+            Some(48_213),
+            "a frame without a gauge keeps it"
+        );
     }
 }

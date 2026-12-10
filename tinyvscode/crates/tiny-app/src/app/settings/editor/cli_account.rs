@@ -1,4 +1,4 @@
-//! One installed CLI's account on the Installed CLIs page: whether the agent panel offers it,
+//! One installed CLI's account on the Providers page: whether the agent panel offers it,
 //! and what it runs on — the person's subscription, signed in by the vendor's own command in
 //! a terminal tab, or an API key kept in the OS keychain (`[cli_chat] disabled`, `auth`,
 //! `keys`). Its sign-in state comes from the vendor's own status command

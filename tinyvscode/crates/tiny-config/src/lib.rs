@@ -31,9 +31,10 @@ pub use profiles::{
 };
 
 pub use store::{
-    COMPACT_THRESHOLD_BYTES, CliCheckpoint, EditorCheckpoint, FolderTerminals, Grant,
-    MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS, PLUGIN_STORAGE_BYTES, PluginScope, RecentEntry,
-    RecentKind, SavedTerminal, Session, SessionTab, Store, TERMINAL_SNAPSHOT_BYTES,
+    COMPACT_THRESHOLD_BYTES, CliCheckpoint, CliHistoryEntry, CliHistoryTurn, EditorCheckpoint,
+    FolderTerminals, Grant, MAX_CLI_HISTORY, MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS,
+    PLUGIN_STORAGE_BYTES, PluginScope, RecentEntry, RecentKind, SavedTerminal, Session, SessionTab,
+    Store, TERMINAL_SNAPSHOT_BYTES,
 };
 pub use workspace::{
     MAX_WORKSPACE_ROOTS, WorkspaceFolderSpec, WorkspaceSpec, is_workspace_file, strip_jsonc,

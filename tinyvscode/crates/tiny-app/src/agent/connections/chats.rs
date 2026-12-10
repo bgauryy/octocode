@@ -164,6 +164,12 @@ impl App {
         }
     }
 
+    /// The connected chat on show: its title and status words.
+    pub(in crate::agent) fn shown_chat(&self) -> Option<(String, &'static str)> {
+        self.agent.acp.client.as_ref()?;
+        Some((title(&self.agent.acp), status(&self.agent.acp)))
+    }
+
     pub(in crate::agent) fn open_chat_choices(&self) -> Vec<OpenChat> {
         let namespace = self.agent_session_key();
         let mut chats: Vec<_> = self

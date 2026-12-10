@@ -39,8 +39,13 @@ pub(super) fn specimens(ui: &mut Ui, theme: &Theme) {
     );
     ui.horizontal(|ui| {
         let tones = (theme.weak_text, theme.modified, theme.removed);
-        for (share, label) in [(0.09, "18k"), (0.8, "160k"), (0.95, "190k")] {
-            design::context_meter(ui, share, label, tones, "Context");
+        for (share, label) in [
+            (Some(0.09), "18k / 200k"),
+            (Some(0.8), "160k / 200k"),
+            (Some(0.95), "190k / 200k"),
+            (None, "48.2k used"),
+        ] {
+            design::context_meter(ui, share, label, f32::INFINITY, tones, "Context");
         }
     });
     super::state(ui, "status-tabs", 0_usize, |ui, selected| {

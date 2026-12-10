@@ -1,4 +1,4 @@
-//! `[cli_chat]` on the Installed CLIs page: each control writes `config.toml` through the
+//! `[cli_chat]` on the Providers page: each control writes `config.toml` through the
 //! settings worker, the reply holds the reloaded `Config.cli_chat`, and a narrow pane keeps
 //! every control inside it.
 use std::collections::HashMap;
@@ -369,4 +369,18 @@ fn a_cli_row_shows_its_sign_in_state_and_signs_out() {
     editor.clis.accounts.set(Provider::Claude, unknown);
     let shown = frame(&ctx, &mut editor, 980., Vec::new());
     assert!(shown.texts.iter().any(|t| t == hint), "{:?}", shown.texts);
+}
+
+#[test]
+fn provider_cards_open_the_vendor_api_even_without_its_cli() {
+    for preset in tiny_core::config::ApiPreset::ALL {
+        let home = personal_home("cli-settings");
+        let mut editor = page(home.path());
+        let ctx = context();
+        let add = format!("Set up {} API", preset.label);
+        click(&ctx, &mut editor, &add);
+        let shown = frame(&ctx, &mut editor, 980., Vec::new());
+        assert!(shown.texts.iter().any(|text| text == preset.base_url));
+        assert!(shown.nodes.contains_key("Save to models.json"));
+    }
 }

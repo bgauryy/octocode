@@ -111,6 +111,31 @@ impl Activity<'_> {
         self.text.starts_with(WORKING)
     }
 
+    fn caption(&self) -> &str {
+        if self.text == STOPPING_RESPONSE {
+            "Stopping…"
+        } else {
+            self.text.as_ref()
+        }
+    }
+
+    pub(super) fn width(&self, ui: &Ui) -> f32 {
+        let icon = if self.indicator == Indicator::WaitArc {
+            ARC + ui.spacing().item_spacing.x
+        } else {
+            0.0
+        };
+        icon + design::label_galley(
+            ui,
+            self.caption(),
+            design::STATUS_TEXT,
+            ui.visuals().weak_text_color(),
+            f32::INFINITY,
+        )
+        .size()
+        .x
+    }
+
     pub(super) fn show(&self, ui: &mut Ui, base: Color32, highlight: Color32) {
         if self.indicator == Indicator::WaitArc {
             ui.horizontal(|ui| {
@@ -123,11 +148,7 @@ impl Activity<'_> {
     }
 
     fn label(&self, ui: &mut Ui, base: Color32, _highlight: Color32) {
-        let caption = if self.text == STOPPING_RESPONSE {
-            "Stopping…"
-        } else {
-            self.text.as_ref()
-        };
+        let caption = self.caption();
         let label = Label::new(RichText::new(caption).size(design::STATUS_TEXT).color(base))
             .selectable(false)
             .truncate();

@@ -214,7 +214,7 @@ pub struct App {
     tree_stale: bool,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
-    pub(crate) files: Vec<String>,
+    pub(crate) files: Arc<[String]>,
     pub(crate) branches: Vec<String>,
     /// The themes the picker offers, listed when it opens.
     pub(crate) theme_list: Vec<String>,

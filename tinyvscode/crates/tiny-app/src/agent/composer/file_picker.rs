@@ -8,6 +8,8 @@ use std::sync::Arc;
 use egui::{Context, Id, Response, Ui};
 
 use super::picker::{self, Look, Row};
+
+mod ranking;
 use crate::editor::files::ranked_matches;
 use crate::shell::overlay::marks;
 
@@ -72,21 +74,17 @@ struct Ranked {
     rows: Vec<Row>,
 }
 
-/// Ranks `files` for `query` once; the same query over the same list is not ranked again.
-/// The list is known by its buffer and length: a new list from the walker is a new buffer.
-fn ranked(ctx: &Context, input: Id, files: &[String], query: &str) -> Arc<Ranked> {
-    let key = (query, files.as_ptr().addr(), files.len());
-    picker::cached(ctx, list_id(input), key, || {
-        let matches = ranked_matches(query, files.iter().map(String::as_str), RANKED);
-        let rows = matches
-            .iter()
-            .map(|(_, path)| file_row(query, path))
-            .collect();
-        Ranked {
-            found: matches.into_iter().map(|(index, _)| index).collect(),
-            rows,
-        }
-    })
+/// Builds the indices and their painted rows together against one immutable snapshot.
+fn rank(files: &[String], query: &str) -> Ranked {
+    let matches = ranked_matches(query, files.iter().map(String::as_str), RANKED);
+    let rows = matches
+        .iter()
+        .map(|(_, path)| file_row(query, path))
+        .collect();
+    Ranked {
+        found: matches.into_iter().map(|(index, _)| index).collect(),
+        rows,
+    }
 }
 
 /// A file's row: its name, its folder dimmed after it, the typed letters marked in each.
@@ -123,14 +121,19 @@ pub(super) fn active(ctx: &Context, input: Id, draft: &str) -> Option<(usize, St
 }
 
 /// Takes the highlighted file on Enter or Tab. Returns whether the list is open.
-pub(super) fn keys(ctx: &Context, input: Id, draft: &mut String, files: &[String]) -> bool {
+pub(super) fn keys(ctx: &Context, input: Id, draft: &mut String, files: &Arc<[String]>) -> bool {
     let at = caret(ctx, input, draft);
     let Some((start, query)) = token(draft, at) else {
         return false;
     };
-    let ranked = ranked(ctx, input, files, &query);
-    let found = &ranked.found;
     let id = list_id(input);
+    if picker::dismissed(ctx, id, &query) {
+        return false;
+    }
+    let Some(ranked) = ranking::lookup(ctx, files, &query) else {
+        return picker::loading_keys(ctx, id, &query);
+    };
+    let found = &ranked.found;
     if let Some(label) = picker::keys(ctx, id, &query, found.len(), true)
         .and_then(|row| files.get(found[row]))
         .cloned()
@@ -147,7 +150,7 @@ pub(super) fn show(
     input: &Response,
     look: &Look,
     draft: &mut String,
-    files: Option<&[String]>,
+    files: Option<&Arc<[String]>>,
 ) {
     let ctx = &input.ctx;
     let at = caret(ctx, input.id, draft);
@@ -157,7 +160,10 @@ pub(super) fn show(
     if !input.has_focus() {
         return;
     }
-    let ranked = files.map(|files| ranked(ctx, input.id, files, &query));
+    if picker::dismissed(ctx, list_id(input.id), &query) {
+        return;
+    }
+    let ranked = files.and_then(|files| ranking::lookup(ctx, files, &query));
     let list = picker::List {
         id: list_id(input.id),
         query: &query,
@@ -179,7 +185,13 @@ mod tests {
     use super::{file_row, insert, keys, reference, set_caret, token};
     use egui::{Context, Event, Id, Key, Modifiers};
 
-    fn press(ctx: &Context, input: Id, draft: &mut String, files: &[String], key: Key) -> bool {
+    fn press(
+        ctx: &Context,
+        input: Id,
+        draft: &mut String,
+        files: &std::sync::Arc<[String]>,
+        key: Key,
+    ) -> bool {
         let raw = egui::RawInput {
             events: vec![Event::Key {
                 key,
@@ -215,7 +227,7 @@ mod tests {
     fn enter_in_an_open_at_list_takes_the_file_instead_of_sending() {
         let ctx = Context::default();
         let input = Id::unique("at-draft");
-        let files = ["README.md".to_owned(), "src/main.rs".to_owned()];
+        let files = ["README.md".to_owned(), "src/main.rs".to_owned()].into();
         let mut draft = "fix @mai".to_owned();
         set_caret(&ctx, input, 8);
         assert!(!press(&ctx, input, &mut draft, &files, Key::Enter));

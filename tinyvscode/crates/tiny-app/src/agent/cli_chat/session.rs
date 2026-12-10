@@ -2,7 +2,8 @@
 //! resume it), its turns, and what the running turn is doing right now.
 use std::time::Instant;
 
-use tiny_core::agent::cli::headless::{Credential, Event, Provider, Run, Usage};
+use tiny_core::agent::cli::headless::tally::Tally;
+use tiny_core::agent::cli::headless::{Credential, Event, Provider, Run};
 
 /// What the running turn shows while the person waits. A headless CLI streams no reasoning,
 /// only its output, so the wait itself is what the line describes.
@@ -53,8 +54,8 @@ pub(crate) struct Turn {
     pub steps: Vec<String>,
     pub outcome: Outcome,
     pub seconds: Option<u64>,
-    /// Tokens (and cost, where the CLI states one) the CLI reported for this turn.
-    pub usage: Option<Usage>,
+    /// Tokens (and cost, where the CLI states one) and the context gauge the CLI reported.
+    pub usage: Tally,
     /// The credential the CLI said it ran on, when it says.
     pub credential: Option<Credential>,
 }
@@ -69,6 +70,10 @@ pub(crate) struct Session {
     pub run: Option<Run>,
     pub phase: Phase,
     pub started: Option<Instant>,
+    /// Its saved conversation's id, once a turn finished ([`super::history`]).
+    pub history: Option<String>,
+    /// When its last turn started or its conversation was saved, in Unix seconds.
+    pub updated: u64,
 }
 
 impl Session {
@@ -82,6 +87,8 @@ impl Session {
             run: None,
             phase: Phase::Idle,
             started: None,
+            history: None,
+            updated: 0,
         }
     }
 
@@ -91,7 +98,7 @@ impl Session {
 
     /// Empty and idle: its provider can still change.
     pub(crate) fn fresh(&self) -> bool {
-        self.turns.is_empty() && self.resume.is_none() && !self.running()
+        self.turns.is_empty() && self.resume.is_none() && self.history.is_none() && !self.running()
     }
 
     /// The tab's title, at most `chars` long: the first line of its first prompt, or a new
@@ -113,13 +120,17 @@ impl Session {
     }
 
     pub(crate) fn begin(&mut self, prompt: String, run: Run) {
+        // A CLI that counts the whole conversation reports this turn as the change since the last.
+        let usage = Tally::after(self.turns.last().map(|turn| &turn.usage));
         self.turns.push(Turn {
             prompt,
+            usage,
             ..Turn::default()
         });
         self.run = Some(run);
         self.phase = Phase::Thinking;
         self.started = Some(Instant::now());
+        self.updated = super::history::now();
     }
 
     pub(crate) fn stop(&mut self) {
@@ -143,9 +154,8 @@ impl Session {
                 }
             }
             Event::Session(id) => self.resume = Some(id),
-            // One report per turn, or one per step (OpenCode): they add up.
-            Event::Usage(usage) => {
-                turn.usage = Some(turn.usage.map_or(usage, |sum| sum + usage));
+            event @ (Event::Usage(_) | Event::Window { .. }) => {
+                turn.usage.take(&event);
             }
             Event::Credential(credential) => turn.credential = Some(credential),
             Event::Detail(line) => {

@@ -162,6 +162,7 @@ fn run_loop(
     for round in 0..MAX_MODEL_REQUESTS {
         check_turn_budget(scope, state, round)?;
         let reply = send_round(scope, request, &mut live, state)?;
+        turn_usage::gauge(request, state);
         let sent = live.prefix.edits();
         let Some(batch) = wire.batch(&reply, round)? else {
             if paused(wire, &reply, round, live.body) {

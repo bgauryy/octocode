@@ -219,7 +219,7 @@ fn many_attachments_and_named_files_share_one_bounded_chip_row() {
             })
             .unwrap();
     }
-    app.files = vec!["src/main.rs".into()];
+    app.files = ["src/main.rs".into()].into();
     app.agent.acp.draft = "see @src/main.rs and @missing.rs".into();
     assert!(app.has_chips());
     let ctx = tiny_ui::typeface::test_context();

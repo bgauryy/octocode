@@ -61,7 +61,7 @@ CLI chat discovers Claude, Cursor, Antigravity and Codex; it does not use a Tiny
 
 ### `[agent.profiles.<id>]`
 
-Use **Settings → API Providers & Models** or **Installed CLIs** to create connections and save credentials. IDs contain 1–32 ASCII letters, digits, `_` or `-`. The fields belong to the selected kind; mixing CLI and API fields fails validation.
+Use **Settings → Providers** to sign in to a vendor CLI or open the vendor's API setup. **API Providers & Models** also accepts custom hosts and lists saved profiles. IDs contain 1–32 ASCII letters, digits, `_` or `-`. The fields belong to the selected kind; mixing CLI and API fields fails validation.
 
 | Fields | Use |
 |---|---|
@@ -102,7 +102,7 @@ Codex app-server profiles require an API key through `env` or `keychain`; they d
 
 ### `[cli_chat]`
 
-Set in **Settings → Installed CLIs**. Every key is optional.
+Set in **Settings → Providers**. Every key is optional.
 
 | Key | Default | Meaning |
 |---|---|---|

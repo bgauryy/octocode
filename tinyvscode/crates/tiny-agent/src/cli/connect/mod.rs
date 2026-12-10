@@ -203,6 +203,7 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
                 .or_else(|| p.models.first().cloned())
                 .context("Missing model ID")?,
             models: p.models.clone(),
+            model_windows: p.model_windows.clone(),
             personal_home: home.to_path_buf(),
         },
         key,

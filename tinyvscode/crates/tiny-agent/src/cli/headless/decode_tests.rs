@@ -205,7 +205,7 @@ fn each_cli_reports_the_turns_tokens_and_cost() {
         output::decode(&row.to_string())
             .into_iter()
             .find_map(|e| match e {
-                Event::Usage(usage) => Some(usage),
+                Event::Usage(report) => Some(report.usage),
                 _ => None,
             })
             .unwrap()
@@ -218,7 +218,8 @@ fn each_cli_reports_the_turns_tokens_and_cost() {
         claude,
         Usage {
             input: 1302,
-            cached: 1000,
+            cached: Some(1000),
+            cache_write: Some(300),
             output: 40,
             cost_usd: Some(0.0125)
         }
@@ -230,7 +231,8 @@ fn each_cli_reports_the_turns_tokens_and_cost() {
         codex,
         Usage {
             input: 2000,
-            cached: 1500,
+            cached: Some(1500),
+            cache_write: None,
             output: 7,
             cost_usd: None
         }
@@ -241,8 +243,10 @@ fn each_cli_reports_the_turns_tokens_and_cost() {
     assert_eq!(
         agy,
         Usage {
-            input: 900,
-            cached: 100,
+            // Antigravity reports the cached part beside `input_tokens`.
+            input: 1000,
+            cached: Some(100),
+            cache_write: None,
             output: 3,
             cost_usd: None
         }
@@ -259,7 +263,7 @@ fn cursor_tokens_claude_subagents_and_the_credential_are_read() {
     );
     assert!(
         cursor.iter().any(
-            |e| matches!(e, Event::Usage(u) if u.input == 500 && u.cached == 400 && u.output == 5)
+            |e| matches!(e, Event::Usage(r) if r.usage.input == 500 && r.usage.cached == Some(400) && r.usage.output == 5)
         ),
         "{cursor:?}"
     );
@@ -268,7 +272,7 @@ fn cursor_tokens_claude_subagents_and_the_credential_are_read() {
         "modelUsage":{"main":{"inputTokens":10,"cacheReadInputTokens":90,"cacheCreationInputTokens":0,"outputTokens":4},
                       "sub":{"inputTokens":20,"cacheReadInputTokens":0,"cacheCreationInputTokens":5,"outputTokens":6}}}),
     );
-    assert!(claude.iter().any(|e| matches!(e, Event::Usage(u) if u.input == 125 && u.cached == 90 && u.output == 10 && u.cost_usd == Some(0.5))), "{claude:?}");
+    assert!(claude.iter().any(|e| matches!(e, Event::Usage(r) if r.usage.input == 125 && r.usage.cached == Some(90) && r.usage.cache_write == Some(5) && r.usage.output == 10 && r.usage.cost_usd == Some(0.5))), "{claude:?}");
     let plan =
         first(json!({"type":"system","subtype":"init","apiKeySource":"none","session_id":"s"}));
     assert!(
@@ -318,14 +322,14 @@ fn opencode_lines_give_session_text_tool_and_step_usage() {
     let total = events
         .iter()
         .filter_map(|e| match e {
-            Event::Usage(u) => Some(*u),
+            Event::Usage(r) => Some(r.usage),
             _ => None,
         })
         .reduce(|a, b| a + b)
         .unwrap();
     assert_eq!(
         (total.input, total.cached, total.output),
-        (13503 + 1152 + 182 + 14592, 1152 + 14592, 70)
+        (13503 + 1152 + 182 + 14592, Some(1152 + 14592), 70)
     );
     assert!((total.cost_usd.unwrap() - 0.002).abs() < 1e-9);
     let failed = output::decode(&json!({"type":"error","sessionID":"ses_1","error":{"name":"ProviderAuthError","data":{"message":"sign in to OpenCode"}}}).to_string());

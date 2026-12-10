@@ -17,7 +17,7 @@ pub(super) enum Section {
 impl Section {
     pub(super) fn name(self) -> &'static str {
         match self {
-            Self::Cli => "Installed CLIs",
+            Self::Cli => "Providers",
             Self::Api => "API Providers & Models",
             Self::Mcp => "MCP Servers",
             Self::Credentials => "Credentials",
@@ -28,7 +28,7 @@ impl Section {
     /// One line under the section's title saying what it holds.
     pub(super) fn about(self) -> &'static str {
         match self {
-            Self::Cli => "Coding-agent command-line tools, each as a named profile.",
+            Self::Cli => "Connect a CLI account or set up a model API for Tiny Agent.",
             Self::Api => "Model providers reached over an API, and the models each offers.",
             Self::Mcp => "Tool servers that agent profiles may use.",
             Self::Credentials => "Keys and sign-ins used by agent profiles and MCP servers.",

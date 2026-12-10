@@ -52,7 +52,10 @@ impl App {
 
     /// The switch on the left of the row, then `actions` laid out from the right.
     pub(crate) fn chat_mode_row(&mut self, ui: &mut Ui, actions: impl FnOnce(&mut Self, &mut Ui)) {
-        let mut bar = toolbar::tab_row(ui, |ui| actions(self, ui));
+        let mut bar = toolbar::tab_row(ui, |ui| {
+            actions(self, ui);
+            self.sessions_toggle(ui);
+        });
         let current = self.chat_mode();
         let mut picked = None;
         for mode in [ChatMode::TinyAgent, ChatMode::Cli] {

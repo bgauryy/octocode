@@ -1,4 +1,4 @@
-use super::{Credential, Event, Usage};
+use super::{Credential, Event};
 use serde_json::Value;
 
 pub(super) fn decode(line: &str) -> Vec<Event> {
@@ -43,9 +43,7 @@ pub(super) fn decode(line: &str) -> Vec<Event> {
     if let Some(step) = activity(&v, kind) {
         events.push(Event::Activity(step));
     }
-    if let Some(usage) = usage(&v, kind) {
-        events.push(Event::Usage(usage));
-    }
+    events.extend(super::usage::events(&v, kind));
     if let Some(credential) = credential(&v) {
         events.push(Event::Credential(credential));
     }
@@ -53,78 +51,6 @@ pub(super) fn decode(line: &str) -> Vec<Event> {
         events.push(Event::Error(error));
     }
     events
-}
-
-/// The turn's totals from the event that closes it: Claude's `result` (input spread over its
-/// cache fields, plus `total_cost_usd`), Codex's `turn.completed` (OpenAI-style: `input`
-/// includes the cached part), Antigravity's `result`.
-fn usage(v: &Value, kind: &str) -> Option<Usage> {
-    let count = |value: &Value| value.as_u64().unwrap_or(0);
-    match kind {
-        // Claude: `modelUsage` sums every model the turn used, subagents included; `usage`
-        // covers the main loop only (code.claude.com/docs/en/agent-sdk/cost-tracking).
-        "result" if v["modelUsage"].is_object() => {
-            let models = v["modelUsage"].as_object()?.values();
-            let mut usage = Usage {
-                cost_usd: v["total_cost_usd"].as_f64(),
-                ..Usage::default()
-            };
-            for m in models {
-                let cached = count(&m["cacheReadInputTokens"]);
-                usage.input +=
-                    count(&m["inputTokens"]) + count(&m["cacheCreationInputTokens"]) + cached;
-                usage.cached += cached;
-                usage.output += count(&m["outputTokens"]);
-            }
-            Some(usage)
-        }
-        "result" if v["usage"].is_object() => {
-            let u = &v["usage"];
-            // Claude names its fields in snake_case, Cursor in camelCase; both report the
-            // cached part beside the rest of the prompt.
-            let field = |snake: &str, camel: &str| count(&u[snake]).max(count(&u[camel]));
-            let cached = field("cache_read_input_tokens", "cacheReadTokens");
-            Some(Usage {
-                input: field("input_tokens", "inputTokens")
-                    + field("cache_creation_input_tokens", "cacheWriteTokens")
-                    + cached,
-                cached,
-                output: field("output_tokens", "outputTokens"),
-                cost_usd: v["total_cost_usd"].as_f64(),
-            })
-        }
-        "result" if v["result"]["usage"].is_object() => {
-            let u = &v["result"]["usage"];
-            Some(Usage {
-                input: count(&u["input_tokens"]),
-                cached: count(&u["cache_read_tokens"]),
-                output: count(&u["output_tokens"]),
-                cost_usd: None,
-            })
-        }
-        // OpenCode: one `step_finish` per model step, each with that step's tokens (the cached
-        // part reported beside the rest) and cost; the session adds the steps up.
-        "step_finish" if v["part"]["tokens"].is_object() => {
-            let t = &v["part"]["tokens"];
-            let cached = count(&t["cache"]["read"]);
-            Some(Usage {
-                input: count(&t["input"]) + count(&t["cache"]["write"]) + cached,
-                cached,
-                output: count(&t["output"]) + count(&t["reasoning"]),
-                cost_usd: v["part"]["cost"].as_f64(),
-            })
-        }
-        "turn.completed" if v["usage"].is_object() => {
-            let u = &v["usage"];
-            Some(Usage {
-                input: count(&u["input_tokens"]),
-                cached: count(&u["cached_input_tokens"]),
-                output: count(&u["output_tokens"]),
-                cost_usd: None,
-            })
-        }
-        _ => None,
-    }
 }
 
 /// The credential named on Claude's or Cursor's init event (`apiKeySource`): Claude says

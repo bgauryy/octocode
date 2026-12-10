@@ -214,6 +214,10 @@ impl App {
             }),
             ack: false,
         });
+        if state == "sessions" {
+            self.show_sessions_demo();
+            return;
+        }
         if state == "overview" {
             overview::show(self);
             return;

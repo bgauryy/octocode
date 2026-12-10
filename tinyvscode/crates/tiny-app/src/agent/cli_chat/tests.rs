@@ -239,39 +239,85 @@ fn cli_sessions_get_the_enabled_mcp_servers_unless_turned_off() {
 
 mod scroll;
 
-/// The CLI's own token report ends the turn's footer: whole prompt, its cached part, output,
-/// and a cost only where the CLI states one.
+/// The CLI's own token report ends the turn's footer: whole prompt, its cache figures, output,
+/// and a cost only where the CLI states one; a Codex turn is the change since the last one.
 #[test]
 fn a_turns_footer_shows_the_tokens_and_cost_the_cli_reported() {
-    use tiny_core::agent::cli::headless::Usage;
+    use tiny_core::agent::cli::headless::tally::Span;
+    use tiny_core::agent::cli::headless::{Report, Scope, Usage};
     let mut session = running(Provider::Claude);
     let usage = Usage {
-        input: 12_540,
-        cached: 10_000,
-        output: 40,
+        input: 36_177,
+        cached: Some(14_527),
+        cache_write: Some(21_648),
+        output: 4,
         cost_usd: Some(0.0125),
     };
-    session.apply(Event::Usage(usage));
+    session.apply(Event::Usage(Report {
+        usage,
+        scope: Scope::Turn,
+        model: None,
+        id: None,
+    }));
     session.apply(Event::Finished {
         success: true,
         cancelled: false,
     });
-    assert_eq!(session.turns[0].usage, Some(usage));
-    assert_eq!(
-        super::view::usage_parts(usage, None),
-        ["12.5k in (10k cached)", "40 out", "≈$0.0125"]
-    );
+    assert_eq!(session.turns[0].usage.usage(), Some((usage, Span::Turn)));
+    let cached = [
+        "36.2k in",
+        "14.5k cached",
+        "21.6k cache write",
+        "2 uncached",
+        "4 out",
+        "40% hit",
+    ];
+    let mut priced = cached.to_vec();
+    priced.push("≈$0.0125");
+    assert_eq!(super::view::usage_parts(usage, Span::Turn, None), priced);
     let plain = Usage {
         input: 900,
-        cached: 0,
         output: 3,
-        cost_usd: None,
+        ..Usage::default()
     };
-    assert_eq!(super::view::usage_parts(plain, None), ["900 in", "3 out"]);
+    assert_eq!(
+        super::view::usage_parts(plain, Span::Turn, None),
+        ["900 in", "3 out"]
+    );
+    assert_eq!(
+        super::view::usage_parts(plain, Span::Session, None),
+        ["900 in this conversation", "3 out"]
+    );
     // A plan sign-in pays no per-token price: the CLI's estimate is left out.
     let sign_in = Some(tiny_core::agent::cli::headless::Credential::SignIn);
-    assert_eq!(
-        super::view::usage_parts(usage, sign_in),
-        ["12.5k in (10k cached)", "40 out"]
-    );
+    assert_eq!(super::view::usage_parts(usage, Span::Turn, sign_in), cached);
+}
+
+/// Codex counts the whole thread: the second turn of a conversation shows only its own tokens.
+#[test]
+fn a_codex_turn_is_the_change_of_the_threads_total() {
+    use tiny_core::agent::cli::headless::{Report, Scope, Usage};
+    let mut session = running(Provider::Codex);
+    let thread = |input| {
+        Event::Usage(Report {
+            usage: Usage {
+                input,
+                ..Usage::default()
+            },
+            scope: Scope::Session,
+            model: None,
+            id: None,
+        })
+    };
+    session.apply(thread(21_899));
+    session.finish();
+    // What `begin` starts the next turn with.
+    let usage = tiny_core::agent::cli::headless::tally::Tally::after(Some(&session.turns[0].usage));
+    session.turns.push(Turn {
+        prompt: "again".into(),
+        usage,
+        ..Turn::default()
+    });
+    session.apply(thread(43_888));
+    assert_eq!(session.turns[1].usage.usage().unwrap().0.input, 21_989);
 }

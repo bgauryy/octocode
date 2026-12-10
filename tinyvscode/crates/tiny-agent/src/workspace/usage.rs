@@ -75,7 +75,13 @@ impl ProviderRateLimit {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TurnUsage {
+    /// The window gauge: the last request's prompt against the window a source states.
     pub context: Option<ContextWindow>,
+    /// The last main-context request's whole prompt (cached and cache-written part included):
+    /// what occupies the window now, known even when no source states the window. Workers'
+    /// requests never set it, so [`Self::merge`] leaves it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<u64>,
     /// None when a vendor reports one turn aggregate without the number of underlying responses.
     pub responses: Option<u64>,
     pub input: Count,
@@ -102,6 +108,14 @@ pub struct ContextWindow {
 }
 
 impl TurnUsage {
+    /// An exact counter across all requests in this report (one for a vendor aggregate).
+    #[must_use]
+    pub fn exact(&self, count: Count) -> Option<u64> {
+        count
+            .tokens
+            .filter(|_| count.complete_reports == self.responses.unwrap_or(1))
+    }
+
     pub fn label(&self) -> String {
         let expected = self.responses.unwrap_or(1);
         if ![self.input, self.output, self.cache_read, self.cache_write]
@@ -180,6 +194,14 @@ impl TurnUsage {
         })
     }
 
+    /// The window gauge to show: the stated one, else the last prompt with no window.
+    #[must_use]
+    pub fn gauge(&self) -> Option<(u64, Option<u64>)> {
+        self.context
+            .map(|c| (c.used, Some(c.size)))
+            .or_else(|| self.last_prompt.map(|used| (used, None)))
+    }
+
     pub fn cache_metadata(&self) -> Option<Value> {
         let responses = self.responses?;
         (self.cache_read.tokens.is_some() || self.cache_write.tokens.is_some()).then(|| {
@@ -193,6 +215,8 @@ impl TurnUsage {
         })
     }
 
+    /// Adds `other`'s counters. The gauge (`context`, `last_prompt`) stays this usage's: a
+    /// subagent's prompt lives in its own window.
     pub fn merge(&mut self, other: &Self) {
         if let Some(r) = other.responses {
             self.responses = Some(self.responses.unwrap_or(0).saturating_add(r));

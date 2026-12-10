@@ -144,7 +144,7 @@ fn compact_section_chooser_keeps_the_clicked_section_on_the_next_frame() {
     let labels = frame(Vec::new());
     let chooser = labels
         .iter()
-        .filter(|(label, _)| label == "Installed CLIs")
+        .filter(|(label, _)| label == "Providers")
         .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
         .expect("painted chooser")
         .1;

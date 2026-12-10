@@ -43,17 +43,16 @@ pub fn wait_arc_in(ui: &Ui, rect: Rect, color: Color32) {
     let radius = side * 0.365;
     // A tapered trail makes the direction legible without pulsing the whole row.
     // More segments keep a small arc smooth at Retina scale.
+    let mut previous = rect.center() + Vec2::angled(phase) * radius;
     for segment in 0..32_u8 {
-        let start = f32::from(segment) / 32.0;
         let end = f32::from(segment + 1) / 32.0;
-        let point = |fraction: f32| {
-            let angle = phase + fraction * std::f32::consts::TAU * 0.75;
-            rect.center() + Vec2::angled(angle) * radius
-        };
+        let angle = phase + end * std::f32::consts::TAU * 0.75;
+        let next = rect.center() + Vec2::angled(angle) * radius;
         ui.painter().line_segment(
-            [point(start), point(end)],
+            [previous, next],
             Stroke::new(GLYPH_STROKE, color.gamma_multiply(0.25 + 0.75 * end)),
         );
+        previous = next;
     }
 }
 
@@ -112,22 +111,29 @@ fn band(width: f32, time: f64) -> (f32, f32) {
 /// far its text moves toward the highlight (`0` outside the band). The pieces touch on whole
 /// pixels and do not overlap, so every pixel of the label is painted once: text painted
 /// twice gets heavier, since its soft edges blend twice.
-fn sweep_pieces(origin: f32, xs: Rangef, time: f64, pixels_per_point: f32) -> Vec<(Rangef, f32)> {
+fn sweep_pieces(
+    origin: f32,
+    xs: Rangef,
+    time: f64,
+    pixels_per_point: f32,
+) -> impl Iterator<Item = (Rangef, f32)> {
     let (center, radius) = band(xs.span(), time);
     let step = 2.0 * radius / f32::from(STRIPS);
-    let edge = |strip: u8| {
+    let edge = move |strip: u8| {
         let x = origin + center - radius + f32::from(strip) * step;
         ((x * pixels_per_point).round() / pixels_per_point).clamp(xs.min, xs.max)
     };
-    let mut pieces = vec![(Rangef::new(xs.min, edge(0)), 0.0)];
-    for strip in 0..STRIPS {
+    let leading = (Rangef::new(xs.min, edge(0)), 0.0);
+    let trailing = (Rangef::new(edge(STRIPS), xs.max), 0.0);
+    let band = (0..STRIPS).map(move |strip| {
         let middle = (f32::from(strip) + 0.5) * step - radius;
         let strength = (1.0 - (middle / radius).abs()).powi(2);
-        pieces.push((Rangef::new(edge(strip), edge(strip + 1)), strength));
-    }
-    pieces.push((Rangef::new(edge(STRIPS), xs.max), 0.0));
-    pieces.retain(|(span, _)| span.span() > 0.0);
-    pieces
+        (Rangef::new(edge(strip), edge(strip + 1)), strength)
+    });
+    std::iter::once(leading)
+        .chain(band)
+        .chain(std::iter::once(trailing))
+        .filter(|(span, _)| span.span() > 0.0)
 }
 
 /// Paints one shaped line of text in `base`; while `moving`, a `highlight` band sweeps across
@@ -199,7 +205,7 @@ mod tests {
                 let mut brightest = 0.0_f32;
                 for frame in 0..=60_u8 {
                     let time = SWEEP_SECS * f64::from(frame) / 60.0;
-                    let pieces = sweep_pieces(xs.min, xs, time, pixels_per_point);
+                    let pieces: Vec<_> = sweep_pieces(xs.min, xs, time, pixels_per_point).collect();
                     let (first, last) = (pieces[0].0, pieces[pieces.len() - 1].0);
                     assert!((first.min - xs.min).abs() < f32::EPSILON, "{pieces:?}");
                     assert!((last.max - xs.max).abs() < f32::EPSILON, "{pieces:?}");

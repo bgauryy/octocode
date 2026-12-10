@@ -9,7 +9,7 @@ use url::Url;
 use super::{State, Wire, transport};
 
 mod window;
-pub(in crate::agent) use window::input_token_limit;
+pub(in crate::agent) use window::{input_token_limit, record};
 
 #[cfg(test)]
 mod tests;
@@ -99,7 +99,7 @@ fn list(wire: Wire, catalog: Catalog, base: &Url, secret: Option<&str>) -> Resul
                 if catalog == Catalog::Gemini
                     && let Some(limit) = entry["inputTokenLimit"].as_u64()
                 {
-                    window::record(base, id, limit);
+                    record(base, id, limit);
                 }
                 models.insert(id.to_owned());
             }

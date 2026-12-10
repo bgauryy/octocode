@@ -34,6 +34,23 @@ fn gateway(key: Option<&str>) -> CatalogProvider {
 }
 
 #[test]
+fn model_windows_are_scoped_to_the_catalog_model() {
+    let dir = scratch();
+    write_own(
+        dir.path(),
+        &json!({"work":{"baseUrl":"https://example.invalid/v1",
+        "api":"openai-completions","apiKey":"env:WORK_KEY","models":[
+            {"id":"long","contextWindow":200_000},{"id":"short","contextWindow":4096},
+            {"id":"missing"},{"id":"zero","contextWindow":0}]}}),
+    );
+    let settings = PersonalSettings::load(dir.path()).unwrap();
+    let limits = &settings.config.agent.profiles["work"].model_windows;
+    assert_eq!(limits.len(), 2);
+    assert_eq!(limits["long"], 200_000);
+    assert_eq!(limits["short"], 4096);
+}
+
+#[test]
 fn a_saved_provider_round_trips_through_the_file_without_a_key() {
     let dir = scratch();
     let mut settings = PersonalSettings::load(dir.path()).unwrap();

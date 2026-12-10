@@ -4,12 +4,14 @@
 mod acp;
 mod acp_auth;
 mod activity_label;
+mod all_sessions;
 mod changes;
-pub(crate) mod cli_chat;
 pub(crate) mod chat_plan;
+pub(crate) mod cli_chat;
 mod composer;
 pub(crate) mod connections;
 mod context_files;
+pub(crate) mod context_meter;
 #[cfg(any(test, feature = "scripted"))]
 mod demo;
 #[cfg(any(test, feature = "scripted"))]
@@ -67,6 +69,7 @@ pub(crate) struct Agent {
     #[cfg(any(test, feature = "scripted"))]
     design_lab: Option<design_lab::Lab>,
     pub(crate) cli_chat: cli_chat::CliChat,
+    pub(crate) all_sessions: all_sessions::AllSessions,
     listener: ListenerHandle,
     roots: Arc<RwLock<WorkspaceRoots>>,
     locks: FileLocks,

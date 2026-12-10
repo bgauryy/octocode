@@ -49,11 +49,7 @@ pub(in crate::agent) fn show(
             let mut clicks = actions::row(
                 ui,
                 theme,
-                |ui| {
-                    if let Some(activity) = &activity {
-                        activity.show(ui, theme.weak_text, theme.text);
-                    }
-                },
+                activity.as_ref(),
                 &actions::Row {
                     phase,
                     draft: if chat.queue.len() >= queue::MAX_QUEUED {
@@ -68,7 +64,8 @@ pub(in crate::agent) fn show(
                     starters: phase == AcpPhase::Idle && chat.draft.is_empty(),
                     meter: Some(crate::agent::acp::turn::ContextMeter {
                         used: 18_420,
-                        size: 64_000,
+                        size: Some(64_000),
+                        ..Default::default()
                     }),
                 },
             );

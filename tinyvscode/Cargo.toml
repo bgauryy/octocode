@@ -70,98 +70,12 @@ incremental = false
 debug = false
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
-# Favor size when compiling the application, workspace crates, and cold non-frame
-# dependencies. Keep hot rendering, text shaping, regex, and terminal engines at -Os.
-# Explicit stripping on the binary keeps local symbol names out of the linked release.
+# Keep local symbol names out of the linked application binary.
 [profile.release.package.tiny-app]
-opt-level = "z"
 strip = "symbols"
-
-[profile.release.package.tiny-agent]
-opt-level = "z"
-
-# Code that moved out of `tiny-app` keeps the size setting it was built with there.
-[profile.release.package.tiny-core]
-opt-level = "z"
-
-[profile.release.package.tiny-terminal]
-opt-level = "z"
-
-[profile.release.package.tiny-ui]
-opt-level = "z"
-
-[profile.release.package.tiny-config]
-opt-level = "z"
-
-[profile.release.package.tiny-git]
-opt-level = "z"
-
-[profile.release.package.tiny-plugin]
-opt-level = "z"
-
-[profile.release.package.tiny-search]
-opt-level = "z"
-
-[profile.release.package.tiny-lsp]
-opt-level = "z"
-
-[profile.release.package.tiny-ocr]
-opt-level = "z"
-
-# Cold external crates (startup/config/background workers only; never on 60-120 Hz UI frames).
-[profile.release.package.toml]
-opt-level = "z"
-
-[profile.release.package.toml_edit]
-opt-level = "z"
-
-[profile.release.package.toml_parser]
-opt-level = "z"
-
-[profile.release.package.toml_datetime]
-opt-level = "z"
-
-[profile.release.package.yaml-rust2]
-opt-level = "z"
-
-[profile.release.package.egui-mermaid]
-opt-level = "z"
-
-[profile.release.package.pulldown-cmark]
-opt-level = "z"
-
-[profile.release.package.wasmparser]
-opt-level = "z"
-
-[profile.release.package.redb]
-opt-level = "z"
-
-[profile.release.package.url]
-opt-level = "z"
-
-[profile.release.package.idna]
-opt-level = "z"
-
-[profile.release.package.zip]
-opt-level = "z"
-
-[profile.release.package.wry]
-opt-level = "z"
-
-[profile.release.package.accesskit_consumer]
-opt-level = "z"
-
-[profile.release.package.accesskit_macos]
-opt-level = "z"
-
-[profile.release.package.image]
-opt-level = "z"
-
-[profile.release.package.png]
-opt-level = "z"

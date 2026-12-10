@@ -12,6 +12,10 @@ pub struct CliCheckpoint {
     pub resume: Option<String>,
     pub draft: String,
     pub interrupted: bool,
+    /// The tab's saved conversation ([`super::CliHistoryEntry::id`]); its turns come back
+    /// from there.
+    #[serde(default)]
+    pub history: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -207,7 +207,7 @@ mod header;
 #[cfg(test)]
 mod history_tests;
 mod profiles;
-mod row;
+pub(in crate::agent) mod row;
 mod search;
 #[cfg(test)]
 mod tests;

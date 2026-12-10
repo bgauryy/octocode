@@ -168,7 +168,7 @@ pub(in crate::app) struct ParkedWorkspace {
     pub(in crate::app) tree_stale: bool,
     pub(in crate::app) tabs: Vec<Tab>,
     pub(in crate::app) active_tab: usize,
-    pub(in crate::app) files: Vec<String>,
+    pub(in crate::app) files: Arc<[String]>,
     pub(in crate::app) branches: Vec<String>,
     pub(in crate::app) lsp: super::servers::Servers,
     pub(in crate::app) diagnostics: BTreeMap<PathBuf, Arc<Vec<tiny_core::lsp::Diagnostic>>>,

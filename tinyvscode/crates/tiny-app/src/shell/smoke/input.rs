@@ -200,6 +200,21 @@ impl Smoke {
             && raw_input.viewport_id == ViewportId::ROOT
             && raw_input.viewport().visible() != Some(false)
         {
+            // Native hover can still arrive at a click-through window. Keep it from
+            // opening a tooltip or changing a motion measurement during a scripted run.
+            raw_input.events.retain(|event| {
+                !matches!(
+                    event,
+                    Event::PointerMoved(_)
+                        | Event::MouseMoved(_)
+                        | Event::PointerButton { .. }
+                        | Event::PointerGone
+                        | Event::MouseWheel { .. }
+                        | Event::Touch { .. }
+                        | Event::Zoom(_)
+                        | Event::Rotate(_)
+                )
+            });
             raw_input.focused = true;
             raw_input
                 .viewports

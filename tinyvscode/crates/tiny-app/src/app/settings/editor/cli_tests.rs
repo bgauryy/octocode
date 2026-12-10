@@ -1,4 +1,4 @@
-//! The CLIs found on this machine, on the Installed CLIs page.
+//! The CLIs found on this machine, on the Providers page.
 use std::path::PathBuf;
 
 use egui::{RawInput, Rect, pos2, vec2};

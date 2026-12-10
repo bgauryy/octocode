@@ -72,7 +72,7 @@ impl App {
         let trusted = !self.restricted && !self.workspace_spec.is_empty();
         let (workspace, home) = (self.root.clone(), self.home.clone());
         let slash = Slash::new(false, false, &workspace, &home);
-        let files = self.files.as_slice();
+        let files = &self.files;
         let catalog = self.agent.cli_chat.shown(&self.config.cli_chat.disabled);
         let discovering = self.agent.cli_chat.discovering();
         let session = self.agent.cli_chat.active_mut();

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use egui::{RichText, Ui};
 use tiny_core::agent::cli::headless::Provider;
-use tiny_core::config::CliChatConfig;
+use tiny_core::config::{ApiPreset, CliChatConfig};
 use tiny_ui::design;
 
 use super::layout;
@@ -65,6 +65,7 @@ impl Login {
 /// What the page saves for the CLIs.
 pub(super) enum CliEdit {
     Config(CliChatConfig),
+    Api(ApiPreset),
     /// An executable's API key to store, or `None` to forget it.
     Key(&'static str, Option<String>),
 }
@@ -98,56 +99,86 @@ impl DetectedClis {
         }
         let mut next = None;
         for (provider, path) in &self.found {
-            let name = tiny_ui::providers::cli_label(provider.name(), Some(provider.executable()));
-            let detail = path
-                .as_deref()
-                .map_or_else(|| missing(*provider), super::pi_import::home_relative);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(name.as_ref()).strong());
-                ui.label(RichText::new(detail).color(ui.visuals().weak_text_color()));
+            design::card(ui).show(ui, |ui| {
+                let name =
+                    tiny_ui::providers::cli_label(provider.name(), Some(provider.executable()));
+                let detail = path
+                    .as_deref()
+                    .map_or_else(|| missing(*provider), super::pi_import::home_relative);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(name.as_ref());
+                    if let Some(version) = self.accounts.version(*provider) {
+                        ui.weak(version);
+                    }
+                    ui.weak(detail);
+                });
+                if let Some(path) = path {
+                    let executable = provider.executable();
+                    let draft = self.keys.entry(executable).or_default();
+                    let account = super::cli_account::controls(
+                        ui,
+                        *provider,
+                        cli,
+                        draft,
+                        self.accounts.get(*provider),
+                    );
+                    match account {
+                        Some(super::cli_account::Account::Config(changed)) => {
+                            next = Some(CliEdit::Config(changed));
+                        }
+                        Some(super::cli_account::Account::Key(key)) => {
+                            next = Some(CliEdit::Key(executable, key));
+                        }
+                        Some(action) => {
+                            let login = if matches!(action, super::cli_account::Account::SignIn) {
+                                Login::In
+                            } else {
+                                Login::Out
+                            };
+                            self.login = Some((*provider, path.clone(), login));
+                            self.awaiting = true;
+                        }
+                        None => {}
+                    }
+                    if let Some(args) = args_field(ui, &mut self.args, *provider, cli) {
+                        let mut changed = match next.take() {
+                            Some(CliEdit::Config(config)) => config,
+                            edit => {
+                                next = edit;
+                                cli.clone()
+                            }
+                        };
+                        if args.is_empty() {
+                            changed.args.remove(executable);
+                        } else {
+                            changed.args.insert(executable.to_owned(), args);
+                        }
+                        if next.is_none() {
+                            next = Some(CliEdit::Config(changed));
+                        }
+                    }
+                }
+                let preset = match provider {
+                    Provider::Claude => Some(ApiPreset::ANTHROPIC),
+                    Provider::Codex => Some(ApiPreset::OPENAI),
+                    Provider::Antigravity => Some(ApiPreset::GEMINI),
+                    Provider::OpenCode => Some(ApiPreset::OPENCODE),
+                    Provider::Cursor => None,
+                };
+                if let Some(preset) = preset
+                    && api_button(ui, preset)
+                {
+                    next = Some(CliEdit::Api(preset));
+                }
             });
-            let Some(path) = path else {
-                ui.add_space(2.0 * design::UNIT);
-                continue;
-            };
-            let executable = provider.executable();
-            let draft = self.keys.entry(executable).or_default();
-            let state = self.accounts.get(*provider);
-            let drafts = &mut self.args;
-            // The CLI's controls sit under its name, so each CLI reads as one block.
-            let (account, args) = ui
-                .indent(("cli", executable), |ui| {
-                    let account = super::cli_account::controls(ui, *provider, cli, draft, state);
-                    (account, args_field(ui, drafts, *provider, cli))
-                })
-                .inner;
-            match account {
-                Some(super::cli_account::Account::Config(changed)) => {
-                    next = Some(CliEdit::Config(changed));
+        }
+        if !self.found.is_empty() {
+            design::card(ui).show(ui, |ui| {
+                ui.strong(format!("{}  xAI", tiny_ui::providers::XAI));
+                if api_button(ui, ApiPreset::XAI) {
+                    next = Some(CliEdit::Api(ApiPreset::XAI));
                 }
-                Some(super::cli_account::Account::Key(key)) => {
-                    next = Some(CliEdit::Key(executable, key));
-                }
-                Some(super::cli_account::Account::SignIn) => {
-                    self.login = Some((*provider, path.clone(), Login::In));
-                    self.awaiting = true;
-                }
-                Some(super::cli_account::Account::SignOut) => {
-                    self.login = Some((*provider, path.clone(), Login::Out));
-                    self.awaiting = true;
-                }
-                None => {}
-            }
-            if let Some(args) = args {
-                let mut changed = cli.clone();
-                if args.is_empty() {
-                    changed.args.remove(executable);
-                } else {
-                    changed.args.insert(executable.to_owned(), args);
-                }
-                next = Some(CliEdit::Config(changed));
-            }
-            ui.add_space(2.0 * design::UNIT);
+            });
         }
         next
     }
@@ -166,6 +197,10 @@ impl DetectedClis {
             self.accounts.check(ui.ctx(), &self.found);
         }
     }
+}
+
+fn api_button(ui: &mut Ui, preset: ApiPreset) -> bool {
+    design::button(ui, &format!("Set up {} API", preset.label)).clicked()
 }
 
 /// The detail of a CLI not found: the vendor's install command where it is known.

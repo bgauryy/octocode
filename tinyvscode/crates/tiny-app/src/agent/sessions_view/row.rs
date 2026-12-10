@@ -186,7 +186,12 @@ fn row_button(
     response
 }
 
-fn archive_button(ui: &mut Ui, action: &str, title: &str, restore: bool) -> Response {
+pub(in crate::agent) fn archive_button(
+    ui: &mut Ui,
+    action: &str,
+    title: &str,
+    restore: bool,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(7.0, 7.0) * design::UNIT, Sense::click());
     let label = format!("{action}: {title}");
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));

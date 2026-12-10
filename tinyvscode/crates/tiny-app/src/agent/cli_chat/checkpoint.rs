@@ -10,6 +10,7 @@ impl CliChat {
                 resume: session.resume.clone(),
                 draft: session.draft.clone(),
                 interrupted: session.running(),
+                history: session.history.clone(),
             })
             .collect()
     }
@@ -24,6 +25,7 @@ impl CliChat {
                 self.next_id += 1;
                 session.resume = saved.resume;
                 session.draft = saved.draft;
+                session.history = saved.history;
                 Some(session)
             })
             .collect();

@@ -112,6 +112,27 @@ fn draft_grows_with_wrapped_lines_without_moving_actions_on_the_first_letter() {
 }
 
 #[test]
+fn a_fresh_catalog_chat_paints_the_meter_before_the_first_request() {
+    let home = super::super::tests::tmp_dir();
+    let root = super::super::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let profile = tiny_core::config::AgentProfile {
+        kind: AgentKind::Api,
+        models: vec!["chat".into()],
+        model_windows: [("chat".into(), 200_000)].into(),
+        ..Default::default()
+    };
+    app.config.agent.profiles.insert("gateway".into(), profile);
+    app.config.agent.default_profile = Some("gateway".into());
+    let ctx = tiny_ui::typeface::test_context();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.draw_acp_composer(ui, egui::Id::NULL.with("empty-chat"));
+    })
+    .drop_without_applying_deltas();
+    assert!(button_rect(&ctx, "Context meter").is_some());
+}
+
+#[test]
 fn the_context_meter_sits_left_of_send_and_a_click_offers_compact() {
     let home = super::super::tests::tmp_dir();
     let root = super::super::tests::tmp_dir();
@@ -267,7 +288,7 @@ fn busy_draft_names_its_queue_action_and_keeps_stop_independent() {
             actions::row(
                 ui,
                 &colors,
-                |_| {},
+                None,
                 &actions::Row {
                     phase,
                     draft: actions::Draft::Sendable,

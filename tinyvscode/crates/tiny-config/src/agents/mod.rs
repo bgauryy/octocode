@@ -111,6 +111,9 @@ pub struct AgentProfile {
     pub credential_ref: Option<String>,
     pub api_key_env: Option<String>,
     pub models: Vec<String>,
+    /// Per-model context windows advertised by the linked catalog, read together with its model IDs.
+    #[serde(skip)]
+    pub model_windows: std::collections::BTreeMap<String, u64>,
     pub mcp_servers: Vec<String>,
     pub default_model: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

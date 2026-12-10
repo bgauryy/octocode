@@ -1,5 +1,7 @@
 //! Codex publishes cumulative thread totals plus one last-response breakdown. Establish the
 //! turn baseline once so repeated notifications and older turns cannot inflate the receipt.
+//! The last response's `inputTokens` (cached part included) against `modelContextWindow` is the
+//! window gauge.
 use super::{Bridge, Output, To, fail, reply};
 use crate::usage::{Count, TurnUsage};
 use serde_json::{Value, json};
@@ -24,6 +26,8 @@ pub(super) struct Meter {
     baseline: Totals,
     known_start: [bool; 4],
     latest: Option<Totals>,
+    /// The last response's prompt and the window Codex states.
+    gauge: (Option<u64>, Option<u64>),
 }
 impl Meter {
     pub(super) fn new(baseline: Option<Totals>) -> Self {
@@ -32,6 +36,7 @@ impl Meter {
             known_start: baseline.0.map(|n| n.is_some()),
             baseline,
             latest: None,
+            gauge: (None, None),
         }
     }
     pub(super) fn observe(&mut self, notification: &Value) {
@@ -39,6 +44,14 @@ impl Meter {
         let last = Totals::parse(&notification["last"]);
         if !totals.0.iter().any(Option::is_some) {
             return;
+        }
+        if let Some(used) = last.0[0] {
+            self.gauge = (
+                Some(used),
+                notification["modelContextWindow"]
+                    .as_u64()
+                    .filter(|size| *size > 0),
+            );
         }
         for (i, base) in self.baseline.0.iter_mut().enumerate() {
             // A resumed thread may have a long lifetime. The first observed response
@@ -78,6 +91,12 @@ impl Meter {
             cache_read,
             cache_write,
             partial_turn: partial,
+            last_prompt: self.gauge.0,
+            context: self
+                .gauge
+                .0
+                .zip(self.gauge.1)
+                .map(|(used, size)| crate::usage::ContextWindow { used, size }),
             ..Default::default()
         })
     }
@@ -142,6 +161,8 @@ mod tests {
         assert_eq!(r.input.tokens, Some(30));
         assert!(r.label().contains("≥30 in · ≥15 out"));
         assert_eq!(r.cache_write.tokens, None);
+        // The gauge is the last response, not the turn: 20 of no stated window.
+        assert_eq!(r.gauge(), Some((20, None)));
         let mut next = Meter::new(resumed.latest);
         next.observe(&event(170, 40));
         assert!(
@@ -150,6 +171,11 @@ mod tests {
                 .label()
                 .contains("40 in · 20 out · 0 cache read")
         );
+        let mut sized = event(200, 48);
+        sized["modelContextWindow"] = json!(200);
+        next.observe(&sized);
+        let gauge = next.report(false).unwrap();
+        assert_eq!(gauge.gauge(), Some((48, Some(200))));
         next.observe(&event(15, 6)); // upstream counter reset
         assert!(next.report(true).unwrap().label().contains("≥6 in"));
     }

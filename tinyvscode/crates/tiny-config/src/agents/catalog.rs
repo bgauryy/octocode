@@ -125,6 +125,16 @@ pub(super) fn link(
     binding.update([0]);
     binding.update(provider_id.as_bytes());
     profile.pi_source_id = Some(hex::encode(binding.finalize()));
+    if let Some(models) = provider["models"].as_array() {
+        for model in models {
+            if let (Some(id), Some(size)) = (model["id"].as_str(), model["contextWindow"].as_u64())
+                && size > 0
+                && profile.models.iter().any(|m| m == id)
+            {
+                profile.model_windows.entry(id.to_owned()).or_insert(size);
+            }
+        }
+    }
     profile.catalog = Some(CatalogLink {
         source,
         provider: provider_id.to_owned(),

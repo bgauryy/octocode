@@ -4,9 +4,10 @@ pub(crate) mod accounts;
 mod checkpoint;
 mod composer;
 mod discovery;
+mod history;
 mod mcp;
-mod session;
-mod strip;
+pub(crate) mod session;
+pub(crate) mod strip;
 mod view;
 use std::{
     path::PathBuf,
@@ -17,6 +18,7 @@ use std::{
 };
 use tiny_core::agent::cli::headless::Provider;
 
+pub(crate) use history::History;
 pub(crate) use session::{Outcome, Session};
 
 type Catalog = Vec<(Provider, Option<PathBuf>)>;
@@ -33,6 +35,8 @@ pub(crate) struct CliChat {
     poll_cursor: usize,
     discovery: Option<Receiver<Catalog>>,
     pub focus: bool,
+    /// The workspace folder's saved conversations, once a store is attached.
+    pub history: Option<History>,
 }
 impl Default for CliChat {
     fn default() -> Self {
@@ -45,6 +49,7 @@ impl Default for CliChat {
             poll_cursor: 0,
             discovery: None,
             focus: false,
+            history: None,
         }
     }
 }
@@ -171,6 +176,7 @@ impl CliChat {
     /// Fair, count-bounded drain shared by visible and hidden workspace schedulers.
     pub fn poll_slice(&mut self, ctx: &egui::Context, limit: usize) -> (usize, bool) {
         self.poll_discovery();
+        self.poll_history();
         let mut processed = 0;
         let mut empty = 0;
         while processed < limit && empty < self.sessions.len() {
@@ -180,12 +186,15 @@ impl CliChat {
             let event = session.run.as_ref().map(|run| run.events.try_recv());
             match event {
                 Some(Ok(event)) => {
-                    session.apply(event);
+                    if session.apply(event) {
+                        self.record(index);
+                    }
                     processed += 1;
                     empty = 0;
                 }
                 Some(Err(mpsc::TryRecvError::Disconnected)) => {
                     session.finish();
+                    self.record(index);
                     processed += 1;
                     empty = 0;
                 }

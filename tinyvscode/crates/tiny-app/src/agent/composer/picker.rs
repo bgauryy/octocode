@@ -1,9 +1,7 @@
 //! The list that opens above the chat composer for `/` and `@`: arrow keys move the
 //! highlight, Enter or Tab take the highlighted row, Escape closes it until the query
 //! changes. At most [`ROWS`] rows show at once, virtualized, and the list snaps open. Its
-//! rows ([`row`]) are ranked once per query ([`cached`]), not on every frame.
-use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+//! rows ([`row`]) come from the file or skill picker.
 
 use egui::{Context, Id, Key, Popup, RectAlign, Response, Ui};
 use tiny_ui::design::{self, motion};
@@ -55,6 +53,26 @@ pub(super) fn highlighted(ctx: &Context, id: Id, query: &str, count: usize) -> O
     (count > 0 && !cursor.dismissed).then(|| cursor.row.unwrap_or(0).min(count - 1))
 }
 
+/// An unfinished ranking owns the list's keys. Escape dismisses it and explicit
+/// Cmd/Ctrl+Enter remains available to send the draft.
+pub(super) fn loading_keys(ctx: &Context, id: Id, query: &str) -> bool {
+    let mut cursor = load(ctx, id, query);
+    if cursor.dismissed {
+        return false;
+    }
+    ctx.input_mut(|input| {
+        if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
+            cursor.dismissed = true;
+        }
+        for key in [Key::Enter, Key::Tab, Key::ArrowDown, Key::ArrowUp] {
+            tiny_ui::input::take_key(input, egui::Modifiers::NONE, key);
+        }
+    });
+    let open = !cursor.dismissed;
+    ctx.data_mut(|data| data.insert_temp(id, cursor));
+    open
+}
+
 /// Reads the list's keys before the text field sees them. Returns the row Enter or Tab took.
 /// `takes_enter` says whether Enter on the unmoved highlight takes it: a row that would
 /// leave the draft as it is lets Enter send instead.
@@ -94,28 +112,6 @@ pub(super) fn keys(
 /// Keeps the open animation's state while no list is open, so the next one snaps open.
 pub(super) fn closed(ui: &Ui, id: Id) {
     motion::ease(ui, id.with("open"), false, motion::SNAP);
-}
-
-/// The value `build` makes for `key`, kept in the list's memory until the key changes: a
-/// ranking is made once per query and source, not on every frame.
-pub(super) fn cached<T: Send + Sync + 'static>(
-    ctx: &Context,
-    id: Id,
-    key: impl Hash,
-    build: impl FnOnce() -> T,
-) -> Arc<T> {
-    let mut hasher = std::hash::DefaultHasher::new();
-    key.hash(&mut hasher);
-    let key = hasher.finish();
-    let id = id.with("ranked");
-    if let Some((kept, value)) = ctx.data(|data| data.get_temp::<(u64, Arc<T>)>(id))
-        && kept == key
-    {
-        return value;
-    }
-    let value = Arc::new(build());
-    ctx.data_mut(|data| data.insert_temp(id, (key, Arc::clone(&value))));
-    value
 }
 
 /// The height of `count` rows, at most [`ROWS`] of them.
@@ -293,23 +289,5 @@ mod tests {
             rows_height(40) <= rows_height(ROWS),
             "at most ROWS rows show"
         );
-    }
-
-    #[test]
-    fn a_ranking_is_made_once_per_key() {
-        let ctx = Context::default();
-        let id = Id::unique("cached-ranking");
-        let mut made = 0;
-        let mut rank = |key: &str| {
-            cached(&ctx, id, key, || {
-                made += 1;
-                key.len()
-            })
-        };
-        let first = rank("ab");
-        let again = rank("ab");
-        assert!(Arc::ptr_eq(&first, &again));
-        assert_eq!(*rank("abc"), 3);
-        assert_eq!(made, 2, "the same key does not rank again");
     }
 }

@@ -4,8 +4,8 @@
 //! reference to it.
 use egui::Ui;
 use tiny_core::config::{
-    AgentKind, AgentProfile, ApiWire, AuthKind, CatalogKey, CatalogMove, CatalogProvider,
-    CatalogSource, Config, PersonalSettings,
+    AgentKind, AgentProfile, ApiPreset, ApiWire, AuthKind, CatalogKey, CatalogMove,
+    CatalogProvider, CatalogSource, Config, PersonalSettings,
 };
 use tiny_ui::design;
 
@@ -48,6 +48,27 @@ impl Default for CatalogForm {
             remove: false,
         }
     }
+}
+
+/// Opens an existing provider on this host, or a new catalog entry with its protocol selected.
+pub(super) fn for_preset(settings: &PersonalSettings, preset: ApiPreset) -> Form {
+    if let Some((id, profile)) = settings
+        .config
+        .agent
+        .profiles
+        .iter()
+        .find(|(_, profile)| ApiPreset::of(profile) == Some(preset))
+    {
+        return Form::saved_profile(settings, id, profile);
+    }
+    let mut entry = CatalogForm::default();
+    preset.apply(&mut entry.spec);
+    if !settings.config.agent.profiles.contains_key(preset.id)
+        && settings.catalog_provider(preset.id).is_none()
+    {
+        preset.id.clone_into(&mut entry.id);
+    }
+    Form::Catalog(Box::new(entry))
 }
 
 impl CatalogForm {

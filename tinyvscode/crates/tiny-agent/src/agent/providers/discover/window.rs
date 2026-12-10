@@ -23,7 +23,7 @@ fn key(base: &Url, model: &str) -> Key {
     )
 }
 
-pub(super) fn record(base: &Url, model: &str, limit: u64) {
+pub(in crate::agent) fn record(base: &Url, model: &str, limit: u64) {
     if limit > 0 {
         LIMITS
             .lock()

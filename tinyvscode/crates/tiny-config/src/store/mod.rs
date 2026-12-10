@@ -1,8 +1,11 @@
 //! Local `redb` state store shared across windows (`ConcurrencyMode::MultiWriter`).
 
 mod checkpoint;
+mod cli_history;
 mod plugins;
 pub use checkpoint::{CliCheckpoint, EditorCheckpoint};
+use cli_history::CLI_HISTORY;
+pub use cli_history::{CliHistoryEntry, CliHistoryTurn, MAX_CLI_HISTORY};
 mod recent;
 mod terminals;
 #[cfg(test)]
@@ -162,7 +165,8 @@ fn all_tables_exist(db: &Database) -> Result<bool, redb::Error> {
         && has_table(&read, PLUGIN_GRANTS)?
         && has_table(&read, CHOICES)?
         && has_table(&read, TERMINAL_STATE)?
-        && has_table(&read, RECENT)?)
+        && has_table(&read, RECENT)?
+        && has_table(&read, CLI_HISTORY)?)
 }
 
 fn aside_path(home: &Path) -> PathBuf {
@@ -220,6 +224,7 @@ impl Store {
             write.open_table(CHOICES)?;
             write.open_table(TERMINAL_STATE)?;
             write.open_table(RECENT)?;
+            write.open_table(CLI_HISTORY)?;
             write.commit()?;
         }
         Ok(Self { db })

@@ -11,6 +11,10 @@ use std::path::PathBuf;
 
 impl App {
     pub(super) fn cli_session_strip(&mut self, ui: &mut Ui) {
+        self.attach_cli_history();
+        if self.agent.all_sessions.open {
+            return;
+        }
         let catalog = self.agent.cli_chat.shown(&self.config.cli_chat.disabled);
         let discovering = self.agent.cli_chat.discovering();
         let mut bar = toolbar::tab_row(ui, |ui| {
@@ -87,7 +91,7 @@ impl App {
 
 /// The CLIs as menu rows, the missing ones disabled with how to get them. Returns the one
 /// clicked. `current` marks the chosen row.
-pub(super) fn provider_choices(
+pub(crate) fn provider_choices(
     ui: &mut Ui,
     catalog: &[(Provider, Option<PathBuf>)],
     discovering: bool,

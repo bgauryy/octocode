@@ -72,6 +72,9 @@ impl Usage {
             }
         };
         self.responses = Some(self.responses.unwrap_or(0) + 1);
+        if input.1 && input.0.is_some() {
+            self.last_prompt = input.0;
+        }
         self.input.add(input.0, input.1);
         self.output.add(output.0, output.1);
         self.cache_read.add(read, true);
@@ -133,6 +136,9 @@ mod tests {
         );
         usage.observe(Wire::OpenAiChat, &json!({}));
         assert_eq!(usage.input.tokens, Some(140));
+        // The gauge is the last reported prompt, never the turn's sum: Gemini's 30.
+        assert_eq!(usage.last_prompt, Some(30));
+        assert_eq!(usage.gauge(), Some((30, None)));
         assert_eq!(usage.output.tokens, Some(25));
         assert_eq!(usage.cache_read.tokens, Some(40));
         assert_eq!(usage.cache_write.tokens, Some(3));
@@ -159,6 +165,7 @@ mod tests {
             &json!({"usage":{"input_tokens":3,"output_tokens":0}}),
         );
         assert_eq!(usage.input.complete_reports, 0);
+        assert!(usage.last_prompt.is_none());
         assert_eq!(usage.input.tokens, Some(3));
         assert!(usage.label().contains("≥3 in · 0 out · — cache read"));
     }

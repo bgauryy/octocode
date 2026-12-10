@@ -76,6 +76,7 @@ pub struct HarnessConfig {
     pub http_servers: Vec<String>,
     pub default_model: String,
     pub models: Vec<String>,
+    pub model_windows: BTreeMap<String, u64>,
     pub personal_home: PathBuf,
 }
 
@@ -258,6 +259,10 @@ pub fn serve(
         secret.as_deref(),
         revalidate,
     )?;
+    let base = super::providers::transport::base_url(&base_url)?;
+    for (model, size) in &harness.model_windows {
+        super::providers::discover::record(&base, model, *size);
+    }
     let (tx, rx) = sync_channel(1);
     let workspace_connector = std::env::var_os(crate::socket::SOCKET_ENV)
         .map(PathBuf::from)

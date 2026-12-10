@@ -191,7 +191,7 @@ fn cli_composer_keeps_an_accessible_name_after_typing() {
 fn enter_in_an_open_at_list_takes_the_file_and_the_next_enter_sends() {
     let ctx = egui::Context::default();
     let id = egui::Id::unique("cli-at-list");
-    let files = ["README.md".to_owned(), "src/main.rs".to_owned()];
+    let files = ["README.md".to_owned(), "src/main.rs".to_owned()].into();
     let slash = Slash::new(
         false,
         false,

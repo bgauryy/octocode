@@ -112,12 +112,13 @@ fn isolated_audits_deliver_synthetic_input_without_taking_native_focus() {
     smoke.queue_input(&ctx, "click-at:20,20").unwrap().unwrap();
     let mut input = RawInput {
         focused: false,
+        events: vec![Event::PointerMoved(egui::pos2(99.0, 99.0))],
         ..RawInput::default()
     };
     smoke.inject(&ctx, &mut input);
     assert!(
-        !input.events.is_empty(),
-        "isolated screenshots must exercise clicks"
+        input.events == [Event::PointerMoved(egui::pos2(20.0, 20.0))],
+        "only the scripted pointer may hover or click controls"
     );
     assert!(input.focused, "egui must accept the synthetic frame");
     let mut hidden = script();

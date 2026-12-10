@@ -2,11 +2,11 @@
 //! [`Themes`] selection. Pure color math and [`Theme`] rendering live in `tiny_ui::theme`.
 
 mod catalog;
+#[cfg(test)]
+mod example_tests;
 pub(crate) mod install;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod example_tests;
 mod toml_file;
 mod vscode;
 

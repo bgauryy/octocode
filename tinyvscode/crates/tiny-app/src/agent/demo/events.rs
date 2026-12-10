@@ -233,6 +233,9 @@ pub(super) fn live_usage() -> AcpEvent {
             output_tokens: Some(2_100),
             cache_read_tokens: Some(12_400),
             active_subagents: 2,
+            // The gauge is the last request's prompt, not the turn's 16k sum.
+            context_used: Some(9_800),
+            context_size: Some(200_000),
             ..tiny_core::agent::acp::LiveUsage::default()
         },
     }

@@ -38,7 +38,7 @@ pub(super) struct Clicks {
 pub(super) fn row(
     ui: &mut Ui,
     colors: &theme::Theme,
-    caption: impl FnOnce(&mut Ui),
+    activity: Option<&crate::agent::activity_label::Activity<'_>>,
     spec: &Row<'_>,
 ) -> Clicks {
     ui.allocate_ui_with_layout(
@@ -50,17 +50,42 @@ pub(super) fn row(
             let send = send_button(ui, colors, spec, narrow).clicked();
             let running = matches!(spec.phase, AcpPhase::Busy | AcpPhase::Cancelling);
             let stop = running && stop_button(ui, colors, spec.phase).clicked();
+            let caption_width = activity.map_or(0.0, |a| a.width(ui));
+            let context_width = if spec.phase == AcpPhase::Cancelling {
+                design::label_galley(
+                    ui,
+                    "Disconnect",
+                    design::STATUS_TEXT,
+                    colors.text,
+                    f32::INFINITY,
+                )
+                .size()
+                .x + 2.0 * ui.spacing().button_padding.x
+            } else if spec.allow_file {
+                design::ICON_BUTTON
+            } else {
+                0.0
+            };
+            let meter_width =
+                ui.available_width() - caption_width - context_width - 2.0 * design::UNIT;
             let compact = spec
                 .meter
-                .is_some_and(|meter| meter_control(ui, colors, meter))
+                .is_some_and(|meter| meter_control(ui, colors, meter, meter_width))
                 .then_some("/compact ");
             let starters = spec.starters && ui.available_width() >= 300.0;
             let (context, skills) = ui
                 .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let context = context_control(ui, spec, starters);
+                    let context = context_control(
+                        ui,
+                        spec,
+                        starters,
+                        caption_width + context_width + design::UNIT,
+                    );
                     let skills = starters
                         && word(ui, "/skills", "Choose a skill for this message").clicked();
-                    caption(ui);
+                    if let Some(activity) = activity {
+                        activity.show(ui, colors.weak_text, colors.text);
+                    }
                     (context, skills)
                 })
                 .inner;
@@ -75,44 +100,31 @@ pub(super) fn row(
     .inner
 }
 
-/// The ring beside Send: how full the context window is. A click offers `/compact`.
+/// The gauge beside Send: the last request's prompt against the window (`48.2k / 200k`). A
+/// click offers `/compact`.
 fn meter_control(
     ui: &mut Ui,
     colors: &theme::Theme,
     meter: crate::agent::acp::turn::ContextMeter,
+    width: f32,
 ) -> bool {
-    let share = meter.fill();
-    let tip = format!(
-        "Context · {} of {} tokens ({:.0}%) · click to compact",
-        grouped(meter.used),
-        grouped(meter.size),
-        share * 100.0
-    );
-    let tones = (colors.weak_text, colors.modified, colors.removed);
-    let used = super::super::transcript::footer::tokens(meter.used);
-    let shown = design::context_meter(ui, share, &used, tones, &tip);
+    let tip = format!("{}\nClick to compact", meter.tooltip());
+    let shown =
+        crate::agent::context_meter::show(ui, colors, (meter.used, meter.size), width, &tip);
     let response = ui.interact(shown.rect, shown.id.with("compact"), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     publish_button(ui.ctx(), "Context meter", response.rect);
     response.clicked()
 }
 
-/// `150000` as `150,000`.
-fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
-fn context_control(ui: &mut Ui, spec: &Row<'_>, starters: bool) -> Option<egui::Response> {
+fn context_control(
+    ui: &mut Ui,
+    spec: &Row<'_>,
+    starters: bool,
+    left_width: f32,
+) -> Option<egui::Response> {
     if spec.phase == AcpPhase::Cancelling {
-        let label = if ui.available_width() < 120.0 {
+        let label = if ui.available_width() < left_width {
             icons::CLOSE
         } else {
             "Disconnect"

@@ -273,7 +273,7 @@ impl App {
             tree_stale: false,
             tabs: Vec::new(),
             active_tab: 0,
-            files: Vec::new(),
+            files: Arc::default(),
             branches: Vec::new(),
             theme_list: Vec::new(),
             picker_themes: Vec::new(),

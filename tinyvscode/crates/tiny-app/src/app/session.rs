@@ -112,6 +112,7 @@ impl App {
         self.agent
             .cli_chat
             .restore(session.cli_chats, session.active_cli);
+        self.attach_cli_history();
         self.restore_editors = session.editors;
         self.show_sidebar = session.show_sidebar;
         self.split = session.split;

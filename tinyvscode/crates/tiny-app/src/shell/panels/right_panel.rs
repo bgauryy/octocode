@@ -182,10 +182,12 @@ impl App {
         ui.painter()
             .hline(rect.x_range(), ui.cursor().top(), design::line(ui));
 
-        if showing_agent && self.tiny_agent_needs_setup() {
-            self.tiny_agent_setup(ui);
-        }
-        if showing_agent || plugin_tabs.is_empty() {
+        if showing_agent && self.all_sessions_panel(ui) {
+            // The Sessions list stands in for the chat.
+        } else if showing_agent || plugin_tabs.is_empty() {
+            if showing_agent && self.tiny_agent_needs_setup() {
+                self.tiny_agent_setup(ui);
+            }
             match self.agent.tab {
                 AgentTab::Activity => self.agent_activity_body(ui),
                 AgentTab::Chat => self.agent_chat_body(ui),

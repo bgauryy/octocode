@@ -155,6 +155,9 @@ pub struct LiveUsage {
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub active_subagents: u64,
+    /// The last request's whole prompt, and the window when a source states it.
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
 }
 
 pub(super) fn live_usage(update: &Value) -> LiveUsage {
@@ -170,5 +173,7 @@ pub(super) fn live_usage(update: &Value) -> LiveUsage {
         cache_read_tokens: update["cacheReadTokens"].as_u64(),
         cache_write_tokens: update["cacheWriteTokens"].as_u64(),
         active_subagents: update["activeSubagents"].as_u64().unwrap_or(0),
+        context_used: update["contextUsed"].as_u64(),
+        context_size: update["contextSize"].as_u64().filter(|size| *size > 0),
     }
 }

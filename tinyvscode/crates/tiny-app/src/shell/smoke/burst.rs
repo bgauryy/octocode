@@ -1,7 +1,8 @@
 //! The pictures of a run: one, or a burst a moment apart (`TINYEDITOR_SMOKE_FRAMES`) of a
 //! window whose motion is left on (`TINYEDITOR_SMOKE_MOTION`), and the count of frames that
-//! window drew by itself before them.
+//! window drew by itself before them, and what asked for those frames.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -30,6 +31,9 @@ pub(super) struct Pictures {
     written: Arc<AtomicU32>,
     /// The frame the watch began on, and when.
     watching: Option<(u64, Instant)>,
+    /// The places in the code that asked for the watched frames (`file:line`), and in how
+    /// many frames each asked.
+    causes: BTreeMap<String, u32>,
 }
 
 impl Pictures {
@@ -44,6 +48,7 @@ impl Pictures {
             asked_at: None,
             written: Arc::default(),
             watching: None,
+            causes: BTreeMap::new(),
         }
     }
 
@@ -68,13 +73,15 @@ impl Pictures {
             return true;
         };
         if since.elapsed() < WATCH {
+            tally(&mut self.causes, ctx);
             return false;
         }
         self.watching = None;
         report(&format!(
-            "tinyeditor: smoke: motion: {} frames in {} ms",
+            "tinyeditor: smoke: motion: {} frames in {} ms, asked by {}",
             ctx.cumulative_frame_nr().saturating_sub(first),
-            since.elapsed().as_millis()
+            since.elapsed().as_millis(),
+            causes_line(&std::mem::take(&mut self.causes)),
         ));
         true
     }
@@ -114,6 +121,43 @@ impl Pictures {
     }
 }
 
+/// Counts the places that asked for this frame, once each; the run's own requests are left
+/// out, since only what the window shows may ask for a frame while it is watched.
+fn tally(causes: &mut BTreeMap<String, u32>, ctx: &Context) {
+    let mut seen: Vec<String> = ctx
+        .repaint_causes()
+        .iter()
+        .filter(|cause| !cause.file.contains("shell/smoke"))
+        .map(|cause| {
+            let mut parts = cause.file.rsplit(['/', '\\']);
+            let name = parts.next().unwrap_or(cause.file);
+            match parts.next() {
+                Some(folder) => format!("{folder}/{name}:{}", cause.line),
+                None => format!("{name}:{}", cause.line),
+            }
+        })
+        .collect();
+    seen.sort();
+    seen.dedup();
+    for place in seen {
+        *causes.entry(place).or_default() += 1;
+    }
+}
+
+/// `design/motion.rs:43 ×58, agent/footer.rs:108 ×2`, most frames first; `nothing`.
+fn causes_line(causes: &BTreeMap<String, u32>) -> String {
+    let mut ranked: Vec<_> = causes.iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    if ranked.is_empty() {
+        return "nothing".to_owned();
+    }
+    ranked
+        .iter()
+        .map(|(place, count)| format!("{place} ×{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Completion must reach the watchdog and event loop even if no further UI pass is drawn.
 fn capture_written(ctx: &Context, written: &AtomicU32, frames: u32, saved: &AtomicBool) {
     if written.fetch_add(1, Ordering::AcqRel) + 1 >= frames {
@@ -151,6 +195,19 @@ mod tests {
         capture_written(&ctx, &written, frames, &saved);
         assert!(saved.load(Ordering::Acquire));
         assert_eq!(ctx.cumulative_frame_nr(), 0);
+    }
+
+    #[test]
+    fn the_causes_of_a_watch_are_ranked_by_the_frames_they_asked_for() {
+        let mut causes = BTreeMap::new();
+        assert_eq!(causes_line(&causes), "nothing");
+        causes.insert("design/motion.rs:43".to_owned(), 58);
+        causes.insert("agent/footer.rs:108".to_owned(), 2);
+        causes.insert("agent/clock.rs:9".to_owned(), 2);
+        assert_eq!(
+            causes_line(&causes),
+            "design/motion.rs:43 ×58, agent/clock.rs:9 ×2, agent/footer.rs:108 ×2"
+        );
     }
 
     #[test]

@@ -26,6 +26,9 @@ impl App {
         ui.painter()
             .hline(rect.x_range(), ui.cursor().top(), design::line(ui));
         ui.spacing_mut().item_spacing.y = space;
+        if self.all_sessions_panel(ui) {
+            return;
+        }
         let composer = super::composer::HEIGHT;
         let body = (ui.available_height() - composer).max(design::ROW);
         let enabled = self.cli_chat_enabled();
@@ -87,6 +90,7 @@ impl App {
                     ui.ctx().copy_text(app.agent.cli_chat.active().transcript());
                 }
             }
+            context_gauge(ui, &app.theme, app.agent.cli_chat.active());
         });
     }
     pub(crate) fn cli_provider_menu(&mut self, ui: &mut Ui) {
@@ -246,8 +250,8 @@ fn footer(ui: &mut Ui, turn: &super::session::Turn) {
     if let Some(seconds) = turn.seconds {
         parts.push(format!("{seconds}s"));
     }
-    if let Some(usage) = turn.usage {
-        parts.extend(usage_parts(usage, turn.credential));
+    if let Some((usage, span)) = turn.usage.usage() {
+        parts.extend(usage_parts(usage, span, turn.credential));
     }
     match turn.credential {
         Some(headless::Credential::SignIn) => parts.push("plan sign-in".into()),
@@ -289,24 +293,59 @@ fn footer(ui: &mut Ui, turn: &super::session::Turn) {
     }
 }
 
-/// A turn's tokens for its footer: `12.5k in (10k cached) · 40 out · ≈$0.0125`. The cost is
-/// the CLI's own estimate (Claude's), so it is marked as one, and left out under a plan
-/// sign-in, where no per-token charge applies.
+/// The latest context gauge of the conversation: the last request's prompt against the window
+/// the CLI states (Claude's), else its size alone. Nothing for a CLI that reports no requests
+/// (Codex counts only the whole thread).
+fn context_gauge(ui: &mut Ui, colors: &tiny_ui::theme::Theme, session: &Session) {
+    let Some((gauge, turn)) = session
+        .turns
+        .iter()
+        .rev()
+        .find_map(|turn| turn.usage.gauge().map(|gauge| (gauge, turn)))
+    else {
+        return;
+    };
+    let breakdown = turn
+        .usage
+        .usage()
+        .map(|(usage, _)| breakdown(usage))
+        .unwrap_or_default();
+    let tip = crate::agent::context_meter::tooltip(gauge.used, gauge.size, &breakdown);
+    let shown = crate::agent::context_meter::show(
+        ui,
+        colors,
+        (gauge.used, gauge.size),
+        ui.available_width(),
+        &tip,
+    );
+    publish_button(ui.ctx(), "CLI context meter", shown.rect);
+}
+
+/// A CLI's tokens as the gauge's breakdown; a cache the CLI did not use stays unsaid.
+fn breakdown(usage: headless::Usage) -> crate::agent::context_meter::Breakdown {
+    crate::agent::context_meter::Breakdown {
+        input: Some(usage.input),
+        cached: usage.cached,
+        cache_write: usage.cache_write,
+        output: Some(usage.output),
+    }
+}
+
+/// A turn's tokens for its footer: `36.2k in · 14.5k cached · 21.6k cache write · 2 uncached ·
+/// 4 out · 40% hit · ≈$0.088`. A CLI that counts only the whole conversation, with no earlier
+/// total to subtract, says so. The cost is the CLI's own estimate (Claude's), so it is marked
+/// as one, and left out under a plan sign-in, where no per-token charge applies.
 pub(super) fn usage_parts(
     usage: headless::Usage,
+    span: headless::tally::Span,
     credential: Option<headless::Credential>,
 ) -> Vec<String> {
-    let count = |n: u64| match (n / 1_000, n % 1_000 / 100) {
-        (0, _) => n.to_string(),
-        (thousands, 0) => format!("{thousands}k"),
-        (thousands, tenths) => format!("{thousands}.{tenths}k"),
-    };
-    let input = if usage.cached > 0 {
-        format!("{} in ({} cached)", count(usage.input), count(usage.cached))
-    } else {
-        format!("{} in", count(usage.input))
-    };
-    let mut parts = vec![input, format!("{} out", count(usage.output))];
+    let count = crate::agent::context_meter::compact;
+    let mut parts = vec![match span {
+        headless::tally::Span::Turn => format!("{} in", count(usage.input)),
+        headless::tally::Span::Session => format!("{} in this conversation", count(usage.input)),
+    }];
+    parts.extend(breakdown(usage).parts());
     if let Some(cost) = usage
         .cost_usd
         .filter(|_| credential != Some(headless::Credential::SignIn))

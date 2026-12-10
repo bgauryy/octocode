@@ -1,5 +1,5 @@
 //! Each installed CLI's sign-in state, read by the vendor's own status command on its own
-//! thread (`check_sign_in`), for the Installed CLIs page. Nothing here reads a token.
+//! thread (`check_sign_in`), for the Providers page. Nothing here reads a token.
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -16,7 +16,8 @@ pub(crate) enum AccountState {
 #[derive(Default)]
 pub(crate) struct Accounts {
     states: Vec<(Provider, AccountState)>,
-    replies: Option<Receiver<(Provider, SignInState)>>,
+    versions: Vec<(Provider, String)>,
+    replies: Option<Receiver<(Provider, SignInState, Option<String>)>>,
 }
 
 impl Accounts {
@@ -26,6 +27,7 @@ impl Accounts {
     pub(crate) fn check(&mut self, ctx: &egui::Context, found: &[(Provider, Option<PathBuf>)]) {
         let (tx, rx) = mpsc::channel();
         self.states.clear();
+        self.versions.clear();
         for (provider, path) in found {
             let Some(program) = path.clone() else {
                 continue;
@@ -36,7 +38,15 @@ impl Accounts {
                 .name("cli-sign-in-status".into())
                 .spawn(move || {
                     let state = check_sign_in(provider, &program, STATUS_TIMEOUT);
-                    let _ = tx.send((provider, state));
+                    let version = program
+                        .to_str()
+                        .zip(program.parent())
+                        .and_then(|(program, directory)| {
+                            tiny_core::lsp::detect::installed_version(program, directory)
+                        })
+                        .map(|(_, version)| version)
+                        .filter(|version| !version.is_empty());
+                    let _ = tx.send((provider, state, version));
                     ctx.request_repaint();
                 });
             if spawned.is_err() {
@@ -53,9 +63,19 @@ impl Accounts {
             return;
         };
         let answers: Vec<_> = rx.try_iter().collect();
-        for (provider, state) in answers {
+        for (provider, state, version) in answers {
+            if let Some(version) = version {
+                self.versions.push((provider, version));
+            }
             self.set(provider, AccountState::Read(state));
         }
+    }
+
+    pub(crate) fn version(&self, provider: Provider) -> Option<&str> {
+        self.versions
+            .iter()
+            .find(|(p, _)| *p == provider)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The state of `provider`, once a check included it.
