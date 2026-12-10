@@ -34,17 +34,17 @@ fn window_galley_invalidates_when_row_height_changes() {
             ui,
             "one\ntwo",
             (State::Code, None),
+            (&crate::lsp::semantic::SemanticState::default(), Some(0), 0),
             (&font, &colors),
-            20.0,
-            f32::INFINITY,
+            (20.0, f32::INFINITY),
         );
         let next = cache.get(
             ui,
             "one\ntwo",
             (State::Code, None),
+            (&crate::lsp::semantic::SemanticState::default(), Some(0), 0),
             (&font, &colors),
-            30.0,
-            f32::INFINITY,
+            (30.0, f32::INFINITY),
         );
         assert!(!Arc::ptr_eq(&first, &next));
         assert!(

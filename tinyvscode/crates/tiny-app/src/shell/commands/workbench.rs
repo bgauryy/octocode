@@ -259,11 +259,12 @@ pub(super) const WORKBENCH: &[Command] = &[
         keys(COMMAND, Key::Num0),
         || Action::Zoom(0),
     ),
-    command(
-        "Agent: Add Editor Context to Chat",
-        shell_first(COMMAND, Key::L),
-        || Action::AttachEditorContext,
-    ),
+    command("Agent: Add Editor Context to Chat", NONE, || {
+        Action::AttachEditorContext
+    }),
+    command("AI Chat: Open CLI Panel", keys(COMMAND, Key::L), || {
+        Action::OpenCliChat
+    }),
     command("Agent: Open Chat as Editor", NONE, || {
         Action::OpenChatEditor
     }),

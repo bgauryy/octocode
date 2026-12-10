@@ -13,9 +13,10 @@ pub(in crate::agent) const NAME: &str = "plan";
 pub(in crate::agent) fn schema() -> Value {
     json!({
         "type": "object",
-        "required": ["entries"],
+        "required": [],
         "additionalProperties": false,
         "properties": {
+            "action": {"type":"string","enum":["get","update"]},
             "entries": {
                 "type": "array",
                 "items": {
@@ -25,6 +26,8 @@ pub(in crate::agent) fn schema() -> Value {
                     "properties": {
                         "id": { "type": "string", "minLength": 1 },
                         "content": { "type": "string", "minLength": 1 },
+                        "description": {"type":"string"},
+                        "taskRef": {"type":"object","required":["scope","id"],"additionalProperties":false,"properties":{"scope":{"type":"string","enum":["repository"]},"id":{"type":"string","minLength":1,"description":"Exact A2A task ID, e.g. review; do not prepend repository/ or the scope."}}},
                         "priority": { "type": "string", "enum": ["high", "medium", "low"] },
                         "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
                     }
@@ -39,7 +42,7 @@ pub(in crate::agent) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Replace this session's UI checklist (3+ step work only; shared repo DAG -> `a2a` `tasks`; mark all completed or prune before finishing).",
+            "description": "Read saved session plan with action=get (also after restart); update with entries. Keep unfinished steps pending. Optional taskRef links a repository A2A task; shared state remains authoritative in a2a tasks. Workspace context tasks are runnable commands, not this plan.",
             "parameters": schema()
         }
     })
@@ -83,12 +86,24 @@ pub(in crate::agent) fn normalize(
         if status == "completed" {
             completed += 1;
         }
-        normalized.push(json!({
+        let mut entry = json!({
             "id": id,
             "content": content,
             "priority": priority,
             "status": status
-        }));
+        });
+        for key in ["description", "taskRef"] {
+            if let Some(value) = item.get(key) {
+                ensure!(
+                    secret
+                        .filter(|key| !key.is_empty())
+                        .is_none_or(|key| !value.to_string().contains(key)),
+                    "Plan metadata contains the provider credential"
+                );
+                entry[key] = value.clone();
+            }
+        }
+        normalized.push(entry);
     }
     let total = normalized.len();
     let payload = json!({ "entries": normalized });
@@ -105,6 +120,13 @@ pub(in crate::agent) fn execute(
 ) -> Result<Value> {
     ensure_active(state)?;
     crate::direct::binding::authorize(state)?;
+    validate(&schema(), args, "arguments").map_err(anyhow::Error::msg)?;
+    if args["action"] == "get" {
+        ensure!(args.get("entries").is_none(), "get does not accept entries");
+        let plan =
+            (scope.host_request)(crate::direct::plan::METHOD, json!({"action":"get"}), state)?;
+        return Ok(json!({"content":[{"type":"text","text":plan.to_string()}]}));
+    }
     let (payload, total, completed) = normalize(args, secret)?;
     let reply = (scope.host_request)(crate::direct::plan::METHOD, payload, state)?;
     let body = json!({
@@ -120,6 +142,43 @@ pub(in crate::agent) fn execute(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn get_plan_is_read_only_and_does_not_normalize_into_an_empty_replacement() {
+        let mut scope = ToolScope {
+            client_name: "fixture".into(),
+            selected_skill: None,
+            harness: None,
+            cwd: "/fixture".into(),
+            socket: None,
+            external: vec![],
+            hot_mcp: std::collections::BTreeMap::default(),
+            can_bash: false,
+            permissions: std::sync::Arc::default(),
+            update: Box::new(|_| panic!("no duplicate UI update")),
+            host_request: Box::new(|_, args, _| {
+                assert_eq!(args, json!({"action":"get"}));
+                Ok(json!({"sessionPlan":{"entries":[{"id":"review","status":"pending"}]}}))
+            }),
+        };
+        let result = execute(
+            &mut scope,
+            &json!({"action":"get"}),
+            None,
+            &Mutex::new(State::default()),
+        )
+        .unwrap();
+        assert!(result.to_string().contains("pending"));
+        assert!(
+            execute(
+                &mut scope,
+                &json!({"action":"get","entries":[]}),
+                None,
+                &Mutex::new(State::default())
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn plan_tool_defaults_ids_and_priority_blocks_secrets_and_reports_progress() {

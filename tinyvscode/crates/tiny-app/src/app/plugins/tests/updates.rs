@@ -58,3 +58,23 @@ fn an_uninstall_retires_the_instance_before_its_files_move() {
     assert!(!super::tool_listed(&rig.home, "radar"));
     assert!(rig.noticed("Uninstalled `radar`"));
 }
+
+#[test]
+fn package_only_update_retires_gui_instance() {
+    let rig = rig(&[("plugin-radar", "radar")]);
+    let plugins_dir = rig.app.plugins_dir();
+    // Test a local unsigned update; signed asset changes must be re-signed first.
+    std::fs::remove_file(plugins_dir.join("radar/plugin.sig")).unwrap();
+    let discover = || {
+        crate::host::triggers::discover_plugins(&plugins_dir, &[], None)
+            .0
+            .remove(0)
+    };
+    let before = discover();
+    let loaded = super::LoadedPlugin::from_discovered(before);
+    assert!(loaded.same_install(&discover()));
+    std::fs::write(plugins_dir.join("radar/new-asset.txt"), "updated asset").unwrap();
+    let after = discover();
+    assert_eq!(loaded.manifest_sha256, after.manifest_sha256);
+    assert!(!loaded.same_install(&after));
+}

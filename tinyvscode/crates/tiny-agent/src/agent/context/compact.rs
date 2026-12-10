@@ -10,25 +10,49 @@ fn note(summary: &str) -> String {
     super::envelope::wrap_untrusted_summary(summary)
 }
 
+/// The model's view of `history`: the latest checkpoint's summary, then every turn it left out.
+/// Turns kept verbatim that were recorded before that checkpoint (a kept tail, or the earlier
+/// rounds of the turn that compacted) lose their thinking blocks: each was produced with the full
+/// history before it, which the summary replaced, so the API would refuse to replay it. The strip
+/// is a function of the journal alone, so every later request sends the same bytes.
 pub(in crate::agent) fn projection(history: &[Message]) -> Vec<Message> {
-    let checkpoint = history.iter().rev().find_map(|row| match row {
-        Message::Checkpoint {
-            covered, summary, ..
-        } => Some((*covered, summary.as_str())),
-        _ => None,
-    });
+    let checkpoint = history
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, row)| match row {
+            Message::Checkpoint {
+                covered, summary, ..
+            } => Some((at, *covered, summary.as_str())),
+            _ => None,
+        });
     let mut projected = Vec::new();
-    let mut covered = 0;
-    if let Some((count, summary)) = checkpoint {
+    let (mut covered, mut recorded) = (0, 0);
+    if let Some((at, count, summary)) = checkpoint {
         projected.push(Message::User(note(summary)));
-        covered = count;
+        if let Some(plan) = crate::direct::plan::latest(history) {
+            projected.push(Message::User(super::envelope::wrap_untrusted_summary(
+                &format!(
+                    "Persisted session plan (retrieve current state with plan action=get): {plan}"
+                ),
+            )));
+        }
+        (covered, recorded) = (count, at);
     }
-    projected.extend(
-        history[covered..]
-            .iter()
-            .filter(|row| !matches!(row, Message::Checkpoint { .. }))
-            .cloned(),
-    );
+    for (at, row) in history.iter().enumerate().skip(covered) {
+        match row {
+            Message::Checkpoint { .. } => {}
+            Message::ToolExchange { rows, display } if at < recorded => {
+                let mut rows = rows.clone();
+                super::thinking::drop_from(&mut rows, 0);
+                projected.push(Message::ToolExchange {
+                    rows,
+                    display: display.clone(),
+                });
+            }
+            row => projected.push(row.clone()),
+        }
+    }
     projected
 }
 
@@ -53,19 +77,59 @@ pub(in crate::agent) fn definition() -> Value {
 }
 
 /// The live request already contains the system and workspace instructions. Change only the old conversation rows.
+///
+/// Also the turn's ledger of edits to rows it already sent, which decides where replayed thinking
+/// is still valid ([`super::thinking`]): live, a reply keeps its thinking unless the body was
+/// edited after it was sent; journaled, a row keeps it until the journal stops reproducing the
+/// live body (an edit, or rows the model saw that are recorded differently or not at all).
 pub(in crate::agent) struct Prefix {
     old_rows: usize,
     first: usize,
+    edits: u32,
+    journal_diverged: bool,
 }
 
 impl Prefix {
     pub(in crate::agent) fn new(wire: Wire, original: &Value) -> Self {
-        let first = usize::from(matches!(wire, Wire::OpenAiChat));
+        let first = wire.instruction_rows();
         let rows = original[wire.rows_key()].as_array().expect("provider rows");
         Self {
             old_rows: rows.len().saturating_sub(first + 1),
             first,
+            edits: 0,
+            journal_diverged: false,
         }
+    }
+
+    /// Rows from `from` on, already sent, were edited: the thinking replayed after them goes.
+    pub(in crate::agent) fn edited(&mut self, wire: Wire, body: &mut Value, from: usize) {
+        super::thinking::drop_after_edit(wire, body, from);
+        self.edits += 1;
+    }
+
+    /// How many edits the live body has had, to tell whether a reply predates one.
+    pub(in crate::agent) const fn edits(&self) -> u32 {
+        self.edits
+    }
+
+    /// The model saw rows the journal does not reproduce on the next turn.
+    pub(in crate::agent) const fn diverge_journal(&mut self) {
+        self.journal_diverged = true;
+    }
+
+    /// A reply row for the live body; `sent` is [`Self::edits`] when its request went out.
+    pub(in crate::agent) fn live_row(&self, wire: Wire, row: Value, sent: u32) -> Value {
+        super::thinking::without_if(wire, row, self.edits != sent)
+    }
+
+    /// A row for the journal, which later turns replay instead of the live body.
+    pub(in crate::agent) fn journal_row(&self, wire: Wire, row: Value) -> Value {
+        super::thinking::without_if(wire, row, self.journal_stale())
+    }
+
+    /// Whether rows journaled from now on must leave their thinking out.
+    pub(in crate::agent) const fn journal_stale(&self) -> bool {
+        self.edits > 0 || self.journal_diverged
     }
 
     pub(in crate::agent) fn with_guidance(&mut self, wire: Wire, body: &Value) {
@@ -89,6 +153,7 @@ impl Prefix {
             .expect("provider rows")
             .splice(self.first..self.first + self.old_rows, [row]);
         self.old_rows = 1;
+        self.edited(wire, body, self.first);
     }
 }
 

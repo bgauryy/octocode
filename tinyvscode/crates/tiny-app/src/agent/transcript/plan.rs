@@ -14,6 +14,7 @@ enum Step {
     Running,
     AwaitingOutcome,
     Pending,
+    Failed,
     Unfinished,
 }
 
@@ -24,6 +25,7 @@ impl Step {
             (PlanStatus::InProgress, PlanOutcome::Active) if cancelling => Self::AwaitingOutcome,
             (PlanStatus::InProgress, PlanOutcome::Active) => Self::Running,
             (PlanStatus::Pending, PlanOutcome::Active) => Self::Pending,
+            (PlanStatus::InProgress, PlanOutcome::Failed) => Self::Failed,
             _ => Self::Unfinished,
         }
     }
@@ -34,6 +36,7 @@ impl Step {
             Self::Running => "In progress",
             Self::AwaitingOutcome => "Awaiting outcome",
             Self::Pending => "Pending",
+            Self::Failed => "Failed",
             Self::Unfinished => "Unfinished",
         }
     }
@@ -43,7 +46,7 @@ impl Step {
             Self::Completed => design::glyphs::StepMark::Done,
             Self::Running | Self::AwaitingOutcome => design::glyphs::StepMark::Active,
             Self::Pending => design::glyphs::StepMark::Pending,
-            Self::Unfinished => design::glyphs::StepMark::Skipped,
+            Self::Failed | Self::Unfinished => design::glyphs::StepMark::Skipped,
         };
         design::glyphs::step_mark(ui.painter(), center, mark, tone);
     }
@@ -55,7 +58,7 @@ pub(super) fn show(
     outcome: PlanOutcome,
     cancelling: bool,
     can_animate: bool,
-    (ink, muted, added): (Color32, Color32, Color32),
+    (ink, muted, added, ai): (Color32, Color32, Color32, Color32),
 ) {
     let completed = entries
         .iter()
@@ -69,17 +72,21 @@ pub(super) fn show(
     };
     // The chevron is a 16-point codicon: egui's own indent is narrower than it.
     ui.spacing_mut().indent = super::GUTTER;
+    // The header's chevron fills the same gutter cell as every activity row's.
+    ui.spacing_mut().icon_width = super::GUTTER;
     let mut header = LayoutJob::default();
     header.append(
-        "Tasks",
+        "Plan",
         0.0,
         TextFormat::simple(TextStyle::Body.resolve(ui.style()), ink),
     );
-    header.append(
-        &format!("  {completed}/{} complete{status}", entries.len()),
-        0.0,
-        TextFormat::simple(TextStyle::Small.resolve(ui.style()), muted),
-    );
+    if !status.is_empty() {
+        header.append(
+            status,
+            0.0,
+            TextFormat::simple(TextStyle::Small.resolve(ui.style()), muted),
+        );
+    }
     let response = CollapsingHeader::new(header)
         .id_salt("task-plan")
         .show_background(false)
@@ -95,10 +102,28 @@ pub(super) fn show(
                 outcome,
                 cancelling,
                 can_animate,
-                (ink, muted, added),
+                (ink, muted, added, ai),
             );
         });
     design::focus_ring(ui, &response.header_response);
+    // Progress as a chip after the header: violet while steps remain, green once all are
+    // done.
+    let rect = response.header_response.rect;
+    let tone = if completed == entries.len() {
+        added
+    } else {
+        ai
+    };
+    let (fill, chip_ink) = design::status_colors(ui, tone);
+    // The header's rectangle ends with its words: the chip goes after them.
+    design::tag(
+        ui,
+        rect.right() + 2.0 * design::UNIT,
+        rect.center().y,
+        &format!("{completed}/{}", entries.len()),
+        (fill, chip_ink),
+        f32::INFINITY,
+    );
 }
 
 fn rows(
@@ -107,7 +132,7 @@ fn rows(
     outcome: PlanOutcome,
     cancelling: bool,
     can_animate: bool,
-    (ink, muted, added): (Color32, Color32, Color32),
+    (ink, muted, added, ai): (Color32, Color32, Color32, Color32),
 ) {
     let animate = can_animate && outcome == PlanOutcome::Active;
     let font = TextStyle::Body.resolve(ui.style());
@@ -125,12 +150,24 @@ fn rows(
                 };
                 let response = ui.add(
                     Label::new(
-                        RichText::new(&entry.content)
-                            .color(text_tone)
-                            .font(font.clone()),
+                        RichText::new(entry.shared_status.as_ref().map_or_else(
+                            || entry.content.clone(),
+                            |status| format!("{}\n{status}", entry.content),
+                        ))
+                        .color(text_tone)
+                        .font(font.clone()),
                     )
                     .wrap(),
                 );
+                if let Some(reference) = &entry.task_ref {
+                    response.clone().on_hover_text(format!(
+                        "Shared task: {} / {}",
+                        reference.scope, reference.id
+                    ));
+                }
+                if let Some(description) = &entry.description {
+                    response.clone().on_hover_text(description);
+                }
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Label,
@@ -140,9 +177,15 @@ fn rows(
                 });
                 mark.on_hover_text(step.label());
                 if ui.is_rect_visible(rect) {
+                    // A running step is the agent's violet; once done it turns green over
+                    // the micro snap, a failed one red.
+                    let id = ui.make_persistent_id(("step-done", &entry.content));
+                    let done =
+                        design::motion::ease(ui, id, step == Step::Completed, design::motion::SNAP);
                     let base = match step {
-                        Step::Completed => added,
-                        Step::Running => ui.visuals().hyperlink_color,
+                        Step::Completed => mix(ai, added, done),
+                        Step::Running => ai,
+                        Step::Failed => ui.visuals().error_fg_color,
                         Step::Pending | Step::AwaitingOutcome | Step::Unfinished => muted,
                     };
                     // Only a running step that is on screen keeps the clock ticking.
@@ -151,7 +194,13 @@ fn rows(
                         .flatten();
                     let tone =
                         time.map_or(base, |time| mix(base, ink, design::loader::pulse(time)));
-                    step.paint(ui, rect.center(), tone);
+                    if step == Step::Running && time.is_some() {
+                        // A step at work turns like every running mark, in the agent's violet.
+                        let arc = egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
+                        design::loader::wait_arc_in(ui, arc, ai);
+                    } else {
+                        step.paint(ui, rect.center(), tone);
+                    }
                 }
             });
         }
@@ -169,6 +218,9 @@ mod tests {
         let ctx = tiny_ui::typeface::test_context();
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         let entries = [PlanEntry {
+            description: None,
+            task_ref: None,
+            shared_status: None,
             content: "Check the resulting behavior".into(),
             priority: PlanPriority::Medium,
             status: PlanStatus::Completed,
@@ -188,7 +240,7 @@ mod tests {
                         PlanOutcome::Finished,
                         false,
                         false,
-                        (Color32::WHITE, Color32::GRAY, Color32::GREEN),
+                        (Color32::WHITE, Color32::GRAY, Color32::GREEN, Color32::BLUE),
                     );
                 },
             );
@@ -209,7 +261,7 @@ mod tests {
         let collapsed = frame(vec![]);
         let header = collapsed
             .iter()
-            .find(|(text, _)| text.starts_with("Tasks"))
+            .find(|(text, _)| text.starts_with("Plan"))
             .unwrap()
             .1;
         assert!(
@@ -243,7 +295,13 @@ mod tests {
             PlanOutcome::Failed,
             PlanOutcome::Interrupted,
         ] {
-            assert!(Step::new(&PlanStatus::InProgress, outcome, false) == Step::Unfinished);
+            // The step a failed turn was on failed with it: it shows red, not skipped.
+            let running = if outcome == PlanOutcome::Failed {
+                Step::Failed
+            } else {
+                Step::Unfinished
+            };
+            assert!(Step::new(&PlanStatus::InProgress, outcome, false) == running);
             assert!(Step::new(&PlanStatus::Pending, outcome, false) == Step::Unfinished);
             assert!(Step::new(&PlanStatus::Completed, outcome, false) == Step::Completed);
         }

@@ -235,7 +235,32 @@ fn parse_resource_block(
     Ok(())
 }
 
-/// Encodes a multimodal user message into native `OpenAI`, Anthropic, or Gemini wire format.
+/// Refuses an attached image the provider cannot read, naming the formats it can. xAI reads
+/// JPEG, PNG and WebP only (<https://docs.x.ai/docs/guides/image-understanding>).
+pub(in crate::agent) fn check_provider_images(base_url: &str, message: &Message) -> Result<()> {
+    let Message::UserMedia { parts, .. } = message else {
+        return Ok(());
+    };
+    if !crate::agent::providers::discover::is_xai(base_url) {
+        return Ok(());
+    }
+    for part in parts.iter() {
+        if let MediaPart::Image { mime_type, .. } = part {
+            ensure!(
+                matches!(
+                    mime_type.as_str(),
+                    "image/jpeg" | "image/png" | "image/webp"
+                ),
+                "xAI reads JPEG, PNG and WebP images; this attachment is {mime_type}. Convert it \
+                 to one of those formats and attach it again."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Encodes a multimodal user message into native `OpenAI` (Chat or Responses), Anthropic, or
+/// Gemini wire format.
 #[must_use]
 pub(in crate::agent) fn encode_user_media(wire: Wire, text: &str, parts: &[MediaPart]) -> Value {
     match wire {
@@ -277,6 +302,7 @@ pub(in crate::agent) fn encode_user_media(wire: Wire, text: &str, parts: &[Media
             }
             json!({ "role": "user", "content": arr })
         }
+        Wire::OpenAiResponses => crate::agent::providers::responses::user_media(text, parts),
         Wire::AnthropicMessages { .. } => {
             let mut arr = Vec::with_capacity(parts.len() + 1);
             let mut notes = String::new();

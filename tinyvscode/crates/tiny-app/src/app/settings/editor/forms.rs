@@ -3,10 +3,14 @@ use egui::Ui;
 use tiny_core::config::{AgentKind, AgentProfile, ApiWire, AuthKind, McpServerSpec};
 
 use super::fields::{api, cli, server_form};
+use super::layout::button_if;
 use super::operations::Change;
+use tiny_ui::design;
 
 pub(super) enum Form {
     Linked(String),
+    /// A provider of tinyeditor's own `models.json`.
+    Catalog(Box<super::catalog_editor::CatalogForm>),
     Profile {
         id: String,
         existing: bool,
@@ -66,7 +70,9 @@ impl Form {
         id: &str,
         profile: &AgentProfile,
     ) -> Self {
-        if settings.is_pi_profile(id) {
+        if let Some(form) = super::catalog_editor::CatalogForm::of_profile(settings, profile) {
+            Self::Catalog(Box::new(form))
+        } else if settings.is_pi_profile(id) {
             Self::Linked(id.to_owned())
         } else {
             Self::profile(
@@ -88,7 +94,8 @@ impl Form {
             default,
             args,
             models,
-            reveal_host: false,
+            // A new endpoint is typed, so it shows; a saved one stays hidden until asked.
+            reveal_host: !existing,
             remove: false,
         }
     }
@@ -172,12 +179,10 @@ impl Form {
         } else {
             "Connect agent"
         };
-        let connect = ui
-            .add_enabled(current && !restricted, egui::Button::new(boot))
-            .clicked();
+        let connect = button_if(ui, current && !restricted, boot).clicked();
         let login = tiny_core::agent::login::arguments(saved).is_some_and(|argv| {
             let program = saved.program.as_deref().unwrap_or_default();
-            ui.add_enabled(current && !restricted, egui::Button::new("Sign in…"))
+            button_if(ui, current && !restricted, "Sign in…")
                 .on_hover_text(format!("{program} {}", argv.join(" ")))
                 .clicked()
         });
@@ -196,6 +201,7 @@ impl Form {
     ) -> Option<Change> {
         match self {
             Self::Linked(id) => linked_profile(ui, id, config),
+            Self::Catalog(form) => form.show(ui, config),
             Self::Profile {
                 id,
                 existing,
@@ -206,9 +212,13 @@ impl Form {
                 reveal_host,
                 remove,
             } => {
+                if !*existing && spec.kind == AgentKind::Api {
+                    super::presets::row(ui, id, spec);
+                }
                 name(ui, id, *existing);
                 if spec.kind == AgentKind::Api {
                     api(ui, spec, models, reveal_host);
+                    super::hooks::show(ui, spec);
                     spec.models = lines(models);
                     if *existing && let Some(change) = connection_actions(ui, id, spec) {
                         return Some(change);
@@ -223,13 +233,13 @@ impl Form {
                         models.clear();
                         spec.default_model = None;
                     }
-                    if ui
-                        .add_enabled(
-                            !restricted && spec.program.is_some(),
-                            egui::Button::new("Check installation"),
-                        )
-                        .on_hover_text("Run the displayed executable with --version")
-                        .clicked()
+                    if button_if(
+                        ui,
+                        !restricted && spec.program.is_some(),
+                        "Check installation",
+                    )
+                    .on_hover_text("Run the displayed executable with --version")
+                    .clicked()
                     {
                         return Some(Change::Version(spec.program.clone().unwrap_or_default()));
                     }
@@ -263,8 +273,7 @@ impl Form {
                 server_form(ui, spec, args);
                 spec.args = lines(args);
                 if *existing
-                    && ui
-                        .add_enabled(!restricted, egui::Button::new("Test displayed server"))
+                    && button_if(ui, !restricted, "Test displayed server")
                         .on_hover_text("Initialize this saved server and inspect its capabilities")
                         .clicked()
                 {
@@ -282,9 +291,9 @@ impl Form {
 
 /// The form's one primary action, set a little apart from its fields.
 fn save(ui: &mut Ui) -> bool {
-    ui.add_space(2.0 * tiny_ui::design::UNIT);
+    ui.add_space(2.0 * design::UNIT);
     let on_accent = tiny_ui::theme::readable_on(ui.visuals().hyperlink_color);
-    tiny_ui::design::primary_button(ui, "Save", on_accent, 0.0).clicked()
+    design::primary_button(ui, "Save", on_accent, 0.0).clicked()
 }
 
 pub(super) fn removal(ui: &mut Ui, existing: bool, confirm: &mut bool) -> bool {
@@ -292,9 +301,9 @@ pub(super) fn removal(ui: &mut Ui, existing: bool, confirm: &mut bool) -> bool {
         return false;
     }
     if *confirm {
-        return tiny_ui::design::danger_button(ui, "Confirm Removal", 0.0).clicked();
+        return design::danger_button(ui, "Confirm Removal", 0.0).clicked();
     }
-    if ui.button("Remove…").clicked() {
+    if design::button(ui, "Remove…").clicked() {
         *confirm = true;
     }
     false
@@ -331,17 +340,17 @@ fn linked_profile(ui: &mut Ui, id: &str, config: &tiny_core::config::Config) -> 
     if let Some(change) = connection_actions(ui, id, spec) {
         return Some(change);
     }
-    ui.add_enabled(
+    button_if(
+        ui,
         config.agent.default_profile.as_deref() != Some(id),
-        egui::Button::new("Use as default profile"),
+        "Use as default profile",
     )
     .clicked()
     .then(|| Change::DefaultProfile(id.to_owned()))
 }
 
 fn connection_actions(ui: &mut Ui, id: &str, spec: &AgentProfile) -> Option<Change> {
-    if ui
-        .button("Test connection / discover models")
+    if design::button(ui, "Test connection / discover models")
         .on_hover_text("Read the saved endpoint’s model catalog")
         .clicked()
     {
@@ -349,7 +358,7 @@ fn connection_actions(ui: &mut Ui, id: &str, spec: &AgentProfile) -> Option<Chan
     }
     if let Some(model) = &spec.default_model {
         ui.label(format!("Test inference sends “Reply with OK.” to {model} using this API account. Provider charges may apply."));
-        if ui.button("Send test prompt").clicked() {
+        if design::button(ui, "Send test prompt").clicked() {
             return Some(Change::TestPrompt(id.to_owned(), spec.clone()));
         }
     }

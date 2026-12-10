@@ -91,7 +91,9 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
     let color = level_color(ui, theme, n.level);
     let frame = design::overlay_frame(ui.style());
     frame.show(ui, |ui| {
-        let width = design::TOAST_WIDTH - 2.0 * f32::from(design::PAD);
+        let width = design::TOAST_WIDTH
+            .min(ui.ctx().content_rect().width() - 2.0 * f32::from(design::PAD))
+            - 2.0 * f32::from(design::PAD);
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = design::UNIT;
         ui.horizontal_top(|ui| {
@@ -116,7 +118,9 @@ pub(super) fn toast(ui: &mut Ui, theme: &Theme, n: &Notification, events: &mut V
                     .wrap(),
                 );
             });
-            if ui.add(IconButton::new(icons::CLOSE, "Dismiss")).clicked() {
+            let dismiss = ui.add(IconButton::new(icons::CLOSE, "Dismiss"));
+            crate::shell::smoke::publish_button(ui.ctx(), "Dismiss notification", dismiss.rect);
+            if dismiss.clicked() {
                 events.push(Event::Dismiss { key: n.key.clone() });
             }
         });

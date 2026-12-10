@@ -124,7 +124,7 @@ fn spawn_llm_mock() -> (String, std::thread::JoinHandle<()>) {
                     }),
                 );
             } else {
-                assert!(msgs.contains("disallowed in read-only swarm workers"));
+                assert!(msgs.contains("outside this worker's capability manifest"));
                 assert!(msgs.contains("pub fn entry()"));
                 write_http_json(
                     &mut s,
@@ -220,7 +220,9 @@ fn swarm_enforces_plan_goals_kpis_references_runs_parallel_workers_blocks_writes
     llm_server.join().unwrap();
     let body: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["total"], 2);
-    assert_eq!(body["completed"], 2);
+    assert_eq!(body["completed"], 1);
+    assert_eq!(body["workers"][1]["status"], "failed");
+    assert_eq!(body["workers"][1]["toolErrors"], 1);
     assert_eq!(body["workers"][0]["id"], "w-ctx");
     assert_eq!(body["workers"][1]["id"], "w-res");
     assert_eq!(body["workers"][1]["rounds"], 2);

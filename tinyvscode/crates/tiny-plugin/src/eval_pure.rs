@@ -196,6 +196,20 @@ pub fn eval_pure(wasm_bytes: &[u8], input_json: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wasm_hook_example_returns_a_valid_denial() {
+        let wasm =
+            wat::parse_str(include_str!("../../../examples/agent-hooks/deny-write.wat")).unwrap();
+        let output = eval_pure(
+            &wasm,
+            r#"{"version":1,"event":"before-tool","tool":{"name":"write"}}"#,
+        )
+        .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(reply["decision"], "deny");
+        assert!(reply["message"].as_str().unwrap().contains("Writes"));
+    }
+
     /// Pure zero-import module: copies input bytes to a fresh allocation, uppercasing ASCII `a..=z`.
     const PURE_UPPER_WAT: &str = r#"
         (module

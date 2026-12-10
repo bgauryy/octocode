@@ -16,10 +16,10 @@ pub enum CachePolicy {
     #[default]
     Short,
     /// Hybrid tiering (`1h` Anthropic stable `tools`+`system`+`workspace` prefix before `5m` rolling tail;
-    /// `OpenAI` `in_memory` sticky key; Gemini implicit + durable cache).
+    /// `OpenAI` `in_memory` sticky key; Gemini implicit only: no `cachedContents` are created).
     Hybrid,
     /// Extended retention (`1h` Anthropic across all breakpoints; `OpenAI` `24h` `prompt_cache_retention`
-    /// with automatic fallback on unsupported models; Gemini implicit + durable cache).
+    /// with automatic fallback on unsupported models; Gemini implicit only, as in `Short`).
     Long,
 }
 

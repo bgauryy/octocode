@@ -4,15 +4,21 @@
 mod acp;
 mod acp_auth;
 mod activity_label;
+mod changes;
+pub(crate) mod cli_chat;
 pub(crate) mod chat_plan;
 mod composer;
 pub(crate) mod connections;
 mod context_files;
 #[cfg(any(test, feature = "scripted"))]
 mod demo;
+#[cfg(any(test, feature = "scripted"))]
+pub(crate) mod design_lab;
 mod editor_context;
 mod empty_chat;
+mod header;
 mod inline_review;
+pub(crate) mod mode_switch;
 pub(crate) mod panel;
 mod panel_chat;
 pub(crate) mod provider_icons;
@@ -42,9 +48,9 @@ pub(crate) use tiny_core::bridge::{
 
 use crate::app::Msg;
 
-pub(crate) use acp::{AcpPhase, AcpSession, AgentTab, ChatEntry};
 #[cfg(test)]
 pub(crate) use acp::NoteKind;
+pub(crate) use acp::{AcpPhase, AcpSession, AgentTab, ChatEntry};
 pub(crate) use ui::{handle, handle_call};
 
 fn gui_dispatch(tx: Sender<Msg>) -> tiny_core::bridge::DispatchFn {
@@ -58,6 +64,9 @@ fn gui_wake(ctx: egui::Context) -> tiny_core::bridge::WakeFn {
 /// The window's MCP server, activity log, and ACP state.
 #[derive(Default)]
 pub(crate) struct Agent {
+    #[cfg(any(test, feature = "scripted"))]
+    design_lab: Option<design_lab::Lab>,
+    pub(crate) cli_chat: cli_chat::CliChat,
     listener: ListenerHandle,
     roots: Arc<RwLock<WorkspaceRoots>>,
     locks: FileLocks,

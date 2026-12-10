@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-terminal", "crates/tiny-agent", "crates/tiny-core", "crates/tiny-ui", "crates/tiny-app"]
+members = ["crates/tiny-config", "crates/tiny-git", "crates/tiny-plugin", "crates/tiny-search", "crates/tiny-lsp", "crates/tiny-terminal", "crates/tiny-agent", "crates/tiny-ocr", "crates/tiny-core", "crates/tiny-ui", "crates/tiny-app"]
 exclude = ["examples/plugin-summary", "examples/plugin-todo", "examples/plugin-panel", "examples/plugin-radar", "examples/plugin-workbench"]
 
 [workspace.package]
@@ -19,7 +19,7 @@ memchr = "2.8.4"
 png = "0.18.1"
 redb = "5.0.1"
 rustix = { version = "1.1.6", default-features = false }
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 tempfile = "3.27.0"
@@ -32,7 +32,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 # `[lints] workspace = true`; gates run clippy with `-D warnings`, so a warning fails them too. Tests may unwrap,
 # expect, panic and print (clippy.toml). A lint is allowed only locally: #[expect(lint, reason = "...")].
 [workspace.lints.rust]
-unsafe_code = "deny"              # all 9 library crates forbid(unsafe_code); 1 local #[expect] in tiny-app shell/quit.rs (macOS Cmd+Q)
+unsafe_code = "deny"              # 9 library crates forbid(unsafe_code); tiny-ocr denies it with #[expect] sites (OS recognizer); 1 local #[expect] in tiny-app shell/quit.rs (macOS Cmd+Q)
 unsafe_op_in_unsafe_fn = "deny"
 unused_qualifications = "warn"
 
@@ -53,6 +53,21 @@ module_name_repetitions = "allow" # `lsp::LspOffer` reads better than the altern
 missing_errors_doc = "allow"      # internal crates; errors are anyhow values with context
 missing_panics_doc = "allow"
 must_use_candidate = "allow"      # noise on getters; `#[must_use]` stays on Result and builders
+
+# Dev/test profile: small `target/` and fast links (same reasoning as packages/octocode-native/Cargo.toml).
+# Without this block Cargo's defaults apply (full DWARF, incremental on), and `target/` reached 123 GB:
+# since rustc 1.88 an incremental build gives every `.rcgu.o` a random per-run name, and macOS's default
+# `split-debuginfo = "unpacked"` keeps those objects after linking, so each rebuild left a full new set
+# (rust-lang/rust#161824). Non-incremental names are stable, so a rebuild overwrites them.
+# Line tables keep file:line in panics and backtraces; use a temporary `debug = true` to step in a debugger.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+incremental = false
+
+# Dependencies carry no debuginfo at all: most of the bytes, none of the file:line you read.
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = "s"
@@ -94,6 +109,9 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.release.package.tiny-lsp]
+opt-level = "z"
+
+[profile.release.package.tiny-ocr]
 opt-level = "z"
 
 # Cold external crates (startup/config/background workers only; never on 60-120 Hz UI frames).

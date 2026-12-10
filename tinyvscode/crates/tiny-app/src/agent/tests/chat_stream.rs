@@ -13,7 +13,7 @@ pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
     let tool = |title: &str, outcome, locations, has_diff| AcpEvent::ToolCall {
         session_id: s.clone(),
         update: ToolUpdate {
-            metadata: Default::default(),
+            metadata: tiny_core::agent::acp::ToolMetadata::default(),
             id: "tc-1".into(),
             title: title.into(),
             outcome,
@@ -21,6 +21,8 @@ pub(super) fn sample_acp_events() -> Vec<AcpEvent> {
             has_diff,
             request: None,
             output: None,
+            diffs: Vec::new(),
+            workers: None,
         },
     };
     let opt = PermissionOption {
@@ -76,7 +78,7 @@ fn cancelled_tools_keep_an_unknown_outcome_and_the_next_turn_can_reuse_an_id() {
     let tool = |outcome| AcpEvent::ToolCall {
         session_id: id.into(),
         update: ToolUpdate {
-            metadata: Default::default(),
+            metadata: tiny_core::agent::acp::ToolMetadata::default(),
             id: "same".into(),
             title: "Read".into(),
             outcome,
@@ -84,6 +86,8 @@ fn cancelled_tools_keep_an_unknown_outcome_and_the_next_turn_can_reuse_an_id() {
             has_diff: false,
             request: Some("scope".into()),
             output: Some("displayable result".into()),
+            diffs: Vec::new(),
+            workers: None,
         },
     };
     app.on_acp_event(AcpEvent::SessionReady {
@@ -131,7 +135,8 @@ fn failed_history_load_keeps_the_draft_and_never_resubmits_to_another_chat() {
     let acp = &mut app.agent.acp;
     acp.phase = AcpPhase::LoadingSaved;
     acp.session_id = Some("original".to_owned());
-    acp.queue.push("Only continue the original task").unwrap();
+    let waiting = crate::agent::acp::queue::Queued::text("Only continue the original task");
+    assert!(acp.queue.push(waiting).is_ok());
     acp.draft = "Keep this edit".to_owned();
     acp.entries.push(ChatEntry::User("partial replay".into()));
     app.on_acp_event(AcpEvent::Error("corrupt history".into()));
@@ -176,7 +181,7 @@ fn reopening_history_settles_unfinished_tools_in_every_replayed_turn() {
     let tool = |id: &str, outcome| AcpEvent::ToolCall {
         session_id: session_id.into(),
         update: ToolUpdate {
-            metadata: Default::default(),
+            metadata: tiny_core::agent::acp::ToolMetadata::default(),
             id: id.into(),
             title: id.into(),
             outcome,
@@ -184,6 +189,8 @@ fn reopening_history_settles_unfinished_tools_in_every_replayed_turn() {
             has_diff: false,
             request: None,
             output: None,
+            diffs: Vec::new(),
+            workers: None,
         },
     };
     for event in [
@@ -244,7 +251,7 @@ fn late_tool_detail_preserves_the_chat_card_and_activity_status() {
         let update = |title: &str, outcome, output: Option<&str>| AcpEvent::ToolCall {
             session_id: sid.into(),
             update: ToolUpdate {
-                metadata: Default::default(),
+                metadata: tiny_core::agent::acp::ToolMetadata::default(),
                 id: id.into(),
                 title: title.into(),
                 outcome,
@@ -252,6 +259,8 @@ fn late_tool_detail_preserves_the_chat_card_and_activity_status() {
                 has_diff: false,
                 request: None,
                 output: output.map(Into::into),
+                diffs: Vec::new(),
+                workers: None,
             },
         };
         app.on_acp_event(update(id, terminal.clone(), None));

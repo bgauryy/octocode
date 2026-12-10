@@ -79,5 +79,20 @@ fn rust_type_implementation_and_viewport_hints() {
             .all(|hint| hint.position.line >= range.start.line
                 && hint.position.line < range.end.line)
     );
+    let (tokens, _) = until("Rust semantic tokens", || {
+        answer(|tx| {
+            session
+                .server()
+                .semantic_tokens(&file, (0, 8), move |r| drop(tx.send(r)))
+        })?
+        .ok()
+        .filter(|tokens| !tokens.is_empty())
+    });
+    assert!(
+        tokens
+            .iter()
+            .any(|token| matches!(token.kind.as_ref(), "function" | "method" | "struct"))
+    );
+    assert!(tokens.iter().all(|token| token.line < 8));
     session.server().close(&file).unwrap();
 }

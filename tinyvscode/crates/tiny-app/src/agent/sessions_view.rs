@@ -1,10 +1,10 @@
 //! Provider-scoped session navigation shared by the chat editor and the right dock.
 use super::acp::AcpPhase;
-use crate::app::{Action, App};
+use crate::app::App;
 use crate::shell::smoke::publish_button;
-use egui::{Align, Layout, Panel, Role, Ui, WidgetInfo};
+use egui::{Panel, Ui};
 use std::collections::HashMap;
-use tiny_ui::design::{self, IconButton};
+use tiny_ui::design;
 use tiny_ui::icons;
 
 #[derive(Default)]
@@ -18,9 +18,17 @@ pub(super) struct SessionBrowser {
     archive_rev: u64,
     slot: usize,
     cache: filters::FilteredCache,
+    /// The session whose title is being edited, and the text so far.
+    renaming: Option<(String, String)>,
+    /// The listing the stored titles were last shown over.
+    titled: Option<(usize, usize)>,
+    /// An export being written.
+    saving: Option<export::Saving>,
+    bodies: search::BodySearch,
+    /// Other chats that match the search, from the agent.
+    others: search::AgentSearch,
 }
 
-pub(super) const SESSIONS_LABEL: &str = "Sessions";
 pub(super) const SIDE_BY_SIDE: f32 = 580.0;
 
 impl App {
@@ -34,77 +42,6 @@ impl App {
         }
     }
 
-    pub(super) fn session_controls(&mut self, ui: &mut Ui, width: f32, compact: bool) {
-        use design::toolbar::{TARGET, control, icon};
-        let parallel = self.parallel_chat_navigation();
-        let slot = self.agent.acp.clamp_active_slot();
-        if self.authentication_controls(ui, slot) {
-            return;
-        }
-        let Some(state) = self.agent.acp.slot_mut(slot) else {
-            return;
-        };
-        let connected = state.client.is_some();
-        let idle = *state.phase == AcpPhase::Idle || parallel;
-        if connected {
-            let new = ui
-                .add_enabled_ui(idle, |ui| icon(ui, icons::NEW, "New Chat"))
-                .inner;
-            new.widget_info(|| WidgetInfo::labeled(Role::Button, idle, "New Chat"));
-            publish_button(ui.ctx(), "New Chat", new.rect);
-            if new.clicked() {
-                self.start_new_acp_session();
-            }
-        } else {
-            let connect = ui
-                .add_enabled_ui(!self.restricted, |ui| {
-                    if compact {
-                        icon(ui, icons::OPEN, "Connect chat")
-                    } else {
-                        control(ui, "Connect", "Connect chat", false, f32::INFINITY)
-                    }
-                })
-                .inner;
-            publish_button(ui.ctx(), "Connect chat", connect.rect);
-            if connect.clicked() {
-                if slot > 0 {
-                    if let Err(err) = self.reconnect_worktree_chat(slot) {
-                        self.fail(err);
-                    }
-                } else if self.in_split_dock() {
-                    self.connect_chat_in_place();
-                } else {
-                    self.actions.push(Action::OpenAgent);
-                }
-            }
-        }
-        let show = self.agent.acp.browser.is_open(width);
-        let label = if compact {
-            icons::FILES
-        } else {
-            SESSIONS_LABEL
-        };
-        let list = control(
-            ui,
-            label,
-            "Show or hide chat sessions",
-            show,
-            if compact { TARGET } else { f32::INFINITY },
-        );
-        list.widget_info(|| WidgetInfo::selected(Role::Button, true, show, "Sessions"));
-        publish_button(ui.ctx(), "ACP sessions", list.rect);
-        if list.clicked() {
-            self.agent.acp.browser.open = Some(!show);
-        }
-        if !self.restricted
-            && self.agent.acp.worktree_slots.len() < tiny_core::git::MAX_SANDBOXES_PER_REPO
-            && icon(ui, icons::BRANCH, "New agent in an isolated worktree").clicked()
-            && let Err(err) = self.spawn_worktree_acp_slot()
-        {
-            self.fail(err);
-        }
-    }
-
     /// Use the full narrow dock for navigation. A wider editor keeps the conversation beside it.
     pub(super) fn session_navigation(&mut self, ui: &mut Ui) -> bool {
         let wide = ui.available_width() >= SIDE_BY_SIDE;
@@ -112,12 +49,10 @@ impl App {
             return false;
         }
         if wide {
-            Panel::right(
-                ui.make_persistent_id(("chat-session-browser", self.agent.acp.connection_id)),
-            )
-            .default_size(248.0)
-            .size_range(180.0..=300.0)
-            .show(ui, |ui| self.session_list(ui, false));
+            Panel::right(ui.make_persistent_id("chat-session-browser"))
+                .default_size(248.0)
+                .size_range(180.0..=300.0)
+                .show(ui, |ui| self.session_list(ui, false));
         } else {
             let slot = self.agent.acp.clamp_active_slot();
             match self.agent.acp.slot_mut(slot).map(|s| *s.phase) {
@@ -149,20 +84,18 @@ impl App {
 
     fn session_list(&mut self, ui: &mut Ui, narrow: bool) {
         let parallel = self.parallel_chat_navigation();
-        for (id, title, status) in self.open_chat_choices() {
-            let response = ui
-                .add(egui::Button::new(format!("{title} · {status}")).truncate())
-                .on_hover_text(format!(
-                    "Switch to {title}. The current agent keeps running."
-                ));
-            publish_button(ui.ctx(), &format!("open-chat:{id}"), response.rect);
-            if response.clicked() {
-                self.restore_parallel_chat(id);
-                return;
-            }
-        }
         let slot = self.agent.acp.clamp_active_slot();
+        let parked = if slot == 0 && !self.restricted {
+            self.open_chat_choices()
+        } else {
+            Vec::new()
+        };
+        let others = self.other_profile_chats();
         let namespace = self.agent_history_key();
+        let root = self.history_root(slot);
+        self.settle_export();
+        self.show_stored_titles(slot, &namespace, &root);
+        let badges = self.session_badges(slot);
         let session = &mut self.agent.acp;
         let browser = &mut session.browser;
         if browser.slot != slot {
@@ -170,15 +103,16 @@ impl App {
             browser.archive_flags.clear();
             browser.archive_rev = browser.archive_rev.wrapping_add(1);
             browser.query.clear();
+            browser.renaming = None;
         }
-        let (client, caps, phase, rows, current, path) = if slot == 0 {
+        let (client, caps, phase, rows, current, entries) = if slot == 0 {
             (
                 &session.client,
                 &session.capabilities,
                 session.phase,
                 &session.sessions,
                 &session.session_id,
-                &self.root,
+                &session.entries,
             )
         } else {
             let wt = &session.worktree_slots[slot - 1];
@@ -188,7 +122,7 @@ impl App {
                 wt.phase,
                 &wt.sessions,
                 &wt.session_id,
-                &wt.sandbox.worktree_path,
+                &wt.entries,
             )
         };
         if browser.stale.remove(&slot)
@@ -197,16 +131,31 @@ impl App {
         {
             let _ = client.list_sessions();
         }
+        let query = browser.query.clone();
+        browser.bodies.update(ui.ctx(), &query, entries);
+        if let Some(asked) = browser.others.due(&query, std::time::Instant::now())
+            && caps.can_search_sessions
+            && let Some(client) = client
+            && let Err(error) = client.search_sessions(&asked, search::LIMIT)
+        {
+            browser.others.answer(&asked, Err(error.to_string()), 0);
+        }
+        if browser.others.waiting() {
+            ui.ctx().request_repaint_after(search::REST);
+        }
         let source = Source {
+            parked: &parked,
+            others: &others,
             connected: client.is_some(),
             idle: phase == AcpPhase::Idle,
             parallel,
             caps,
             rows,
             current: current.as_deref(),
-            path,
+            path: &root,
             namespace: &namespace,
             store: self.store.as_deref(),
+            badges: &badges,
         };
         let action = design::padded(ui, |ui| browser.draw(ui, &source, narrow));
         match action {
@@ -217,9 +166,7 @@ impl App {
                     self.fail(err);
                 }
             }
-            Ok(Some(Selection::New)) => self.start_new_acp_session(),
-            Ok(Some(Selection::Fork)) => self.fork_active_acp_session(),
-            Ok(Some(Selection::Open(id))) => self.switch_acp_session(&id),
+            Ok(Some(selection)) => self.apply_history(slot, (&namespace, &root), selection),
             Err(err) => self.fail(err),
             Ok(None) => {}
         }
@@ -227,9 +174,16 @@ impl App {
 }
 
 mod source;
+pub(in crate::agent) use source::OpenChat;
 use source::{Selection, Source};
 
 impl SessionBrowser {
+    pub(in crate::agent) fn follow_navigation(&mut self, previous: &Self) {
+        self.open = previous.open;
+        self.archived = previous.archived;
+        self.query.clone_from(&previous.query);
+    }
+
     pub(super) fn mark_stale(&mut self, slot: usize) {
         self.stale.insert(slot);
     }
@@ -237,162 +191,24 @@ impl SessionBrowser {
     fn is_open(&self, width: f32) -> bool {
         self.open.unwrap_or(width >= SIDE_BY_SIDE)
     }
-
-    fn heading(&mut self, ui: &mut Ui, source: &Source<'_>, narrow: bool) -> Option<Selection> {
-        let mut selection = None;
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), design::ROW),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = design::UNIT;
-                if ui
-                    .add(IconButton::new(icons::CLOSE, "Close sessions"))
-                    .clicked()
-                {
-                    self.open = Some(false);
-                }
-                let refresh = ui.add_enabled(
-                    source.caps.can_list_sessions,
-                    IconButton::new(icons::RELOAD, "Refresh sessions"),
-                );
-                if refresh.clicked() {
-                    self.archive_flags.clear();
-                    self.archive_rev = self.archive_rev.wrapping_add(1);
-                    selection = Some(Selection::Refresh);
-                }
-                let can_create = source.connected && (source.idle || source.parallel);
-                let create = ui.add_enabled(can_create, IconButton::new(icons::NEW, "New Session"));
-                create.widget_info(|| WidgetInfo::labeled(Role::Button, can_create, "New Session"));
-                publish_button(ui.ctx(), "New Session", create.rect);
-                if create.clicked() {
-                    selection = Some(Selection::New);
-                }
-                if source.caps.can_compact_session {
-                    let can_fork = source.connected && source.idle && source.current.is_some();
-                    let icon = IconButton::new(icons::BRANCH, "Fork current session");
-                    let fork = ui.add_enabled(can_fork, icon);
-                    publish_button(ui.ctx(), "Fork Session", fork.rect);
-                    if fork.clicked() {
-                        selection = Some(Selection::Fork);
-                    }
-                }
-                if narrow && matches!(selection, Some(Selection::New | Selection::Fork)) {
-                    self.open = Some(false);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.strong("Chat history");
-                });
-            },
-        );
-        selection
-    }
-
-    fn draw(
-        &mut self,
-        ui: &mut Ui,
-        source: &Source<'_>,
-        narrow: bool,
-    ) -> anyhow::Result<Option<Selection>> {
-        ui.spacing_mut().item_spacing.y = design::UNIT;
-        ui.spacing_mut().interact_size.y = design::ROW;
-        let mut selection = self.heading(ui, source, narrow);
-        self.filters(ui);
-        ui.add_space(design::UNIT);
-        self.cache.sync(
-            self.slot,
-            self.archived,
-            &self.query,
-            source,
-            &mut self.archive_flags,
-            self.archive_rev,
-        )?;
-        if self.cache.entries.is_empty() {
-            ui.weak(if !source.connected {
-                "Connect to view sessions."
-            } else if !source.caps.can_list_sessions {
-                "This agent does not list sessions."
-            } else if !self.query.trim().is_empty() {
-                "No matching sessions."
-            } else if self.archived {
-                "No archived sessions."
-            } else {
-                "No recent sessions."
-            });
-            return Ok(selection);
-        }
-        let row_h = if self.cache.has_dates { 10.0 } else { 7.5 } * design::UNIT;
-        let mut toggled: Option<(String, bool)> = None;
-        let mut close_after = false;
-        let entries = &self.cache.entries;
-        tiny_ui::list::virtual_list(
-            ui,
-            egui::Id::unique(("sessions", self.slot)),
-            row_h,
-            entries.len(),
-            None,
-            None,
-            |ui, range| {
-                ui.spacing_mut().item_spacing.y = design::UNIT;
-                for entry in &entries[range] {
-                    match *entry {
-                        filters::ListEntry::Group(group) => {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), row_h),
-                                Layout::bottom_up(Align::Min),
-                                |ui| {
-                                    ui.add_space(design::UNIT);
-                                    ui.weak(group);
-                                },
-                            );
-                        }
-                        filters::ListEntry::Session {
-                            index,
-                            archived,
-                            age,
-                        } => {
-                            let row = &source.rows[index];
-                            let (clicked, toggle) =
-                                row::session_row(ui, source, row, archived, age, row_h);
-                            if clicked {
-                                if source.current != Some(&row.id) {
-                                    selection = Some(Selection::Open(row.id.clone()));
-                                }
-                                if narrow {
-                                    close_after = true;
-                                }
-                            }
-                            if toggle {
-                                toggled = Some((row.id.clone(), archived));
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        if close_after {
-            self.open = Some(false);
-        }
-        if let Some((id, flag)) = toggled
-            && let Some(store) = source.store
-        {
-            store.set_choice(&source.key(&id), (!flag).then_some("1"))?;
-            self.archive_flags.insert(id, !flag);
-            self.archive_rev = self.archive_rev.wrapping_add(1);
-        }
-        Ok(selection)
-    }
 }
 
 impl Source<'_> {
     fn key(&self, id: &str) -> String {
-        format!(
-            "chat.archive.{}",
-            super::connections::revision(&(self.namespace, self.path, id))
-        )
+        titles::key("archive", self.namespace, self.path, id)
     }
 }
 
+mod actions;
+mod browser;
+mod export;
 mod filters;
+mod header;
+#[cfg(test)]
+mod history_tests;
+mod profiles;
 mod row;
+mod search;
 #[cfg(test)]
 mod tests;
+mod titles;

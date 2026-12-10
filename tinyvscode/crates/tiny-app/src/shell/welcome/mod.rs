@@ -38,6 +38,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(max_w);
                         self.draw_welcome_header(ui);
+                        self.draw_welcome_plan(ui, max_w);
                         ui.add_space(6.0 * design::UNIT);
                         if max_w >= 720.0 {
                             let col_w = (max_w - 6.0 * design::UNIT) * 0.5;
@@ -64,6 +65,50 @@ impl App {
                     });
                 });
             });
+    }
+
+    fn draw_welcome_plan(&mut self, ui: &mut Ui, width: f32) {
+        use crate::agent::ChatEntry;
+        use tiny_core::agent::acp::PlanStatus;
+        let Some(entries) = self.agent.acp.entries.iter().rev().find_map(|entry| {
+            if let ChatEntry::Plan { entries, .. } = entry {
+                Some(entries)
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let completed = entries
+            .iter()
+            .filter(|entry| entry.status == PlanStatus::Completed)
+            .count();
+        let next = entries
+            .iter()
+            .find(|entry| entry.status != PlanStatus::Completed);
+        let detail = next.map_or_else(
+            || "All steps completed".into(),
+            |entry| {
+                entry.shared_status.as_ref().map_or_else(
+                    || entry.content.clone(),
+                    |status| format!("{} · {status}", entry.content),
+                )
+            },
+        );
+        ui.add_space(3.0 * design::UNIT);
+        if welcome_card(
+            ui,
+            width,
+            &format!("Chat plan {completed}/{}", entries.len()),
+            &detail,
+            self.theme.panel,
+            self.theme.accent,
+        ) {
+            self.actions.push(Action::OpenAgent);
+        }
     }
 
     fn draw_welcome_header(&self, ui: &mut Ui) {

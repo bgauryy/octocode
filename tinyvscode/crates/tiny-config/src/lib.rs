@@ -4,7 +4,7 @@
 
 mod agents;
 mod config_file;
-pub use config_file::ConfigFile;
+pub use config_file::{ConfigFile, PiFolders};
 pub mod ipc;
 mod profiles;
 mod store;
@@ -19,9 +19,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub use agents::{
-    AgentKind, AgentProfile, ApiWire, AuthKind, CredentialState, McpConfig, McpServerSpec,
-    McpTransport, PersonalSettings, PiImportNotice, PiImportPlan, PiImportReport, PiModelsSource,
-    PiProfileSummary, canonical_endpoint, codex_executable,
+    AgentKind, AgentProfile, ApiPreset, ApiWire, AuthKind, CatalogKey, CatalogLink, CatalogMove,
+    CatalogProvider, CatalogSource, CliAccess, CliAuth, CliChatConfig, CredentialState, HookEvent,
+    McpConfig, McpServerSpec, McpTransport, PersonalSettings, PiImportNotice, PiImportPlan,
+    PiImportReport, PiModelsSource, PiProfileSummary, PiSourceStatus, ReasoningLevel, WasmHook,
+    canonical_endpoint, codex_executable, read_cli_key,
 };
 pub use profiles::{
     DEFAULT_EXCLUDE_GLOBS, RECOMMENDED_MAX_PLUGINS, create_profile, list_profiles,
@@ -29,9 +31,9 @@ pub use profiles::{
 };
 
 pub use store::{
-    COMPACT_THRESHOLD_BYTES, FolderTerminals, Grant, MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS,
-    PLUGIN_STORAGE_BYTES, PluginScope, RecentEntry, RecentKind, SavedTerminal, Session, SessionTab,
-    Store, TERMINAL_SNAPSHOT_BYTES,
+    COMPACT_THRESHOLD_BYTES, CliCheckpoint, EditorCheckpoint, FolderTerminals, Grant,
+    MAX_RECENT_ENTRIES, MAX_TERMINAL_SNAPSHOTS, PLUGIN_STORAGE_BYTES, PluginScope, RecentEntry,
+    RecentKind, SavedTerminal, Session, SessionTab, Store, TERMINAL_SNAPSHOT_BYTES,
 };
 pub use workspace::{
     MAX_WORKSPACE_ROOTS, WorkspaceFolderSpec, WorkspaceSpec, is_workspace_file, strip_jsonc,
@@ -52,7 +54,7 @@ pub enum MenuBarMode {
     Off,
 }
 
-/// How the agent started with `Cmd+L` talks to the window.
+/// How the configured legacy coding agent talks to the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentProtocol {
@@ -75,6 +77,9 @@ pub struct AgentConfig {
     pub default_profile: Option<String>,
     pub profiles: BTreeMap<String, AgentProfile>,
     pub pi_models: PiModelsSource,
+    /// A chat that finishes a turn, fails or needs an approval while the window is in the
+    /// background tells the system's notifications (`true` by default).
+    pub notify_when_unfocused: bool,
 }
 
 impl Default for AgentConfig {
@@ -88,6 +93,7 @@ impl Default for AgentConfig {
             default_profile: None,
             profiles: BTreeMap::new(),
             pi_models: PiModelsSource::default(),
+            notify_when_unfocused: true,
         }
     }
 }
@@ -116,11 +122,11 @@ impl PluginsConfig {
 impl AgentConfig {
     /// Validates the named profiles and their default selection.
     pub fn validate(&self) -> Result<()> {
+        // The default may name a profile a models.json links; linking drops it when none does.
         if let Some(default) = &self.default_profile
-            && !self.profiles.contains_key(default)
-            && !(default.starts_with("pi-") && self.pi_models.enabled)
+            && sanitize_profile_name(default).ok().as_ref() != Some(default)
         {
-            bail!("the default agent profile must reference a configured profile");
+            bail!("the default agent profile must be a profile name");
         }
         for (id, profile) in &self.profiles {
             if sanitize_profile_name(id)? != *id {
@@ -211,6 +217,8 @@ pub struct Config {
     pub agent: AgentConfig,
     /// Personal stdio and HTTP MCP server definitions.
     pub mcp: McpConfig,
+    /// `[cli_chat]`: access, MCP servers and arguments for the CLI side of the agent panel.
+    pub cli_chat: CliChatConfig,
     /// `[plugins]` and `[plugins.<id>]` tables.
     pub plugins: PluginsConfig,
     /// `[keys]` user shortcut overrides (`command_id -> chord`).
@@ -220,7 +228,7 @@ pub struct Config {
 impl Config {
     pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
     pub const MAX_WARM_LSP_SLOTS: usize = 8;
-    const KEYS: [&str; 27] = [
+    const KEYS: [&str; 28] = [
         "theme",
         "font_size",
         "shell",
@@ -246,6 +254,7 @@ impl Config {
         "lsp",
         "agent",
         "mcp",
+        "cli_chat",
         "plugins",
         "keys",
     ];
@@ -332,6 +341,7 @@ impl Default for Config {
             lsp: BTreeMap::new(),
             agent: AgentConfig::default(),
             mcp: McpConfig::default(),
+            cli_chat: CliChatConfig::default(),
             plugins: PluginsConfig::default(),
             keys: BTreeMap::new(),
         }

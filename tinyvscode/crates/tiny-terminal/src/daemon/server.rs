@@ -29,6 +29,7 @@ pub(super) struct DaemonState {
     pub(super) sessions: Mutex<HashMap<u64, Arc<SessionShared>>>,
     active_clients: AtomicU64,
     next_id: AtomicU64,
+    id_store: Option<tiny_config::Store>,
     next_attach_gen: AtomicU64,
     shutdown: AtomicBool,
     #[cfg(test)]
@@ -44,6 +45,7 @@ impl DaemonState {
             sessions: Mutex::new(HashMap::new()),
             active_clients: AtomicU64::new(0),
             next_id: AtomicU64::new(seed.max(1)),
+            id_store: None,
             next_attach_gen: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
             #[cfg(test)]
@@ -69,17 +71,17 @@ pub fn run_daemon(home: &Path) -> Result<()> {
     #[cfg(unix)]
     let _ = rustix::process::setsid();
     let sock = socket_path(home);
-    run_daemon_at(&sock, None)
+    run_daemon_at(&sock, None, home)
 }
 
 /// Exercise standalone socket ownership without starting its process-exit watchdog.
 #[cfg(all(test, unix))]
 pub(super) fn run_socket_probe_fixture(home: &Path, stop: &AtomicBool) -> Result<()> {
-    run_daemon_at(&socket_path(home), Some(stop))
+    run_daemon_at(&socket_path(home), Some(stop), home)
 }
 
 #[cold]
-fn run_daemon_at(sock: &Path, external_stop: Option<&AtomicBool>) -> Result<()> {
+fn run_daemon_at(sock: &Path, external_stop: Option<&AtomicBool>, home: &Path) -> Result<()> {
     let run_dir = sock
         .parent()
         .context("daemon socket has no parent folder")?;
@@ -107,7 +109,16 @@ fn run_daemon_at(sock: &Path, external_stop: Option<&AtomicBool>) -> Result<()> 
 
     let listener =
         LocalListener::bind(sock).with_context(|| format!("could not bind {}", sock.display()))?;
-    let state = Arc::new(DaemonState::new());
+    let mut state = DaemonState::new();
+    let (store, _) = tiny_config::Store::open(home)?;
+    let floor = store
+        .all_persisted_terminal_ids()?
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    state.next_id.fetch_max(floor, Ordering::Relaxed);
+    state.id_store = Some(store);
+    let state = Arc::new(state);
     serve_listener(&listener, sock, &state, external_stop);
     Ok(())
 }
@@ -302,7 +313,11 @@ fn spawn_request(payload: &[u8]) -> Result<(tty::Options, WindowSize)> {
 /// Starts a session and serves the window that asked for it until it detaches.
 fn handle_spawn(stream: &mut LocalStream, payload: &[u8], state: &Arc<DaemonState>) -> Result<()> {
     let (options, win) = spawn_request(payload)?;
-    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let candidate = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = match &state.id_store {
+        Some(store) => store.allocate_terminal_id(candidate)?,
+        None => candidate,
+    };
     let pty = match tty::new(&options, win, id) {
         Ok(p) => p,
         Err(err) => {

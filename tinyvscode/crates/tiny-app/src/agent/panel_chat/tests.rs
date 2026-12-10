@@ -138,11 +138,11 @@ mod compact {
             choices: vec![("long".into(), "Long model name ".repeat(32))],
         });
         app.config.agent.default_profile = Some("bound".into());
-        for (kind, direct) in [
-            (tiny_core::config::AgentKind::Api, true),
-            (tiny_core::config::AgentKind::Acp, false),
-            (tiny_core::config::AgentKind::Terminal, false),
-            (tiny_core::config::AgentKind::Codex, false),
+        for kind in [
+            tiny_core::config::AgentKind::Api,
+            tiny_core::config::AgentKind::Acp,
+            tiny_core::config::AgentKind::Terminal,
+            tiny_core::config::AgentKind::Codex,
         ] {
             app.config.agent.profiles.insert(
                 "bound".into(),
@@ -168,12 +168,9 @@ mod compact {
                 .textures_delta
                 .clear();
                 let send = button_rect(&ctx, "Send").unwrap();
-                let model = button_rect(&ctx, "Session model");
-                assert_eq!(model.is_some(), direct);
-                let Some(model) = model else { continue };
                 assert!(bounds.contains_rect(send), "{send:?}");
-                assert!(bounds.contains_rect(model), "{model:?}");
-                assert!(model.right() <= send.left(), "{model:?} overlaps {send:?}");
+                // The session model lives in the chat header, never in the composer row.
+                assert!(button_rect(&ctx, "Session model").is_none());
             }
         }
     }

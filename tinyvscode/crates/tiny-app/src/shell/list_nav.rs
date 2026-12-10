@@ -32,19 +32,7 @@ pub(super) fn consume_list_keys(ctx: &Context, len: usize, cursor: &mut usize) -
     *cursor = (*cursor).min(len - 1);
     let mut step = ListStep::default();
     ctx.input_mut(|input| {
-        if tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowDown) {
-            *cursor = (*cursor + 1) % len;
-            step.moved = true;
-        } else if tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowUp) {
-            *cursor = (*cursor + len - 1) % len;
-            step.moved = true;
-        } else if tiny_ui::input::take_key(input, Modifiers::NONE, Key::Home) {
-            *cursor = 0;
-            step.moved = true;
-        } else if tiny_ui::input::take_key(input, Modifiers::NONE, Key::End) {
-            *cursor = len - 1;
-            step.moved = true;
-        }
+        step.moved = tiny_ui::list::navigate(input, len, cursor, tiny_ui::list::KeyScope::List);
         if tiny_ui::input::take_key(input, Modifiers::NONE, Key::Enter) {
             step.activated = true;
         }
@@ -60,12 +48,105 @@ pub(super) fn consume_list_keys(ctx: &Context, len: usize, cursor: &mut usize) -
 
 /// Whether the list panel `ui` takes arrow keys: the pointer is over it, or the last click
 /// landed in it (so a keyboard user can click once and keep the mouse away). `key` names the
-/// panel.
+/// panel. A parked pointer never overrides the last clicked list.
 pub fn panel_has_keys(ui: &Ui, key: &str) -> bool {
     let id = Id::unique(("panel-keys", key));
+    let owner = Id::unique("list-panel-key-owner");
     let over = ui.ui_contains_pointer();
-    if ui.input(|i| i.pointer.any_click()) {
-        ui.data_mut(|d| d.insert_temp(id, over));
+    let clicked = ui.input(|i| i.pointer.any_click());
+    ui.data_mut(|data| {
+        if clicked {
+            if over {
+                data.insert_temp(owner, id);
+            } else if data.get_temp::<Id>(owner) == Some(id) {
+                data.remove::<Id>(owner);
+            }
+        }
+        data.get_temp::<Id>(owner)
+            .map_or(over, |focused| focused == id)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, RawInput};
+
+    #[test]
+    fn arrows_stop_at_edges_and_preserve_repeat_order() {
+        let ctx = tiny_ui::typeface::test_context();
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        };
+        for (start, events, expected) in [
+            (0, vec![key(Key::ArrowUp)], 0),
+            (4, vec![key(Key::ArrowDown)], 4),
+            (
+                0,
+                vec![key(Key::ArrowDown), key(Key::ArrowDown), key(Key::ArrowUp)],
+                1,
+            ),
+        ] {
+            let mut cursor = start;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(consume_list_keys(ui.ctx(), 5, &mut cursor).is_some());
+                    assert!(ui.input(|i| i.events.is_empty()));
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(cursor, expected);
+        }
     }
-    over || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false)
+    #[test]
+    fn hovering_another_panel_does_not_steal_arrow_ownership() {
+        let ctx = tiny_ui::typeface::test_context();
+        let left = egui::pos2(50., 50.);
+        let right = egui::pos2(250., 50.);
+        let mut owns = (false, false);
+        let button = |pressed| Event::PointerButton {
+            pos: left,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(left)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![Event::PointerMoved(right)],
+        ] {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut pane = |x, key| {
+                        let rect =
+                            egui::Rect::from_min_size(egui::pos2(x, 0.), egui::vec2(200., 200.));
+                        let mut child =
+                            ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(rect));
+                        child.allocate_rect(rect, egui::Sense::click());
+                        panel_has_keys(&child, key)
+                    };
+                    owns = (pane(0., "left"), pane(200., "right"));
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert_eq!(owns, (true, false));
+    }
 }

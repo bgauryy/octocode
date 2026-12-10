@@ -1,10 +1,13 @@
 //! Finding one catalog server: the configured command, the server home, the search path,
-//! toolchain detections, and a trusted project's own `node_modules/.bin`.
+//! toolchain detections, a trusted project's own `node_modules/.bin`, and last the login
+//! shell's `PATH`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::places::user_tool_dirs;
+use super::{remembered, rustup::rustup_default_component, shell_path};
 use crate::catalog::{Recipe, ServerEntry, platform_id};
 use crate::process::{is_executable, join_paths, run_bounded, which};
 
@@ -24,6 +27,22 @@ pub enum How {
     Toolchain,
     /// The project's `node_modules/.bin` (trusted folders only).
     Project,
+    /// On the login shell's `PATH` only (a window started outside a terminal).
+    LoginShell,
+}
+
+impl How {
+    /// Where the server came from, for the status bar and `--lsp-health`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Configured => "your [lsp] setting",
+            Self::ServerHome => "installed by tinyeditor",
+            Self::Path => "found on PATH",
+            Self::Toolchain => "found by its toolchain",
+            Self::Project => "the folder's node_modules",
+            Self::LoginShell => "found on the login shell's PATH",
+        }
+    }
 }
 
 /// A server that can start.
@@ -74,6 +93,12 @@ pub struct FindContext {
     pub detect_timeout: Duration,
     /// [`platform_id`] unless a test says otherwise.
     pub platform: String,
+    /// Whether a server found nowhere else is looked up on the login shell's `PATH`
+    /// ([`super::shell_path`]); off unless the caller asks, so tests never start a shell.
+    pub login_shell: bool,
+    /// rustup's home (`RUSTUP_HOME` or `~/.rustup`), for the default toolchain's components;
+    /// `None` skips that lookup. Set by the caller, so tests never see this machine's rustup.
+    pub rustup_home: Option<PathBuf>,
 }
 
 impl FindContext {
@@ -86,7 +111,14 @@ impl FindContext {
             trusted: false,
             detect_timeout: DETECT_TIMEOUT,
             platform: platform_id(),
+            login_shell: false,
+            rustup_home: None,
         }
+    }
+
+    /// Where discovery keeps what it learned (`<servers>/.discovery`).
+    pub(crate) fn discovery_dir(&self) -> PathBuf {
+        self.servers_dir.join(".discovery")
     }
 
     /// A working folder that holds no project configuration, for toolchain detections.
@@ -98,80 +130,16 @@ impl FindContext {
     }
 }
 
-/// Parses a version-bearing folder name (`v22.23.2`, `3.13`) into numeric components so
-/// `v26.13.0` sorts ahead of `v9.0.0` instead of lexicographically behind it.
-fn version_key(name: &OsStr) -> (u32, u32, u32) {
-    let raw = name.to_string_lossy();
-    let trimmed = raw.trim_start_matches(['v', 'V']);
-    let mut parts = trimmed.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
-
-fn versioned_bin_dirs(parent: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    let mut found: Vec<((u32, u32, u32), PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let bin = entry.path().join("bin");
-            bin.is_dir().then(|| (version_key(&entry.file_name()), bin))
-        })
-        .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    found.into_iter().map(|(_, bin)| bin).collect()
-}
-
-/// The folders where the usual installers put programs, which a window started from the Dock
-/// or a desktop launcher often lacks on its `PATH`: `~/.local/bin` (uv, pip --user),
-/// Node version managers (`nvm`, `volta`, `fnm`, `asdf`, `mise`, `bun`, `pnpm`),
-/// Python installers (`~/Library/Python/*/bin`, `/Library/Frameworks/Python.framework`, Conda),
-/// `~/.cargo/bin`, `~/go/bin`, `~/.dotnet/tools`, `~/.ghcup/bin`, Coursier, and Homebrew
-/// (including keg-only `llvm/bin` for `clangd`).
-pub fn user_tool_dirs(home: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![
-        home.join(".local/bin"),
-        home.join(".volta/bin"),
-        home.join(".bun/bin"),
-        home.join("Library/pnpm"),
-        home.join(".local/share/pnpm"),
-        home.join(".fnm/current/bin"),
-        home.join(".local/share/mise/shims"),
-        home.join(".asdf/shims"),
-    ];
-    dirs.extend(versioned_bin_dirs(&home.join(".nvm/versions/node")));
-    dirs.extend(versioned_bin_dirs(&home.join("Library/Python")));
-    dirs.extend(versioned_bin_dirs(Path::new(
-        "/Library/Frameworks/Python.framework/Versions",
-    )));
-    dirs.extend([
-        home.join(".cargo/bin"),
-        home.join("go/bin"),
-        home.join(".dotnet/tools"),
-        home.join(".ghcup/bin"),
-        home.join("Library/Application Support/Coursier/bin"),
-        home.join(".local/share/coursier/bin"),
-        home.join("miniforge3/bin"),
-        home.join("miniconda3/bin"),
-        home.join("anaconda3/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/opt/homebrew/opt/llvm/bin"),
-        PathBuf::from("/opt/homebrew/anaconda3/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/local/opt/llvm/bin"),
-        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
-    ]);
-    dirs
-}
-
 /// `path_var` (the process's `PATH`) followed by [`user_tool_dirs`] of `home`, without repeats.
+/// Relative entries (`.`, `bin`) are dropped: they would resolve inside the open folder, whose
+/// programs run only when the folder is trusted (see [`How::Project`]).
 pub fn search_path(path_var: Option<&OsStr>, home: Option<&Path>) -> OsString {
     let from_path = path_var
-        .map(|path| std::env::split_paths(path).collect::<Vec<_>>())
+        .map(|path| {
+            std::env::split_paths(path)
+                .filter(|dir| dir.is_absolute())
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let extra = home.map(user_tool_dirs).unwrap_or_default();
     join_paths(from_path.into_iter().chain(extra))
@@ -179,11 +147,20 @@ pub fn search_path(path_var: Option<&OsStr>, home: Option<&Path>) -> OsString {
 
 /// Effective `PATH` for spawning a language server, augmented with [`user_tool_dirs`] so
 /// scripts starting with `#!/usr/bin/env node` or `python3` work when launched from the Dock.
+/// When a lookup already read the login shell's `PATH`, its folders follow, so a server found
+/// there (a Node server under nvm) also finds its interpreter.
 pub(crate) fn runtime_search_path() -> OsString {
-    search_path(
+    let base = search_path(
         std::env::var_os("PATH").as_deref(),
         std::env::home_dir().as_deref(),
-    )
+    );
+    match shell_path::already_read() {
+        Some(shell) => join_paths(
+            std::env::split_paths(&base)
+                .chain(std::env::split_paths(&shell).filter(|dir| dir.is_absolute())),
+        ),
+        None => base,
+    }
 }
 
 /// Resolves a bare command name against `search_path` (skipping rustup's proxy only when
@@ -238,31 +215,15 @@ pub fn find_server(entry: &ServerEntry, ctx: &FindContext) -> Option<Found> {
         }
     }
 
-    if let Some(path) = which(program, &ctx.search_path).filter(|path| !is_rustup_proxy(path)) {
+    let shim = |path: &PathBuf| is_rustup_proxy(path) || is_xcode_shim(path, entry);
+    if let Some(path) = which(program, &ctx.search_path).filter(|path| !shim(path)) {
         return Some(found(path, Vec::new(), How::Path));
     }
 
-    for recipe in entry
-        .install
-        .iter()
-        .filter(|recipe| recipe.applies_on(&ctx.platform))
+    if let Some(path) =
+        rustup_default_component(entry, program, ctx).or_else(|| toolchain_detection(entry, ctx))
     {
-        let Recipe::Bundled { detect, .. } = recipe else {
-            continue;
-        };
-        let Some((tool, args)) = detect.split_first() else {
-            continue;
-        };
-        let Some(tool) = which(tool, &ctx.search_path) else {
-            continue;
-        };
-        let Some(output) = run_bounded(&tool, args, &ctx.neutral_dir(), ctx.detect_timeout) else {
-            continue;
-        };
-        let path = PathBuf::from(output.lines().next().unwrap_or_default().trim());
-        if path.is_absolute() && is_executable(&path) {
-            return Some(found(path, Vec::new(), How::Toolchain));
-        }
+        return Some(found(path, Vec::new(), How::Toolchain));
     }
 
     if ctx.trusted
@@ -273,7 +234,65 @@ pub fn find_server(entry: &ServerEntry, ctx: &FindContext) -> Option<Found> {
             return Some(found(path, Vec::new(), How::Project));
         }
     }
+
+    if ctx.login_shell
+        && let Some(shell) = shell_path::login_shell_path(&ctx.discovery_dir())
+        && let Some(path) = which(program, &shell).filter(|path| !shim(path))
+    {
+        return Some(found(path, Vec::new(), How::LoginShell));
+    }
     None
+}
+
+/// The first toolchain detection of `entry` that answers, remembered across launches
+/// ([`remembered`]); `xcrun` is asked only when developer tools are installed.
+fn toolchain_detection(entry: &ServerEntry, ctx: &FindContext) -> Option<PathBuf> {
+    entry
+        .install
+        .iter()
+        .filter(|recipe| recipe.applies_on(&ctx.platform))
+        .find_map(|recipe| {
+            let Recipe::Bundled { detect, .. } = recipe else {
+                return None;
+            };
+            let (tool, args) = detect.split_first()?;
+            if tool == "xcrun" && !developer_tools_installed() {
+                return None;
+            }
+            let tool = which(tool, &ctx.search_path)?;
+            let detection = detect.join(" ");
+            let dir = ctx.discovery_dir();
+            if let Some(path) = remembered::recall(&dir, &detection, &tool) {
+                return Some(path);
+            }
+            let output = run_bounded(&tool, args, &ctx.neutral_dir(), ctx.detect_timeout)?;
+            let path = PathBuf::from(output.lines().next().unwrap_or_default().trim());
+            (path.is_absolute() && is_executable(&path)).then(|| {
+                remembered::remember(&dir, &detection, &tool, &path);
+                path
+            })
+        })
+}
+
+/// Whether macOS has a developer folder (Command Line Tools, Xcode, or `DEVELOPER_DIR`).
+/// Without one, `xcrun` and the `/usr/bin` developer shims open a dialog asking to install
+/// the tools, which discovery must never cause.
+fn developer_tools_installed() -> bool {
+    std::env::var_os("DEVELOPER_DIR").is_some()
+        || Path::new("/Library/Developer/CommandLineTools/usr/bin").is_dir()
+        || Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+}
+
+/// A macOS `/usr/bin` developer shim (`/usr/bin/clangd`, `/usr/bin/sourcekit-lsp`) for a server
+/// the catalog detects through `xcrun`: the shim re-resolves through `xcrun` on every start
+/// (196 ms against 18 ms for the real binary, measured 2026-12-10) and asks to install the
+/// tools when they are absent, so the toolchain detection finds the real binary instead.
+fn is_xcode_shim(path: &Path, entry: &ServerEntry) -> bool {
+    cfg!(target_os = "macos")
+        && path.parent() == Some(Path::new("/usr/bin"))
+        && entry.install.iter().any(|recipe| {
+            matches!(recipe, Recipe::Bundled { detect, .. } if detect.first().is_some_and(|t| t == "xcrun"))
+        })
 }
 
 /// A program on `PATH` that is rustup's proxy (`~/.cargo/bin/rust-analyzer` links to `rustup`)

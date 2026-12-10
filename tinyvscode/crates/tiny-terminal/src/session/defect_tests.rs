@@ -238,3 +238,30 @@ fn a_paste_larger_than_the_terminal_buffer_arrives_whole() {
         pasted.len()
     );
 }
+
+#[test]
+fn missing_saved_process_restores_output_without_starting_a_replacement() {
+    let (_tmp, home, folder) = scratch();
+    let marker = folder.join("unexpected-shell");
+    let terminal = Terminal::spawn_persistent(
+        &home,
+        &folder,
+        &folder,
+        42,
+        Some("previous output\r\n"),
+        Some(("/usr/bin/touch".into(), vec![marker.display().to_string()])),
+        GRID,
+        Arc::new(|| {}),
+        1000,
+        None,
+    )
+    .unwrap();
+    assert!(terminal.disconnected());
+    assert!(terminal.shell_pid().is_none());
+    assert!(terminal.screen_text().contains("previous output"));
+    assert!(
+        !marker.exists(),
+        "restoring a dead session must never execute its program"
+    );
+    assert!(!daemon::socket_path(&home).exists());
+}

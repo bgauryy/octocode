@@ -62,6 +62,7 @@ pub struct Cache {
     layouts: u64,
     pub lsp: Box<crate::lsp::State>,
     pub last_scroll_y: f32,
+    pub restore_scroll_y: Option<f32>,
     indents: decor::Indents,
     pub multi: MultiCursor,
     /// Folded regions (files the widget holds whole, up to 2,000 lines).
@@ -93,6 +94,7 @@ struct Key {
     bracket_colorization: bool,
     window_bucket: (usize, usize),
     folds: u64,
+    semantic: u64,
 }
 
 #[derive(Clone)]
@@ -183,6 +185,7 @@ impl Cache {
             bracket_colorization,
             window_bucket: window,
             folds: self.folds.key(),
+            semantic: self.lsp.semantic.stamp(text_hash),
         };
         if let Some((known, galley)) = self.galley.as_deref()
             && *known == key
@@ -232,15 +235,9 @@ impl Cache {
         if bracket_colorization {
             tint_brackets_in_range(&mut job, text, &colors, byte_window);
         }
+        crate::lsp::semantic::overlay(&mut job, self.lsp.semantic.tokens(text_hash), 0, &colors);
         tint_conflicts(&mut job, text, &colors);
-        for section in job
-            .sections
-            .iter_mut()
-            .filter(|s| !fold::is_hidden(&s.format))
-        {
-            section.format.line_height = Some(row);
-            section.format.valign = egui::Align::Center;
-        }
+        align_visible_sections(&mut job, row);
         let galley = self.chunks.layout(ui, job);
         self.galley_contains_source = galley.text() == text;
         self.text_hash = key.text;
@@ -302,13 +299,18 @@ pub fn show(ui: &mut Ui, editor: &mut Editor) -> Option<OnDisk> {
     fold::follow_editor(editor);
     let prefs = EditorPrefs::current(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let area = if prefs.word_wrap {
+    let mut area = if prefs.word_wrap {
         tiny_ui::scroll::vertical()
     } else {
         tiny_ui::scroll::both()
     }
     .id_salt(("editor", editor.id))
     .auto_shrink(false);
+    if !windowed_edit::is_windowed(editor)
+        && let Some(y) = editor.view.restore_scroll_y.take()
+    {
+        area = area.vertical_scroll_offset(y);
+    }
     let row = design::code_row(ui, &font).height;
     let gutter = gutter_width(ui, &font, editor);
     if prefs.sticky_scroll {
@@ -373,4 +375,15 @@ pub fn release_tab_state(ctx: &egui::Context, editor_id: u64, widget: Option<Id>
         data.remove::<TextEditState>(text_id);
         data.remove::<egui::scroll_area::State>(scroll_id);
     });
+}
+
+fn align_visible_sections(job: &mut LayoutJob, row: f32) {
+    for section in job
+        .sections
+        .iter_mut()
+        .filter(|s| !fold::is_hidden(&s.format))
+    {
+        section.format.line_height = Some(row);
+        section.format.valign = egui::Align::Center;
+    }
 }

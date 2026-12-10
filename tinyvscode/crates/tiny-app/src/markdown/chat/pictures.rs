@@ -45,6 +45,54 @@ impl Picture {
         }
     }
 
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, folder: &Folder) {
+        match self.preview(ui.ctx(), folder) {
+            Thumbnail::Ready(texture) => {
+                // A card's corners and hairline, so a picture sits like the other cards.
+                let response = ui.add(
+                    egui::Image::new((texture.id(), self.size(ui.available_width())))
+                        .corner_radius(tiny_ui::design::RADIUS_CARD)
+                        .sense(egui::Sense::click()),
+                );
+                ui.painter().rect_stroke(
+                    response.rect,
+                    tiny_ui::design::RADIUS_CARD,
+                    tiny_ui::design::line(ui),
+                    egui::StrokeKind::Inside,
+                );
+                self.inspect(ui, &texture, response);
+            }
+            Thumbnail::Loading => {
+                ui.weak("Loading image…");
+            }
+            Thumbnail::Unavailable => {
+                ui.weak("Image preview unavailable");
+            }
+        }
+    }
+
+    fn inspect(&self, ui: &egui::Ui, texture: &TextureHandle, response: egui::Response) {
+        let id = Id::unique(("chat-image-preview", self.id));
+        crate::shell::smoke::publish_button(ui.ctx(), "Enlarge image preview", response.rect);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Enlarge image preview")
+        });
+        let mut open =
+            ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) || response.clicked();
+        response.on_hover_text("Enlarge image preview");
+        egui::Window::new("Image preview")
+            .id(id)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.add(
+                    egui::Image::new((texture.id(), texture.resolution_vec2()))
+                        .max_size(ui.available_size())
+                        .maintain_aspect_ratio(true),
+                );
+            });
+        ui.data_mut(|data| data.insert_temp(id, open));
+    }
+
     pub(crate) fn encoded_bytes(&self) -> usize {
         match &self.source {
             Source::Inline(b) => b.len(),
@@ -106,6 +154,12 @@ impl Picture {
             }
         };
         let size = self.size(width);
+        let response = ui.interact(
+            egui::Rect::from_min_size(at, size),
+            Id::unique(("chat-picture", self.id)),
+            egui::Sense::click(),
+        );
+        self.inspect(ui, &texture, response);
         ui.painter().image(
             texture.id(),
             egui::Rect::from_min_size(at, size),
@@ -252,3 +306,6 @@ fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
         (nw, max_h)
     }
 }
+
+#[cfg(test)]
+mod tests;

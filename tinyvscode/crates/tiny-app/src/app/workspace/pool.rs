@@ -99,7 +99,9 @@ impl App {
                 kept_lsp += 1;
             }
         }
-        while self.parked_workspaces.len() > MAX_WARM_WORKSPACES {
+        while self.ui_state.workspace_closing.is_none()
+            && self.parked_workspaces.len() > MAX_WARM_WORKSPACES
+        {
             let Some(evict_idx) = self
                 .parked_workspaces
                 .iter()
@@ -109,7 +111,7 @@ impl App {
             };
             let mut evicted = self.parked_workspaces.remove(evict_idx);
             if let Some(store) = &self.store {
-                evicted.persist_terminals_off_thread(store);
+                evicted.persist_terminals_off_thread(store, &self.home, &self.ctx);
             }
             evicted.release_ui_state(&self.ctx);
             evicted.agent.stop_socket();
@@ -123,7 +125,7 @@ impl App {
             return;
         };
         for parked in &self.parked_workspaces {
-            parked.persist_terminals(store);
+            parked.persist_terminals(store, &self.home, &self.ctx);
         }
     }
 
@@ -154,12 +156,14 @@ impl App {
         let mut hit_limit = false;
         {
             let parked = &mut self.parked_workspaces[index];
+            parked.debugger.poll();
             while count < limit {
                 let Ok(msg) = parked.rx.try_recv() else {
                     break;
                 };
                 count += 1;
                 match msg {
+                    msg @ Msg::Opened { .. } => parked.pending_opened.push(msg),
                     Msg::Agent(req) => {
                         let mut env = super::parked_agent::ParkedAgentEnv {
                             home: &self.home,
@@ -303,7 +307,6 @@ impl App {
     }
 
     pub(crate) fn kill_parked_shells(&mut self, key: &str) {
-        let mut cleanup = None;
         if let Some(p) = self
             .parked_workspaces
             .iter_mut()
@@ -311,42 +314,13 @@ impl App {
         {
             let ids = p.kill_shells();
             if let Some(store) = &self.store {
-                p.persist_terminals(store);
-                cleanup = Some((Arc::clone(store), ids));
+                p.persist_terminals_with_cleanup(store, &self.home, &self.ctx, ids);
             }
-        }
-        if let Some((store, ids)) = cleanup {
-            self.spawn(move || {
-                for id in ids {
-                    let _ = store.remove_terminal_snapshot(id);
-                }
-                Msg::Quiet(Ok(()))
-            });
         }
     }
 
     pub(crate) fn close_parked_workspace(&mut self, key: &str) {
-        if let Some(idx) = self
-            .parked_workspaces
-            .iter()
-            .position(|p| p.spec.storage_key() == key)
-        {
-            let mut removed = self.parked_workspaces.remove(idx);
-            removed.release_ui_state(&self.ctx);
-            removed.agent.stop_socket();
-            removed.stop_lsp();
-            let ids = removed.kill_shells();
-            if let Some(store) = &self.store {
-                removed.persist_terminals(store);
-                let store_bg = Arc::clone(store);
-                self.spawn(move || {
-                    for id in ids {
-                        let _ = store_bg.remove_terminal_snapshot(id);
-                    }
-                    Msg::Quiet(Ok(()))
-                });
-            }
-        }
+        self.ui_state.workspace_close = Some(key.to_owned());
     }
 }
 

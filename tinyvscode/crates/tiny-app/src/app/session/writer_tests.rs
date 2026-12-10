@@ -34,7 +34,7 @@ fn delayed_commit_coalesces_newer_snapshots_and_flush_on_exit_wins_deterministic
     assert!(slot.enqueue(SavePayload {
         spec: spec.clone(),
         root: root.clone(),
-        session: s1,
+        session: Some(s1),
         terms: None,
     }));
 
@@ -55,7 +55,7 @@ fn delayed_commit_coalesces_newer_snapshots_and_flush_on_exit_wins_deterministic
                     entered_bg.wait();
                     release_bg.wait();
                 }
-                persist_to_store(&store_bg, job, ws, wt)
+                persist_to_store(&slot_bg, &store_bg, job, ws, wt)
             })
             .unwrap();
     });
@@ -64,7 +64,7 @@ fn delayed_commit_coalesces_newer_snapshots_and_flush_on_exit_wins_deterministic
     assert!(!slot.enqueue(SavePayload {
         spec: spec.clone(),
         root: root.clone(),
-        session: s2,
+        session: Some(s2),
         terms: None,
     }));
 
@@ -79,10 +79,10 @@ fn delayed_commit_coalesces_newer_snapshots_and_flush_on_exit_wins_deterministic
                 SavePayload {
                     spec: spec_exit,
                     root: root_exit,
-                    session: s3_expected,
+                    session: Some(s3_expected),
                     terms: None,
                 },
-                |job, ws| persist_to_store(&store_exit, job, ws, false),
+                |job, ws, wt| persist_to_store(&slot_exit, &store_exit, job, ws, wt),
             )
             .unwrap();
     });
@@ -116,7 +116,7 @@ fn failed_commit_does_not_mark_snapshot_saved_so_unchanged_retry_succeeds() {
     let payload = SavePayload {
         spec: spec.clone(),
         root,
-        session: target.clone(),
+        session: Some(target.clone()),
         terms: None,
     };
 
@@ -126,13 +126,13 @@ fn failed_commit_does_not_mark_snapshot_saved_so_unchanged_retry_succeeds() {
         if fail_once.swap(false, Ordering::SeqCst) {
             anyhow::bail!("simulated transient redb commit error");
         }
-        persist_to_store(&store, job, ws, wt)
+        persist_to_store(&slot, &store, job, ws, wt)
     });
     assert!(res.is_err());
     assert!(store.workspace_session(&spec).unwrap().is_none());
 
     assert!(slot.enqueue(payload));
-    slot.drain_with(|job, ws, wt| persist_to_store(&store, job, ws, wt))
+    slot.drain_with(|job, ws, wt| persist_to_store(&slot, &store, job, ws, wt))
         .unwrap();
     let saved = store.workspace_session(&spec).unwrap().unwrap();
     assert_eq!(saved.tabs, target.tabs);
@@ -152,7 +152,7 @@ fn slots_table_evicts_idle_workspaces_while_pinning_in_flight_writers() {
     assert!(pinned_slot.enqueue(SavePayload {
         spec: pinned_spec.clone(),
         root: pinned_root,
-        session: sample_session("busy.rs"),
+        session: Some(sample_session("busy.rs")),
         terms: None,
     }));
 

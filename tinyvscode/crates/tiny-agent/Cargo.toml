@@ -21,6 +21,7 @@ tempfile.workspace = true
 time = { version = "0.3.55", default-features = false, features = ["formatting", "parsing"] }
 tiny-config = { path = "../tiny-config" }
 tiny-git = { path = "../tiny-git" }
+tiny-search = { path = "../tiny-search" }
 toml.workspace = true
 url.workspace = true
 yaml-rust2 = { version = "0.13.2", default-features = false }

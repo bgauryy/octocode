@@ -50,14 +50,23 @@ pub(super) fn build_initialize_params(
         "rootUri": root_uri,
         "workspaceFolders": folders_json,
         "capabilities": {
+            "general": {"positionEncodings": ["utf-16"]},
+            "window": {"workDoneProgress": true, "showDocument": {"support": true}},
             "workspace": {
                 "workspaceFolders": true,
                 "workspaceEdit": { "documentChanges": true },
                 "symbol": {},
-                "inlayHint": { "refreshSupport": true }
+                "inlayHint": { "refreshSupport": true },
+                "semanticTokens": {"refreshSupport": true}
             },
             "textDocument": {
                 "publishDiagnostics": {},
+                "semanticTokens": {
+                    "requests": {"range": true, "full": true},
+                    "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
+                    "tokenModifiers": [], "formats": ["relative"],
+                    "overlappingTokenSupport": false, "multilineTokenSupport": false
+                },
                 "declaration": {},
                 "definition": {},
                 "typeDefinition": {},

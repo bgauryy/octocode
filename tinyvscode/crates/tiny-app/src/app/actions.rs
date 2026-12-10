@@ -93,6 +93,8 @@ pub enum Action {
     OpenSettingsToml,
     /// Open Settings on its Keyboard Shortcuts page.
     OpenKeyboardShortcuts,
+    /// Open Settings on its API Providers & Models page: the Tiny Agent's providers.
+    OpenApiSettings,
     ProfileSettings(String),
     ConnectSavedProfile {
         id: String,
@@ -229,6 +231,7 @@ pub enum Action {
     },
     /// Open or focus the configured coding agent (`Agent: Open`).
     OpenAgent,
+    OpenCliChat,
     OpenChatEditor,
     AttachEditorContext,
     MoveChatToPanel,

@@ -65,7 +65,17 @@ fn wave(time: f64, bar: u8) -> f32 {
 /// blue-to-violet gradient, or, when the length is unknown (`None`), a band of that gradient
 /// travelling over a faint track while motion is on.
 pub fn stream_bar(ui: &mut Ui, colors: (Color32, Color32), progress: Option<f32>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STREAM), Sense::hover());
+    let progress = progress
+        .filter(|done| done.is_finite())
+        .map(|done| done.clamp(0.0, 1.0));
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), STREAM), Sense::hover());
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, ui.is_enabled(), "Working");
+        info.value = progress.map(|done| f64::from(done) * 100.0);
+        info
+    });
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -75,16 +85,18 @@ pub fn stream_bar(ui: &mut Ui, colors: (Color32, Color32), progress: Option<f32>
     let span = if let Some(done) = progress {
         rect.left()..=rect.left() + rect.width() * done.clamp(0.0, 1.0)
     } else {
-        let Some(time) = motion::ambient(ui) else {
-            return;
+        let band = (rect.width() * 0.3).max(8.0 * UNIT).min(rect.width());
+        let left = if let Some(time) = motion::ambient(ui) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "The period bounds the phase to [0, 1)."
+            )]
+            let phase = (time.rem_euclid(STREAM_SECS) / STREAM_SECS) as f32;
+            rect.left() - band + (rect.width() + band) * phase
+        } else {
+            // An isolated band still denotes activity without suggesting a measured percentage.
+            rect.center().x - band / 2.0
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "The period bounds the phase to [0, 1)."
-        )]
-        let phase = (time.rem_euclid(STREAM_SECS) / STREAM_SECS) as f32;
-        let band = (rect.width() * 0.3).max(8.0 * UNIT);
-        let left = rect.left() - band + (rect.width() + band) * phase;
         left.max(rect.left())..=(left + band).min(rect.right())
     };
     let (left, right) = (*span.start(), *span.end());
@@ -113,3 +125,6 @@ fn gradient(ui: &Ui, rect: Rect, (from, to): (Color32, Color32)) {
     mesh.add_triangle(0, 2, 3);
     ui.painter().add(mesh);
 }
+
+#[cfg(test)]
+mod tests;

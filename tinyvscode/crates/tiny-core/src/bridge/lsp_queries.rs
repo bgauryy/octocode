@@ -58,6 +58,9 @@ pub fn send_lsp_request(
             }));
         }),
         LspAction::InlayHints => send_inlays(server, path, pos.line, limit, reply),
+        LspAction::Rename | LspAction::Formatting | LspAction::CodeActions => {
+            super::lsp_refactor::preview(server, path, pos, query, reply)
+        }
         LspAction::Symbols => unreachable!("handled before document dispatch"),
     };
     if let Err(err) = sent {

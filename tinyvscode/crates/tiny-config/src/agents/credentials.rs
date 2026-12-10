@@ -267,10 +267,11 @@ impl PersonalSettings {
         Ok(active)
     }
 
-    fn profile_key(&self, id: &str, profile: &AgentProfile) -> Result<Option<String>> {
+    pub(super) fn profile_key(&self, id: &str, profile: &AgentProfile) -> Result<Option<String>> {
         let Some(reference) = profile.credential_ref.as_deref() else {
             return Ok(None);
         };
+        let id = super::catalog::binding_id(id, profile);
         if profile.kind == AgentKind::Codex {
             let Some(executable) = profile.approved_executable.as_deref() else {
                 return Ok(None);
@@ -333,7 +334,9 @@ impl PersonalSettings {
     }
 
     pub(super) fn reclaim_credentials(&self) {
-        let mut live = BTreeSet::new();
+        let Some(mut live) = self.catalog_live_keys().map(BTreeSet::from_iter) else {
+            return;
+        };
         for (id, profile) in &self.config.agent.profiles {
             live.extend(self.profile_key(id, profile).ok().flatten());
         }
@@ -346,6 +349,7 @@ impl PersonalSettings {
                     .filter_map(|(var, reference)| self.stdio_key(id, server, var, reference).ok()),
             );
         }
+        live.extend(self.cli_live_keys());
         vault::reclaim(&self.home, &live);
     }
 }

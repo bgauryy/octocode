@@ -321,3 +321,5 @@ fn wheel_scroll_by_half_line_with_3000_scrollback_shifts_rows_and_selects_clicke
     let expected_word = row0_text.split_whitespace().next().unwrap();
     assert_eq!(terminal.selection_text().as_deref(), Some(expected_word));
 }
+
+mod scrollbar;

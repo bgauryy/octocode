@@ -1,15 +1,10 @@
 //! The pane's chrome over the grid: the scrollback thumb and the jump-to-bottom pill.
 
-use eframe::egui::{
-    self, Align2, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Ui, Vec2,
-};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Painter, Rect, Response, Sense, Ui};
 
 use super::TermView;
-use super::show::Frame;
 use crate::terminal::session::{Snapshot, Terminal};
 use tiny_ui::design;
-
-const MIN_SCROLL_THUMB: f32 = 18.0;
 
 impl TermView {
     /// 6. Floating "↓ Bottom" / "↓ New output" pill when scrolled up in history.
@@ -67,63 +62,54 @@ impl TermView {
     }
 }
 
-/// 5. Proportional scrollback thumb along the right edge.
-pub(super) fn paint_scroll_thumb(
-    outer_painter: &Painter,
-    snapshot: &Snapshot,
-    terminal: &Terminal,
-    frame: &Frame,
-) {
-    if snapshot.history_size == 0 {
-        return;
-    }
-    let outer = frame.outer;
-    let total = design::points((snapshot.history_size + usize::from(terminal.size().lines)).max(1));
-    let track_top = outer.top() + 3.0;
-    let track_h = (outer.height() - 6.0).max(12.0);
-    let thumb_h = scroll_thumb_height(terminal.size().lines, total, track_h);
-    let sub_lines = if frame.cell.y > 0.0 {
-        frame.sub_line_px / frame.cell.y
-    } else {
-        0.0
-    };
-    let frac = 1.0
-        - ((design::points(snapshot.display_offset) + sub_lines)
-            / design::points(snapshot.history_size))
-        .clamp(0.0, 1.0);
-    let thumb_y = track_top + (track_h - thumb_h) * frac;
-    let thumb_rect = Rect::from_min_size(
-        Pos2::new(outer.right() - 6.0, thumb_y),
-        Vec2::new(3.5, thumb_h),
-    );
-    let alpha = if snapshot.display_offset > 0 {
-        0.42
-    } else {
-        0.22
-    };
-    outer_painter.rect_filled(
-        thumb_rect,
-        CornerRadius::same(2),
-        frame.palette.foreground.gamma_multiply(alpha),
-    );
-}
-
-fn scroll_thumb_height(visible_lines: u16, total_lines: f32, track_height: f32) -> f32 {
-    let proportional = (f32::from(visible_lines) / total_lines) * track_height;
-    proportional.clamp(MIN_SCROLL_THUMB.min(track_height), track_height)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scroll_thumb_fits_the_track_while_the_terminal_collapses() {
-        let short_track = MIN_SCROLL_THUMB * 0.75;
-        assert!((scroll_thumb_height(1, 100.0, short_track) - short_track).abs() < f32::EPSILON);
-        let regular_track = MIN_SCROLL_THUMB * 4.0;
-        assert!(
-            (scroll_thumb_height(1, 100.0, regular_track) - MIN_SCROLL_THUMB).abs() < f32::EPSILON
+impl TermView {
+    /// Use the same scroll-area scrollbar as lists and editors, without laying out history.
+    /// The empty virtual extent maps top-origin UI offsets to bottom-origin terminal history.
+    pub(super) fn scroll_bar(
+        &mut self,
+        ui: &mut Ui,
+        outer: Rect,
+        terminal: &Terminal,
+        snapshot: &Snapshot,
+        cell_height: f32,
+    ) -> bool {
+        if snapshot.history_size == 0
+            || terminal
+                .mode()
+                .contains(crate::terminal::TermMode::ALT_SCREEN)
+        {
+            return false;
+        }
+        let track = Rect::from_min_max(
+            egui::pos2(outer.right() - super::RIGHT_GUTTER, outer.top()),
+            outer.max,
         );
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("terminal-scrollbar")
+                .max_rect(track),
+        );
+        let history = design::points(snapshot.history_size);
+        let current = design::points(snapshot.display_offset) + self.scroll_rest;
+        let output = tiny_ui::scroll::vertical()
+            .id_salt("history")
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .max_height(track.height())
+            .auto_shrink(false)
+            .vertical_scroll_offset((history - current).max(0.0) * cell_height)
+            .show(&mut bar, |ui| {
+                ui.set_min_height(track.height() + history * cell_height);
+            });
+        let target = (history - output.state.clamped_offset().y / cell_height).clamp(0.0, history);
+        if (target - current).abs() > f32::EPSILON {
+            terminal.scroll(
+                super::sat_i32(target.floor())
+                    - super::sat_i32(design::points(snapshot.display_offset)),
+            );
+            self.scroll_rest = target.fract();
+            ui.ctx().request_repaint();
+        }
+        ui.rect_contains_pointer(track)
     }
 }

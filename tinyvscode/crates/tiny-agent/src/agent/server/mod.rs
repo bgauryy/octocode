@@ -21,6 +21,8 @@ mod completion;
 mod models;
 mod plan;
 mod prompt;
+mod sessions;
+mod steer;
 mod tools;
 mod updates;
 mod warm;
@@ -59,13 +61,18 @@ struct Session {
     external: Vec<ExternalMcpServer>,
     permissions: Arc<std::sync::Mutex<super::permissions::SessionPermissions>>,
     cache_policy: super::CachePolicy,
+    /// The last request an agent turn sent, as digests: the next turn finds what changed since.
+    last_request: Option<Arc<crate::direct::context::thinking_cut::Sent>>,
 }
 
 #[derive(Default)]
 pub struct HarnessConfig {
+    pub hooks: Vec<tiny_config::WasmHook>,
     pub anthropic_cache_one_hour: bool,
     pub max_turn_input_tokens: Option<u64>,
     pub max_turn_requests: Option<u32>,
+    /// The profile's `reasoning` and `max_output_tokens`, sent with every request.
+    pub reasoning: super::Reasoning,
     pub http_servers: Vec<String>,
     pub default_model: String,
     pub models: Vec<String>,
@@ -107,7 +114,7 @@ impl Host {
                 );
                 self.initialized = true;
                 self.terminal_capability = p["clientCapabilities"]["terminal"] == true;
-                json!({"protocolVersion":1,"agentCapabilities":{"_meta":{"tinyeditor/sessionCompact":true,"tinyeditor/sessionPermissions":true,"tinyeditor/sessionWarm":true,"tinyeditor/sessionSubagent":true,"tinyeditor/sessionFork":true},"loadSession":true,"sessionCapabilities":{"list":{}}},"agentInfo":{"name":"Tiny Agent","version":env!("CARGO_PKG_VERSION")},"authMethods":[]})
+                json!({"protocolVersion":1,"agentCapabilities":{"_meta":{"tinyeditor/sessionCompact":true,"tinyeditor/sessionPermissions":true,"tinyeditor/sessionWarm":true,"tinyeditor/sessionSubagent":true,"tinyeditor/sessionFork":true,"tinyeditor/sessionSteer":true,"tinyeditor/swarmStop":true,"tinyeditor/retryNow":true,"tinyeditor/sessionSearch":true,"tinyeditor/sessionRename":true},"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true,"_meta":{"tinyeditor/document":true}},"loadSession":true,"sessionCapabilities":{"list":{}}},"agentInfo":{"name":"Tiny Agent","version":env!("CARGO_PKG_VERSION")},"authMethods":[]})
             }
             "session/new" => {
                 let cwd = super::history::workspace(p)?;
@@ -135,6 +142,7 @@ impl Host {
                         cwd,
                         history: Vec::new(),
                         pending: None,
+                        last_request: None,
                         external,
                         permissions: Arc::default(),
                         cache_policy,
@@ -166,6 +174,14 @@ impl Host {
             }
             super::warm_follow::FORK_METHOD => self.fork_session(sid)?,
             "session/set_config_option" => self.set_config_option(sid, p)?,
+            steer::METHOD => self.steer(sid, p)?,
+            steer::SWARM_STOP => self.stop_worker(sid, p)?,
+            steer::RETRY_NOW => self.retry_now(sid),
+            sessions::SEARCH => {
+                self.search_sessions(id, p)?;
+                return Ok(None);
+            }
+            sessions::RENAME => self.rename_session(sid, p)?,
             "session/prompt" => {
                 self.prompt(sid, id, p)?;
                 return Ok(None);
@@ -197,6 +213,7 @@ impl Host {
                 cwd,
                 history: Vec::new(),
                 pending: None,
+                last_request: None,
                 external: Vec::new(),
                 permissions: Arc::default(),
                 cache_policy: restored_cache,
@@ -215,7 +232,10 @@ impl Host {
             chunk(sid, message)?;
         }
         if let Some(plan) = super::plan::replay(&session.history) {
-            emit_update(sid, &plan)?;
+            emit_update(
+                sid,
+                &plan::project(&plan, &self.harness.personal_home, &session.cwd),
+            )?;
         }
         if interrupted {
             chunk(sid, &Message::Assistant(super::compact::INTERRUPTED.into()))?;

@@ -6,6 +6,10 @@ Audit date: **2026-12-10**, local macOS workspace. Scope: the feature families d
 
 The [behavioral-testing follow-up](TESTING.md#validation-snapshot-10-december-2026) records added input/disk/debugger tests, native execution measurements and the latest shared-tree validation limits.
 
+## Debugger follow-up: large repository
+
+The [debugger validation report](DEBUGGER_VALIDATION.md) supersedes the debugger-specific coverage above: a complete 36,719-file Next.js source archive, three real imported-TypeScript launch cycles, attach/detach, nested inspection, all implemented step controls, output and cleanup. The final release also passed separate JS, TS and Rust checks through `start.sh`. The latest affected-crate run passed 543 tests with 14 ignored; the two live JS/TS adapter tests were run separately and passed. Strict workspace clippy and structure checks passed. The report distinguishes these checks from full framework/browser coverage and records the remaining feature gaps.
+
 ## Rating rubric
 
 Scores are engineering judgments on a five-point scale, with the missing evidence named per row:
@@ -91,3 +95,20 @@ External model credentials, real remote Git operations, screen-reader interactio
 Startup timing is not consistently green in this loaded environment: the final binary also measured 278 ms during the workspace suite, while the repeat run ranged from 145 to 221 ms. Do not claim an unconditional startup-budget pass; a quiet-machine check remains outstanding. The earlier 10,318,256-byte snapshot passed all budgets at 172 ms.
 
 Historical numbers in the README and benchmark pages remain measurements of their named benchmark runs. The budget sample above is not a replacement for the full cross-editor methodology.
+
+## Documentation reconciliation — 2026-12-10
+
+This follow-up checks documentation against the current source. It does not replace the executed-test results above or turn historical measurements into current benchmarks.
+
+| Area | Documentation correction | Owning implementation inspected |
+|---|---|---|
+| Configuration | Dedicated [reference](CONFIGURATION.md), all top-level keys, nested agent/MCP/plugin settings, reload failures and 17 default exclusions | `tiny-config/src/lib.rs`, `agents/`, `profiles.rs`; `tiny-app/src/app/settings.rs` |
+| Agent mechanisms | Separate Tiny Agent/API/ACP/Codex profiles from external CLI login and settings; document eight independent CLI sessions and the workbench shortcut | `tiny-agent/src/cli/headless/`; `tiny-app/src/agent/cli_chat/` |
+| MCP selection | Explicit enabled flag plus per-profile server selection; legacy omitted-flag behavior documented separately | `tiny-agent/src/cli/launch.rs`; `tiny-config/src/agents/mcp.rs` |
+| Plugins | Document settings versus grants, lifecycle queue and interactive bisect | `tiny-app/src/app/plugins/{manage,updates,bisect}.rs` |
+| Debugger | Link launch/attach setup and adapter configuration to their guide; distinguish these from personal TOML settings | `tiny-app/src/app/debugger/setup.rs`; `tiny-lsp/src/dap/controller/mod.rs` |
+| Architecture | Include headless workspace and agent services; identify separate CLI harness ownership | Architecture guide and `tiny-agent` runtime surface catalog |
+
+The feature-family matrix above remains the coverage map for editing, search, Git, LSP, terminals, tasks, menus, rendering, agent tools, swarms and integrations. Source review and valid documentation links do not establish live provider interoperability, visual quality, platform support or performance. Those still require the relevant [behavioral and native checks](TESTING.md).
+
+Documentation checks in this follow-up: 31 Markdown files, 538 local links and 58 script references passed link, anchor and command-path validation. The configuration reference names all 27 top-level fields; its TOML example parsed, and the 17-entry default exclusion list matched source. These checks resolve script paths; they do not execute the documented install, release or benchmark commands.

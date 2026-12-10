@@ -5,14 +5,18 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{io::BufReader, sync::Mutex};
 
+mod registry;
 mod sandbox;
 
 pub(super) fn definition() -> Value {
     json!({"type":"function","function":{
         "name":"codemod",
-        "description":"Isolated transform (no network/FS; apply output via `edit`): `wasm` takes `wasmPath` XOR `wasmBase64`; `python`/`node` runs `source` (JSON stdin `inputJson` default `{}` -> JSON stdout).",
-        "parameters":{"type":"object","additionalProperties":false,"required":["runtime"],
+        "description":"Named bundles: action=list/inspect/save/run; run requires id+digest. Save manifest with name, description, version, runtime, source, inputSchema/outputSchema and fixtures. One-off isolated transform (no network/workspace writes; native script read access varies by OS; apply output via `edit`): `wasm` takes `wasmPath` XOR `wasmBase64`; `python`/`node` runs `source` (JSON stdin `inputJson` default `{}` -> JSON stdout).",
+        "parameters":{"type":"object","additionalProperties":false,"required":[],
             "properties":{
+                "action":{"type":"string","enum":["list","inspect","save","run"]},
+                "id":{"type":"string"},"digest":{"type":"string"},"manifest":registry::manifest_schema(),
+                "query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},
                 "runtime":{"type":"string","enum":["wasm","python","node"]},
                 "source":{"type":"string","minLength":1},
                 "inputJson":{},
@@ -21,6 +25,24 @@ pub(super) fn definition() -> Value {
             }
         }
     }})
+}
+
+pub(super) fn policy(
+    scope: &ToolScope,
+    args: &Value,
+) -> Result<(String, crate::direct::permissions::PermissionScope)> {
+    use crate::direct::permissions::PermissionScope;
+    if matches!(args["action"].as_str(), Some("list" | "inspect")) {
+        return Ok(("Inspect named codemods".into(), PermissionScope::SafeRead));
+    }
+    let runtime = registry::runtime(scope, args)?;
+    Ok((
+        format!("{runtime} in {}\nArguments: {args}", scope.cwd),
+        PermissionScope::Codemod {
+            cwd: scope.cwd.clone(),
+            runtime,
+        },
+    ))
 }
 
 fn normalized_wasm_input(raw: Option<&Value>) -> String {
@@ -54,6 +76,9 @@ pub(super) fn execute(
         connector::trusted_workspace(scope, connection, state)?,
         "Codemod requires a matching trusted workspace"
     );
+    if args.get("action").is_some() {
+        return registry::execute(scope, args, state);
+    }
     if args["runtime"] == "wasm" {
         ensure!(
             args.get("source").is_none(),
@@ -92,4 +117,45 @@ pub(super) fn execute(
     let input = normalized_script_input(args.get("inputJson"));
     let output = sandbox::run(runtime, source, &input, state)?;
     Ok(json!({"content":[{"type":"text","text":json!({"output":output}).to_string()}]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registry_discovery_needs_no_runtime_and_save_uses_manifest_runtime() {
+        let scope = ToolScope {
+            client_name: "fixture".into(),
+            selected_skill: None,
+            harness: None,
+            cwd: "/fixture".into(),
+            socket: None,
+            external: vec![],
+            hot_mcp: std::collections::BTreeMap::default(),
+            can_bash: false,
+            permissions: std::sync::Arc::default(),
+            host_request: Box::new(|_, _, _| anyhow::bail!("no effects")),
+            update: Box::new(|_| Ok(())),
+        };
+        for action in ["list", "inspect"] {
+            assert!(matches!(
+                policy(&scope, &json!({"action":action})).unwrap().1,
+                crate::direct::permissions::PermissionScope::SafeRead
+            ));
+        }
+        let manifest = json!({"id":"home/example-v1","name":"Example","description":"Return a string","version":"1","runtime":"python","source":"import json; print(json.dumps('ok'))","inputSchema":{},"outputSchema":{"type":"string"},"fixtures":[{"input":null,"output":"ok"}]});
+        let args = json!({"action":"save","manifest":manifest});
+        assert!(
+            crate::tools::validate(&definition()["function"]["parameters"], &args, "args").is_ok()
+        );
+        assert!(
+            matches!(policy(&scope, &args).unwrap().1, crate::direct::permissions::PermissionScope::Codemod { runtime, .. } if runtime == "python")
+        );
+        let mut invalid = args;
+        invalid["manifest"]["fixtures"][0] = json!({"inputJson":null,"output":"ok"});
+        assert!(
+            crate::tools::validate(&definition()["function"]["parameters"], &invalid, "args")
+                .is_err()
+        );
+    }
 }

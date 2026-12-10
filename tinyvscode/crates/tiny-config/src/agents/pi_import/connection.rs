@@ -6,7 +6,7 @@ use crate::agents::{
     AgentKind, AgentProfile, ApiWire, AuthKind, canonical_endpoint, loopback, valid_env_name,
 };
 
-pub(super) fn model_profile(
+pub(in crate::agents) fn model_profile(
     provider_id: &str,
     provider: &Value,
     model: &Value,
@@ -20,11 +20,15 @@ pub(super) fn model_profile(
     }
     let wire = match inherited(model, provider, "api") {
         Some("openai-completions") => ApiWire::OpenAiChat,
+        Some("openai-responses") => ApiWire::OpenAiResponses,
         Some("anthropic-messages") => ApiWire::AnthropicMessages,
         Some("google-generative-ai") => ApiWire::GeminiGenerateContent,
         _ => return Err("Missing or unsupported Pi API dialect"),
     };
-    if provider["authHeader"] == true && wire != ApiWire::OpenAiChat {
+    // Pi's `authHeader` sends the key as `Authorization: Bearer`, as both `OpenAI` dialects do.
+    if provider["authHeader"] == true
+        && !matches!(wire, ApiWire::OpenAiChat | ApiWire::OpenAiResponses)
+    {
         return Err("Custom Authorization header is incompatible with this API dialect");
     }
     let raw_url = inherited(model, provider, "baseUrl").ok_or("No explicit connection URL")?;
@@ -74,6 +78,8 @@ pub(super) fn model_profile(
             documented_dummy
                 .then_some("Ollama's example key was dropped for this loopback profile"),
         )
+    } else if source == Source::Tinyeditor {
+        own_credential(raw_key)?
     } else if source == Source::Workspace {
         (
             AuthKind::Keychain,
@@ -107,6 +113,18 @@ pub(super) fn model_profile(
     };
     profile.validate().map_err(|_| "Incompatible API profile")?;
     Ok((profile, note))
+}
+
+/// tinyeditor's file names where its key is, never the key: the OS keychain or a variable.
+fn own_credential(
+    key: Option<&str>,
+) -> Result<(AuthKind, Option<String>, Option<&'static str>), &'static str> {
+    use crate::agents::catalog::{KeyRef, key_ref};
+    match key.map(key_ref) {
+        None | Some(Some(KeyRef::Keychain(_))) => Ok((AuthKind::Keychain, None, None)),
+        Some(Some(KeyRef::Env(name))) => Ok((AuthKind::Env, Some(name.to_owned()), None)),
+        Some(None) => Err(crate::agents::catalog::PLAINTEXT),
+    }
 }
 
 fn credential_binding(

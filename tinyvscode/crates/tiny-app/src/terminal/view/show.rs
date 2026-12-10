@@ -60,6 +60,8 @@ impl TermView {
         let focused = self.take_focus(ui, terminal, &response, grab_focus, ptr_in_find);
 
         let mut snapshot = self.cached_or_snapshot(terminal, palette);
+        let pointer_in_scrollbar = self.scroll_bar(ui, outer, terminal, &snapshot, cell.y);
+        snapshot = self.cached_or_snapshot(terminal, palette);
         if snapshot.display_offset == 0 && self.scroll_rest == 0.0 {
             terminal.mark_output_seen();
         }
@@ -67,6 +69,7 @@ impl TermView {
         // Compute Jump-to-bottom pill rect when scrolled into history so clicks don't start a selection.
         let bottom_pill = (snapshot.display_offset > 0).then(|| jump_bottom_rect(outer));
         let ptr_in_overlay = ptr_in_find
+            || pointer_in_scrollbar
             || bottom_pill
                 .zip(ui.input(|i| i.pointer.interact_pos()))
                 .is_some_and(|(r, p)| r.contains(p));

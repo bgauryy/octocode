@@ -16,13 +16,16 @@ mod connection;
 #[cfg(test)]
 mod tests;
 
-use connection::model_profile;
+pub(super) use connection::model_profile;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Source {
     PiImport,
     PiLink,
     Workspace,
+    /// tinyeditor's own `models.json`: its profiles keep the provider's ID as their name, and
+    /// its `apiKey` is only a reference (`keychain:<ref>`, `env:<NAME>`).
+    Tinyeditor,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,10 +189,10 @@ pub(super) fn project(
             );
             continue;
         }
-        let prefix = if source == Source::Workspace {
-            "workspace-"
-        } else {
-            "pi-"
+        let prefix = match source {
+            Source::Workspace => "workspace-",
+            Source::Tinyeditor => "",
+            Source::PiImport | Source::PiLink => "pi-",
         };
         let base = profile_name(provider_id, prefix);
         let candidates = provider_profiles(
@@ -211,7 +214,7 @@ pub(super) fn project(
                 );
                 continue;
             }
-            if source != Source::PiLink {
+            if !matches!(source, Source::PiLink | Source::Tinyeditor) {
                 result.report.profiles.push(PiProfileSummary {
                     id: id.clone(),
                     endpoint: profile

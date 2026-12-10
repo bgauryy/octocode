@@ -35,8 +35,16 @@ pub(crate) struct Applied {
 /// The window's language servers.
 #[derive(Default)]
 pub(crate) struct Servers {
+    pub(crate) navigation: Vec<super::super::server_navigation::PendingNavigation>,
+    pub(crate) synced: HashMap<PathBuf, (u64, u64, i32)>,
+    pub(crate) actions: HashMap<String, super::super::server_events::PendingAction>,
+    pub(crate) progress: HashMap<String, String>,
+    pub(crate) progress_cancel: HashMap<String, tiny_core::lsp::ProgressCancel>,
+    pub(crate) event_serial: u64,
     /// Commands chosen in an earlier offer, by file key (read off the UI thread once).
     pub(crate) chosen: HashMap<String, String>,
+    /// Where an installed server used without asking was found, by file key (`How::label`).
+    pub(crate) found: HashMap<String, &'static str>,
     pub(crate) running: HashMap<ServerId, Running>,
     /// Servers starting, with the generation they will have.
     pub(crate) starting: HashMap<ServerId, u64>,

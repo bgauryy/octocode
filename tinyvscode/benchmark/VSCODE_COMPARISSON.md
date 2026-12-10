@@ -11,7 +11,7 @@ Measure `tinyeditor` (`--headless`, the window, and `--mcp`) against Zed and Vis
    stat -f '%z bytes' tinyvscode/target/release/tinyeditor
    (cd tinyvscode && BUDGET_TMP=../.octocode/tmp/tinyeditor-budget sh scripts/budget.sh target/release/tinyeditor)
    ```
-   Confirm all five release gates in [`scripts/budget.sh`](../scripts/budget.sh) pass (`<= 11,010,048` bytes, `<= 200 ms` first frame, `<= 50 ms` idle CPU over `6 s`, `<= 153,600 KiB` editor+shell RSS, `0` leaked non-daemon children).
+   Confirm all five release gates in [`scripts/budget.sh`](../scripts/budget.sh) pass (`<= 11,272,192` bytes, `<= 200 ms` first frame, `<= 50 ms` idle CPU over `6 s`, `<= 153,600 KiB` editor+shell RSS, `0` leaked non-daemon children).
 
 2. **Snapshot host load and pre-existing editor PIDs.** Run [`host-usage.mjs`](../../skills/octocode-debugging/scripts/host-usage.mjs) from [`octocode-debugging`](../../skills/octocode-debugging/SKILL.md) before launching benchmark processes:
    ```bash

@@ -39,6 +39,7 @@ pub(crate) struct WorktreeAgentSlot {
     pub(in crate::agent) omitted_entries: usize,
     pub(crate) draft: String,
     pub(in crate::agent) queue: super::queue::PromptQueue,
+    pub(in crate::agent) turn: super::turn::TurnState,
     pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) phase: AcpPhase,
     pub(crate) rx: Receiver<AcpEvent>,
@@ -112,6 +113,7 @@ impl App {
             omitted_entries: 0,
             draft: String::new(),
             queue: super::queue::PromptQueue::default(),
+            turn: super::turn::TurnState::default(),
             drafts: std::collections::HashMap::new(),
             phase: AcpPhase::Starting,
             rx: slot_rx,
@@ -177,6 +179,8 @@ impl App {
     /// then sends what waited for the slot to become ready.
     pub(super) fn apply_acp_event(&mut self, slot: usize, event: AcpEvent) {
         if self.slot_accepts_event(slot, &event) {
+            self.follow_turn(slot, &event);
+            self.chat_attention(slot, &event);
             self.dispatch_acp_event(slot, event);
             self.pump_queue(slot);
         }
@@ -184,6 +188,12 @@ impl App {
 
     fn dispatch_acp_event(&mut self, slot: usize, event: AcpEvent) {
         match event {
+            event @ (AcpEvent::TurnUsage { .. }
+            | AcpEvent::Retry { .. }
+            | AcpEvent::Steered { .. }) => self.on_turn_event(slot, event),
+            event @ (AcpEvent::SessionsSearched { .. } | AcpEvent::SessionRenamed { .. }) => {
+                self.on_history_event(slot, event);
+            }
             AcpEvent::Models { options, ack, .. } => self.on_slot_models(slot, options, ack),
             // The chat keeps no permission mode: an acknowledgement only ends configuring.
             AcpEvent::Modes { ack, .. } => self.on_slot_configured(slot, ack),
@@ -192,7 +202,13 @@ impl App {
             }
             AcpEvent::PermissionsUpdated { result: Err(e), .. } => self.on_slot_error(slot, &e),
             AcpEvent::PermissionsUpdated { result: Ok(_), .. } => {}
-            AcpEvent::Compaction { active, .. } => self.on_slot(slot, |s| s.compaction(active)),
+            AcpEvent::Compaction { active, failed, .. } => self.on_slot(slot, |s| {
+                s.compaction(active);
+                // A compaction that shortened nothing: what waits, waits for the user.
+                if !active {
+                    s.queue.compaction_ended(failed);
+                }
+            }),
             AcpEvent::ContextCompacted { result, .. } => {
                 self.on_slot(slot, |s| s.finish_compaction(result));
             }
@@ -215,6 +231,7 @@ impl App {
                 ));
             }),
             AcpEvent::Usage { report, .. } => self.on_slot(slot, |s| {
+                s.turn.report(&report);
                 s.push_entry(ChatEntry::note(NoteKind::Usage, report.label()));
             }),
             AcpEvent::UserChunk { text, .. } => self.on_slot(slot, |s| s.append_user(&text)),
@@ -309,14 +326,8 @@ impl App {
     }
 
     fn on_slot_ready(&mut self, slot: usize, session_id: String) {
-        if slot == 0
-            && let Some(store) = &self.store
-            && let Err(error) = store.set_choice(&self.agent_session_key(), Some(&session_id))
-        {
-            self.notify(
-                format!("Could not remember the last open chat. {error}"),
-                true,
-            );
+        if slot == 0 {
+            self.remember_chat(&session_id);
         }
         let generation = self.agent.acp.connection_id;
         let Some(mut s) = self.agent.acp.slot_mut(slot) else {

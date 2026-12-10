@@ -50,8 +50,40 @@ pub(crate) fn run_platform_picker(
     }
 }
 
-fn apple_escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
+/// An argument that can only be read as a path: a relative one is anchored at `./`, so it
+/// never starts with `-`.
+fn path_arg(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if path.is_absolute() {
+        text.into_owned()
+    } else {
+        format!("./{text}")
+    }
+}
+
+/// The macOS picker. Its script is a constant per purpose; the folder and the file name
+/// reach it only as `argv` (the folder first: an absolute path ends the option list), so
+/// nothing in them is ever read as `AppleScript`.
+fn macos_picker(purpose: PathPurpose, start_dir: &Path, default_name: Option<&str>) -> Command {
+    let pick = match purpose {
+        PathPurpose::OpenFolder
+        | PathPurpose::OpenFolderNewWindow
+        | PathPurpose::AddFolderToWorkspace => {
+            "return POSIX path of (choose folder with prompt \"Select Folder\" default location ((item 1 of argv) as POSIX file))"
+        }
+        PathPurpose::OpenFileOrFolder | PathPurpose::OpenWorkspaceFile => {
+            "return POSIX path of (choose file with prompt \"Open File or Workspace\" default location ((item 1 of argv) as POSIX file))"
+        }
+        PathPurpose::SaveAs | PathPurpose::SaveWorkspaceAs => {
+            "return POSIX path of (choose file name with prompt \"Save As\" default name (item 2 of argv) default location ((item 1 of argv) as POSIX file))"
+        }
+    };
+    let mut command = Command::new("osascript");
+    command.args(["-e", "on run argv", "-e", pick, "-e", "end run"]);
+    command
+        .arg(path_arg(start_dir))
+        .arg(default_name.unwrap_or("workspace.code-workspace"));
+    command
 }
 
 fn run_macos_osascript(
@@ -59,35 +91,34 @@ fn run_macos_osascript(
     start_dir: &Path,
     default_name: Option<&str>,
 ) -> Option<PathBuf> {
-    let loc = apple_escape(&start_dir.to_string_lossy());
-    let script = match purpose {
+    picked(macos_picker(purpose, start_dir, default_name))
+}
+
+/// The Windows picker. Its script is a constant per purpose; the folder and the file name
+/// reach it only through the environment, so nothing in them is ever read as PowerShell.
+fn windows_picker(purpose: PathPurpose, start_dir: &Path, default_name: Option<&str>) -> Command {
+    const FORMS: &str = "Add-Type -AssemblyName System.Windows.Forms; ";
+    let pick = match purpose {
         PathPurpose::OpenFolder
         | PathPurpose::OpenFolderNewWindow
-        | PathPurpose::AddFolderToWorkspace => format!(
-            "POSIX path of (choose folder with prompt \"Select Folder\" default location POSIX file \"{loc}\")"
-        ),
-        PathPurpose::OpenFileOrFolder | PathPurpose::OpenWorkspaceFile => format!(
-            "POSIX path of (choose file with prompt \"Open File or Workspace\" default location POSIX file \"{loc}\")"
-        ),
+        | PathPurpose::AddFolderToWorkspace => {
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.SelectedPath = $env:TINYEDITOR_PICK_DIR; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+        }
         PathPurpose::SaveAs | PathPurpose::SaveWorkspaceAs => {
-            let name = apple_escape(default_name.unwrap_or("workspace.code-workspace"));
-            format!(
-                "POSIX path of (choose file name with prompt \"Save As\" default name \"{name}\" default location POSIX file \"{loc}\")"
-            )
+            "$d = New-Object System.Windows.Forms.SaveFileDialog; $d.InitialDirectory = $env:TINYEDITOR_PICK_DIR; $d.FileName = $env:TINYEDITOR_PICK_NAME; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"
+        }
+        PathPurpose::OpenFileOrFolder | PathPurpose::OpenWorkspaceFile => {
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.InitialDirectory = $env:TINYEDITOR_PICK_DIR; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"
         }
     };
-    let out = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    command.arg(format!("{FORMS}{pick}"));
+    command.env("TINYEDITOR_PICK_DIR", start_dir).env(
+        "TINYEDITOR_PICK_NAME",
+        default_name.unwrap_or("workspace.code-workspace"),
+    );
+    command
 }
 
 fn run_windows_powershell(
@@ -95,27 +126,12 @@ fn run_windows_powershell(
     start_dir: &Path,
     default_name: Option<&str>,
 ) -> Option<PathBuf> {
-    let dir = start_dir.to_string_lossy().replace('\'', "''");
-    let script = match purpose {
-        PathPurpose::OpenFolder
-        | PathPurpose::OpenFolderNewWindow
-        | PathPurpose::AddFolderToWorkspace => format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.SelectedPath = '{dir}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
-        ),
-        PathPurpose::SaveAs | PathPurpose::SaveWorkspaceAs => {
-            let name = default_name
-                .unwrap_or("workspace.code-workspace")
-                .replace('\'', "''");
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.InitialDirectory = '{dir}'; $d.FileName = '{name}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}"
-            )
-        }
-        PathPurpose::OpenFileOrFolder | PathPurpose::OpenWorkspaceFile => format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.InitialDirectory = '{dir}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}"
-        ),
-    };
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+    picked(windows_picker(purpose, start_dir, default_name))
+}
+
+/// Runs a picker and reads the path it printed; a cancelled pick is `None`.
+fn picked(mut command: Command) -> Option<PathBuf> {
+    let out = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -147,7 +163,10 @@ fn run_linux_dialog(
         }
         PathPurpose::OpenFileOrFolder | PathPurpose::OpenWorkspaceFile => start_dir.to_path_buf(),
     };
-    cmd.arg(format!("--filename={}", start.display()));
+    // One argument, no shell: `--filename=` and the path's own bytes, whatever they hold.
+    let mut filename = std::ffi::OsString::from("--filename=");
+    filename.push(start.as_os_str());
+    cmd.arg(filename);
     let out = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -158,4 +177,71 @@ fn run_linux_dialog(
     }
     let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+#[cfg(test)]
+mod injection_tests {
+    use super::{PathPurpose, macos_picker, windows_picker};
+    use std::path::Path;
+
+    const HOSTILE: [&str; 4] = [
+        "a\" & do shell script \"touch /tmp/x\" & \"",
+        "’; Start-Process calc; ’",
+        "'; Start-Process calc; '",
+        "$(touch /tmp/x)",
+    ];
+
+    fn args(command: &std::process::Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn folder_and_file_names_reach_the_pickers_as_data_never_as_script() {
+        let purposes = [
+            PathPurpose::OpenFolder,
+            PathPurpose::OpenFileOrFolder,
+            PathPurpose::SaveAs,
+        ];
+        for purpose in purposes {
+            let plain_mac = args(&macos_picker(purpose, Path::new("/plain"), Some("plain")));
+            let plain_win = args(&windows_picker(purpose, Path::new("/plain"), Some("plain")));
+            for text in HOSTILE {
+                let dir = format!("/repo/{text}");
+                let mac = args(&macos_picker(purpose, Path::new(&dir), Some(text)));
+                assert_eq!(
+                    mac[..6],
+                    plain_mac[..6],
+                    "the script is the same for any input"
+                );
+                assert_eq!(
+                    mac[6..],
+                    [dir.clone(), text.to_owned()],
+                    "the text is argv only"
+                );
+                let win = windows_picker(purpose, Path::new(&dir), Some(text));
+                assert_eq!(
+                    args(&win),
+                    plain_win,
+                    "the -Command script never carries the text"
+                );
+                let envs: Vec<String> = win
+                    .get_envs()
+                    .filter_map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+                    .collect();
+                assert!(envs.contains(&dir) && envs.contains(&text.to_owned()));
+            }
+        }
+        let relative = args(&macos_picker(
+            PathPurpose::OpenFolder,
+            Path::new("-e"),
+            None,
+        ));
+        assert_eq!(
+            relative[6], "./-e",
+            "a relative folder is never read as an option"
+        );
+    }
 }

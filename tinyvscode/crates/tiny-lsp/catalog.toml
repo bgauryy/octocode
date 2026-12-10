@@ -187,6 +187,50 @@ extensions = ["typ"]
 name = "latex"
 extensions = ["tex", "bib", "sty", "cls"]
 
+[[language]]
+name = "ocaml"
+extensions = ["ml", "mli"]
+manifests = ["dune-project", "*.opam"]
+
+[[language]]
+name = "nix"
+extensions = ["nix"]
+manifests = ["flake.nix", "default.nix", "shell.nix"]
+
+[[language]]
+name = "gleam"
+extensions = ["gleam"]
+manifests = ["gleam.toml"]
+
+[[language]]
+name = "erlang"
+extensions = ["erl", "hrl"]
+manifests = ["rebar.config", "erlang.mk"]
+
+[[language]]
+name = "clojure"
+extensions = ["clj", "cljs", "cljc", "edn"]
+manifests = ["deps.edn", "project.clj", "shadow-cljs.edn", "bb.edn"]
+
+[[language]]
+name = "fsharp"
+extensions = ["fs", "fsi", "fsx"]
+manifests = ["*.fsproj"]
+
+[[language]]
+name = "elm"
+extensions = ["elm"]
+manifests = ["elm.json"]
+
+[[language]]
+name = "protobuf"
+extensions = ["proto"]
+manifests = ["buf.yaml", "buf.work.yaml"]
+
+[[language]]
+name = "graphql"
+extensions = ["graphql", "gql"]
+
 # ------------------------------------------------------------------------------------------------ servers
 
 [[server]]
@@ -388,11 +432,11 @@ languages = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
 command = "typescript-language-server --stdio"
 runtime = "node"
 preferred = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
-notes = "Needs the typescript package beside it (installed with it); package.json asks for Node 22.22.2 or later."
+notes = "Needs a TypeScript 5 package beside it (installed with it): TypeScript 7, the native port, ships no lib/tsserver.js and this server then fails with \"Could not find a valid TypeScript installation\" (seen 2026-12-10 with typescript 7.0.2). A project's own typescript@5 in node_modules also works. package.json asks for Node 22.22.2 or later."
 [[server.install]]
 kind = "npm"
 package = "typescript-language-server"
-extra = ["typescript"]
+extra = ["typescript@5"]
 
 [[server]]
 name = "vtsls"
@@ -1181,3 +1225,161 @@ sha256 = "a85cdfcd22454b8d8550f4b0f0620c45ab51760f302fac7a12bc18a890f70f8c"
 [[server.install]]
 kind = "brew"
 formula = "texlab"
+
+# ---------------------------------------------------------------- more languages and alternatives
+# Detection-only entries (`bundled` with no `detect`) are found on the search path when the
+# toolchain or package manager named in `provider` installed them; nothing is installed for them.
+
+[[server]]
+name = "ocamllsp"
+languages = ["ml", "mli"]
+command = "ocamllsp"
+runtime = "none"
+preferred = ["ml", "mli"]
+notes = "From opam: `opam install ocaml-lsp-server` in the project's switch."
+[[server.install]]
+kind = "bundled"
+provider = "opam (ocaml-lsp-server)"
+
+[[server]]
+name = "nil"
+languages = ["nix"]
+command = "nil"
+runtime = "none"
+preferred = ["nix"]
+[[server.install]]
+kind = "cargo"
+package = "nil"
+git = "https://github.com/oxalica/nil"
+
+[[server]]
+name = "nixd"
+languages = ["nix"]
+command = "nixd"
+runtime = "none"
+[[server.install]]
+kind = "bundled"
+provider = "Nix (nixpkgs#nixd)"
+
+[[server]]
+name = "gleam"
+languages = ["gleam"]
+command = "gleam lsp"
+runtime = "none"
+preferred = ["gleam"]
+notes = "The Gleam compiler's own server."
+[[server.install]]
+kind = "bundled"
+provider = "the Gleam toolchain"
+
+[[server]]
+name = "elp"
+languages = ["erl", "hrl"]
+command = "elp server"
+runtime = "none"
+preferred = ["erl", "hrl"]
+[[server.install]]
+kind = "bundled"
+provider = "the Erlang Language Platform (WhatsApp/erlang-language-platform)"
+
+[[server]]
+name = "clojure-lsp"
+languages = ["clj", "cljs", "cljc", "edn"]
+command = "clojure-lsp"
+runtime = "none"
+preferred = ["clj", "cljs", "cljc", "edn"]
+[[server.install]]
+kind = "bundled"
+provider = "clojure-lsp (clojure-lsp.io)"
+
+[[server]]
+name = "fsautocomplete"
+languages = ["fs", "fsi", "fsx"]
+command = "fsautocomplete"
+runtime = "dotnet"
+preferred = ["fs", "fsi", "fsx"]
+requires = ["dotnet"]
+[[server.install]]
+kind = "dotnet"
+package = "fsautocomplete"
+
+[[server]]
+name = "elm-language-server"
+languages = ["elm"]
+command = "elm-language-server"
+runtime = "node"
+preferred = ["elm"]
+requires = ["node"]
+[[server.install]]
+kind = "npm"
+package = "@elm-tooling/elm-language-server"
+
+[[server]]
+name = "buf"
+languages = ["proto"]
+command = "buf lsp serve"
+runtime = "none"
+preferred = ["proto"]
+notes = "The buf CLI's server."
+[[server.install]]
+kind = "bundled"
+provider = "the buf CLI (buf.build)"
+
+[[server]]
+name = "graphql-lsp"
+languages = ["graphql", "gql"]
+command = "graphql-lsp server -m stream"
+runtime = "node"
+preferred = ["graphql", "gql"]
+requires = ["node"]
+notes = "Reads the project's GraphQL config (graphql.config.* or .graphqlrc)."
+[[server.install]]
+kind = "npm"
+package = "graphql-language-service-cli"
+
+[[server]]
+name = "ccls"
+languages = ["c", "h", "cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp"]
+command = "ccls"
+runtime = "none"
+[[server.install]]
+kind = "bundled"
+provider = "your system's package manager (ccls)"
+
+[[server]]
+name = "jedi-language-server"
+languages = ["py", "pyi"]
+command = "jedi-language-server"
+runtime = "python"
+[[server.install]]
+kind = "uv"
+package = "jedi-language-server"
+
+[[server]]
+name = "solargraph"
+languages = ["rb", "rake", "gemspec"]
+command = "solargraph stdio"
+runtime = "ruby"
+requires = ["ruby"]
+[[server.install]]
+kind = "gem"
+package = "solargraph"
+
+[[server]]
+name = "kotlin-language-server"
+languages = ["kt", "kts"]
+command = "kotlin-language-server"
+runtime = "java"
+[[server.install]]
+kind = "bundled"
+provider = "kotlin-language-server (fwcd/kotlin-language-server)"
+
+[[server]]
+name = "sqls"
+languages = ["sql"]
+command = "sqls"
+runtime = "go"
+requires = ["go"]
+[[server.install]]
+kind = "go"
+module = "github.com/sqls-server/sqls"

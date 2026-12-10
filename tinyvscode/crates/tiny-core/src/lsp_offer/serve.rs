@@ -13,8 +13,9 @@ use super::message::{Answer, Ask, Request};
 pub const PREVIEW_LINES: usize = 12;
 
 /// The kinds of request a worker keeps one of at a time: a newer one cancels the older.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Kind {
+    Semantic(std::path::PathBuf),
     Hover,
     Preview,
     GoTo,
@@ -30,8 +31,9 @@ pub enum Kind {
     Format,
 }
 
-fn kind_of(ask: &Ask) -> Kind {
+fn kind_of(ask: &Ask, path: &Path) -> Kind {
     match ask {
+        Ask::Semantic { .. } => Kind::Semantic(path.to_owned()),
         Ask::Hover { .. } => Kind::Hover,
         Ask::Preview { .. } => Kind::Preview,
         Ask::GoTo { .. } => Kind::GoTo,
@@ -65,7 +67,7 @@ pub fn serve<S: std::hash::BuildHasher>(
         resolved,
         ask,
     } = request;
-    let kind = kind_of(&ask);
+    let kind = kind_of(&ask, path);
     if let Some(older) = outstanding.remove(&kind) {
         server.cancel(older)?;
     }
@@ -78,6 +80,12 @@ pub fn serve<S: std::hash::BuildHasher>(
         },
     };
     let id = match ask {
+        Ask::Semantic {
+            start_line,
+            end_line,
+        } => server.semantic_tokens(path, (start_line, end_line), move |answer| {
+            reply(seq, Answer::Semantic(answer.unwrap_or_default()));
+        })?,
         Ask::GoTo { at } => server.definition_with(path, position(at), move |found| {
             reply(seq, Answer::GoTo(found));
         })?,

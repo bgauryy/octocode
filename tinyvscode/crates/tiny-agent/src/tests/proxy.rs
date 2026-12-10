@@ -8,7 +8,6 @@ use crate::mcp::{Session, serve_connection};
 use crate::proxy::{Proxy, set_client_meta};
 use crate::rpc::INVALID_PARAMS;
 use crate::socket;
-use crate::tools::TOOLS;
 use crate::window::ClientInfo;
 
 use super::{FakeWindow, TempDir, call_tool, result_texts};
@@ -28,7 +27,7 @@ fn proxy_completes_handshake_and_lists_tools_with_no_window_open() {
 
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
     let r2 = proxy.answer(&list.to_string()).unwrap();
-    assert_eq!(r2["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
+    assert_eq!(r2["result"]["tools"].as_array().unwrap().len(), super::always_listed());
 
     let bad =
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } });

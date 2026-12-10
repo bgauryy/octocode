@@ -32,9 +32,20 @@ pub fn run(painter: &Painter, rect: Rect, color: Color32) {
 }
 
 /// Breakpoint dot and current-execution arrow in the editor margin.
-pub fn breakpoint(painter: &Painter, rect: Rect, color: Color32, present: bool, paused: bool) {
+pub fn breakpoint(
+    painter: &Painter,
+    rect: Rect,
+    color: Color32,
+    present: bool,
+    verified: bool,
+    paused: bool,
+) {
     if present {
-        painter.circle_filled(rect.center(), 4.5, color);
+        if verified {
+            painter.circle_filled(rect.center(), 4.5, color);
+        } else {
+            painter.circle_stroke(rect.center(), 4.5, Stroke::new(GLYPH_STROKE, color));
+        }
     }
     if paused {
         run(painter, rect, Color32::from_rgb(230, 181, 30));
@@ -152,7 +163,9 @@ pub(super) fn gallery_specimens(ui: &mut egui::Ui) {
     super::debug_controls::gallery(ui);
     let ink = ui.visuals().text_color();
     let specs: [(&str, GlyphPaint); 14] = [
-        ("Breakpoint", |p, r, c| breakpoint(p, r, c, true, true)),
+        ("Breakpoint", |p, r, c| {
+            breakpoint(p, r, c, true, true, true);
+        }),
         ("Run and Debug", run),
         ("Split pane", split_pane),
         ("Chevron up", |p, r, c| chevron(p, r, c, true)),

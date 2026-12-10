@@ -18,6 +18,16 @@ impl Usage {
                     u["prompt_tokens_details"]["cache_write_tokens"].as_u64(),
                 )
             }
+            Wire::OpenAiResponses => {
+                let u = &response["usage"];
+                reasoning = u["output_tokens_details"]["reasoning_tokens"].as_u64();
+                (
+                    exact(&u["input_tokens"]),
+                    exact(&u["output_tokens"]),
+                    u["input_tokens_details"]["cached_tokens"].as_u64(),
+                    u["input_tokens_details"]["cache_write_tokens"].as_u64(),
+                )
+            }
             Wire::AnthropicMessages { .. } => {
                 let u = &response["usage"];
                 let read = u["cache_read_input_tokens"].as_u64();

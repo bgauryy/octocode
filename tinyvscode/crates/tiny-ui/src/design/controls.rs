@@ -1,14 +1,8 @@
-//! The shared controls: icon buttons, title bars, count pills and buttons.
+//! Shared icon buttons, count pills, segments and buttons.
 
-use egui::{
-    Align, Button, Color32, CornerRadius, Layout, Pos2, Rect, Response, Sense, StrokeKind, Ui,
-    UiBuilder, Vec2, Widget,
-};
+use egui::{Button, Color32, CornerRadius, Rect, Response, Sense, StrokeKind, Ui, Vec2, Widget};
 
-use super::{
-    BUTTON, ICON, ICON_BUTTON, PAD, RADIUS, SMALL, TAB, TEXT, UNIT, hover_fill, label_galley,
-    paint_left,
-};
+use super::{BUTTON, ICON, ICON_BUTTON, RADIUS, SMALL, TEXT, UNIT, hover_fill, label_galley};
 
 /// A small frameless button with a glyph or a short word, and a tooltip. `on` draws it as a
 /// toggle that is switched on (the search options).
@@ -83,38 +77,6 @@ impl Widget for IconButton<'_> {
             response.on_disabled_hover_text(self.tooltip)
         }
     }
-}
-
-/// The title row of a view or panel: its name in small capitals at the left, and at the
-/// right whatever `toolbar` adds, laid out right to left (put the most used action first).
-/// Both ends keep the panel padding, so the title and its last button line up with the boxes,
-/// counts and columns of the view below.
-pub fn title_bar(ui: &mut Ui, title: &str, toolbar: impl FnOnce(&mut Ui)) {
-    let size = Vec2::new(ui.available_width(), TAB);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let pad = f32::from(PAD);
-    let left = rect.left() + pad;
-    let galley = label_galley(
-        ui,
-        &title.to_uppercase(),
-        SMALL,
-        ui.visuals().text_color(),
-        rect.width() / 2.0,
-    );
-    paint_left(ui, rect, left, galley);
-    let tools = Rect::from_min_max(
-        Pos2::new(rect.center().x, rect.top()),
-        Pos2::new(rect.right() - pad, rect.bottom()),
-    );
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(tools)
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = UNIT / 2.0;
-            toolbar(ui);
-        },
-    );
 }
 
 /// Paints a count in a rounded pill whose right edge is at `right`, centered on `y`.
@@ -225,6 +187,9 @@ pub fn segment(ui: &mut Ui, text: &str, tooltip: &str, chosen: bool) -> Response
     let galley = label_galley(ui, text, SMALL, color, f32::INFINITY);
     let size = Vec2::new(galley.size().x + 3.0 * UNIT, ICON_BUTTON);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), chosen, text)
+    });
     let radius = CornerRadius::same(RADIUS);
     if chosen {
         ui.painter().rect_filled(rect, radius, chosen_fill(ui));
@@ -235,6 +200,16 @@ pub fn segment(ui: &mut Ui, text: &str, tooltip: &str, chosen: bool) -> Response
     ui.painter().galley(pos, galley, color);
     super::focus_ring(ui, &response);
     response.on_hover_text(tooltip)
+}
+
+/// Give a custom disclosure its name and expanded state without describing it as selected.
+pub fn disclosure_info(ui: &Ui, response: &Response, title: &str, expanded: bool) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.clear_selected();
+        node.clear_toggled();
+        node.set_expanded(expanded);
+    });
 }
 
 #[cfg(test)]
@@ -264,6 +239,34 @@ mod tests {
             });
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn segments_announce_their_visible_name_and_toggle_state() {
+        use egui::accesskit::Toggled;
+
+        let ctx = crate::typeface::test_context();
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            segment(ui, "Unified", "Show a unified diff", true);
+            segment(ui, "Split", "Show a side-by-side diff", false);
+        });
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accessibility tree");
+        for (name, toggled) in [("Unified", Toggled::True), ("Split", Toggled::False)] {
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(name))
+                .expect("named segment");
+            assert_eq!(node.role(), egui::Role::Button);
+            assert_eq!(node.toggled(), Some(toggled));
+        }
+        output.drop_without_applying_deltas();
     }
 
     /// A disabled filled button swaps its accent for a neutral fill; its label must follow.

@@ -11,8 +11,8 @@ use serde_json::Value;
 use tiny_agent::changeset::ChangesetTracker;
 use tiny_agent::event::{AgentEvent, Outcome};
 use tiny_agent::window::{
-    CallContext, DiagnosticsQuery, Edit, LspQuery, Notice, ReadResult, SearchQuery, SearchResult,
-    WasmEvalQuery, Window,
+    CallContext, DiagnosticsQuery, Edit, LspQuery, Notice, OcrLines, OcrQuery, ReadResult,
+    SearchQuery, SearchResult, WasmEvalQuery, Window,
 };
 
 mod scoped_context;
@@ -114,7 +114,7 @@ impl Bridge {
             .map_or(UNNAMED_CLIENT, |c| c.name.as_str())
     }
 
-    fn tracked<T>(
+    pub(super) fn tracked<T>(
         &self,
         call: &CallContext,
         tool: &str,
@@ -188,6 +188,10 @@ impl Bridge {
 }
 
 impl Window for Bridge {
+    fn relative_path(&mut self, path: &str) -> Result<String> {
+        self.roots_snapshot().relative_of(path)
+    }
+
     fn read(
         &mut self,
         call: &CallContext,
@@ -345,6 +349,13 @@ impl Window for Bridge {
             false,
             res,
         )
+    }
+
+    fn offers(&self, tool: &str) -> bool {
+        tool == "ocr" && super::ocr::engine().is_some()
+    }
+    fn ocr(&mut self, call: &CallContext, query: &OcrQuery) -> Result<OcrLines> {
+        super::ocr::run(self, call, query)
     }
 
     fn plugin_tools(&self) -> Vec<tiny_agent::plugin_tools::DynamicToolSpec> {

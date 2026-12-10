@@ -11,9 +11,7 @@ use serde_json::{Value, json};
 use super::fs::{serve_fs_read, serve_fs_write};
 use super::outbox::Outbox;
 use super::terminals::handle_terminal_request;
-use super::types::{
-    AcpEvent, FsAccess, parse_capabilities, parse_permission_request, parse_session_update,
-};
+use super::types::{AcpEvent, FsAccess, parse_permission_request, parse_session_update};
 use crate::exec::ExecGovernor;
 use crate::rpc::{self, Incoming, METHOD_NOT_FOUND, RpcError, error_response, response};
 
@@ -38,6 +36,18 @@ pub(super) enum PendingKind {
     Compact {
         session_id: String,
     },
+    Steer {
+        session_id: String,
+        text: String,
+    },
+    SearchSessions {
+        query: String,
+    },
+    RenameSession {
+        session_id: String,
+    },
+    /// A request whose answer shows elsewhere (a stopped worker's row settles as `stopped`).
+    Quiet,
     SessionLoad {
         session_id: String,
     },
@@ -51,6 +61,7 @@ pub(super) struct Shared {
     /// The way to the agent's stdin. Sends queue and return: see [`Outbox`].
     pub stdin: Option<Outbox>,
     pub next_id: i64,
+    pub prompt_capabilities: super::negotiation::PromptCapabilities,
     pub pending: HashMap<i64, PendingKind>,
     pub permissions: HashMap<u64, Value>,
     pub next_perm: u64,
@@ -168,6 +179,9 @@ fn handle_response(
         }
         return;
     }
+    if matches!(kind, PendingKind::Quiet) {
+        return;
+    }
     if let Some(err) = body.get("error") {
         handle_response_error(kind, err, emit);
         return;
@@ -175,12 +189,29 @@ fn handle_response(
     let result = body.get("result").unwrap_or(&Value::Null);
     match kind {
         PendingKind::Compact { session_id } => emit(super::compact::receipt(session_id, result)),
+        PendingKind::Steer { session_id, text } => emit(AcpEvent::Steered {
+            session_id,
+            text,
+            result: Ok(()),
+        }),
+        PendingKind::SearchSessions { query } => emit(super::sessions::searched(query, Ok(result))),
+        PendingKind::RenameSession { session_id } => {
+            emit(super::sessions::renamed(session_id, Ok(result)));
+        }
         PendingKind::Permissions { session_id } => emit(AcpEvent::PermissionsUpdated {
             session_id,
             result: Ok(result.clone()),
         }),
         PendingKind::Authenticate => emit(AcpEvent::Authenticated),
-        PendingKind::Initialize => emit(AcpEvent::Initialized(parse_capabilities(result))),
+        PendingKind::Initialize => {
+            let event = shared
+                .lock()
+                .ok()
+                .map(|mut g| super::negotiation::initialize(&mut g, result));
+            if let Some(event) = event {
+                emit(event);
+            }
+        }
         PendingKind::SessionNew => {
             if let Some(session_id) = result
                 .get("sessionId")
@@ -194,7 +225,7 @@ fn handle_response(
                 ));
             }
         }
-        PendingKind::SessionList => unreachable!("handled above"),
+        PendingKind::SessionList | PendingKind::Quiet => unreachable!("handled above"),
         PendingKind::SessionLoad { session_id } => {
             super::models::session_ready(session_id, result, emit);
         }
@@ -314,6 +345,17 @@ fn handle_response_error(kind: PendingKind, err: &Value, emit: &(dyn Fn(AcpEvent
             session_id,
             result: Err(msg.to_owned()),
         }),
+        PendingKind::Steer { session_id, text } => emit(AcpEvent::Steered {
+            session_id,
+            text,
+            result: Err(msg.to_owned()),
+        }),
+        PendingKind::SearchSessions { query } => {
+            emit(super::sessions::searched(query, Err(msg.to_owned())));
+        }
+        PendingKind::RenameSession { session_id } => {
+            emit(super::sessions::renamed(session_id, Err(msg.to_owned())));
+        }
         PendingKind::Permissions { session_id } => emit(AcpEvent::PermissionsUpdated {
             session_id,
             result: Err(msg.to_owned()),

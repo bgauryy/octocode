@@ -44,6 +44,8 @@ pub struct WindowGalley(Option<(WindowKey, Arc<egui::Galley>)>);
 #[derive(PartialEq)]
 struct WindowKey {
     text: u64,
+    semantic: u64,
+    first_line: usize,
     wrap: u32,
     row: u32,
     atlas: u64,
@@ -60,12 +62,14 @@ impl WindowGalley {
         ui: &Ui,
         window_text: &str,
         (start_state, language): (State, Option<&Arc<Language>>),
+        semantic: (&crate::lsp::semantic::SemanticState, Option<u64>, usize),
         (font, colors): (&FontId, &CodeColors),
-        row_h: f32,
-        wrap_w: f32,
+        (row_h, wrap_w): (f32, f32),
     ) -> Arc<egui::Galley> {
         let key = WindowKey {
             text: super::hash_str(window_text),
+            semantic: semantic.1.map_or(0, |hash| semantic.0.stamp(hash)),
+            first_line: semantic.2,
             wrap: wrap_w.to_bits(),
             row: row_h.to_bits(),
             atlas: tiny_ui::design::long_text::atlas_epoch(ui.ctx()),
@@ -80,7 +84,7 @@ impl WindowGalley {
         {
             return Arc::clone(galley);
         }
-        let galley = layout_viewport_window(
+        let galley = layout_semantic_window(
             ui,
             window_text,
             start_state,
@@ -89,18 +93,16 @@ impl WindowGalley {
             colors,
             row_h,
             wrap_w,
+            semantic.1.map_or(&[][..], |hash| semantic.0.tokens(hash)),
+            semantic.2,
         );
         self.0 = Some((key, Arc::clone(&galley)));
         galley
     }
 }
 
-/// Lay out ONLY a viewport slice (`O(viewport_rows)`) for large editable buffers and benchmark tests.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrows pre-resolved theme/font/lexer-state inputs directly without wrapper allocation"
-)]
-pub fn layout_viewport_window(
+#[expect(clippy::too_many_arguments, reason = "resolved viewport layout inputs")]
+fn layout_semantic_window(
     ui: &Ui,
     window_text: &str,
     start_state: State,
@@ -109,6 +111,8 @@ pub fn layout_viewport_window(
     colors: &CodeColors,
     row_h: f32,
     wrap_w: f32,
+    tokens: &[tiny_core::lsp::SemanticToken],
+    first_line: usize,
 ) -> Arc<egui::Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_w;
@@ -128,6 +132,7 @@ pub fn layout_viewport_window(
             job.append(nl, 0.0, plain_fmt.clone());
         }
     }
+    crate::lsp::semantic::overlay(&mut job, tokens, first_line, colors);
     for section in &mut job.sections {
         section.format.line_height = Some(row_h);
         section.format.valign = egui::Align::Center;
@@ -240,19 +245,7 @@ pub(super) fn show_windowed_editor(
 ) {
     let Geometry { gutter, row } = geometry;
     let total_lines = editor.buf.len_lines().max(1);
-    let mut area = if word_wrap {
-        tiny_ui::scroll::vertical()
-    } else {
-        tiny_ui::scroll::both()
-    }
-    .id_salt(("editor", editor.id))
-    .auto_shrink(false);
-
-    if let Some((line1, _)) = reveal {
-        let y = (line1.saturating_sub(1) as f32) * row;
-        area = area.vertical_scroll_offset(y);
-        editor.view.last_scroll_y = y;
-    }
+    let area = scroll_area(editor, row, word_wrap, reveal);
 
     let scrolled = area.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -296,15 +289,21 @@ pub(super) fn show_windowed_editor(
                 &mut editor.view.debug_marks,
             );
 
+            let text_hash = crate::editor::find::find_key(editor);
+            let semantic = &editor.view.lsp.semantic;
             let window_galley = &mut editor.view.window_galley;
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 window_galley.get(
                     ui,
                     buf.as_str(),
                     (start_state, language.as_ref()),
+                    (
+                        semantic,
+                        (buf.as_str() == orig_slice).then_some(text_hash),
+                        win_start,
+                    ),
                     (font, &colors),
-                    row,
-                    if word_wrap { wrap_w } else { wrap },
+                    (row, if word_wrap { wrap_w } else { wrap }),
                 )
             };
             let output = egui::TextEdit::multiline(&mut win_text)
@@ -348,3 +347,33 @@ mod tests;
 
 #[cfg(test)]
 mod geometry_tests;
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "editor line indices become display coordinates"
+)]
+fn scroll_area(
+    editor: &mut Editor,
+    row: f32,
+    word_wrap: bool,
+    reveal: Option<(u32, bool)>,
+) -> egui::ScrollArea {
+    let mut area = if word_wrap {
+        tiny_ui::scroll::vertical()
+    } else {
+        tiny_ui::scroll::both()
+    }
+    .id_salt(("editor", editor.id))
+    .auto_shrink(false);
+
+    if let Some(y) = editor.view.restore_scroll_y.take() {
+        area = area.vertical_scroll_offset(y);
+    }
+    if let Some((line1, _)) = reveal {
+        let y = (line1.saturating_sub(1) as f32) * row;
+        area = area.vertical_scroll_offset(y);
+        editor.view.last_scroll_y = y;
+    }
+
+    area
+}

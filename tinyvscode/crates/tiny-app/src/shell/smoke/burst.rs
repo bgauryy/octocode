@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Context, ScreenshotCallback, ViewportCommand};
@@ -80,11 +80,11 @@ impl Pictures {
     }
 
     /// Asks for the next picture of the run: the first at `out`, the others beside it.
-    pub(super) fn shoot(&mut self, ctx: &Context, out: &Path) {
+    pub(super) fn shoot(&mut self, ctx: &Context, out: &Path, saved: Arc<AtomicBool>) {
         let path = frame_path(out, self.asked);
         self.asked += 1;
         self.asked_at = Some(Instant::now());
-        let (written, wake) = (Arc::clone(&self.written), ctx.clone());
+        let (written, wake, frames) = (Arc::clone(&self.written), ctx.clone(), self.frames);
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(
             move |image| {
                 std::thread::spawn(move || {
@@ -93,9 +93,9 @@ impl Pictures {
                             "tinyeditor: could not write {}: {err}",
                             path.display()
                         ));
+                        return;
                     }
-                    written.fetch_add(1, Ordering::Relaxed);
-                    wake.request_repaint();
+                    capture_written(&wake, &written, frames, &saved);
                 });
             },
         )));
@@ -103,15 +103,24 @@ impl Pictures {
 
     /// Takes the rest of a burst, one picture every [`FRAME_GAP`]. `true` once every picture
     /// of the run is written.
-    pub(super) fn next(&mut self, ctx: &Context, out: &Path) -> bool {
+    pub(super) fn next(&mut self, ctx: &Context, out: &Path, saved: &Arc<AtomicBool>) -> bool {
         if self.asked < self.frames {
             if self.asked_at.is_none_or(|at| at.elapsed() >= FRAME_GAP) {
-                self.shoot(ctx, out);
+                self.shoot(ctx, out, Arc::clone(saved));
             }
             return false;
         }
         self.written.load(Ordering::Relaxed) >= self.frames
     }
+}
+
+/// Completion must reach the watchdog and event loop even if no further UI pass is drawn.
+fn capture_written(ctx: &Context, written: &AtomicU32, frames: u32, saved: &AtomicBool) {
+    if written.fetch_add(1, Ordering::AcqRel) + 1 >= frames {
+        saved.store(true, Ordering::Release);
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    ctx.request_repaint();
 }
 
 /// `shot.png` for the first picture, `shot.f1.png`, `shot.f2.png`, … for the others.
@@ -128,6 +137,21 @@ fn frame_path(out: &Path, frame: u32) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_png_writers_finish_a_burst_without_another_ui_tick() {
+        let ctx = Context::default();
+        let written = AtomicU32::new(0);
+        let saved = AtomicBool::new(false);
+        let frames = 3;
+        for _ in 1..frames {
+            capture_written(&ctx, &written, frames, &saved);
+            assert!(!saved.load(Ordering::Acquire));
+        }
+        capture_written(&ctx, &written, frames, &saved);
+        assert!(saved.load(Ordering::Acquire));
+        assert_eq!(ctx.cumulative_frame_nr(), 0);
+    }
 
     #[test]
     fn the_pictures_of_a_burst_lie_beside_the_first() {

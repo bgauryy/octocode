@@ -48,19 +48,31 @@ impl App {
         crate::shell::smoke::publish_button(ui.ctx(), "Chat profile", trigger.rect);
         let mut selected = None;
         egui::Popup::menu(&trigger).show(|ui| {
-            for (name, profile) in &self.config.agent.profiles {
-                let item = ui.selectable_label(
-                    name == &label,
-                    crate::agent::provider_icons::profile_label(name, Some(profile)).as_ref(),
-                );
-                crate::shell::smoke::publish_button(
-                    ui.ctx(),
-                    &format!("profile:{name}"),
-                    item.rect,
-                );
-                if item.clicked() {
-                    selected = Some(name.clone());
-                    ui.close();
+            let groups = super::picker::picker_groups(&self.config.agent.profiles);
+            // One group (only `config.toml`'s profiles, or one provider) needs no heading.
+            let headed = groups.len() > 1;
+            for group in groups {
+                if headed {
+                    super::picker::heading(ui, &group);
+                }
+                for name in group.profiles {
+                    let profile = self.config.agent.profiles.get(name);
+                    let mut text =
+                        crate::agent::provider_icons::profile_label(name, profile).into_owned();
+                    // A profile left running says what it is doing, so it can be found again.
+                    if let Some(status) = self.profile_status(name) {
+                        text = format!("{text} · {status}");
+                    }
+                    let item = ui.selectable_label(name == label, text);
+                    crate::shell::smoke::publish_button(
+                        ui.ctx(),
+                        &format!("profile:{name}"),
+                        item.rect,
+                    );
+                    if item.clicked() {
+                        selected = Some(name.to_owned());
+                        ui.close();
+                    }
                 }
             }
         });
@@ -120,6 +132,17 @@ impl App {
         let Some(dock) = self.agent.connections.dock.take() else {
             return draw(self);
         };
+        let result = self.with_docked(&dock, draw);
+        self.agent.connections.dock = Some(dock);
+        result
+    }
+
+    /// Runs `draw` with the docked session of `dock` in place of the main one.
+    pub(super) fn with_docked<R>(
+        &mut self,
+        dock: &DockBinding,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let secondary = self
             .agent
             .connections
@@ -141,7 +164,6 @@ impl App {
             .connections
             .docked
             .insert(dock.key.clone(), secondary);
-        self.agent.connections.dock = Some(dock);
         result
     }
 

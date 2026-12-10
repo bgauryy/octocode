@@ -10,7 +10,6 @@ use crate::plugin_tools::{DynamicToolSpec, load_index, split_mcp_plugin_tool, wr
 use crate::proxy::Proxy;
 use crate::rpc::INVALID_PARAMS;
 use crate::socket;
-use crate::tools::TOOLS;
 
 use super::{FakeWindow, TempDir, result_texts};
 
@@ -67,7 +66,7 @@ fn proxy_lists_and_validates_plugin_tools_from_index_before_forwarding() {
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let reply = proxy.answer(&list.to_string()).unwrap();
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), TOOLS.len() + 1);
+    assert_eq!(tools.len(), super::always_listed() + 1);
     assert_eq!(
         tools.last().unwrap()["name"],
         "plugin__todo-radar__list_todos"
@@ -159,7 +158,7 @@ fn proxy_hides_tools_of_a_plugin_whose_folder_is_gone() {
     let mut fresh = Proxy::new(home.path(), cwd.path(), None);
     for proxy in [&mut kept, &mut fresh] {
         let listed = names(proxy);
-        assert_eq!(listed.len(), TOOLS.len(), "{listed:?}");
+        assert_eq!(listed.len(), super::always_listed(), "{listed:?}");
         let call = json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": { "name": spec.mcp_name(), "arguments": { "tag": "TODO" } }

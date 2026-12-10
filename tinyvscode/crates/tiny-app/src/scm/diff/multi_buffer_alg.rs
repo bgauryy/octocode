@@ -102,3 +102,14 @@ pub(super) fn diff_hunks(before: &[&str], after: &[&str]) -> Vec<ReviewHunk> {
     }
     out
 }
+
+/// The changed lines of `after` against `before`, hunk by hunk with their context: each
+/// line's kind, its number and its text (the inline diff of an agent's edit in the chat).
+pub(crate) fn line_hunks(before: &str, after: &str) -> Vec<Vec<(LineKind, u32, String)>> {
+    let b: Vec<&str> = before.split_inclusive('\n').collect();
+    let a: Vec<&str> = after.split_inclusive('\n').collect();
+    diff_hunks(&b, &a)
+        .into_iter()
+        .map(|hunk| hunk.lines)
+        .collect()
+}

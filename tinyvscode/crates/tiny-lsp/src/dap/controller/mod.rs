@@ -1,4 +1,5 @@
 //! Workspace session tree: target inspection stays isolated; child sessions share root approval.
+mod retirement;
 mod target;
 use crate::dap::Session;
 use anyhow::{Result, ensure};
@@ -93,6 +94,7 @@ impl Debugger {
                 self.targets[parent].status = error.to_string();
             }
         }
+        self.retire_completed();
     }
     fn start_child(&mut self, parent: usize, request: &Value) -> Result<()> {
         let source = &self.targets[parent];
@@ -172,21 +174,21 @@ impl Debugger {
         } else if let Some(id) = args["sessionId"].as_u64() {
             ensure!(self.select(id), "Stale debug session; read status");
         }
+        let changed_path = if args["action"] == "breakpoints" {
+            args["path"]
+                .as_str()
+                .map(|path| root.join(path).canonicalize())
+                .transpose()?
+        } else {
+            None
+        };
         let mut result = self.targets[self.selected].tool(args, root, trusted, wake)?;
         if args["action"] == "stop" {
             self.stop();
         }
-        if args["action"] == "breakpoints" {
-            let points = self.breakpoints.clone();
-            for (index, target) in self.targets.iter_mut().enumerate() {
-                if index == self.selected {
-                    continue;
-                }
-                for (path, lines) in &points {
-                    target.breakpoints.insert(path.clone(), lines.clone());
-                    target.send_breakpoints(path);
-                }
-            }
+        if let Some(path) = changed_path {
+            let lines = self.breakpoints.get(&path).cloned().unwrap_or_default();
+            self.propagate_breakpoints(&path, &lines);
         }
         result["targets"] = self.target_summaries();
         Ok(result)

@@ -3055,6 +3055,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-web-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4199,6 +4210,7 @@ dependencies = [
  "time",
  "tiny-config",
  "tiny-git",
+ "tiny-search",
  "toml",
  "url",
  "yaml-rust2",
@@ -4265,6 +4277,7 @@ dependencies = [
  "tiny-config",
  "tiny-git",
  "tiny-lsp",
+ "tiny-ocr",
  "tiny-plugin",
  "tiny-search",
  "tiny-terminal",
@@ -4294,6 +4307,19 @@ dependencies = [
  "tempfile",
  "toml",
  "zip",
+]
+
+[[package]]
+name = "tiny-ocr"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-vision",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

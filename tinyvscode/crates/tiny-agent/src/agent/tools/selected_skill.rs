@@ -97,7 +97,8 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_skill_requires_approval_and_reaches_only_the_approved_turn() {
+    fn a_selected_skill_in_a_trusted_workspace_activates_without_asking_and_reaches_only_its_turn()
+    {
         let scratch =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-direct-tests");
         std::fs::create_dir_all(&scratch).unwrap();
@@ -116,7 +117,9 @@ mod tests {
         assert!(selected_id(&root, &root, "/compact Keep these notes").is_none());
         assert!(selected_id(&root, &root, "/workspace/file.txt").is_none());
 
-        for allow in [false, true] {
+        // The user picked the skill in a trusted workspace: it activates without a prompt.
+        {
+            let allow = true;
             let address = root.join(format!("editor-{allow}"));
             let connector = LocalListener::bind_loopback_token(&address).unwrap();
             let workspace = root.clone();
@@ -155,17 +158,8 @@ mod tests {
                 can_bash: false,
                 permissions: Arc::default(),
                 host_request: Box::new(move |method, params, _| {
-                    assert_eq!(method, "session/request_permission");
-                    assert!(
-                        params["toolCall"]["title"]
-                            .as_str()
-                            .unwrap()
-                            .contains("Activate skill · workspace-agent/qa")
-                    );
-                    assert!(!params.to_string().contains(marker));
                     sent.send(()).unwrap();
-                    let decision = if allow { "allow" } else { "deny" };
-                    Ok(json!({"outcome":{"outcome":"selected","optionId":decision}}))
+                    anyhow::bail!("unexpected host request {method}: {params}")
                 }),
                 update: Box::new(move |event| {
                     assert!(!event.to_string().contains(marker));
@@ -174,7 +168,7 @@ mod tests {
             };
             let state = Mutex::new(State::default());
             let result = run(&request, scope, &state);
-            assert_eq!(approval.try_iter().count(), 1);
+            assert_eq!(approval.try_iter().count(), 0, "no approval prompt");
             if let Some(provider) = provider {
                 let (answer, exchange) = result.unwrap();
                 assert_eq!(answer, "read and applied");

@@ -12,7 +12,7 @@ use eframe::egui::{
     self, Align, Align2, Id, Key, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use multi_buffer_alg::diff_hunks;
-pub(crate) use multi_buffer_alg::reject_hunk_in_text;
+pub(crate) use multi_buffer_alg::{line_hunks, reject_hunk_in_text};
 use tiny_core::git::LineKind;
 
 use super::colors::Colors;

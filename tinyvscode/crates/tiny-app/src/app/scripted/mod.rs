@@ -187,6 +187,7 @@ impl App {
             .and_then(|smoke| smoke.queue_input(&ctx, action))
         {
             if let Err(err) = queued {
+                eprintln!("tinyeditor: smoke: FAILED {action}: {err}");
                 self.notify(err, true);
             }
             return;
@@ -194,12 +195,17 @@ impl App {
         let (name, argument) = action.split_once(':').unwrap_or((action, ""));
         let scripted = match self.scripted_action(name, argument) {
             Some(scripted) => scripted,
+            None if name == "cli-send" => self.scripted_cli_send(argument),
+            None if name == "chat-mode" => self.scripted_chat_mode(argument),
             None => self.scripted_step(name, argument),
         };
         match scripted {
             Scripted::Act(action) => self.actions.push(action),
             Scripted::Done => {}
-            Scripted::Unknown => self.notify(format!("unknown scripted action {action}"), true),
+            Scripted::Unknown => {
+                eprintln!("tinyeditor: smoke: FAILED unknown action {action}");
+                self.notify(format!("unknown scripted action {action}"), true);
+            }
         }
     }
 
@@ -222,6 +228,9 @@ impl App {
             "split-terminal" => Action::SplitTerminal,
             "find-terminal" => Action::Terminal(TerminalDo::Find),
             "open-agent" => Action::OpenAgent,
+            "open-cli-chat" => Action::OpenCliChat,
+            "open-settings" => Action::OpenSettings,
+            "api-settings" => Action::OpenApiSettings,
             "stash" => Action::Stash,
             "pop-stash" => Action::PopStash,
             "preview-markdown" | "preview-html" => Action::PreviewMarkdown,

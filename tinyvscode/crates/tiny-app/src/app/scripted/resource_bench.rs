@@ -137,7 +137,7 @@ fn spawn_and_reap_demo_orphan(
 ) -> Vec<u64> {
     if spawn_orphan && let Some(stream) = crate::terminal::daemon::try_connect(home) {
         let spec = crate::terminal::daemon::SpawnSpec {
-            cwd: std::env::temp_dir(),
+            cwd: home.to_path_buf(),
             program: "/bin/sh".to_owned(),
             args: Vec::new(),
             env: Vec::new(),

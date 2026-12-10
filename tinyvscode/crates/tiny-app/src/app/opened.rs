@@ -73,13 +73,27 @@ impl App {
     ) {
         self.opening = self.opening.saturating_sub(1);
         let (line, activate) = self.opening_paths.remove(path).unwrap_or((line, activate));
+        let recovery = self.restore_editors.remove(path);
+        let result = match (result, recovery.as_ref()) {
+            (Err(_), Some(state)) if state.draft.is_some() => {
+                crate::editor::files::Editor::recover(path, state)
+                    .map(|ed| Opened::Editor(Box::new(ed)))
+            }
+            (result, _) => result,
+        };
         let mut tab = match result {
             Ok(Opened::Editor(mut editor)) => {
                 self.restore_history(&mut editor);
+                if let Some(state) = &recovery {
+                    editor.restore_checkpoint(&self.ctx, state);
+                }
                 Tab::Editor(*editor)
             }
             Ok(Opened::Viewer(viewer)) => Tab::Viewer(viewer),
             Err(err) => {
+                if let Some(state) = recovery {
+                    self.restore_editors.insert(path.to_owned(), state);
+                }
                 // A file of the last session that is gone is not worth a notice.
                 if activate {
                     self.fail(err);

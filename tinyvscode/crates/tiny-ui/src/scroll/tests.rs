@@ -63,3 +63,15 @@ fn custom_surface_does_not_steal_wheel_outside_its_response() {
     );
     output.textures_delta.clear();
 }
+
+#[test]
+fn overflow_keeps_a_visible_thumb_and_reserves_its_gutter() {
+    let ctx = crate::typeface::test_context();
+    crate::design::apply(&ctx, crate::design::TEXT);
+    let style = ctx.global_style();
+    let scroll = &style.spacing.scroll;
+    assert!(scroll.dormant_handle_opacity > 0.0);
+    assert!(scroll.floating_allocated_width >= scroll.bar_width);
+    assert!(scroll.handle_min_length >= crate::design::ROW);
+    assert!(!scroll.kinetic.rubber_band);
+}

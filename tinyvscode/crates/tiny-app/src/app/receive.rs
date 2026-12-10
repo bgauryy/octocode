@@ -13,6 +13,8 @@ use super::file_ops::DeleteAsk;
 use super::msg::Msg;
 use super::tabs::Tab;
 
+mod lsp;
+
 impl App {
     #[cfg(test)]
     pub(crate) fn receive(&mut self) {
@@ -51,7 +53,7 @@ impl App {
         let mut capped = false;
 
         while total < PASS_MSG_BUDGET {
-            let queues = 1 + self.parked_workspaces.len();
+            let queues = 2 * (1 + self.parked_workspaces.len());
             let start_slot = self.sched_cursor % queues;
             let mut round_took = 0usize;
 
@@ -62,7 +64,17 @@ impl App {
                     break;
                 }
                 let slot = (start_slot + step) % queues;
-                if slot == 0 {
+                if slot % 2 == 1 {
+                    let cli = if slot == 1 {
+                        &mut self.agent.cli_chat
+                    } else {
+                        &mut self.parked_workspaces[slot / 2 - 1].agent.cli_chat
+                    };
+                    let (took, hit_limit) = cli.poll_slice(ctx, room);
+                    total += took;
+                    round_took += took;
+                    capped |= hit_limit;
+                } else if slot == 0 {
                     let mut slice_took = 0usize;
                     while slice_took < room {
                         let Ok(msg) = self.rx.try_recv() else {
@@ -81,7 +93,7 @@ impl App {
                         capped = true;
                     }
                 } else {
-                    let parked_idx = slot - 1;
+                    let parked_idx = slot / 2 - 1;
                     let (took, hit_limit) = self.poll_parked_workspace_slice(parked_idx, room);
                     total += took;
                     round_took += took;
@@ -102,6 +114,8 @@ impl App {
             }
         }
 
+        self.poll_workspace_close();
+        self.poll_exit_checkpoint();
         self.dispatch_tree_loads();
         self.poll_chat_events();
         self.pump_parked_terminals();
@@ -160,6 +174,9 @@ impl App {
             | Msg::LspExited { .. }
             | Msg::Diagnostics { .. }
             | Msg::Definition(_)
+            | Msg::LspSynced { .. }
+            | Msg::LspEvents(..)
+            | Msg::LspEditApplied { .. }
             | Msg::LspResync(_)
             | Msg::LspInlayRefresh(_)
             | Msg::LspRss(_)
@@ -172,7 +189,10 @@ impl App {
                 result,
                 line,
                 activate,
-            } => self.on_opened(&path, result, line, activate),
+            } => {
+                self.on_opened(&path, result, line, activate);
+                self.finish_server_navigation(&path);
+            }
             Msg::Branches(result) => self.on_branches(result),
             Msg::Blame { key, blame } => self.on_blame(&key, blame),
             Msg::Files(result) => self.on_files(result),
@@ -273,36 +293,6 @@ impl App {
         }
     }
 
-    fn take_lsp_msg(&mut self, msg: Msg) {
-        match msg {
-            Msg::LspStarted {
-                server,
-                generation,
-                result,
-            } => self.on_lsp_started(server, generation, result),
-            Msg::LspExited { server, generation } => self.on_lsp_exited(server, generation),
-            Msg::Diagnostics {
-                generation,
-                path,
-                version,
-                diagnostics,
-            } => self.on_diagnostics(generation, path, version, diagnostics),
-            Msg::Definition(result) => match result {
-                Ok(Some(found)) => self.open_file_at(&found.path, Some(found.line), true),
-                Ok(None) => self.notify("No definition found", false),
-                Err(err) => self.fail(err),
-            },
-            Msg::Lsp(path, event) => self.on_lsp_event(path, event),
-            Msg::LspResync(path) => self.lsp_resync(&path),
-            Msg::LspInlayRefresh(server) => self.on_lsp_inlay_refresh(&server),
-            Msg::LspRss(alerts) => self.on_lsp_rss(alerts),
-            Msg::LspPlan(offers) => self.on_lsp_plan(offers),
-            Msg::LspChosen { key, command } => self.on_lsp_chosen(key, command),
-            Msg::LspFileOffer { key, offer } => self.on_lsp_file_offer(&key, offer),
-            _ => {}
-        }
-    }
-
     fn take_plugin_msg(&mut self, msg: Msg) {
         match msg {
             Msg::PluginWork {
@@ -365,7 +355,6 @@ impl App {
         }
     }
 
-    /// The last commit's message, for an amend whose box is still empty.
     fn on_last_message(&mut self, result: Result<String>) {
         if let Ok(message) = result
             && self.amend
@@ -375,7 +364,6 @@ impl App {
         }
     }
 
-    /// What a delete would remove, for the question before it.
     fn on_ask_delete(&mut self, path: PathBuf, files: Option<usize>) {
         let unsaved = self.has_unsaved_under(&path);
         self.confirm_delete = Some(DeleteAsk {

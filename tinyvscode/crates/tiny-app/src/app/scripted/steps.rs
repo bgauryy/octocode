@@ -14,17 +14,59 @@ use super::super::tabs::{SideView, Tab};
 use super::Scripted;
 
 impl App {
-    fn scripted_live_debugger(&mut self) -> Scripted {
+    fn scripted_live_debugger(&mut self, argument: &str) -> Scripted {
+        let config: serde_json::Value = serde_json::from_str(argument).unwrap_or_default();
+        let source = config["source"].as_str().unwrap_or("main.js");
+        let line = config["line"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(2);
         self.ui_state.debugger.command = "javascript".into();
-        self.ui_state.debugger.arguments =
-            serde_json::json!({"program":self.root.join("main.js")}).to_string();
-        self.debug_breakpoint_at(&self.root.join("main.js"), 2);
+        self.ui_state.debugger.arguments = if config["arguments"].is_object() {
+            config["arguments"].to_string()
+        } else {
+            serde_json::json!({"program":self.root.join("main.js")}).to_string()
+        };
+        self.debug_breakpoint_at(&self.root.join(source), line);
         Scripted::Act(Action::DebugStartContinue)
+    }
+    /// `chat-mode:tiny` or `chat-mode:cli`: the right panel's switch, as a click would set it.
+    pub(super) fn scripted_chat_mode(&mut self, argument: &str) -> Scripted {
+        use crate::agent::mode_switch::ChatMode;
+        self.set_chat_mode(if argument == "cli" {
+            ChatMode::Cli
+        } else {
+            ChatMode::TinyAgent
+        });
+        self.show_agent_panel = true;
+        Scripted::Done
+    }
+
+    /// `cli-send:<executable>:<prompt>`: a new CLI session on that CLI sends the prompt.
+    pub(super) fn scripted_cli_send(&mut self, argument: &str) -> Scripted {
+        use tiny_core::agent::cli::headless::Provider;
+        let (executable, prompt) = argument.split_once(':').unwrap_or(("claude", argument));
+        let provider = Provider::ALL
+            .into_iter()
+            .find(|p| p.executable() == executable)
+            .unwrap_or(Provider::Claude);
+        self.agent.cli_chat.new_session(provider);
+        prompt.clone_into(&mut self.agent.cli_chat.active_mut().draft);
+        self.send_cli_chat();
+        Scripted::Done
+    }
+    fn scripted_acp_wait(&mut self) -> Scripted {
+        if self.agent.acp.phase != crate::agent::AcpPhase::Idle
+            && let Some(smoke) = &mut self.smoke
+        {
+            smoke.repeat_action("acp-wait");
+        }
+        Scripted::Done
     }
 
     pub(super) fn scripted_step(&mut self, name: &str, argument: &str) -> Scripted {
         match name {
-            "debugger-live" => self.scripted_live_debugger(),
+            "debugger-live" => self.scripted_live_debugger(argument),
             "debugger" => {
                 self.ui_state.debugger.help = argument == "help";
                 self.ui_state.debugger.configure = argument == "settings";
@@ -127,6 +169,15 @@ impl App {
 
     fn scripted_external(&mut self, name: &str, argument: &str) -> Scripted {
         match name {
+            "acp-wait" => self.scripted_acp_wait(),
+            "await-button" => {
+                if crate::shell::smoke::button_rect(&self.ctx, argument).is_none()
+                    && let Some(smoke) = &mut self.smoke
+                {
+                    smoke.repeat_action(&format!("await-button:{argument}"));
+                }
+                Scripted::Done
+            }
             "disk-write" => {
                 if let Some((rel, text)) = argument.split_once('=') {
                     let _ = std::fs::write(self.root.join(rel), text.replace("\\n", "\n"));
@@ -160,7 +211,13 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::print_stderr,
+        reason = "scripted failures must fail the capture audit"
+    )]
     fn scripted_failed(&mut self, problem: impl Into<String>) -> Scripted {
+        let problem = problem.into();
+        eprintln!("tinyeditor: smoke: FAILED {problem}");
         self.notify(problem, true);
         Scripted::Done
     }

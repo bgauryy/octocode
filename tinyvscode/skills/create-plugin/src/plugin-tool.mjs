@@ -719,7 +719,7 @@ function scaffold(flags) {
   if (hasAgent) {
     write(
       'skills/SKILL.md',
-      `---\nname: ${id}\ndescription: "Workspace helper exposed by the ${title} tinyeditor plugin."\n---\n\n# ${title}\n\nCall \`plugin__${id.replace(/-/g, '_')}__inspect\` via \`tinyeditor --mcp\` to query live plugin state.\n`,
+      `---\nname: ${id}\ndescription: "Workspace helper exposed by the ${title} tinyeditor plugin."\n---\n\n# ${title}\n\nCall \`plugin__${id}__inspect\` via \`tinyeditor --mcp\` to query live plugin state.\n`,
     );
   }
 

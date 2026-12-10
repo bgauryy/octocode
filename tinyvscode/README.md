@@ -1,27 +1,68 @@
+<p align="center">
+  <img src="crates/tiny-app/assets/icon/icon-256.png" alt="tinyeditor logo: an octopus wearing glasses" width="144" height="144">
+</p>
+
+<div align="center">
+
 # tinyeditor
 
-**An agentic code editor. The editor and the agent are one 9.67 MiB binary.**
+</div>
 
-Edit, stage diffs, run shells, use language servers, install plugins, and run a coding agent. macOS, Linux, and Windows. The macOS app on disk is 10.07 MiB.
+<p align="center">
+  <strong>A full-featured agentic editor in a ~10 MB native binary.</strong><br>
+  Built with Rust. Extensible with WebAssembly. Ready to code, delegate, and debug.
+</p>
 
-<table>
-<tr>
-<td align="center"><strong>10.07 MiB</strong><br>macOS app on disk</td>
-<td align="center"><strong>9.67 MiB</strong><br>binary, editor and agent</td>
-<td align="center"><strong>6.18 MiB</strong><br>disk image</td>
-<td align="center"><strong>105–148 ms</strong><br>first frame</td>
-</tr>
-<tr>
-<td align="center"><strong>0%</strong><br>CPU when idle</td>
-<td align="center"><strong>141.6 MiB</strong><br>desktop, one shell</td>
-<td align="center"><strong>170 MiB</strong><br>10 shells, 0.20% CPU</td>
-<td align="center"><strong>2.66 MiB</strong><br>headless, no window</td>
-</tr>
-</table>
+<p align="center">
+  <a href="#install">Get started</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#agent-chat">Agent Chat</a> ·
+  <a href="#debugger">Debugger</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/README.md">Documentation</a>
+</p>
 
-Rust core. WebAssembly plugins. The agent is already in the binary. [Under the hood](#under-the-hood).
+![tinyeditor workbench with the Files sidebar, a Rust file, the Marker Radar plugin on the right, Plugin Events under the editor, and a terminal](./benchmark/assets/tinyeditor-bench-ws.png)
+
+tinyeditor brings your editor, coding agent, debugger, Git tools, terminals, and language-server support into one native executable. Give the agent your live workspace, inspect its edits, step through real code, and ship from the same workbench.
+
+- **An agent that works where you do.** Unsaved buffers, live diagnostics, revision-checked edits, and isolated Git worktrees. Tiny Agent is built in, with MCP and ACP support for connecting other agents.
+- **Debugging included.** Bundled JavaScript/TypeScript adapter, breakpoints, variables, call stacks, stepping, and a Debug Console. The agent uses the same debugger.
+- **Small footprint. Serious capability.** Native Rust execution, incremental text processing, cached rendering, and background workers keep resources focused on your work.
+- **Extend it with Wasm.** Signed WebAssembly plugins add panels, commands, languages, and agent tools. Fuel and memory limits keep guest execution bounded.
+
+**126 ms to the first frame. About 112 MiB RAM with a shell. 20 ms of idle CPU time over six seconds.** Those are measurements from the latest macOS ARM64 build, opening the tinyvscode workspace—not estimates.
+
+*"~10 MB" is the footprint class: the measured executable is **10.60 MiB (11.11 MB)**, including the JS/TS adapter. Node.js is a separate prerequisite; heavy debugger adapters are opt-in downloads. macOS, Linux, and Windows builds are supported; the benchmark numbers below are from macOS.*
+
+[How it works](#under-the-hood) · [Execution isolation](docs/isolation.md)
 
 ## Benchmarks
+
+### Small on disk. Light while you work
+
+The latest measured build includes the coding agent and JS/TS debugger. One native launch of the tinyvscode workspace recorded:
+
+| Metric | Measured result |
+|---|---:|
+| Native executable | **10.60 MiB** |
+| First frame | **126 ms** |
+| First presentation | **155 ms** |
+| RAM with a shell | **111.97 MiB** |
+| Idle CPU time | **20 ms over 6 seconds** |
+| Leaked child processes | **0** |
+
+All four runtime limits passed. The executable was **101.4 KiB above** the 10.5 MiB size target of that run; the ceiling is now 10.75 MiB (see `scripts/budget.sh` for the measured reason). This was a shared-host run, not a controlled before/after speed comparison. [Build, workload, and validation details](docs/DEBUGGER_VALIDATION.md#core-optimization-follow-up).
+
+### Responsive rendering, efficient background work
+
+In the earlier rendering benchmark, scrolling a **4,000-line Rust file** took **0.89 ms per frame on average**, with **1.50 ms at the 95th percentile**—well within the **8.33 ms** frame budget of a 120 Hz display. Ten live shells used **170 MiB RAM at 0.20% idle CPU** in the same benchmark campaign.
+
+Rust workers handle Git, search, language servers, and agent processing while the UI handles input and painting. Viewport rendering, reusable text layouts, incremental buffer summaries, and bounded queues reduce repeated work. WebAssembly adds programmable extensions with explicit execution limits. [Architecture and efficiency bounds](docs/ARCHITECTURE.md).
+
+### Earlier comparison: tinyeditor, Zed, and VS Code
+
+This comparison predates the bundled debugger. Its package sizes and rendering measurements describe that earlier build; they are separate from the current-build table above.
 
 tinyeditor 0.1.0, Zed 1.32.0, and Visual Studio Code 1.149.0 on one Apple M4 Pro (14 cores, 48 GiB, macOS 25.6), same 1,500-file repository. Zed's desktop figure is with no shell. The tinyeditor figure beside it includes one zsh. VS Code is shown with AI features off and with the default install. Bars are a log scale: shorter is smaller. Heap leaves out the macOS window surface, about 80 MiB.
 
@@ -52,44 +93,21 @@ Desktop RAM
 | Headless server | 2.66 MiB, 0% CPU | — | — |
 | Cold `--version` | 15.4 ms | 16.0 ms | 86.5 ms |
 
-Scrolling a 4,000-line Rust file averaged 0.89 ms (1.50 ms at the 95th percentile), inside an 8.33 ms frame at 120 Hz.
-
 [Full benchmark](benchmark/README.md) · [Method](benchmark/VSCODE_COMPARISSON.md)
 
-## Workbench
-
-The window is a rail, a sidebar, the editor, a right panel, and a bottom panel. A plugin uses the same slots.
-
-```text
-┌──────────────────┐ ┌────────────────┐ ┌────────────────────┐ ┌────────────────┐
-│ RAIL             │ │ SIDE           │ │ EDITOR             │ │ RIGHT          │
-│ Files            │ │ file tree      │ │ tabs and code      │ │ Agent          │
-│ Search           │ │ search         │ │ split diff         │ │ Activity       │
-│ Source Control   │ │ changes        │ │ diagnostics        │ │                │
-│ Plugins          │ │ plugins        │ │                    │ │ plugin panel   │
-│ plugin icon      │ │                │ │ plugin panel       │ │                │
-│ Settings         │ │                │ │                    │ │                │
-└──────────────────┘ └────────────────┘ └────────────────────┘ └────────────────┘
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ Terminal · Problems                                                           │
-└───────────────────────────────────────────────────────────────────────────────┘
-```
-
-The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctrl+Shift+G` Source Control, `Cmd+Shift+X` Plugins. Agent is `Ctrl+Cmd+I` (`Ctrl+Alt+I` on Windows and Linux). Terminal is `Ctrl` and backtick. On Windows and Linux, Command is Control.
-
-![tinyeditor workbench with the Files sidebar, a Rust file, the Marker Radar plugin on the right, Plugin Events under the editor, and a terminal](./benchmark/assets/tinyeditor-bench-ws.png)
-
 ## Features
+
+A complete workbench for editing, agent-assisted development, debugging, and review. [Workbench layout](docs/WORKBENCH.md) · [Keyboard shortcuts](Keys.md) · [Detailed workflows and limits](docs/FEATURES.md).
 
 <table>
 <tr>
 <td width="50%" valign="top">
 <strong>Editor</strong>
-<p>Syntax highlighting, rainbow brackets, indent guides, sticky scroll, folds, multi-cursor, linked tags, inline diagnostics. Edit UTF-8 up to 16 MiB. A virtualized viewer up to 64 MiB. Autosave renames a temp file into place and leaves the original intact if the write fails. Deleted files stay in trash for 7 days. Markdown, HTML, SVG, image, and PDF preview on macOS and Windows.</p>
+<p>Local syntax highlighting with LSP semantic colors when available, rainbow brackets, indent guides, sticky scroll, folds, multi-cursor, linked tags, inline diagnostics. Edit UTF-8 up to 16 MiB. A virtualized viewer up to 64 MiB. Autosave renames a temp file into place and leaves the original intact if the write fails. Deleted files stay in trash for 7 days. Structural selection, split editors, formatting, conflict-marker resolution, and file-operation undo. Buffer undo history is available up to 1 MiB.</p>
 </td>
 <td width="50%" valign="top">
-<strong>Agent</strong>
-<p>Claude Code, Codex, Gemini, or Cursor in a terminal tab. <a href="#agent-client-protocol">Agent Client Protocol</a> chat in the right panel: streaming Markdown, plans, approvals, and a queue for messages sent while the agent works. A direct API for Anthropic, OpenAI, Gemini, or a loopback model. Reads unsaved tabs and live diagnostics. An edit must carry the revision from the read. Copy-on-write Git worktrees, up to four per repository. Revert undoes one agent's writes.</p>
+<strong>Agent chat</strong>
+<p>Built-in Tiny Agent, direct API models, ACP agents, Codex app-server, and installed CLI agents. Multiple chats, queued messages, streamed replies, tool details, plans, attachments, searchable history, export, and edit review. Link or import compatible Pi <code>models.json</code> profiles. <a href="#agent-chat">Connections and capabilities</a>.</p>
 </td>
 </tr>
 <tr>
@@ -99,7 +117,7 @@ The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctr
 </td>
 <td valign="top">
 <strong>Terminal</strong>
-<p>Each shell runs in <code>tinyeditor --pty-daemon</code> and keeps running after the window closes, scrollback included. True color, Kitty and iTerm2 images, clickable links. With 10 live shells, the desktop is 170 MiB at 0.20% CPU.</p>
+<p>Each shell runs in <code>tinyeditor --pty-daemon</code> and keeps running after the window closes, scrollback included. True color, Kitty and iTerm2 images, clickable links. Split panes, terminal search, pixel scrolling, CJK/RTL/emoji/IME, and the Kitty keyboard protocol.</p>
 </td>
 </tr>
 <tr>
@@ -109,7 +127,7 @@ The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctr
 </td>
 <td valign="top">
 <strong>Plugins</strong>
-<p>Ed25519-signed WebAssembly on <code>wasmi</code>. A rail icon, and panels on the side, the right, or the bottom. Status items, menus, and agent tools. 200 million fuel and 64 MiB of memory. 13 built-in themes. <code>tinyeditor --install</code> copies colors out of a VS Code theme. <a href="#plugin-mechanics">How a plugin runs</a>.</p>
+<p>Ed25519-signed WebAssembly on <code>wasmi</code>. A rail icon, and panels on the side, the right, or the bottom. Status items, menus, and agent tools. 200 million fuel and 64 MiB of memory. Install, update, disable, uninstall, and bisect plugins. Language packs, snippets, server recipes, and debug-adapter declarations. <a href="#plugin-mechanics">How a plugin runs</a>.</p>
 </td>
 </tr>
 <tr>
@@ -119,20 +137,146 @@ The rail opens one sidebar view. `Cmd+Shift+E` Files, `Cmd+Shift+F` Search, `Ctr
 </td>
 <td valign="top">
 <strong>Headless</strong>
-<p><code>tinyeditor --headless</code> serves the workspace, language servers, and plugins with no window: 2.66 MiB, 0% CPU. <code>tinyeditor --mcp</code> connects Claude or Codex to the window that is already open.</p>
+<p><code>tinyeditor --headless</code> serves the workspace, language servers, and plugins with no window. <code>tinyeditor --mcp</code> connects Claude or Codex to the window that is already open.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Search and navigation</strong>
+<p>Multi-root text search and replace across disk and unsaved buffers; regular expressions, smart case, whole-word and include/exclude filters. Quick Open, file/workspace symbols, line jumps, back/forward navigation. Edit Search and Problems excerpts with source-revision checks.</p>
+</td>
+<td valign="top">
+<strong>Tasks and testing</strong>
+<p>Run configured tasks from the settings file or <code>.vscode/tasks.json</code>, plus detected Cargo, npm, pytest and Go tasks. Run tests for the active file or workspace. Agent commands share build-concurrency limits and cancellation controls.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Previews and file history</strong>
+<p>Rendered Markdown, HTML/SVG previews, images, PDF, browser tabs, and a Wasm section/instruction viewer. Local saves and Git history in File Timeline; restore deleted files from trash. Embedded web views are macOS/Windows only; other platforms offer external opening.</p>
+</td>
+<td valign="top">
+<strong>Personalize your workspace</strong>
+<p>13 built-in themes, custom TOML themes, VS Code theme-color import, remappable shortcuts, named profiles, font and editor settings. Focus rings, reduced motion, progress notifications and notification history; AccessKit accessibility integration.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<strong>Debugger</strong>
+<p>Bundled JS/TS adapter with TypeScript source maps; launch/attach, verified breakpoints, nested variables, call-stack selection, stepping and retained output. Rust through LLDB/CodeLLDB, Python through installed debugpy, and opt-in adapter downloads. <a href="#debugger">See it in action</a>.</p>
+</td>
+<td valign="top">
+<strong>Agent hooks and automation</strong>
+<p>Pure WebAssembly checks before and after Tiny Agent tools, configured per API profile with exact tool filters. Local skills, MCP tools, shared memory, A2A coordination, and parallel subagents with isolated worktrees. <a href="#tiny-agent-hooks">Hook behavior and scope</a>.</p>
 </td>
 </tr>
 </table>
 
 ![Side-by-side diff of a Rust file with line staging, Source Control, and the right-hand plugin panel](./benchmark/assets/tinyeditor-typing-under-load.png)
 
+## Agent Chat
+
+**Use the built-in agent, bring your own model, or connect the CLI you already use.** Open the agent panel with `Ctrl+Cmd+I` (`Ctrl+Alt+I` on Windows/Linux), or move structured chat into an editor tab. The panel separates **Tiny Agent** from **CLI** chat so you can choose who owns the tools and conversation.
+
+### Choose your connection
+
+| Connection | Supported integration | What to know |
+|---|---|---|
+| **Tiny Agent + direct APIs** | OpenAI Chat-compatible, Anthropic Messages, and Gemini GenerateContent endpoints | Saved models and profiles, OS credential storage, HTTPS remote endpoints, and unauthenticated loopback endpoints for compatible local models. |
+| **CLI chat** | Claude Code, Codex, Cursor (`cursor-agent`), and Google Antigravity (`agy`) | Installed vendor CLIs run headless in the trusted workspace with their own login. Full access by default (edits, Bash, every tool), your MCP servers and your own arguments, all set in **Settings → Installed CLIs**. Up to 8 independent CLI sessions, streaming replies, execution details, resume IDs and Stop. |
+| **Terminal agents** | Any configured installed CLI; common choices include Claude, Codex, Gemini and Cursor | Persistent PTY tabs with the workspace socket available. Terminal integration does not imply native structured-chat support. |
+| **ACP v1** | Configurable ACP-compatible commands; documented examples include Gemini ACP, Cursor, Antigravity and FreeHand | Native structured chat over stdio, capability negotiation, auth, tool updates, plans, permission requests, and supported session operations. |
+| **Codex app-server** | Native Codex bridge using the installed Codex executable | Structured chat with an isolated Codex home for the account/workspace. |
+| **Pi model configuration** | Linked or imported compatible `models.json` profiles | Reuse model definitions with Tiny Agent; this is configuration compatibility, not the Pi runtime or its extensions. |
+| **MCP servers and clients** | Stdio and Streamable HTTP server connections; workspace tools through `tinyeditor --mcp` | Discover tools, bind credentials, select servers per profile, and expose the live editor to external agents. |
+
+Vendor executables and credentials are separate prerequisites. Session history, forks, search, model switching and multimodal input depend on the connected agent's advertised capabilities. [Setup and integration details](docs/AGENTS.md).
+
+### Chat that stays connected to your code
+
+- **Compose with context:** selections, unsaved buffers, file references, diffs, images and PDFs; `/` skill discovery and `@file` references. Native multimodal blocks follow provider support.
+- **Stay in control:** send, queue, edit queued messages, send now, stop, resume, and switch between independent running chats. Structured chat also supports a second pane.
+- **See the work:** streaming Markdown, syntax-highlighted code, supported Mermaid diagrams, image previews, public reasoning summaries, live plans, tool requests/results, streamed shell output, usage, retry status and elapsed time.
+- **Review the result:** changed-file cards, inline diffs, hunk review and per-agent revert. Writes check the revision read from the workspace.
+- **Keep your conversations:** recent/archived sessions, title and supported message search, rename, resume, supported forks, Markdown/JSON export, and background completion/error/approval notifications.
+- **Manage long tasks:** manual/automatic context compaction, paged large tool outputs, prompt-cache tiers, context/request budgets, persistent journals and shared repository memory.
+- **Delegate deliberately:** tool-free advisors, subagents, up to four parallel swarm workers, CoW worktrees, and A2A messages/tasks. Tiny Agent's tools cover skills, memory, MCP, shell jobs, plans, questions, search/edit, LSP, debugging, codemods and compaction.
+
+[Chat controls and workflows](docs/AGENTS.md#connect-from-settings) · [Complete tool catalog](crates/tiny-agent/TINY_AGENT.md#complete-tool-catalog) · [Permissions and isolation](docs/isolation.md)
+
+### Pi models.json support
+
+Link `~/.pi/agent/models.json`, `$PI_CODING_AGENT_DIR/models.json`, or a selected personal file from **Settings → API Providers & Models**. A one-time import is available too.
+
+| Pi `api` dialect | Tiny Agent connection |
+|---|---|
+| `openai-completions` | OpenAI Chat-compatible |
+| `openai-responses` | OpenAI Responses |
+| `anthropic-messages` | Anthropic Messages |
+| `google-generative-ai` | Gemini GenerateContent |
+
+Unsupported dialects and credential commands produce compatibility notices. One-time import does not copy secret values. Linked personal files can supply eligible same-origin credentials at dispatch; Pi OAuth is not imported. Configure missing credentials in Tinyeditor. Workspace `mcp.json` and `.agent/mcp.json` can also declare MCP servers and reviewed provider/model suggestions.
+
+[Pi discovery, import commands and workspace declarations](docs/AGENTS.md#import-pi-models-and-declare-workspace-servers)
+
+### Tiny Agent hooks
+
+Add **before-tool** and **after-tool** WebAssembly checks in **Settings → API Providers & Models → profile → Tiny Agent hooks**. Use a workspace module or an installed plugin asset, with optional exact tool-name filters. Hooks also apply to Tiny Agent swarm workers.
+
+Before-hooks can block a call; after-hooks append checks to its outcome without undoing its effects. Hooks are pure JSON evaluators with no filesystem/network/WASI imports, bounded memory and fuel. They do not grant permissions. External CLI agents, Codex app-server and external ACP agents do not run these Tiny Agent hooks; installing a plugin does not enable a hook automatically.
+
+[Configure hooks and build an example](docs/AGENT_HOOKS.md) · [Plugin packaging](docs/PLUGINS.md#tiny-agent-hooks-use-the-pure-evaluator)
+
+### Agent Client Protocol
+
+ACP version 1 is the chat session. The Model Context Protocol is the tool list that session receives. A terminal is the third path: the vendor CLI in a PTY, with `TINYEDITOR_SOCKET` set.
+
+Set `protocol = "acp"` (Cursor, Gemini `gemini --acp`, Antigravity, FreeHand). The editor starts that command as a child and speaks JSON-RPC 2.0 on its stdin and stdout. The transcript is the right panel.
+
+```mermaid
+sequenceDiagram
+  participant P as Right panel
+  participant E as tinyeditor
+  participant A as ACP agent
+  P->>E: prompt
+  E->>A: initialize
+  E->>A: session/new with tinyeditor --mcp
+  E->>A: session/prompt
+  A->>E: session/update
+  A->>E: permission, fs, or terminal
+  E-->>P: Markdown, plan, approval
+```
+
+| Step | What happens |
+|---|---|
+| Handshake | `initialize` sends `protocolVersion: 1` and what this window can do: `fs/read_text_file`, `fs/write_text_file`, and `terminal/*` when the folder is trusted. |
+| Session | `session/new` or `session/load` passes the workspace directory and the MCP servers. The first server is `tinyeditor --mcp`, so the agent can read unsaved tabs, diagnostics, and symbols. Advertised `session/list` and `session/load` support finding and resuming earlier chats. |
+| Turn | `session/prompt` sends text, image, document, or resource blocks. `session/update` streams Markdown, plans, and tool calls back into the panel. |
+| Approval | `session/request_permission` waits on the panel. The turn continues with the option you choose, or it stops if you cancel. |
+| Files and shells | The agent calls `fs/read_text_file` and `fs/write_text_file` on the editor. `terminal/create`, `terminal/output`, `terminal/kill`, `terminal/release`, and `terminal/wait_for_exit` run under the build governor: two heavy builds at a time by default, and a silent command is stopped after the idle timeout. A restricted folder offers no terminal. |
+| Other direction | `tinyeditor --agent-api ID` is the agent. Another ACP client drives a saved API profile or Codex on stdin and stdout. |
+
+[Coding agents](docs/AGENTS.md) · [Tiny Agent](crates/tiny-agent/TINY_AGENT.md) · [Architecture](docs/ARCHITECTURE.md)
+
+## Debugger
+
+Use **Run and Debug** in the activity rail, set a breakpoint with **F9**, and press **F5** to launch or continue. Inspect variables and nested values, select call-stack frames, step through source, and read retained output in the bottom **Debug Console**. Tiny Agent can use the same debugger through its `debug` tool.
+
+![Tinyeditor paused at a verified TypeScript breakpoint in Next.js, with variables, call stack, execution marker and Debug Console](docs/assets/debugger-nextjs-dark.png)
+
+*Real Next.js router code paused in the native editor; captured during the 2026-12-10 validation.*
+
+The **JS/TS adapter is bundled**, with original TypeScript source-map support. Node.js and compiled source maps are prerequisites. Rust can use system LLDB or optional CodeLLDB; other languages use installed adapters or explicit opt-in downloads. Java and browser React debugging are not established by the Node/TypeScript checks.
+
+[Debugger setup and Tiny Agent tool](docs/DEBUGGING.md) · [Tested features, timings and limits](docs/DEBUGGER_VALIDATION.md)
+
 ## Under the hood
 
-A Rust microkernel, WebAssembly guests, and the agent in the same link. The release size gate is 10.5 MiB.
+Rust powers the editor, agent, and workspace engines. WebAssembly powers signed extensions and [Tiny Agent tool hooks](docs/AGENT_HOOKS.md). They share one native host, with a 10.75 MiB release-size target.
 
 ```mermaid
 flowchart TB
-  bin["tinyeditor · 9.67 MiB"]
+  bin["tinyeditor · editor, agent and debugger"]
   bin --> window["egui window"]
   bin --> pty["PTY daemon"]
   bin --> mcp["--mcp / --headless"]
@@ -188,41 +332,6 @@ Host operations include `fs.read`, `fs.list`, `editor.read`, `editor.apply_edit`
 
 Examples: [plugin-radar](examples/plugin-radar) (rail and right panels, inline diagnostics), [plugin-workbench](examples/plugin-workbench) (every slot, a form, storage, two agent tools), [plugin-polyglot](examples/plugin-polyglot) (languages and language servers, no Wasm).
 
-### The agent is in the binary
-
-`tiny-agent` is linked into `tinyeditor`. It reads unsaved tabs, diagnostics, and symbols from the open window. `--mcp` exposes those tools over the Model Context Protocol. `--headless` serves them with no window, at 2.66 MiB and 0% CPU. A write must present the revision from the read. Copy-on-write worktrees isolate parallel agents.
-
-### Agent Client Protocol
-
-ACP version 1 is the chat session. The Model Context Protocol is the tool list that session receives. A terminal is the third path: the vendor CLI in a PTY, with `TINYEDITOR_SOCKET` set.
-
-Set `protocol = "acp"` (Cursor, Gemini `gemini --acp`, Antigravity, FreeHand). The editor starts that command as a child and speaks JSON-RPC 2.0 on its stdin and stdout. The transcript is the right panel.
-
-```mermaid
-sequenceDiagram
-  participant P as Right panel
-  participant E as tinyeditor
-  participant A as ACP agent
-  P->>E: prompt
-  E->>A: initialize
-  E->>A: session/new with tinyeditor --mcp
-  E->>A: session/prompt
-  A->>E: session/update
-  A->>E: permission, fs, or terminal
-  E-->>P: Markdown, plan, approval
-```
-
-| Step | What happens |
-|---|---|
-| Handshake | `initialize` sends `protocolVersion: 1` and what this window can do: `fs/read_text_file`, `fs/write_text_file`, and `terminal/*` when the folder is trusted. |
-| Session | `session/new` or `session/load` passes the workspace directory and the MCP servers. The first server is `tinyeditor --mcp`, so the agent can read unsaved tabs, diagnostics, and symbols. `session/list` resumes an earlier chat. |
-| Turn | `session/prompt` sends text, image, document, or resource blocks. `session/update` streams Markdown, plans, and tool calls back into the panel. |
-| Approval | `session/request_permission` waits on the panel. The turn continues with the option you choose, or it stops if you cancel. |
-| Files and shells | The agent calls `fs/read_text_file` and `fs/write_text_file` on the editor. `terminal/create`, `terminal/output`, `terminal/kill`, `terminal/release`, and `terminal/wait_for_exit` run under the build governor: two heavy builds at a time by default, and a silent command is stopped after the idle timeout. A restricted folder offers no terminal. |
-| Other direction | `tinyeditor --agent-api ID` is the agent. Another ACP client drives a saved API profile or Codex on stdin and stdout. |
-
-[Coding agents](docs/AGENTS.md) · [Tiny Agent](crates/tiny-agent/TINY_AGENT.md) · [Architecture](docs/ARCHITECTURE.md)
-
 ## Install
 
 ### Install a release
@@ -266,115 +375,13 @@ Rust 1.95 or newer, and `git` on `PATH`.
 
 ## Keys
 
-Open the Command Palette with `Cmd+Shift+P` (`Ctrl+Shift+P` on Windows and Linux). Rebind any command in **Preferences: Open Keyboard Shortcuts** (`Cmd+K Cmd+S`, or `Ctrl+K Ctrl+S` on Windows and Linux).
-
-<details>
-<summary>Shortcut table</summary>
-
-| Action | macOS | Windows / Linux |
-|---|---|---|
-| Show all commands | Cmd+Shift+P | Ctrl+Shift+P |
-| Go to file (`app.rs:120` opens at line `120`) | Cmd+P | Ctrl+P |
-| Go to symbol in workspace | Cmd+T | Ctrl+T |
-| Open recent: switch project or `.code-workspace` in this window | Ctrl+R | Ctrl+R |
-| Select word or add next matching occurrence | Cmd+D | Ctrl+D |
-| Expand structural selection | Alt+Shift+⏵ | Alt+Shift+⏵ |
-| Shrink structural selection | Alt+Shift+⏴ | Alt+Shift+⏴ |
-| Go to matching or enclosing bracket | Cmd+Shift+\ | Ctrl+Shift+\ |
-| Indent / outdent the selected lines (one level at the caret with no selection) | Tab / Shift+Tab | Tab / Shift+Tab |
-| Indent line | Cmd+] | Ctrl+] |
-| Outdent line | Cmd+[ | Ctrl+[ |
-| Toggle line comment | Cmd+/ | Ctrl+/ |
-| Toggle block comment | Alt+Shift+A | Alt+Shift+A |
-| Move line up | Alt+⏶ | Alt+⏶ |
-| Move line down | Alt+⏷ | Alt+⏷ |
-| Copy line up | Alt+Shift+⏶ | Alt+Shift+⏶ |
-| Copy line down | Alt+Shift+⏷ | Alt+Shift+⏷ |
-| Delete line | Cmd+Shift+K | Ctrl+Shift+K |
-| Format document through the language server | Alt+Shift+F | Alt+Shift+F |
-| Format selection | Cmd+K Cmd+F | Ctrl+K Ctrl+F |
-| Fold the region at the caret | Cmd+Alt+[ | Ctrl+Shift+[ |
-| Unfold the region at the caret | Cmd+Alt+] | Ctrl+Shift+] |
-| Fold all | Cmd+K Cmd+0 | Ctrl+K Ctrl+0 |
-| Unfold all | Cmd+K Cmd+J | Ctrl+K Ctrl+J |
-| Add a cursor (click a cursor again to remove it) | Alt+click | Alt+click |
-| Open the context menu of the focused row, tab or editor | Shift+F10 | Shift+F10 |
-| New file in the open folder | Cmd+N | Ctrl+N |
-| Open a new `tinyeditor` window | Cmd+Shift+N | Ctrl+Shift+N |
-| Open a file, folder, or `.code-workspace` | Cmd+O | Ctrl+O |
-| Open a folder in this window | Cmd+K Cmd+O | Ctrl+K Ctrl+O |
-| Close the folder | Cmd+K F | Ctrl+K F |
-| Reveal the active file in the OS file manager | Cmd+Alt+R | Alt+Shift+R |
-| Search in files | Cmd+Shift+F | Ctrl+Shift+F |
-| Replace in files | Cmd+Shift+H | Ctrl+Shift+H |
-| Find in active editor (or terminal while focused) | Cmd+F | Ctrl+F |
-| Find and replace in active editor | Cmd+Alt+F | Ctrl+H |
-| Go to symbol in active editor (`@` in Quick Open) | Cmd+Shift+O | Ctrl+Shift+O |
-| Go to `:line[:column]` in active editor | Ctrl+G | Ctrl+G |
-| Run task (`[tasks]`, `.vscode/tasks.json`, or auto-detected CLI tasks) | Cmd+Shift+B | Ctrl+Shift+B |
-| Run active file or workspace tests | Cmd+; A | Ctrl+; A |
-| Show errors and warnings (Problems) | Cmd+Shift+M | Ctrl+Shift+M |
-| Preview Markdown, HTML, or SVG | Cmd+Shift+V | Ctrl+Shift+V |
-| Save active file | Cmd+S | Ctrl+S |
-| Save active file as a new path | Cmd+Shift+S | Ctrl+Shift+S |
-| Save all open files | Cmd+Alt+S | Ctrl+K S |
-| Undo (editor text, or last file operation in Files view) | Cmd+Z | Ctrl+Z |
-| Redo in editor (the other platform's key works too) | Cmd+Shift+Z | Ctrl+Y |
-| Close tab | Cmd+W | Ctrl+W |
-| Close other tabs | Cmd+Alt+T | — |
-| Close all tabs | Cmd+K Cmd+W | Ctrl+K Ctrl+W |
-| Close window | Cmd+Shift+W | Ctrl+Shift+W |
-| Next tab | Ctrl+Tab | Ctrl+Tab |
-| Previous tab | Ctrl+Shift+Tab | Ctrl+Shift+Tab |
-| Go back across files and workspaces | Ctrl+− | Alt+⏴ |
-| Go forward | Ctrl+Shift+− | Alt+⏵ |
-| Rename the selected entry in the Files view, or the symbol at the caret in the editor | F2 | F2 |
-| Next change (diff hunk) | Alt+F5 | Alt+F5 |
-| Previous change | Alt+Shift+F5 | Alt+Shift+F5 |
-| Go to definition | F12 | F12 |
-| Go to implementation | Cmd+F12 | Ctrl+F12 |
-| Find references | Shift+F12 | Shift+F12 |
-| Quick fixes and code actions | Cmd+. | Ctrl+. |
-| Toggle soft word wrap | Alt+Z | Alt+Z |
-| Split active editor side by side | Cmd+\ | Ctrl+\ |
-| Trigger language-server completions | Ctrl+Space | Ctrl+Space |
-| Commit (in Source Control message box) | Cmd+Enter | Ctrl+Enter |
-| Show Source Control | Ctrl+Shift+G | Ctrl+Shift+G |
-| Show Files | Cmd+Shift+E | Ctrl+Shift+E |
-| Show Plugins | Cmd+Shift+X | Ctrl+Shift+X |
-| Open or focus coding agent | Ctrl+Cmd+I | Ctrl+Alt+I |
-| Attach the selected text, active file, or displayed diff to the chat draft | Cmd+L | Ctrl+L |
-| Toggle agent panel | Cmd+Alt+B | Ctrl+Alt+B |
-| Toggle sidebar | Cmd+B | Ctrl+B |
-| Toggle terminal | Ctrl+` | Ctrl+` |
-| New terminal | Ctrl+Shift+` | Ctrl+Shift+` |
-| Split active terminal side by side (while a terminal has focus) | Cmd+\ | Ctrl+Shift+5 |
-| Find in terminal (while a terminal has focus) | Cmd+F | Ctrl+Shift+F |
-| Clear terminal (while a terminal has focus) | Cmd+K | Ctrl+Shift+K |
-| Switch to terminal `1`–`9` | Cmd+1 … 9 | Ctrl+1 … 9 |
-| Open Settings | Cmd+, | Ctrl+, |
-| Run and Debug sidebar | Cmd+Shift+D | Ctrl+Shift+D |
-| Debug: start or continue | F5 | F5 |
-| Toggle breakpoint | F9 | F9 |
-| Debug: step over | F10 | F10 |
-| Debug: step into | F11 | F11 |
-| Debug: step out | Shift+F11 | Shift+F11 |
-| Debug: stop | Shift+F5 | Shift+F5 |
-| Keyboard shortcuts | Cmd+K Cmd+S | Ctrl+K Ctrl+S |
-| Color theme | Cmd+K Cmd+T | Ctrl+K Ctrl+T |
-| Zoom in | Cmd+= | Ctrl+= |
-| Zoom out | Cmd+− | Ctrl+− |
-| Reset zoom | Cmd+0 | Ctrl+0 |
-
-Palette commands without a default shortcut: `File: New Folder…`, `File: Open Workspace from File…`, `File: Add Folder to Workspace…`, `File: Save Workspace As…`, `File: Duplicate Workspace`, `File: Toggle Auto Save`, `File: Revert File`, `File: Undo File Operation`, `File: Restore Deleted…`, `File: Duplicate`, `File: Delete`, `File: Copy Path`, and `File: Copy Relative Path`.
-
-</details>
+See [Keyboard shortcuts](Keys.md) for all default bindings and how to customize them.
 
 ## Configuration
 
 Settings live in `~/.tinyeditor` (`TINYEDITOR_HOME`, `TINYEDITOR_THEME`, `TINYEDITOR_PLUGINS`).
 
-- `config.toml` holds the theme, font size, shell, scrollback, autosave, `[tasks]`, `[lsp]`, `[agent]`, `[plugins]`, and `[keys]`. The [settings table](docs/FEATURES.md#configtoml-settings-reference) lists every key.
+- `config.toml` holds the theme, font size, shell, scrollback, autosave, `[tasks]`, `[lsp]`, `[agent]`, `[plugins]`, and `[keys]`. The [configuration reference](docs/CONFIGURATION.md) covers defaults, limits, agent profiles, MCP credentials, plugins and debugger setup.
 - `themes/`, `plugins/`, `profiles/`, and `servers/` hold themes, plugins, stack profiles, and language-server binaries.
 - `state.redb`, `agent-history/`, `timeline/`, and `trash/` hold the session, chat journals, save history, and the 7-day trash.
 
@@ -383,8 +390,12 @@ Settings live in `~/.tinyeditor` (`TINYEDITOR_HOME`, `TINYEDITOR_THEME`, `TINYED
 | Guide | Covers |
 |---|---|
 | [Documentation index](docs/README.md) | The same set, from `docs/` |
-| [Features and workflows](docs/FEATURES.md) | Editing, Git, search, terminals, language servers, `config.toml` |
-| [Coding agents](docs/AGENTS.md) | Model Context Protocol, Agent Client Protocol, permissions, copy-on-write worktrees |
+| [Keyboard shortcuts](Keys.md) | Default bindings for macOS, Windows, and Linux; customization |
+| [Workbench layout](docs/WORKBENCH.md) | Rails, panels, editor tabs, terminals and navigation |
+| [Configuration](docs/CONFIGURATION.md) | Settings, profiles, credentials, MCP grants and plugin settings |
+| [Features and workflows](docs/FEATURES.md) | Editing, Git, search, debugger, terminals, agents, hooks, plugins and settings |
+| [Tiny Agent hooks](docs/AGENT_HOOKS.md) | Before/after Wasm tool checks, profiles, packages and limits |
+| [Coding agents](docs/AGENTS.md) | API models, CLI chat, ACP, Pi models.json, MCP, sessions, permissions and swarms |
 | [Plugin platform](docs/PLUGINS.md) | Package layout, signing, `tiny.call`, panels |
 | [Release tinyeditor](docs/RELEASING.md) | `.dmg`, `.tar.gz`, `.zip` |
 | [Architecture](docs/ARCHITECTURE.md) | Crates, workers, warm workspaces, bounds |

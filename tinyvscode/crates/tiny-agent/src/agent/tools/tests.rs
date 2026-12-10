@@ -214,3 +214,14 @@ fn debug_approval_after_cancellation_cannot_start_adapter() {
     statuses.extend(received.try_iter().map(|update| update["status"].clone()));
     assert_eq!(statuses, ["pending", "failed"]);
 }
+
+/// A prompt's size counts what Anthropic read from and wrote to its cache, so a well-cached
+/// conversation still triggers compaction; `OpenAI`'s `prompt_tokens` already includes it.
+#[test]
+fn prompt_size_counts_cached_input() {
+    let anthropic = json!({"input_tokens":12,"cache_read_input_tokens":90_000,"cache_creation_input_tokens":3_000});
+    assert_eq!(prompt_tokens(&anthropic), Some(93_012));
+    let openai =
+        serde_json::json!({"prompt_tokens":5_000,"prompt_tokens_details":{"cached_tokens":4_000}});
+    assert_eq!(prompt_tokens(&openai), Some(5_000));
+}

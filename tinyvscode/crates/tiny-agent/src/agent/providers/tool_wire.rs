@@ -1,5 +1,5 @@
 //! Provider-specific tool declarations, assistant replay and grouped tool responses.
-use super::Wire;
+use super::{Wire, responses};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -10,10 +10,10 @@ pub(in crate::agent) struct Batch {
 
 impl Wire {
     pub(in crate::agent) fn rows_key(self) -> &'static str {
-        if matches!(self, Self::GeminiGenerateContent) {
-            "contents"
-        } else {
-            "messages"
+        match self {
+            Self::GeminiGenerateContent => "contents",
+            Self::OpenAiResponses => "input",
+            Self::OpenAiChat | Self::AnthropicMessages { .. } => "messages",
         }
     }
 
@@ -21,14 +21,17 @@ impl Wire {
         if definitions.is_empty() {
             return;
         }
-        if matches!(self, Self::OpenAiChat) {
-            body["tools"] = Value::Array(definitions);
-            return;
-        }
         let schema_key = match self {
+            Self::OpenAiChat => {
+                body["tools"] = Value::Array(definitions);
+                return;
+            }
+            Self::OpenAiResponses => {
+                body["tools"] = responses::tools(definitions);
+                return;
+            }
             Self::AnthropicMessages { .. } => "input_schema",
             Self::GeminiGenerateContent => "parametersJsonSchema",
-            Self::OpenAiChat => unreachable!(),
         };
         let mut declarations = Vec::with_capacity(definitions.len());
         for definition in definitions {
@@ -56,6 +59,10 @@ impl Wire {
                 }
                 json!({"role":"assistant","content":message["content"],"tool_calls":calls})
             }
+            Self::OpenAiResponses => {
+                calls = responses::calls(reply)?;
+                responses::assistant_row(reply)
+            }
             Self::AnthropicMessages { .. } => {
                 let parts = reply["content"]
                     .as_array()
@@ -66,6 +73,11 @@ impl Wire {
                 json!({"role":"assistant","content":parts})
             }
             Self::GeminiGenerateContent => {
+                if let Some(reason) = reply["promptFeedback"]["blockReason"].as_str()
+                    && reply["candidates"].as_array().is_none_or(Vec::is_empty)
+                {
+                    anyhow::bail!(super::stream::gemini_blocked_prompt(reason));
+                }
                 let message = &reply["candidates"][0]["content"];
                 for (index, part) in message["parts"]
                     .as_array()
@@ -102,23 +114,47 @@ impl Wire {
     }
 
     pub(in crate::agent) fn check_stop(self, reply: &Value) -> Result<()> {
+        if let Some(reason) = self.cut_at_limit(reply).filter(|_| self.has_calls(reply)) {
+            anyhow::bail!(
+                "The model reached its output-token limit ({reason}) while writing tool calls, so \
+                 they were not run. Raise the profile's max output tokens or ask for smaller steps."
+            );
+        }
         let (stop, allowed) = match self {
+            // A reply cut at the output-token limit (`length`, `max_tokens`, `MAX_TOKENS`) keeps
+            // its partial text ([`Self::cut_notice`]); its tool calls never run.
             Self::OpenAiChat => (
                 reply.pointer("/choices/0/finish_reason"),
-                &["stop", "tool_calls"][..],
+                &["stop", "tool_calls", "length"][..],
             ),
+            Self::OpenAiResponses => (None, &[][..]),
             Self::AnthropicMessages { .. } => (
                 reply.get("stop_reason"),
-                &["end_turn", "tool_use", "stop_sequence", "pause_turn"][..],
+                &[
+                    "end_turn",
+                    "tool_use",
+                    "stop_sequence",
+                    "pause_turn",
+                    "max_tokens",
+                ][..],
             ),
-            Self::GeminiGenerateContent => {
-                (reply.pointer("/candidates/0/finishReason"), &["STOP"][..])
-            }
+            Self::GeminiGenerateContent => (
+                reply.pointer("/candidates/0/finishReason"),
+                &["STOP", "MAX_TOKENS"][..],
+            ),
         };
+        if matches!(self, Self::OpenAiResponses) {
+            responses::check_status(reply)?;
+        }
         if let Some(value) = stop {
             let Some(reason) = value.as_str() else {
                 anyhow::bail!("Provider stopped before completing the response");
             };
+            if matches!(self, Self::GeminiGenerateContent)
+                && let Some(message) = gemini_stop(reason)
+            {
+                anyhow::bail!(message);
+            }
             if reason == "refusal" {
                 anyhow::bail!(
                     "The model declined this request (stop reason `refusal`). Rephrase it or choose another model."
@@ -133,12 +169,15 @@ impl Wire {
                 anyhow::bail!("Provider stopped before completing the response ({clean})");
             }
         }
-        if matches!(self, Self::OpenAiChat)
-            && reply
+        let refused = match self {
+            Self::OpenAiChat => reply
                 .pointer("/choices/0/message/refusal")
                 .and_then(Value::as_str)
-                .is_some_and(|r| !r.is_empty())
-        {
+                .is_some_and(|r| !r.is_empty()),
+            Self::OpenAiResponses => responses::refused(reply),
+            Self::AnthropicMessages { .. } | Self::GeminiGenerateContent => false,
+        };
+        if refused {
             anyhow::bail!(
                 "The model declined this request (refusal). Rephrase it or choose another model."
             );
@@ -151,6 +190,9 @@ impl Wire {
         assistant: &Value,
         results: &[(Value, Value)],
     ) -> Vec<Value> {
+        if matches!(self, Self::OpenAiResponses) {
+            return responses::results(results);
+        }
         let mut gemini_calls = assistant["parts"]
             .as_array()
             .into_iter()
@@ -201,11 +243,18 @@ impl Wire {
                     if let Some(id) = gemini_calls.next().and_then(|f| f.get("id")) {
                         response["id"] = id.clone();
                     }
-                    parts.push(json!({"functionResponse":response}));
-                    for (mime, b64) in images {
-                        parts.push(json!({"inlineData": {"mimeType": mime, "data": b64}}));
+                    // Media a function returns belongs to its `functionResponse.parts`
+                    // (`FunctionResponsePart`); text output stays in `response`.
+                    if !images.is_empty() {
+                        response["parts"] = images
+                            .into_iter()
+                            .map(|(mime, b64)| json!({"inlineData":{"mimeType":mime,"data":b64}}))
+                            .collect();
                     }
+                    parts.push(json!({"functionResponse":response}));
                 }
+                // Answered whole before the loop.
+                Self::OpenAiResponses => {}
             }
         }
         match self {
@@ -222,11 +271,92 @@ impl Wire {
             }
             Self::AnthropicMessages { .. } => vec![json!({"role":"user","content":parts})],
             Self::GeminiGenerateContent => vec![json!({"role":"user","parts":parts})],
+            Self::OpenAiResponses => parts,
         }
     }
+}
+
+impl Wire {
+    /// The vendor's own stop reason when the reply ended at its output-token limit.
+    fn cut_at_limit(self, reply: &Value) -> Option<&'static str> {
+        let (pointer, reason) = match self {
+            Self::OpenAiResponses => {
+                return responses::cut_at_limit(reply).then_some("max_output_tokens");
+            }
+            Self::OpenAiChat => ("/choices/0/finish_reason", "length"),
+            Self::AnthropicMessages { .. } => ("/stop_reason", "max_tokens"),
+            Self::GeminiGenerateContent => ("/candidates/0/finishReason", "MAX_TOKENS"),
+        };
+        (reply.pointer(pointer) == Some(&json!(reason))).then_some(reason)
+    }
+
+    /// Whether the reply carries tool calls, in the wire's own shape.
+    fn has_calls(self, reply: &Value) -> bool {
+        match self {
+            Self::OpenAiChat => reply
+                .pointer("/choices/0/message/tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty()),
+            Self::OpenAiResponses => responses::has_calls(reply),
+            Self::AnthropicMessages { .. } => reply["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use")),
+            Self::GeminiGenerateContent => reply
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| parts.iter().any(|part| part.get("functionCall").is_some())),
+        }
+    }
+
+    /// The line that ends an answer the model stopped at its output-token limit. A reply with
+    /// tool calls has none: [`Self::batch`] refuses it instead.
+    pub(in crate::agent) fn cut_notice(self, reply: &Value) -> Option<String> {
+        let reason = self
+            .cut_at_limit(reply)
+            .filter(|_| !self.has_calls(reply))?;
+        Some(format!(
+            "\n\n[Cut off: the model reached its output-token limit ({reason}). Ask it to continue, \
+             or raise the profile's max output tokens.]"
+        ))
+    }
+}
+
+/// What a Gemini `finishReason` that ends the turn tells the person; `None` for the rest.
+fn gemini_stop(reason: &str) -> Option<String> {
+    let why = match reason {
+        "SAFETY" => "its safety filters flagged the content",
+        "RECITATION" => "the answer would repeat source material too closely",
+        "PROHIBITED_CONTENT" => "the content may be prohibited",
+        "BLOCKLIST" => "the content contains a term on a configured blocklist",
+        "SPII" => "the content may contain sensitive personal information",
+        "MALFORMED_FUNCTION_CALL" => {
+            return Some(
+                "Gemini wrote a tool call it could not parse (MALFORMED_FUNCTION_CALL). Send the \
+                 request again, or ask for one step at a time."
+                    .to_owned(),
+            );
+        }
+        "MISSING_THOUGHT_SIGNATURE" => {
+            return Some(
+                "Gemini refused the conversation because a thought signature from an earlier \
+                 reply is missing (MISSING_THOUGHT_SIGNATURE). Compact the chat or start a new \
+                 one to continue."
+                    .to_owned(),
+            );
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "Gemini stopped the answer because {why} ({reason}). Rephrase the request or remove \
+         that content."
+    ))
 }
 
 fn call(id: &Value, name: &Value, args: &Value) -> Result<Value> {
     ensure!(args.is_object(), "Function arguments must be an object");
     Ok(json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}))
 }
+
+#[cfg(test)]
+#[path = "tool_wire_tests.rs"]
+mod tests;

@@ -182,6 +182,7 @@ pub fn schema() -> Value {
             "replyRequired": { "type": "boolean" },
             "contextId": { "type": "string", "minLength": 1 },
             "taskId": { "type": "string", "minLength": 1 },
+            "expectedRevision": {"type":"string","minLength":1},
             "key": { "type": "string", "minLength": 1 },
             "after": { "type": "integer", "minimum": 0 },
             "ack": { "type": "boolean" },

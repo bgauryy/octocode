@@ -1,11 +1,10 @@
+mod mcp;
+
 use super::{
     Catalog, Request, State, ToolCall, ToolScope, bash, bash_action, connector, connector_call,
     display, ensure_active, extensions, safe_tool_output, validate_bash_args,
 };
-use crate::direct::external::{
-    receipts::{RECEIPT, now_unix_secs, record_hot_use},
-    workspace::CONNECT,
-};
+use crate::direct::external::receipts::{RECEIPT, now_unix_secs, record_hot_use};
 use crate::direct::permissions::{self, PermissionScope};
 use crate::{LocalStream, tools};
 use anyhow::{Context, Result, ensure};
@@ -40,11 +39,28 @@ pub(super) fn execute_stated(
     state: &Mutex<State>,
     request: &Request,
 ) -> Result<Value> {
+    let secret = request.secret.as_deref();
+    if let Err(error) = super::hooks::before(scope, connector, call, secret, state) {
+        let result = Err(anyhow::anyhow!(super::redact(
+            &format!("{error:#}"),
+            secret
+        )));
+        (scope.update)(intent.decorate(display::finished(call, &result, true, secret)))?;
+        return result;
+    }
     ensure_active(state)?;
     // `plan` updates the live `Tasks` checklist directly via `_tinyeditor/session/plan` without a tool card.
     if call.name == super::plan_tool::NAME {
-        return super::plan_tool::execute(scope, &call.args, request.secret.as_deref(), state)
-            .map(|value| safe_tool_output(value, request.secret.as_deref()));
+        let outcome =
+            super::plan_tool::execute(scope, &call.args, request.secret.as_deref(), state);
+        return super::hooks::after(
+            scope,
+            connector,
+            call,
+            outcome,
+            request.secret.as_deref(),
+            state,
+        );
     }
     let mcp_name = if call.name == "mcp" && call.args["type"] == "call" {
         external.resolve_mcp(&call.args).ok().map(str::to_owned)
@@ -80,12 +96,29 @@ pub(super) fn execute_stated(
             &update,
         )
     };
-    let result = result.map(|value| safe_tool_output(value, request.secret.as_deref()));
+    let mut result = result;
+    let frame = result.as_mut().ok().and_then(|value| {
+        value
+            .as_object_mut()?
+            .remove(super::swarm_tool::FINAL_FRAME)
+    });
+    let result = super::hooks::after(
+        scope,
+        connector,
+        call,
+        result,
+        request.secret.as_deref(),
+        state,
+    )
+    .map(|value| safe_tool_output(value, request.secret.as_deref()));
     let visible =
         !external.is_skill(name) && !matches!(call.name, "activate_skill" | "read_skill_file");
     let mut update = display::finished(call, &result, visible, request.secret.as_deref());
     let key = request.secret.as_deref();
     display::observe(call, &result, &scope.cwd, key, state, &mut update);
+    if let Some(frame) = frame {
+        update["_meta"][crate::acp::SWARM_PROGRESS] = frame;
+    }
     if update["status"] == "completed" {
         if let Some(rev) = external.tool_revision(name) {
             record_hot_use(&scope.cwd, rev, now_unix_secs());
@@ -108,7 +141,7 @@ fn run_governed(
     update: &dyn Fn(&str) -> Value,
 ) -> Result<Value> {
     let (target, perm_scope) = if call.name == "mcp" {
-        mcp_proposal(call, external, scope)?
+        mcp::proposal(call, external, scope)?
     } else {
         proposal(call, scope, state)?
     };
@@ -126,7 +159,7 @@ fn run_governed(
     (scope.update)(update("in_progress"))?;
     crate::direct::binding::authorize(state)?;
     if call.name == "mcp" {
-        mcp_run(scope, connector, external, call, state)
+        mcp::run(scope, connector, external, call, state)
     } else if call.name == "codemod" {
         super::codemod::execute(scope, connector, call, state)
     } else if call.name == super::memory_tool::NAME {
@@ -155,16 +188,7 @@ fn proposal(
             "arguments",
         )
         .map_err(anyhow::Error::msg)?;
-        let runtime = call.args["runtime"]
-            .as_str()
-            .context("Missing codemod runtime")?;
-        (
-            format!("{runtime} in {}\nArguments: {}", scope.cwd, call.args),
-            PermissionScope::Codemod {
-                cwd: scope.cwd.clone(),
-                runtime: runtime.to_owned(),
-            },
-        )
+        super::codemod::policy(scope, &call.args)?
     } else if call.name == super::memory_tool::NAME {
         super::memory_tool::validate_args(&call.args)?;
         if super::memory_tool::is_read_only(&call.args) {
@@ -273,113 +297,5 @@ fn bash_proposal(
                 },
             ))
         }
-    }
-}
-
-fn mcp_proposal(
-    call: &ToolCall<'_>,
-    external: &Catalog,
-    scope: &ToolScope,
-) -> Result<(String, PermissionScope)> {
-    if call.args["type"] == "list" {
-        return external.mcp_connect_args(&call.args).map_or_else(
-            || {
-                Ok((
-                    call.args["server"]
-                        .as_str()
-                        .unwrap_or("list servers")
-                        .to_owned(),
-                    PermissionScope::SafeRead,
-                ))
-            },
-            |connect| remote_proposal(external, scope, CONNECT, &connect),
-        );
-    }
-    let name = external.resolve_mcp(&call.args)?;
-    let args = mcp_arguments(&call.args);
-    external.validate_mcp(name, &args)?;
-    remote_proposal(external, scope, name, &args)
-}
-
-fn mcp_run(
-    scope: &ToolScope,
-    connector: &mut Option<BufReader<LocalStream>>,
-    external: &mut Catalog,
-    call: &ToolCall<'_>,
-    state: &Mutex<State>,
-) -> Result<Value> {
-    if call.args["type"] == "list" {
-        if external.needs_workspace_connection(&call.args) {
-            require_trusted(scope, connector, state)?;
-            return external.mcp_connect_and_list(
-                &call.args,
-                std::path::Path::new(&scope.cwd),
-                state,
-            );
-        }
-        return external.list_mcp(&call.args);
-    }
-    let name = external.resolve_mcp(&call.args)?.to_owned();
-    let args = mcp_arguments(&call.args);
-    remote_run(scope, connector, external, call.id, &name, &args, state)
-}
-
-fn mcp_arguments(args: &Value) -> Value {
-    args.get("arguments").cloned().unwrap_or_else(|| json!({}))
-}
-
-fn remote_proposal(
-    external: &Catalog,
-    scope: &ToolScope,
-    name: &str,
-    args: &Value,
-) -> Result<(String, PermissionScope)> {
-    let title = external
-        .target(name, args)
-        .context("Unknown MCP tool target")?;
-    let permission = external
-        .permission_scope(&scope.cwd, name, args)
-        .context("Unknown external tool permission scope")?;
-    Ok((title, permission))
-}
-
-fn require_trusted(
-    scope: &ToolScope,
-    connector: &mut Option<BufReader<LocalStream>>,
-    state: &Mutex<State>,
-) -> Result<()> {
-    ensure!(
-        connector::trusted_workspace(scope, connector, state)?,
-        "A matching trusted workspace is required"
-    );
-    Ok(())
-}
-
-fn remote_run(
-    scope: &ToolScope,
-    connector: &mut Option<BufReader<LocalStream>>,
-    external: &mut Catalog,
-    id: &str,
-    name: &str,
-    args: &Value,
-    state: &Mutex<State>,
-) -> Result<Value> {
-    if external.is_workspace_call(name) {
-        require_trusted(scope, connector, state)?;
-        external.workspace_call(name, args, std::path::Path::new(&scope.cwd), state)
-    } else if let Some(name) = external.editor_name(name) {
-        require_trusted(scope, connector, state)?;
-        connector_call(
-            scope,
-            connector,
-            &ToolCall {
-                id,
-                name,
-                args: args.clone(),
-            },
-            state,
-        )
-    } else {
-        external.invoke(name, args, state)
     }
 }

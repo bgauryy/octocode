@@ -89,3 +89,52 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_dismisses_the_context_menu_before_widgets_can_consume_it() {
+        use eframe::egui::{self, Event, Key, Modifiers};
+
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        let ctx = app.ctx.clone();
+        let key = menu::key::tree_blank();
+        menu::open_scripted(&ctx, key);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let response = ui.button("Files");
+            menu::attach(ui, &response, key, || menu::Target::TreeBlank);
+            app.context_menu(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+        assert!(app.menu.is_some() && menu::any_open(&ctx));
+
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![escape],
+                ..Default::default()
+            },
+            |ui| {
+                app.shortcuts(ui);
+                assert!(!ui.input(|input| input.key_pressed(Key::Escape)));
+                assert!(
+                    !menu::any_open(ui.ctx()),
+                    "the underlying row must lose its highlight"
+                );
+                app.context_menu(ui.ctx());
+                assert!(app.menu.is_none());
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+}

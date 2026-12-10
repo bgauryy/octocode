@@ -3,6 +3,19 @@
 use egui::scroll_area::{DragScroll, ScrollSource};
 use egui::{Response, ScrollArea, Ui};
 
+/// Visible, stable gutters share geometry across lists, editors, chat and terminals.
+pub fn apply_style(style: &mut egui::style::ScrollStyle) {
+    style.floating = true;
+    style.bar_width = crate::design::SCROLL_BAR;
+    style.floating_width = crate::design::UNIT;
+    style.floating_allocated_width = crate::design::SCROLL_BAR;
+    style.handle_min_length = crate::design::ROW;
+    style.dormant_handle_opacity = 0.45;
+    style.active_handle_opacity = 0.7;
+    style.interact_handle_opacity = 1.0;
+    style.kinetic.rubber_band = false;
+}
+
 fn area(axes: [bool; 2]) -> ScrollArea {
     ScrollArea::new(axes).scroll_source(ScrollSource {
         scroll_bar: true,

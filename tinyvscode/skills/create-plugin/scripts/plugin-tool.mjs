@@ -21010,7 +21010,7 @@ description: "Workspace helper exposed by the ${title} tinyeditor plugin."
 
 # ${title}
 
-Call \`plugin__${id.replace(/-/g, "_")}__inspect\` via \`tinyeditor --mcp\` to query live plugin state.
+Call \`plugin__${id}__inspect\` via \`tinyeditor --mcp\` to query live plugin state.
 `
     );
   }

@@ -8,8 +8,10 @@ use std::sync::Mutex;
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::{MAX_CONTEXT_BYTES, Request, State, ToolScope, transport};
+use super::{MAX_CONTEXT_BYTES, Request, State, ToolScope, replay, transport};
 use crate::direct::{Wire, compact, envelope};
+mod scrub;
+use scrub::scrub_row_tool_payload;
 
 const AUTO_COMPACT_BYTES: usize = 768 * 1024;
 /// After compacting, a turn compacts again on the threshold only once its body grew this much,
@@ -22,11 +24,15 @@ const PRUNE_MIN_TEXT_BYTES: usize = 512;
 const PRUNED_RECEIPT: &str =
     "[Auto-compacted earlier tool output; re-read exact path:line if needed]";
 
-/// Conservative token context window for automatic `75%` compaction gating.
+/// Token context window for automatic `75%` compaction gating: the input-token limit the
+/// provider's model catalog states, else a conservative default.
 #[must_use]
-pub(super) fn model_context_window(wire: Wire, model: &str) -> u64 {
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("1m") || matches!(wire, Wire::GeminiGenerateContent) {
+pub(super) fn model_context_window(request: &Request, state: &Mutex<State>) -> u64 {
+    if let Some(limit) = crate::agent::providers::discover::input_token_limit(request, state) {
+        return limit;
+    }
+    let lower = request.model.to_ascii_lowercase();
+    if lower.contains("1m") || matches!(request.wire, Wire::GeminiGenerateContent) {
         1_000_000
     } else {
         200_000
@@ -62,8 +68,8 @@ pub(super) fn maybe_auto_compact(
     state: &Mutex<State>,
     last_input_tokens: Option<u64>,
 ) -> bool {
-    let window = model_context_window(request.wire, &request.model);
-    let over_tokens = last_input_tokens.is_some_and(|t| t >= (window * 3) / 4);
+    let over_tokens =
+        last_input_tokens.is_some_and(|t| t >= (model_context_window(request, state) * 3) / 4);
     let bytes = live.body.to_string().len();
     if !(over_tokens || bytes >= AUTO_COMPACT_BYTES) || !live.gate.armed(bytes) {
         return false;
@@ -82,12 +88,12 @@ pub(super) fn send_round(
     if live.body.to_string().len() > SEND_LIMIT_BYTES {
         compact_turn(scope, request, live, state, compact::Reason::Overflow);
     }
-    match transport::send_tool_step(request, live.body, state) {
+    match replay::send(scope, request, live, state) {
         Err(err)
             if transport::is_context_overflow(&err)
                 && compact_turn(scope, request, live, state, compact::Reason::Overflow) =>
         {
-            transport::send_tool_step(request, live.body, state)
+            replay::send(scope, request, live, state)
         }
         other => other,
     }
@@ -112,7 +118,10 @@ pub(super) fn compact_turn(
         live.prefix.apply(request.wire, live.body, &summary);
         changed = true;
     }
-    changed |= prune_old_in_turn_tool_outputs(request.wire, live.body);
+    if let Some(first) = prune_old_in_turn_tool_outputs(request.wire, live.body) {
+        live.prefix.edited(request.wire, live.body, first);
+        changed = true;
+    }
     let mut after = live.body.to_string().len();
     changed &= after < before;
     if changed {
@@ -140,68 +149,21 @@ pub(super) fn compact_turn(
 
 /// Replaces oversized tool-result strings in older rounds while keeping the initial prefix and the
 /// latest `KEEP_RECENT_ROWS` rows intact and preserving every `tool_call_id` / `tool_use_id`.
-pub(super) fn prune_old_in_turn_tool_outputs(wire: Wire, body: &mut Value) -> bool {
-    let Some(rows) = body[wire.rows_key()].as_array_mut() else {
-        return false;
-    };
+/// Returns the first row it changed: the replayed thinking after it is no longer valid.
+pub(super) fn prune_old_in_turn_tool_outputs(wire: Wire, body: &mut Value) -> Option<usize> {
+    let rows = body[wire.rows_key()].as_array_mut()?;
     let head_skip = 2usize.min(rows.len());
     let cutoff = rows.len().saturating_sub(KEEP_RECENT_ROWS);
     if cutoff <= head_skip {
-        return false;
+        return None;
     }
-    let mut pruned = false;
-    for row in &mut rows[head_skip..cutoff] {
-        pruned |= scrub_row_tool_payload(wire, row);
+    let mut first = None;
+    for (at, row) in rows.iter_mut().enumerate().take(cutoff).skip(head_skip) {
+        if scrub_row_tool_payload(wire, row) {
+            first = first.or(Some(at));
+        }
     }
-    pruned
-}
-
-fn scrub_row_tool_payload(wire: Wire, row: &mut Value) -> bool {
-    let mut changed = false;
-    match wire {
-        Wire::OpenAiChat if row["role"] == "tool" => {
-            if row["content"]
-                .as_str()
-                .is_some_and(|s| s.len() > PRUNE_MIN_TEXT_BYTES)
-            {
-                row["content"] = json!(PRUNED_RECEIPT);
-                changed = true;
-            }
-        }
-        Wire::AnthropicMessages { .. } if row["role"] == "user" => {
-            if let Some(blocks) = row["content"].as_array_mut() {
-                for b in blocks {
-                    if b["type"] == "tool_result" {
-                        let big = b["content"]
-                            .as_str()
-                            .is_some_and(|s| s.len() > PRUNE_MIN_TEXT_BYTES)
-                            || (b["content"].is_array()
-                                && b["content"].to_string().len() > PRUNE_MIN_TEXT_BYTES);
-                        if big {
-                            b["content"] = json!(PRUNED_RECEIPT);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        Wire::GeminiGenerateContent if row["role"] == "user" => {
-            if let Some(parts) = row["parts"].as_array_mut() {
-                for p in parts {
-                    if p.get("functionResponse").is_some()
-                        && p["functionResponse"]["response"].to_string().len()
-                            > PRUNE_MIN_TEXT_BYTES
-                    {
-                        p["functionResponse"]["response"] =
-                            json!({ "content": [{ "type": "text", "text": PRUNED_RECEIPT }] });
-                        changed = true;
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    changed
+    first
 }
 
 #[cfg(test)]
@@ -369,5 +331,24 @@ mod tests {
                 .iter()
                 .any(|u| u["status"] == "completed" && u["reason"] == "overflow")
         );
+    }
+
+    #[test]
+    fn the_window_is_the_stated_input_limit_and_a_default_only_when_unstated() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1beta", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            std::io::Read::read(&mut stream, &mut [0; 4096]).unwrap();
+            let reply = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"inputTokenLimit\":32768}";
+            std::io::Write::write_all(&mut stream, reply.as_bytes()).unwrap();
+        });
+        let (mut req, _) = fixture(Wire::GeminiGenerateContent, base);
+        req.model = "gemma".into();
+        assert_eq!(model_context_window(&req, &Mutex::default()), 32_768);
+        server.join().unwrap();
+        req.wire = Wire::OpenAiChat;
+        req.model = "unlisted".into();
+        assert_eq!(model_context_window(&req, &Mutex::default()), 200_000);
     }
 }

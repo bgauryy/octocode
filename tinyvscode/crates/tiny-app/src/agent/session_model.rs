@@ -18,23 +18,54 @@ pub(super) struct Menu<'a> {
 
 impl Menu<'_> {
     pub(super) fn show(&self, ui: &mut egui::Ui, enabled: bool) -> Option<Action> {
-        if self.offline {
+        if self.offline && self.model.is_none() {
             let caption = self.caption?;
             return disconnected(ui, caption, enabled).then_some(Action::Connect);
         }
         let (model, workspace) = (self.model?, self.workspace?);
-        picker(
+        let action = picker(
             ui,
             model,
             self.cache,
             enabled,
             self.open_on_arrival,
             workspace,
-        )
+        );
+        if self.offline {
+            // Reopen against the provider's current options before applying a selection.
+            action.map(|_| Action::Connect)
+        } else {
+            action
+        }
     }
 }
 
 impl App {
+    /// The session model control of chat slot `slot`, drawn where the caller puts it and
+    /// applied when chosen.
+    pub(crate) fn session_model_control(&mut self, ui: &mut egui::Ui, slot: usize) {
+        let profile = self.current_profile_name().unwrap_or_default().to_owned();
+        let direct = self.direct_chat_profile();
+        let workspace = self.chat_slot_root(slot).to_owned();
+        let open = self.take_model_menu_request(slot);
+        let trusted = !self.restricted && !self.workspace_spec.is_empty();
+        let Some(state) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        let enabled = trusted && *state.phase == AcpPhase::Idle;
+        let menu = Menu {
+            model: state.models.as_ref(),
+            cache: state.cache_policies.as_ref(),
+            offline: slot == 0 && state.client.is_none(),
+            caption: direct.as_ref().map(|(_, caption)| caption.as_str()),
+            workspace: Some((&workspace, &profile)),
+            open_on_arrival: open,
+        };
+        if let Some(action) = menu.show(ui, enabled) {
+            self.apply_model_action(slot, action);
+        }
+    }
+
     pub(super) fn apply_model_action(&mut self, slot: usize, action: Action) {
         match action {
             Action::Connect => self.connect_for_model_menu(),
@@ -158,13 +189,13 @@ fn picker(
         use tiny_ui::design::toolbar;
         let limit = ui.available_width().min(160.0);
         let label = if limit < 2.0 * toolbar::TARGET {
-            tiny_ui::icons::EXPANDED
+            tiny_ui::icons::EXPANDED.to_owned()
         } else {
-            current
+            format!("{current} {}", tiny_ui::icons::EXPANDED)
         };
         let trigger = toolbar::control(
             ui,
-            label,
+            &label,
             &format!("Session model · {current}"),
             false,
             limit,
@@ -258,9 +289,11 @@ fn draw_option_items(
 fn disconnected(ui: &mut egui::Ui, caption: &str, enabled: bool) -> bool {
     ui.add_enabled_ui(enabled, |ui| {
         let limit = ui.available_width().min(160.0);
+        // The profile's default model and a ⌄: a click connects, then the picker opens.
+        let label = format!("{caption} {}", tiny_ui::icons::EXPANDED);
         let trigger = tiny_ui::design::toolbar::control(
             ui,
-            caption,
+            &label,
             "Connect to choose a session model",
             false,
             limit,
@@ -275,6 +308,35 @@ fn disconnected(ui: &mut egui::Ui, caption: &str, enabled: bool) -> bool {
 mod tests {
     use super::*;
     use crate::shell::smoke::button_rect;
+
+    #[test]
+    fn the_header_draws_the_same_session_model_control_as_the_composer() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        app.config.agent.profiles.insert(
+            "direct".into(),
+            tiny_core::config::AgentProfile {
+                kind: tiny_core::config::AgentKind::Api,
+                models: vec!["large".into()],
+                ..Default::default()
+            },
+        );
+        app.config.agent.default_profile = Some("direct".into());
+        app.sync_agent_profile();
+        let ctx = tiny_ui::typeface::test_context();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.session_model_control(ui, 0);
+        })
+        .textures_delta
+        .clear();
+        assert!(button_rect(&ctx, "Session model").is_some());
+        let (_, caption) = app.direct_chat_profile().unwrap();
+        assert_eq!(
+            caption, "large",
+            "the model alone: the profile pill names the profile"
+        );
+    }
 
     #[test]
     fn advertised_modes_add_no_permission_control_and_question_card_exposes_custom_reply() {

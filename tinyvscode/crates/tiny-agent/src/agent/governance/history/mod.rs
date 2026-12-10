@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use super::{MAX_CONTEXT_BYTES, Message};
 
 mod archive;
+mod listing;
 mod recovery;
+mod search;
+pub(in crate::agent) use search::{clean_title, title_receipt};
 
 const LIST_PREFIX: &[u8] = b"{\"listing\":";
 
@@ -45,11 +48,27 @@ impl History {
         Ok(self.0.join(format!("{id}.json")))
     }
 
+    /// The chat's writer lock. A child process forked by another thread holds a copy of every
+    /// open file description until it execs, so a lock released a moment ago can still read as
+    /// held: a few short retries absorb that window, while a lock another client keeps still
+    /// fails as busy.
     pub fn lock(&self, id: &str) -> Result<File> {
+        const RETRIES: u32 = 20;
         let lock = archive::open_lock(&self.path(id)?.with_extension("lock"))?;
-        lock.try_lock()
-            .context("This chat is busy in another client")?;
-        Ok(lock)
+        let mut attempt = 0;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(fs::TryLockError::WouldBlock) if attempt < RETRIES => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => {
+                    return Err(anyhow::Error::from(error))
+                        .context("This chat is busy in another client");
+                }
+            }
+        }
     }
 
     pub fn write(
@@ -74,11 +93,12 @@ impl History {
             );
         }
         // Put the bounded list projection first. Old readers ignore the extra field.
-        let title = rows
-            .iter()
-            .find_map(|message| match message {
-                Message::User(text) | Message::UserMedia { text, .. } => Some(text.as_str()),
-                _ => None,
+        let title = search::custom_title(rows)
+            .or_else(|| {
+                rows.iter().find_map(|message| match message {
+                    Message::User(text) | Message::UserMedia { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
             })
             .unwrap_or("New chat")
             .chars()
@@ -87,6 +107,16 @@ impl History {
         let mut writer = BufWriter::new(temp.as_file_mut());
         writer.write_all(LIST_PREFIX)?;
         listing["title"] = json!(title);
+        if let Some(plan) = super::plan::latest(rows)
+            && let Some(entries) = plan["entries"].as_array()
+            && !entries.is_empty()
+        {
+            let done = entries
+                .iter()
+                .filter(|e| e["status"] == "completed")
+                .count();
+            listing["planProgress"] = json!(format!("Plan {done}/{}", entries.len()));
+        }
         serde_json::to_writer(&mut writer, &listing)?;
         write!(
             writer,
@@ -279,12 +309,11 @@ impl History {
         let mut unreadable = 0_u64;
         for id in self.journal_ids()? {
             let result = (|| -> Result<()> {
-                let (file, modified) = self.reader(&id)?;
-                let listing = self.listing_from(&id, file)?;
+                let (listing, modified) = self.cached_listing(&id)?;
                 let root = listing["cwd"].as_str().context("Invalid chat workspace")?;
                 if root == cwd {
                     let title = listing["title"].as_str().context("Invalid chat summary")?;
-                    let mut row = json!({"sessionId":id,"cwd":cwd,"title":title});
+                    let mut row = json!({"sessionId":id,"cwd":cwd,"title":title,"_meta":{"tinyeditor/planProgress":listing["planProgress"]}});
                     if let Some(stamp) = modified
                         .duration_since(std::time::SystemTime::UNIX_EPOCH)
                         .ok()

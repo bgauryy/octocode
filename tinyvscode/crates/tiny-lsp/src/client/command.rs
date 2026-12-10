@@ -95,3 +95,70 @@ pub fn join_command<S: AsRef<str>>(words: &[S]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+/// The variables a command line sets through a leading `env NAME=value …` (how a server that
+/// needs `GEM_PATH` is written, see [`crate::detect::Found::command_line`]), and the words
+/// that follow them. The launcher sets the variables itself, so the line also works where no
+/// `env` program exists (Windows).
+pub(crate) fn split_env_prefix(words: &[String]) -> (Vec<(String, String)>, &[String]) {
+    let Some(rest) = words.strip_prefix(&["env".to_owned()]) else {
+        return (Vec::new(), words);
+    };
+    let assignments = rest
+        .iter()
+        .take_while(|word| {
+            word.split_once('=')
+                .is_some_and(|(name, _)| is_env_name(name))
+        })
+        .count();
+    let vars = rest[..assignments]
+        .iter()
+        .filter_map(|word| word.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    (vars, &rest[assignments..])
+}
+
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[cfg(test)]
+mod env_prefix_tests {
+    use super::{join_command, split_command, split_env_prefix};
+
+    #[test]
+    fn a_leading_env_sets_variables_and_keeps_the_program() {
+        let line = join_command(&[
+            "env",
+            "GEM_PATH=/h/gems dir",
+            "A_1=x=y",
+            "ruby-lsp",
+            "--stdio",
+        ]);
+        let words = split_command(&line).unwrap();
+        let (vars, rest) = split_env_prefix(&words);
+        assert_eq!(
+            vars,
+            [
+                ("GEM_PATH".to_owned(), "/h/gems dir".to_owned()),
+                ("A_1".to_owned(), "x=y".to_owned())
+            ]
+        );
+        assert_eq!(rest, ["ruby-lsp", "--stdio"]);
+    }
+
+    #[test]
+    fn a_line_without_env_is_left_alone() {
+        let words = split_command("gopls -rpc.trace").unwrap();
+        let (vars, rest) = split_env_prefix(&words);
+        assert!(vars.is_empty());
+        assert_eq!(rest, words.as_slice());
+        let words = split_command("env 1BAD=x prog").unwrap();
+        assert_eq!(split_env_prefix(&words).1, ["1BAD=x", "prog"]);
+    }
+}

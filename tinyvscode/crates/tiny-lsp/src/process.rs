@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod dir_index;
+
 /// How often a waiting loop looks at a child.
 pub(crate) const POLL: Duration = Duration::from_millis(20);
 
@@ -101,7 +103,8 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 }
 
 /// The program's path: itself when it names a path (it holds a separator), otherwise the first
-/// executable of that name in `search_path` (a `PATH`-style list).
+/// executable of that name in `search_path` (a `PATH`-style list). Folder listings come from
+/// [`dir_index`], so a lookup costs one `stat` per folder once the listings are warm.
 pub fn which(program: &str, search_path: &OsStr) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
@@ -110,17 +113,36 @@ pub fn which(program: &str, search_path: &OsStr) -> Option<PathBuf> {
         let path = PathBuf::from(program);
         return is_executable(&path).then_some(path);
     }
-    let suffixes: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat", ""]
-    } else {
-        &[""]
-    };
+    let suffixes = executable_suffixes();
     std::env::split_paths(search_path).find_map(|dir| {
         suffixes.iter().find_map(|suffix| {
-            let candidate = dir.join(format!("{program}{suffix}"));
+            let name = format!("{program}{suffix}");
+            if !dir_index::lists(&dir, &name) {
+                return None;
+            }
+            let candidate = dir.join(name);
             is_executable(&candidate).then_some(candidate)
         })
     })
+}
+
+/// The suffixes a program name may carry: Windows' `PATHEXT` (`.ps1` and other entries
+/// `cmd.exe` cannot start are skipped), then the bare name; elsewhere only the bare name.
+fn executable_suffixes() -> Vec<String> {
+    if !cfg!(windows) {
+        return vec![String::new()];
+    }
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    let mut suffixes: Vec<String> = pathext
+        .split(';')
+        .map(str::to_ascii_lowercase)
+        .filter(|ext| matches!(ext.as_str(), ".exe" | ".com" | ".cmd" | ".bat"))
+        .collect();
+    if suffixes.is_empty() {
+        suffixes = [".exe", ".cmd", ".bat"].map(str::to_owned).to_vec();
+    }
+    suffixes.push(String::new());
+    suffixes
 }
 
 /// `PATH`-style list of `dirs`, without repeats, in order.

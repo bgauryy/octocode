@@ -148,6 +148,15 @@ fn parse_cli() -> Option<CliFlags> {
             Some("--workspace-skills") => {
                 return run_subcommand(tiny_core::agent::connect_cli::workspace_skills(args));
             }
+            Some("--lsp-health") => {
+                return run_subcommand(tiny_core::lsp_offer::health::run(
+                    &effective_cli_home(),
+                    args,
+                ));
+            }
+            Some(tiny_core::bridge::ocr::WORKER_FLAG) => {
+                return run_subcommand(tiny_core::bridge::ocr::worker(args));
+            }
             Some("--workspace-mcp-server") => {
                 return run_subcommand(tiny_core::agent::workspace_mcp_cli::run(args));
             }

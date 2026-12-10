@@ -1,5 +1,6 @@
 //! [`Plugin`] manifest loading and cached `wasmi` execution entrypoints.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -44,16 +45,25 @@ impl std::fmt::Debug for Plugin {
 }
 
 fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
-    let size = std::fs::metadata(path)
-        .with_context(|| format!("could not read {}", path.display()))?
-        .len();
-    if size > limit {
-        bail!(
-            "{} is {size} bytes; a {what} may be at most {limit} bytes",
-            path.display()
-        );
+    let file =
+        std::fs::File::open(path).with_context(|| format!("could not read {}", path.display()))?;
+    if file.metadata()?.len() > limit {
+        bail!("{}: a {what} may be at most {limit} bytes", path.display());
     }
-    std::fs::read(path).with_context(|| format!("could not read {}", path.display()))
+    read_stream_bounded(file, limit, what)
+        .map_err(|error| anyhow!("could not read {}: {error}", path.display()))
+}
+
+/// Bound the actual read, including files that grow after opening.
+pub(crate) fn read_stream_bounded(reader: impl Read, limit: u64, what: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        bail!("a {what} may be at most {limit} bytes");
+    }
+    Ok(bytes)
 }
 
 impl Plugin {

@@ -69,6 +69,8 @@ const TASKS = {
   clean: ['Remove every workspace build output (dist/, out/, native target/ + staged binaries)', [yarn('workspaces', 'foreach', '-A', 'run', 'clean')]],
   'clean:cache': ['Drop stale native build copies; compiled dependencies stay warm', [yarn('workspace', '@octocodeai/octocode-native', 'clean:cache')]],
   'prune:rust': ['Delete native target/ outputs no build:dev, test:rust or lint:rust run of the last 7 days used, and copied binaries; refuses while cargo runs ([--dry-run] [--days N])', [['node', [path.join(NATIVE, 'scripts', 'target-hygiene.cjs'), 'prune']]]],
+  'prune:tiny': ['Delete tinyvscode/target outputs: incremental caches, old builds beyond the 4 newest per crate past 7 days, unused cross/release dirs; refuses while cargo runs ([--dry-run] [--days N] [--max-gb N])', [['node', [path.join(ROOT, 'tinyvscode', 'scripts', 'target-hygiene.mjs'), 'prune']]]],
+  'size:tiny': ['tinyvscode/target size per dir; exits 1 over --max-gb (default 20), a guard for gates and CI', [['node', [path.join(ROOT, 'tinyvscode', 'scripts', 'target-hygiene.mjs'), 'size']]]],
   'docs:verify': ['Docs links, catalog, config keys, publishing contracts', [script('docs-verify.mjs')]],
   // Every intra-doc link in the native crates resolves; [workspace.lints.rustdoc] in Cargo.toml owns the lint levels.
   'docs:rust': ['Native rustdoc with broken intra-doc links denied (cargo doc --no-deps --document-private-items, in a build slot)', () => [slotted(['cargo', ['doc', '--locked', '--no-deps', '--document-private-items', '--workspace']], { cwd: NATIVE })]],

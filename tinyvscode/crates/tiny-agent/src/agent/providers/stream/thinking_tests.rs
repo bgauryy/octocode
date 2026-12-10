@@ -68,12 +68,14 @@ fn adaptive_summarized_thinking_streams_in_tool_rounds_and_replays_with_its_sign
         replayed["messages"][1], batch.assistant,
         "signed thinking replays unchanged"
     );
-    let stripped = Wire::AnthropicMessages {
+    // Without the `thinking` parameter the block still goes back: the API drops what the
+    // current model cannot read, and models that think by default need it unchanged.
+    let unset = Wire::AnthropicMessages {
         adaptive_thinking: false,
     }
     .body("claude-haiku", &history);
-    assert!(!stripped["messages"][1].to_string().contains("sig-1"));
-    assert!(stripped.get("thinking").is_none());
+    assert_eq!(unset["messages"][1], batch.assistant);
+    assert!(unset.get("thinking").is_none());
 }
 
 #[test]
@@ -110,9 +112,20 @@ fn refusals_and_stream_errors_name_their_cause() {
         json!({"type":"message_start","message":{}}),
         json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded for key-123"}}),
     ]);
+    // Overloaded before any text reached the person: a 529 the transport retries, still in
+    // the provider's own (redacted) words.
     let err = decode_split(adaptive, &failing, Some("key-123")).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "Provider stream failed: Overloaded for [redacted]"
+        "Provider returned HTTP 529: Provider stream failed: Overloaded for [redacted]"
     );
+    let late = sse(&[
+        json!({"type":"message_start","message":{}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}),
+        json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+    ]);
+    // After text was shown, sending again would show it twice: the turn fails instead.
+    let err = decode_split(adaptive, &late, None).unwrap_err();
+    assert_eq!(err.to_string(), "Provider stream failed: Overloaded");
 }

@@ -1,5 +1,6 @@
-//! Built-in native coding agent (`OpenAI` · Anthropic · Gemini), structured around the five
-//! control-loop stages: [`context`], [`providers`], [`governance`], [`tools`], and [`server`].
+//! Built-in native coding agent (`OpenAI` Chat and Responses · Anthropic · Gemini), structured
+//! around the five control-loop stages: [`context`], [`providers`], [`governance`], [`tools`],
+//! and [`server`].
 
 pub mod context;
 pub mod governance;
@@ -20,21 +21,27 @@ pub(in crate::agent) use governance::{binding, history, plan, skill_receipt};
 pub use providers::discover::discover_models;
 #[cfg(test)]
 pub(in crate::agent) use providers::stream;
+pub use providers::transport::reasoning::Reasoning;
 pub(in crate::agent) use providers::{tool_wire, transport};
 pub use server::{HarnessConfig, serve};
 pub(in crate::agent) use tools as workspace_tools;
 pub use tools::{LocalSkill, external::probe_server, local_skill_catalog, serve_workspace_skills};
 pub(in crate::agent) use tools::{ask, external};
 
-use anyhow::{Result, ensure};
-use serde_json::{Value, json};
+use anyhow::Result;
+use serde_json::Value;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
 pub enum Wire {
     OpenAiChat,
-    AnthropicMessages { adaptive_thinking: bool },
+    /// `OpenAI` Responses, stateless (`store: false`): each round's output items, encrypted
+    /// reasoning included, go back unchanged ([`providers::responses`]).
+    OpenAiResponses,
+    AnthropicMessages {
+        adaptive_thinking: bool,
+    },
     GeminiGenerateContent,
 }
 
@@ -112,6 +119,9 @@ pub struct TurnOptions {
     pub(in crate::agent) one_hour: bool,
     pub(in crate::agent) cache_policy: CachePolicy,
     pub(in crate::agent) role: TurnRole,
+    pub(in crate::agent) reasoning: Reasoning,
+    /// The session's previous request, to find what changed since ([`context::thinking_cut`]).
+    pub(in crate::agent) previous: Option<Arc<context::thinking_cut::Sent>>,
 }
 
 pub struct Request {
@@ -128,6 +138,27 @@ pub(in crate::agent) const MAX_RESPONSE_BYTES: usize = 4 << 20;
 
 pub(in crate::agent) type RoundWriter = Arc<dyn Fn(Vec<Value>, bool) -> Result<()> + Send + Sync>;
 pub(in crate::agent) type PublicDelta = Arc<dyn Fn(String) -> Result<()> + Send + Sync>;
+/// Sends one ephemeral `session/update` (retry notices) from the turn thread to the client.
+pub(in crate::agent) type Notice = Arc<dyn Fn(Value) -> Result<()> + Send + Sync>;
+
+/// A provider retry backoff: `pending` while it runs; `now` (set by `_tinyeditor/retry/now`)
+/// ends it at once.
+#[derive(Default, Clone, Copy)]
+pub(in crate::agent) struct RetryGate {
+    pub(in crate::agent) pending: bool,
+    pub(in crate::agent) now: bool,
+}
+
+/// Stops one worker of a running `swarm` call by its worker id.
+pub(in crate::agent) type SwarmStop = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+/// A turn's live output channels: answer text, reasoning text and status notices.
+#[derive(Default)]
+pub(in crate::agent) struct Sinks {
+    pub public: Option<PublicDelta>,
+    pub thought: Option<PublicDelta>,
+    pub notice: Option<Notice>,
+}
 
 #[derive(Default)]
 pub(in crate::agent) struct State {
@@ -142,8 +173,23 @@ pub(in crate::agent) struct State {
     pub(in crate::agent) bg_terminals: std::collections::BTreeSet<String>,
     pub(in crate::agent) swarm_workers: Vec<Arc<Mutex<State>>>,
     pub(in crate::agent) swarm_calls: usize,
+    /// Whether this turn's workspace is attached and trusted (not restricted), which lets the
+    /// agent run commands, codemods, skills and MCP calls without asking.
+    pub(in crate::agent) trusted: bool,
+    /// When the turn's thread started, for live elapsed time.
+    pub(in crate::agent) started: Option<std::time::Instant>,
+    pub(in crate::agent) notice: Option<Notice>,
+    /// The running `swarm` call (`toolCallId`) and how to stop one of its workers by id.
+    pub(in crate::agent) swarm_stop: Option<(String, SwarmStop)>,
+    pub(in crate::agent) retry: RetryGate,
+    /// Steer messages the user sent during this turn, not yet given to the model.
+    pub(in crate::agent) steer: Vec<String>,
     /// File texts this turn read in full, for edit/write diff cards.
     pub(in crate::agent) texts: tools::Texts,
+    /// The provider refused this turn's reasoning fields once; later requests leave them out.
+    pub(in crate::agent) reasoning_refused: bool,
+    /// This turn's last request as sent, which the session compares the next turn against.
+    pub(in crate::agent) sent: Option<Arc<context::thinking_cut::Sent>>,
 }
 
 pub struct Turn(pub(in crate::agent) Arc<Mutex<State>>);
@@ -187,31 +233,28 @@ pub(in crate::agent) fn start_inner(
     round_writer: Option<RoundWriter>,
     done: impl FnOnce(Result<(String, Vec<Value>)>) + Send + 'static,
 ) -> Result<Turn> {
-    start_inner_with_thoughts(
-        request,
-        tools,
-        binding,
-        public_delta,
-        None,
-        round_writer,
-        done,
-    )
+    let sinks = Sinks {
+        public: public_delta,
+        ..Sinks::default()
+    };
+    start_inner_with_thoughts(request, tools, binding, sinks, round_writer, done)
 }
 
 pub(in crate::agent) fn start_inner_with_thoughts(
     request: Request,
     tools: Option<workspace_tools::ToolScope>,
     binding: Option<Arc<binding::Binding>>,
-    public_delta: Option<PublicDelta>,
-    thought_delta: Option<PublicDelta>,
+    sinks: Sinks,
     round_writer: Option<RoundWriter>,
     done: impl FnOnce(Result<(String, Vec<Value>)>) + Send + 'static,
 ) -> Result<Turn> {
     let state = Arc::new(Mutex::new(State {
-        public_delta,
-        thought_delta,
+        public_delta: sinks.public,
+        thought_delta: sinks.thought,
+        notice: sinks.notice,
         round_writer,
         binding,
+        started: Some(std::time::Instant::now()),
         ..State::default()
     }));
     let worker = Arc::clone(&state);
@@ -229,137 +272,4 @@ pub(in crate::agent) fn start_inner_with_thoughts(
             done(result);
         })?;
     Ok(Turn(state))
-}
-
-impl Wire {
-    pub(in crate::agent) fn body(self, model: &str, messages: &[Message]) -> Value {
-        self.body_with_instructions(model, messages, instructions::AGENT)
-    }
-
-    pub(in crate::agent) fn body_with_instructions(
-        self,
-        model: &str,
-        messages: &[Message],
-        instructions: &str,
-    ) -> Value {
-        let projected;
-        let effective = if messages
-            .iter()
-            .any(|m| matches!(m, Message::Checkpoint { .. }))
-        {
-            projected = compact::projection(messages);
-            projected.as_slice()
-        } else {
-            messages
-        };
-        let mut rows = Vec::with_capacity(effective.len() + 1);
-        if matches!(self, Self::OpenAiChat) {
-            rows.push(json!({"role":"system","content":instructions}));
-        }
-        for message in effective {
-            if let Message::ToolExchange { rows: exchange, .. } = message {
-                let strip_thinking = matches!(
-                    self,
-                    Self::AnthropicMessages {
-                        adaptive_thinking: false
-                    }
-                );
-                for row in exchange {
-                    if strip_thinking && row["role"] == "assistant" {
-                        let mut cleaned = row.clone();
-                        if let Some(parts) = cleaned["content"].as_array_mut() {
-                            parts.retain(|p| {
-                                !matches!(
-                                    p["type"].as_str(),
-                                    Some("thinking" | "redacted_thinking")
-                                )
-                            });
-                        }
-                        rows.push(cleaned);
-                    } else {
-                        rows.push(row.clone());
-                    }
-                }
-                continue;
-            }
-            if let Message::UserMedia { text, parts } = message {
-                rows.push(context::multimodal::encode_user_media(self, text, parts));
-                continue;
-            }
-            let (role, text) = message.parts();
-            let row = if matches!(self, Self::GeminiGenerateContent) {
-                let role = if role == "assistant" { "model" } else { role };
-                json!({"role":role,"parts":[{"text":text}]})
-            } else {
-                json!({"role":role,"content":text})
-            };
-            rows.push(row);
-        }
-        match self {
-            Self::OpenAiChat => json!({"model":model,"messages":rows}),
-            Self::AnthropicMessages { adaptive_thinking } => {
-                let system = json!([{"type":"text","text":instructions}]);
-                let max_tokens = if adaptive_thinking { 16384 } else { 8192 };
-                let mut body =
-                    json!({"model":model,"system":system,"messages":rows,"max_tokens":max_tokens});
-                if adaptive_thinking {
-                    // Adaptive models default to `display: "omitted"` (empty thinking text);
-                    // summarized thinking is what the chat shows as reasoning.
-                    body["thinking"] = json!({"type":"adaptive","display":"summarized"});
-                }
-                body
-            }
-            Self::GeminiGenerateContent => {
-                json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":rows})
-            }
-        }
-    }
-
-    /// Select visible assistant text only. Tool payloads and opaque provider reasoning stay on their wire.
-    pub(in crate::agent) fn public_text(self, data: &Value) -> String {
-        match self {
-            Self::OpenAiChat => openai_text(data.pointer("/choices/0/message/content")),
-            Self::AnthropicMessages { .. } => data["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
-                .collect(),
-            Self::GeminiGenerateContent => data
-                .pointer("/candidates/0/content/parts")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|part| part["thought"] != true)
-                .filter_map(|part| part["text"].as_str())
-                .collect(),
-        }
-    }
-
-    pub(in crate::agent) fn decode(self, data: &Value) -> Result<String> {
-        self.check_stop(data)?;
-        let text = self.public_text(data);
-        ensure!(!text.is_empty(), "Provider returned no assistant text");
-        Ok(text)
-    }
-
-    /// The closing text of a turn that already ran tools. A model may end silently after its
-    /// last tool result; the turn still succeeded, so empty text is not an error here.
-    pub(in crate::agent) fn final_text(self, data: &Value) -> Result<String> {
-        self.check_stop(data)?;
-        Ok(self.public_text(data))
-    }
-}
-
-pub(in crate::agent) fn openai_text(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter(|p| p["type"].as_str().is_none_or(|k| k == "text"))
-            .filter_map(|part| part["text"].as_str())
-            .collect(),
-        _ => String::new(),
-    }
 }

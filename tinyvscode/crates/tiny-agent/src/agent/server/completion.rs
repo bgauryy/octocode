@@ -149,6 +149,9 @@ impl Host {
     }
 
     pub(super) fn tool_update(&mut self, sid: &str, mut update: Value) -> Result<()> {
+        if update["sessionUpdate"] == super::steer::STEERED {
+            return self.steered(sid, &update);
+        }
         if let Some(session) = self.sessions.get_mut(sid)
             && let Some(pending) = session.pending.as_mut()
             && !pending.cancelled
@@ -182,13 +185,13 @@ impl Host {
             .get_mut(key)
             .context("Unknown completed session")?;
         let mut pending = session.pending.take().context("Missing completed turn")?;
-        let mut usage = pending
-            .turn
-            .0
-            .lock()
-            .expect("turn state mutex")
-            .cache
-            .clone();
+        let (mut usage, sent) = {
+            let mut state = pending.turn.0.lock().expect("turn state mutex");
+            (state.cache.clone(), state.sent.take())
+        };
+        if sent.is_some() {
+            session.last_request = sent;
+        }
         usage.partial_turn = pending.cancelled || result.is_err();
         let usage = (usage.responses.is_some()).then_some(usage);
         let outcome = if pending.cancelled {

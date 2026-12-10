@@ -1,4 +1,7 @@
 //! Argument parsing and built-in tool dispatch for [`crate::tools`].
+mod lsp;
+mod wasm;
+use lsp::parse_lsp_query;
 
 use std::collections::HashSet;
 
@@ -10,7 +13,7 @@ use crate::paths::normalize_relative;
 use crate::search::Pages;
 use crate::window::{
     AskChoice, AskOutcome, AskPrompt, Button, CANCELLED, CUSTOM_OPTION_ID, CallContext, DISMISSED,
-    DiagnosticsQuery, Edit, LspAction, LspQuery, Notice, SearchQuery, WasmEvalQuery, Window,
+    DiagnosticsQuery, Edit, Notice, OcrQuery, SearchQuery, WasmEvalQuery, Window,
 };
 
 struct Args(Map<String, Value>);
@@ -35,23 +38,45 @@ impl Args {
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
     }
 
+    fn strings(&self, key: &str) -> Vec<String> {
+        self.0
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    }
+
     fn u64_val(&self, key: &str) -> Option<u64> {
         self.0.get(key).and_then(Value::as_u64)
     }
 }
 
-fn checked_path(args: &Args, key: &str) -> Result<String> {
-    let path = normalize_relative(&args.string(key))?;
+/// A tool path in root-relative form: `.` segments dropped, and an absolute path inside an open
+/// root mapped to its relative form by the window (outside paths are refused).
+fn tool_path(window: &mut impl Window, raw: &str) -> Result<String> {
+    let looks_absolute = raw.starts_with(['/', '\\'])
+        || std::path::Path::new(raw).is_absolute()
+        || raw.as_bytes().get(1) == Some(&b':');
+    if looks_absolute {
+        return normalize_relative(&window.relative_path(raw)?);
+    }
+    normalize_relative(raw)
+}
+
+fn checked_path(window: &mut impl Window, args: &Args, key: &str) -> Result<String> {
+    let path = tool_path(window, &args.string(key))?;
     if path.is_empty() {
         anyhow::bail!("`{key}` names the open folder itself; give a file inside it");
     }
     Ok(path)
 }
 
-fn checked_opt_path(args: &Args, key: &str) -> Result<Option<String>> {
+fn checked_opt_path(window: &mut impl Window, args: &Args, key: &str) -> Result<Option<String>> {
     match args.opt_string(key) {
         // `.`, `./` and "" mean the whole open folder.
-        Some(p) => Ok(Some(normalize_relative(&p)?).filter(|p| !p.is_empty())),
+        Some(p) => Ok(Some(tool_path(window, &p)?).filter(|p| !p.is_empty())),
         None => Ok(None),
     }
 }
@@ -67,8 +92,13 @@ pub(super) fn run(
         "read" => run_read(window, call, &args)?,
         "search" => {
             let query = SearchQuery {
+                include_globs: args.strings("includeGlobs"),
+                exclude_globs: args.strings("excludeGlobs"),
+                result_mode: args
+                    .opt_string("resultMode")
+                    .unwrap_or_else(|| "matches".into()),
                 text: args.string("text"),
-                path: checked_opt_path(&args, "path")?,
+                path: checked_opt_path(window, &args, "path")?,
                 regex: args.flag("regex"),
                 whole_word: args.flag("wholeWord"),
                 match_case: args.flag("matchCase"),
@@ -82,7 +112,7 @@ pub(super) fn run(
             )?)]
         }
         "edit" => {
-            let path = checked_path(&args, "path")?;
+            let path = checked_path(window, &args, "path")?;
             let edit = Edit {
                 old_text: args.string("oldText"),
                 new_text: args.string("newText"),
@@ -95,7 +125,7 @@ pub(super) fn run(
             ))]
         }
         "write" => {
-            let path = checked_path(&args, "path")?;
+            let path = checked_path(window, &args, "path")?;
             let expected = args.opt_string("expectedRevision");
             vec![text_content(&done(
                 "Wrote",
@@ -108,7 +138,7 @@ pub(super) fn run(
         )],
         "context" => vec![json_content(&window.context(call)?)],
         "open" => {
-            let path = checked_path(&args, "path")?;
+            let path = checked_path(window, &args, "path")?;
             vec![text_content(&done(
                 "Opened",
                 &path,
@@ -117,29 +147,41 @@ pub(super) fn run(
         }
         "ask" => run_ask(window, call, map)?,
         "diagnostics" => {
-            let query = parse_diagnostics_query(&args)?;
+            let query = parse_diagnostics_query(window, &args)?;
             vec![json_content(&window.diagnostics(call, &query)?)]
         }
         "lsp" => {
             if args.string("action") == "diagnostics" {
-                let query = parse_diagnostics_query(&args)?;
+                let query = parse_diagnostics_query(window, &args)?;
                 vec![json_content(&window.diagnostics(call, &query)?)]
             } else {
-                let query = parse_lsp_query(&args)?;
+                let query = parse_lsp_query(window, &args)?;
                 vec![json_content(&window.lsp(call, &query)?)]
             }
         }
         "wasm_eval" => {
-            let query = parse_wasm_eval_query(&args)?;
+            let query = wasm::parse(window, &args)?;
             vec![json_content(&window.wasm_eval(call, &query)?)]
         }
         "a2a" => vec![json_content(&window.a2a(call, map)?)],
+        "ocr" => {
+            let query = OcrQuery {
+                path: checked_path(window, &args, "path")?,
+                languages: args.strings("languages"),
+                snapshot: map
+                    .get("snapshot")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let offset = args.number("offset").unwrap_or(0);
+            super::ocr::run(window, call, &query, offset, args.number("limit"))?
+        }
         other => bail!("tool `{other}` has no handler"),
     })
 }
 
 fn run_read(window: &mut impl Window, call: &CallContext, args: &Args) -> Result<Vec<Value>> {
-    let path = checked_path(args, "path")?;
+    let path = checked_path(window, args, "path")?;
     let (line, limit) = (args.number("line"), args.number("limit"));
     let result = window.read(call, &path, line, limit)?;
     let start = line.unwrap_or(1);
@@ -171,78 +213,14 @@ pub(super) fn run_notify(
     Ok(vec![json_content(&json!({ "button": button }))])
 }
 
-fn parse_diagnostics_query(args: &Args) -> Result<DiagnosticsQuery> {
+fn parse_diagnostics_query(window: &mut impl Window, args: &Args) -> Result<DiagnosticsQuery> {
     let wait_for_diagnostics_ms = args.u64_val("waitForDiagnosticsMs").unwrap_or(0).min(5_000);
     Ok(DiagnosticsQuery {
-        path: checked_opt_path(args, "path")?,
+        path: checked_opt_path(window, args, "path")?,
         severity: args.opt_string("severity"),
         offset: args.number("offset").unwrap_or(0),
         limit: args.number("limit").unwrap_or(100).clamp(1, 500),
         wait_for_diagnostics_ms,
-    })
-}
-
-fn parse_lsp_query(args: &Args) -> Result<LspQuery> {
-    let action = match args.string("action").as_str() {
-        "symbols" => LspAction::Symbols,
-        "definition" => LspAction::Definition,
-        "typeDefinition" => LspAction::TypeDefinition,
-        "implementation" => LspAction::Implementation,
-        "declaration" => LspAction::Declaration,
-        "hover" => LspAction::Hover,
-        "references" => LspAction::References,
-        "documentSymbols" => LspAction::DocumentSymbols,
-        "inlayHints" => LspAction::InlayHints,
-        other => bail!("unsupported `lsp` action `{other}`"),
-    };
-    let path = checked_opt_path(args, "path")?;
-    let line = args.number("line");
-    let column = args.number("column");
-    if matches!(
-        action,
-        LspAction::Definition
-            | LspAction::TypeDefinition
-            | LspAction::Implementation
-            | LspAction::Declaration
-            | LspAction::Hover
-            | LspAction::References
-    ) && (path.is_none() || line.is_none_or(|n| n < 1) || column.is_none_or(|n| n < 1))
-    {
-        bail!(
-            "`lsp` action `{}` requires `path`, `line`, and `column`",
-            args.string("action")
-        );
-    }
-    if matches!(action, LspAction::DocumentSymbols | LspAction::InlayHints) && path.is_none() {
-        bail!("`lsp` action `{}` requires `path`", args.string("action"));
-    }
-    Ok(LspQuery {
-        action,
-        query: args.opt_string("query"),
-        path,
-        line,
-        column,
-        limit: args.number("limit").unwrap_or(100).clamp(1, 500),
-    })
-}
-
-fn parse_wasm_eval_query(args: &Args) -> Result<WasmEvalQuery> {
-    let wasm_base64 = args.opt_string("wasmBase64");
-    let wasm_path = checked_opt_path(args, "wasmPath")?;
-    match (&wasm_base64, &wasm_path) {
-        (Some(_), Some(_)) => {
-            bail!("`wasm_eval` accepts either `wasmBase64` or `wasmPath`, not both")
-        }
-        (None, None) => bail!("`wasm_eval` requires either `wasmBase64` or `wasmPath`"),
-        _ => {}
-    }
-    let input_json = args
-        .opt_string("inputJson")
-        .unwrap_or_else(|| "{}".to_owned());
-    Ok(WasmEvalQuery {
-        wasm_base64,
-        wasm_path,
-        input_json,
     })
 }
 

@@ -13,7 +13,17 @@ pub(super) enum Change {
     ImportWorkspace(PathBuf, String),
     PiSource(tiny_core::config::PiModelsSource),
     DefaultProfile(String),
+    /// `[agent] notify_when_unfocused`.
+    NotifyWhenUnfocused(bool),
+    /// `[cli_chat]`: what the CLIs on the agent panel may do and get, written whole.
+    CliChat(tiny_core::config::CliChatConfig),
+    /// A CLI's API key, by executable: stored in the OS keychain, or forgotten (`None`).
+    CliKey(String, Option<String>),
+    /// Open the file dialog near this path; the file chosen is saved as the source.
     PickPi(PathBuf),
+    /// The file the dialog returned: a folder stands for its models.json. Saved as the
+    /// source with the checks of `PiSource`.
+    PiPicked(PathBuf),
     PreviewPi(PathBuf),
     ImportPi(PiImportPlan),
     Profile(String, AgentProfile, bool, bool),
@@ -27,6 +37,11 @@ pub(super) enum Change {
     Version(String),
     State(String, bool),
     Secret(String, bool, Option<String>),
+    /// A provider of tinyeditor's `models.json`, and a new key for the OS keychain.
+    CatalogProvider(String, tiny_core::config::CatalogProvider, Option<String>),
+    RemoveCatalogProvider(String),
+    /// `config.toml`'s API profiles into tinyeditor's `models.json`.
+    MoveToCatalog,
     /// A command's shortcut: the chord for `[keys]` (`None`: back to the default), and
     /// what to say once it is saved.
     Shortcut(String, Option<String>, String),
@@ -84,37 +99,26 @@ impl Change {
                 }),
             Self::PickPi(path) => {
                 let dir = path.ancestors().find(|dir| dir.is_dir()).unwrap_or(home);
-                pi_import = crate::shell::dialog_os::run_platform_picker(
+                if let Some(chosen) = crate::shell::dialog_os::run_platform_picker(
                     crate::app::workspace::PathPurpose::OpenFileOrFolder,
                     dir,
                     None,
-                )
-                .map(Outcome::Picked);
+                ) {
+                    return Self::PiPicked(chosen).run(home, settings);
+                }
                 Ok(String::new())
             }
-            Self::PreviewPi(path) => settings
-                .as_ref()
-                .ok_or_else(|| anyhow!("Reload personal settings first"))
-                .and_then(|settings| settings.preview_pi_import(&path))
-                .map(|plan| {
-                    pi_import = Some(Outcome::Preview(plan));
-                    String::new()
-                }),
-            Self::ImportPi(plan) => settings
-                .as_mut()
-                .ok_or_else(|| anyhow!("Reload personal settings first"))
-                .and_then(|settings| settings.apply_pi_import(plan))
-                .map(|report| {
-                    let status = format!("Imported {} Pi profiles", report.profiles.len());
-                    pi_import = Some(Outcome::Imported(report));
-                    status
-                }),
+            Self::PiPicked(_) | Self::PreviewPi(_) | Self::ImportPi(_) => {
+                self.pi_file(&mut settings, &mut pi_import)
+            }
             Self::TestServer(id, spec) => super::probe::server(home, &id, &spec),
             Self::Discover(id, spec) => model_request(home, &id, &spec, false).map(|catalog| {
-                if settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.is_pi_profile(&id))
-                {
+                // Only tinyeditor's own file takes discovered models from here.
+                if settings.as_ref().is_some_and(|settings| {
+                    settings.is_pi_profile(&id)
+                        && settings.profile_source(&id)
+                            != Some(tiny_core::config::CatalogSource::Tinyeditor)
+                }) {
                     return format!("Advertised models · {}", catalog.join(", "));
                 }
                 models = catalog;
@@ -153,6 +157,49 @@ impl Change {
         }
     }
 
+    /// The changes that read or link a chosen Pi file; what the source view shows of them
+    /// goes to `pi_import`.
+    fn pi_file(
+        self,
+        settings: &mut Option<PersonalSettings>,
+        pi_import: &mut Option<Outcome>,
+    ) -> Result<String> {
+        match self {
+            Self::PiPicked(path) => {
+                let path = picked_models_file(path);
+                *pi_import = Some(Outcome::Picked(path.clone()));
+                settings
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("Reload personal settings first"))
+                    .and_then(|settings| {
+                        let source = tiny_core::config::PiModelsSource {
+                            enabled: true,
+                            path: Some(path),
+                        };
+                        Self::PiSource(source).apply(settings)
+                    })
+            }
+            Self::PreviewPi(path) => settings
+                .as_ref()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|settings| settings.preview_pi_import(&path))
+                .map(|plan| {
+                    *pi_import = Some(Outcome::Preview(plan));
+                    String::new()
+                }),
+            Self::ImportPi(plan) => settings
+                .as_mut()
+                .ok_or_else(|| anyhow!("Reload personal settings first"))
+                .and_then(|settings| settings.apply_pi_import(plan))
+                .map(|report| {
+                    let status = format!("Imported {} Pi profiles", report.profiles.len());
+                    *pi_import = Some(Outcome::Imported(report));
+                    status
+                }),
+            _ => anyhow::bail!("Not a Pi file change"),
+        }
+    }
+
     fn apply(self, settings: &mut PersonalSettings) -> Result<String> {
         match self {
             Self::WorkspaceMcp(root) => {
@@ -171,16 +218,31 @@ impl Change {
             }
             Self::PiSource(source) => {
                 settings.set_pi_models(&source)?;
-                return Ok(settings
-                    .pi_source_error
-                    .clone()
-                    .unwrap_or_else(|| "Pi model source saved".into()));
+                // The section shows what the file linked, or why it could not.
+                return Ok(if settings.pi_source_error.is_some() {
+                    "Pi model source saved. Its file could not be loaded.".into()
+                } else {
+                    "Pi model source saved".into()
+                });
             }
             Self::Shortcut(command, chord, saved) => {
                 settings.set_shortcut(&command, chord.as_deref())?;
                 return Ok(saved);
             }
+            Self::CatalogProvider(..) | Self::RemoveCatalogProvider(_) | Self::MoveToCatalog => {
+                return super::catalog_editor::apply(self, settings);
+            }
             Self::DefaultProfile(id) => settings.set_default_profile(&id)?,
+            Self::NotifyWhenUnfocused(on) => settings.set_notify_when_unfocused(on)?,
+            Self::CliChat(cli) => settings.set_cli_chat(&cli)?,
+            Self::CliKey(executable, key) => {
+                settings.set_cli_key(&executable, key.as_deref())?;
+                return Ok(if key.is_some() {
+                    "API key stored in the OS keychain".into()
+                } else {
+                    "API key removed".into()
+                });
+            }
             Self::Profile(id, spec, default, new) => {
                 ensure!(
                     !new || !settings.config.agent.profiles.contains_key(&id),
@@ -226,6 +288,7 @@ impl Change {
             | Self::TestPrompt(..)
             | Self::Version(_)
             | Self::PickPi(_)
+            | Self::PiPicked(_)
             | Self::PreviewPi(_)
             | Self::ImportPi(_)
             | Self::Reload => {
@@ -233,6 +296,15 @@ impl Change {
             }
         }
         Ok("Personal settings saved".into())
+    }
+}
+
+/// A folder chosen with Browse… stands for the models.json inside it, as Pi's own folder does.
+pub(super) fn picked_models_file(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        path.join("models.json")
+    } else {
+        path
     }
 }
 
@@ -249,7 +321,7 @@ fn model_request(home: &Path, id: &str, spec: &AgentProfile, prompt: bool) -> Re
         return direct::discover_models(wire, base, secret.as_deref());
     }
     let request = Request {
-        options: direct::TurnOptions::default(),
+        options: direct::TurnOptions::with_reasoning(direct::Reasoning::of(spec)),
         wire,
         base_url: base.to_owned(),
         model: spec

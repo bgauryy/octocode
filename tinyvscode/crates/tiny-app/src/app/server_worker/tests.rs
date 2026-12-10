@@ -151,3 +151,23 @@ fn closing_the_queue_wakes_a_waiting_worker() {
     assert_eq!(jobs.bytes(), 0);
     assert_eq!(jobs.pop(), None);
 }
+
+#[test]
+fn revision_checkpoints_do_not_retain_superseded_document_snapshots() {
+    let jobs = Jobs::default();
+    let path = Path::new("checkpoint.rs");
+    for revision in 0..1000 {
+        jobs.push(sync(path, "latest", false));
+        jobs.push(LspJob::Revision {
+            path: path.to_owned(),
+            revision,
+        });
+    }
+    assert_eq!(jobs.bytes(), "latest".len());
+    let queued = jobs.take_all();
+    assert_eq!(queued.len(), 2);
+    assert!(matches!(
+        queued.last(),
+        Some(LspJob::Revision { revision: 999, .. })
+    ));
+}

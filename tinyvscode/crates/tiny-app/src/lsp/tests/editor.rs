@@ -101,8 +101,8 @@ fn an_open_suggestion_list_takes_its_keys_before_the_text_does() {
     editor_frame(&ctx, &mut editor, key(egui::Key::ArrowUp));
     assert_eq!(
         editor.view.lsp.selected_label(),
-        Some("beta"),
-        "Up wraps around"
+        Some("alpha"),
+        "Up stops at the first result"
     );
     // Escape closes the list and leaves the text as it was.
     editor_frame(&ctx, &mut editor, key(egui::Key::Escape));

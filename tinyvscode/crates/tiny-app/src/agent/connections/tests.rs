@@ -71,3 +71,12 @@ mod split;
 
 #[cfg(unix)]
 mod parallel;
+
+#[cfg(unix)]
+mod chat_input;
+
+#[cfg(unix)]
+mod background;
+
+#[cfg(unix)]
+mod background_more;

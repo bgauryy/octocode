@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
-    self, Color32, FontId, Id, Key, Margin, Pos2, Rect, RichText, Stroke, Ui, Vec2,
-};
+use eframe::egui::{self, Color32, FontId, Id, Key, Margin, Pos2, Rect, Stroke, Ui, Vec2};
 use tiny_core::search::Match;
 
 use super::{Asked, MIN_TYPED_CHARS, Progress, Row, SearchState, Shown, TYPING_PAUSE};
@@ -133,7 +131,7 @@ impl SearchState {
         ui.spacing_mut().item_spacing.y = design::UNIT;
         design::padded(ui, |ui| self.search_box(ui, theme, &mut asked));
         self.search_when_quiet(ui, &mut asked);
-        design::padded(ui, |ui| self.status(ui, theme));
+        design::padded(ui, |ui| self.status(ui));
         self.results_list(ui, theme, &mut asked);
         asked
     }
@@ -151,9 +149,9 @@ impl SearchState {
         }
     }
 
-    fn status(&self, ui: &mut Ui, theme: &Theme) {
+    fn status(&self, ui: &mut Ui) {
         if let Progress::Failed(problem) = &self.progress {
-            ui.colored_label(ui.visuals().error_fg_color, problem);
+            design::panel::error(ui, problem);
         }
         let line = match self.summary_line() {
             Some(line) => Some(line),
@@ -164,14 +162,7 @@ impl SearchState {
             None => None,
         };
         if let Some(line) = line {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(line)
-                        .size(design::SMALL)
-                        .color(theme.weak_text),
-                )
-                .wrap(),
-            );
+            design::panel::note(ui, &line);
         }
     }
 

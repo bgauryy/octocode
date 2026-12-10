@@ -1,10 +1,16 @@
 //! Typed personal agent profiles and external connector definitions.
 
+pub(crate) mod catalog;
+mod cli_chat;
+mod cli_keys;
 mod credentials;
 mod executable;
+mod hooks;
 mod mcp;
 mod pi_import;
 pub(crate) mod pi_source;
+mod presets;
+mod reasoning;
 mod settings;
 mod shortcuts;
 mod vault;
@@ -18,11 +24,17 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+pub use catalog::{CatalogKey, CatalogLink, CatalogMove, CatalogProvider, CatalogSource};
+pub use cli_chat::{CliAccess, CliAuth, CliChatConfig};
+pub use cli_keys::read_cli_key;
 pub use credentials::CredentialState;
 pub use executable::codex_executable;
+pub use hooks::{HookEvent, WasmHook};
 pub use mcp::{McpConfig, McpServerSpec, McpTransport};
 pub use pi_import::{PiImportNotice, PiImportPlan, PiImportReport, PiProfileSummary};
-pub use pi_source::PiModelsSource;
+pub use pi_source::{PiModelsSource, PiSourceStatus};
+pub use presets::ApiPreset;
+pub use reasoning::ReasoningLevel;
 pub use settings::PersonalSettings;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -38,10 +50,36 @@ pub enum AgentKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApiWire {
+    /// `OpenAI` Chat Completions, which `OpenAI`-compatible servers (xAI, gateways, local models)
+    /// speak.
     #[serde(rename = "openai-chat")]
     OpenAiChat,
+    /// `OpenAI` Responses, `api.openai.com`'s API for reasoning models: their reasoning carries
+    /// across tool rounds.
+    #[serde(rename = "openai-responses")]
+    OpenAiResponses,
     AnthropicMessages,
     GeminiGenerateContent,
+}
+
+impl ApiWire {
+    pub const ALL: [Self; 4] = [
+        Self::OpenAiChat,
+        Self::OpenAiResponses,
+        Self::AnthropicMessages,
+        Self::GeminiGenerateContent,
+    ];
+
+    /// The dialect's name as Settings shows it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "OpenAI Chat Completions",
+            Self::OpenAiResponses => "OpenAI Responses",
+            Self::AnthropicMessages => "Anthropic Messages",
+            Self::GeminiGenerateContent => "Gemini GenerateContent",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -62,6 +100,8 @@ pub enum AuthKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AgentProfile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<WasmHook>,
     pub kind: AgentKind,
     pub program: Option<String>,
     pub args: Vec<String>,
@@ -84,28 +124,36 @@ pub struct AgentProfile {
     /// Optional per-turn model-request circuit breaker (`1..=64`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turn_requests: Option<u32>,
+    /// Reasoning depth for every request of an API profile; unset keeps each model's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+    /// Output-token ceiling for each request of an API profile (thinking counts toward it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     /// Non-secret source identity. Only the linked personal file can supply this field.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub pi_source_id: Option<String>,
+    /// The `models.json` that linked this profile and its provider there; never read from or
+    /// written to `config.toml`.
+    #[serde(skip)]
+    pub catalog: Option<CatalogLink>,
     #[doc(hidden)]
     pub approved_executable: Option<String>,
 }
 
 impl AgentProfile {
     pub fn supports_anthropic_cache(&self) -> bool {
-        self.kind == AgentKind::Api
-            && self.wire == Some(ApiWire::AnthropicMessages)
-            && self
-                .base_url
-                .as_deref()
-                .and_then(|raw| canonical_endpoint(raw, false).ok())
-                .is_some_and(|url| {
-                    url.host_str() == Some("api.anthropic.com")
-                        && url.port_or_known_default() == Some(443)
-                })
+        self.wire == Some(ApiWire::AnthropicMessages)
+            && ApiPreset::of(self) == Some(ApiPreset::ANTHROPIC)
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !self.hooks.is_empty() && self.kind != AgentKind::Api {
+            bail!("Wasm hooks apply only to Tiny Agent API profiles");
+        }
+        for hook in &self.hooks {
+            hook.validate()?;
+        }
         if self.anthropic_cache_one_hour && !self.supports_anthropic_cache() {
             bail!("One-hour cache requires the first-party Anthropic Messages endpoint");
         }
@@ -116,13 +164,17 @@ impl AgentProfile {
         }
         if self.max_turn_input_tokens == Some(0)
             || self.max_turn_requests.is_some_and(|n| n == 0 || n > 64)
+            || self.max_output_tokens == Some(0)
         {
-            bail!("turn budget limits must be positive (and max_turn_requests <= 64)");
+            bail!("token and request limits must be positive (and max_turn_requests <= 64)");
         }
         if self.kind != AgentKind::Api
-            && (self.max_turn_input_tokens.is_some() || self.max_turn_requests.is_some())
+            && (self.max_turn_input_tokens.is_some()
+                || self.max_turn_requests.is_some()
+                || self.reasoning.is_some()
+                || self.max_output_tokens.is_some())
         {
-            bail!("turn token/request budgets apply only to API profiles");
+            bail!("turn budgets, reasoning and max_output_tokens apply only to API profiles");
         }
         let mut selected = BTreeSet::new();
         for id in &self.mcp_servers {
@@ -141,6 +193,9 @@ impl AgentProfile {
     fn validate_api(&self) -> Result<()> {
         if self.wire.is_none() {
             bail!("an API profile requires a wire dialect");
+        }
+        if self.base_url.is_none() {
+            bail!("enter the provider's API base URL (https://…)");
         }
         let endpoint = canonical_endpoint(
             self.base_url.as_deref().unwrap_or_default(),
@@ -286,6 +341,12 @@ fn valid_ref(reference: &str) -> bool {
 }
 
 fn validate_auth(auth: AuthKind, reference: Option<&str>, var: Option<&str>) -> Result<()> {
+    if auth == AuthKind::Env && !var.is_some_and(valid_env_name) {
+        bail!(
+            "enter the name of the environment variable that holds the key \
+             (letters, digits and _, not starting with a digit)"
+        );
+    }
     let valid = match auth {
         AuthKind::Env => reference.is_none() && var.is_some_and(valid_env_name),
         AuthKind::Keychain | AuthKind::Oauth => var.is_none() && reference.is_none_or(valid_ref),

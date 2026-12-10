@@ -28,6 +28,7 @@ pub(in crate::agent) fn native_reply(
             }
             json!({"candidates":[{"content":{"role":"model","parts":parts},"finishReason":"STOP"}]})
         }
+        Wire::OpenAiResponses => providers::responses::tests::reply(calls, text),
         Wire::OpenAiChat => unreachable!(),
     }
 }
@@ -155,6 +156,12 @@ fn truncated_or_blocked_batches_never_reach_the_tool_executor() {
             r["candidates"][0]["finishReason"] = json!("SAFETY");
             r
         }),
+        (Wire::OpenAiResponses, {
+            let mut r = native_reply(Wire::OpenAiResponses, &calls, "partial");
+            r["status"] = json!("incomplete");
+            r["incomplete_details"] = json!({"reason":"max_output_tokens"});
+            r
+        }),
     ] {
         assert!(wire.batch(&reply, 0).is_err());
         assert!(wire.decode(&reply).is_err());
@@ -162,6 +169,7 @@ fn truncated_or_blocked_batches_never_reach_the_tool_executor() {
             Wire::OpenAiChat => "/choices/0/finish_reason",
             Wire::AnthropicMessages { .. } => "/stop_reason",
             Wire::GeminiGenerateContent => "/candidates/0/finishReason",
+            Wire::OpenAiResponses => "/status",
         };
         *reply.pointer_mut(stop_pointer).unwrap() = Value::Null;
         assert!(wire.batch(&reply, 0).is_err());

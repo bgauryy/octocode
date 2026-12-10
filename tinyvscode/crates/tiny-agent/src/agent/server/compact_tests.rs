@@ -12,6 +12,7 @@ fn session() -> Session {
             Message::Assistant("latest answer".into()),
         ],
         pending: None,
+        last_request: None,
         external: vec![],
         permissions: std::sync::Arc::default(),
         cache_policy: crate::direct::CachePolicy::Short,
@@ -145,17 +146,11 @@ fn in_turn_projection_preserves_exact_workspace_and_active_tool_rows() {
     }
 }
 
-#[test]
-fn manual_compact_during_a_turn_is_kept_and_answered_when_the_turn_ends() {
+/// A host whose session `key` has a running turn, journaled in `dir`.
+fn busy_host(dir: &std::path::Path, key: &str) -> Host {
     use crate::direct::{binding::Binding, server::HarnessConfig};
     use std::{collections::BTreeMap, sync::Arc};
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-direct-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(scratch).unwrap();
-    let (journal, binding) =
-        Binding::prepare(&History(dir.path().to_owned()), None, || Ok(None)).unwrap();
-    let key = "direct-queued";
+    let (journal, binding) = Binding::prepare(&History(dir.to_owned()), None, || Ok(None)).unwrap();
     let mut s = session();
     s.history.push(Message::User("current task".into()));
     journal
@@ -172,11 +167,11 @@ fn manual_compact_during_a_turn_is_kept_and_answered_when_the_turn_ends() {
         queued_compact: Vec::new(),
     });
     let (tx, _rx) = std::sync::mpsc::sync_channel(1);
-    let mut host = Host {
+    Host {
         harness: Arc::new(HarnessConfig {
             default_model: "test".into(),
             models: vec!["test".into()],
-            personal_home: dir.path().to_owned(),
+            personal_home: dir.to_owned(),
             ..HarnessConfig::default()
         }),
         wire: Wire::OpenAiChat,
@@ -195,7 +190,51 @@ fn manual_compact_during_a_turn_is_kept_and_answered_when_the_turn_ends() {
         tool_requests: BTreeMap::new(),
         pinned_hot_mcp: BTreeMap::new(),
         aux_turns: BTreeMap::new(),
-    };
+    }
+}
+
+#[test]
+fn manual_compact_during_a_turn_is_kept_and_answered_when_the_turn_ends() {
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-direct-tests");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let key = "direct-queued";
+    let mut host = busy_host(dir.path(), key);
+    // A steer during the turn is queued on the turn and journaled where the model gets it.
+    assert_eq!(
+        host.steer(key, &json!({"text": "Also check docs"}))
+            .unwrap()["queued"],
+        true
+    );
+    let queued = host.sessions[key]
+        .pending
+        .as_ref()
+        .unwrap()
+        .turn
+        .0
+        .lock()
+        .unwrap()
+        .steer
+        .clone();
+    assert_eq!(queued, ["Also check docs"]);
+    host.tool_update(
+        key,
+        json!({"sessionUpdate": super::super::steer::STEERED, "text": "Also check docs"}),
+    )
+    .unwrap();
+    assert!(
+        matches!(host.sessions[key].history.last(), Some(Message::User(t)) if t == "Also check docs")
+    );
+    let busy = host
+        .rename_session(key, &json!({"title": "Mid-turn"}))
+        .unwrap_err();
+    assert_eq!(busy.to_string(), "Session has an active turn");
+    retry_now_reaches_backoffs(&mut host, key);
+    // Without a running swarm call there is no worker to stop.
+    let stop = json!({"toolCallId": "swarm-1", "workerId": "w1"});
+    let missing = host.stop_worker(key, &stop).unwrap_err().to_string();
+    assert!(missing.contains("No running swarm call"), "{missing}");
     let request = json!({"sessionId": key, "summary": "historical facts only"});
     assert!(
         host.compact_or_queue(key, &json!(9), &request)
@@ -219,5 +258,122 @@ fn manual_compact_during_a_turn_is_kept_and_answered_when_the_turn_ends() {
     );
     let (rows, pending, _) = host.journal.load(key, "/workspace").unwrap();
     assert!(!pending);
+    assert!(
+        rows.iter()
+            .any(|m| matches!(m, Message::User(t) if t == "Also check docs"))
+    );
+    let idle = host.steer(key, &json!({"text": "late"})).unwrap_err();
+    assert_eq!(idle.to_string(), "no active turn");
+    let stop = json!({"toolCallId": "swarm-1", "workerId": "w1"});
+    assert_eq!(
+        host.stop_worker(key, &stop).unwrap_err().to_string(),
+        "no active turn"
+    );
     assert!(matches!(rows.last(), Some(Message::Checkpoint { .. })));
+    rename_once_idle(&mut host, key);
+}
+
+/// A renamed chat lists under its new title; a chat this connection never loaded too.
+fn rename_once_idle(host: &mut Host, key: &str) {
+    let renamed = host
+        .rename_session(key, &json!({"title": "Queued compaction"}))
+        .unwrap();
+    assert_eq!(renamed["title"], "Queued compaction");
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let other = "direct-unloaded";
+    host.journal
+        .write(
+            other,
+            &cwd,
+            &[Message::User("first prompt".into())],
+            false,
+            "test",
+        )
+        .unwrap();
+    host.rename_session(other, &json!({"title": "Named later"}))
+        .unwrap();
+    let listed = host.journal.list(&cwd).unwrap();
+    assert!(
+        listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == other && s["title"] == "Named later"),
+        "{listed}"
+    );
+    let (rows, pending, _) = host.journal.load(key, "/workspace").unwrap();
+    assert!(!pending);
+    assert!(
+        rows.iter()
+            .any(|m| matches!(m, Message::ToolExchange { display, .. }
+        if display.iter().any(|e| e["title"] == "Queued compaction")))
+    );
+}
+
+/// Retry-now reaches a backoff of the turn or of a running subagent, else does nothing.
+fn retry_now_reaches_backoffs(host: &mut Host, key: &str) {
+    assert_eq!(host.retry_now(key)["skipped"], false);
+    let worker = std::sync::Arc::new(std::sync::Mutex::new(crate::direct::State {
+        retry: crate::direct::RetryGate {
+            pending: true,
+            now: false,
+        },
+        ..crate::direct::State::default()
+    }));
+    host.sessions[key]
+        .pending
+        .as_ref()
+        .unwrap()
+        .turn
+        .0
+        .lock()
+        .unwrap()
+        .swarm_workers = vec![std::sync::Arc::clone(&worker)];
+    assert_eq!(host.retry_now(key)["skipped"], true);
+    assert!(worker.lock().unwrap().retry.now);
+    host.sessions[key]
+        .pending
+        .as_ref()
+        .unwrap()
+        .turn
+        .0
+        .lock()
+        .unwrap()
+        .swarm_workers
+        .clear();
+}
+
+#[test]
+fn a_thinking_cut_from_the_running_turn_is_journaled() {
+    use crate::direct::context::thinking_cut;
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/tiny-direct-tests");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let key = "direct-cut";
+    let mut host = busy_host(dir.path(), key);
+    let thought = json!({"type":"thinking","thinking":"","signature":"stale"});
+    let row = json!({"role":"assistant","content":[thought, {"type":"tool_use","id":"a","name":"read","input":{}}]});
+    host.sessions
+        .get_mut(key)
+        .unwrap()
+        .history
+        .push(Message::ToolExchange {
+            rows: vec![row],
+            display: std::sync::Arc::default(),
+        });
+    let cut = json!({"blocks": [thinking_cut::block_id(&thought)]});
+    assert_eq!(host.cut_thinking(key, &cut).unwrap()["cutRows"], 1);
+    let (rows, pending, _) = host.journal.load(key, "/workspace").unwrap();
+    assert!(pending);
+    let Some(Message::ToolExchange { rows, .. }) = rows.last() else {
+        panic!("journaled exchange")
+    };
+    assert_eq!(rows[0]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["content"][0]["type"], "tool_use");
 }

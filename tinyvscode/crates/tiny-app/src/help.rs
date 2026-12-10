@@ -25,6 +25,7 @@ Opens FOLDER, a .code-workspace file, or the Welcome screen in one native window
   --install PATH       Copy the color themes of a VS Code extension (a folder or a .vsix
                        file) into the themes folder, then exit. Nothing in it is run.
   --debuggers CMD ...  Debugger packages: list | add recipe.json | install NAME
+  --lsp-health [DIR]   List each language's server and where it was found (or how to install one)
   --plugin CMD ...     Manage plugins: list, install [--dev] [--yes] <src>, uninstall
                        [--purge-data] <id>, keygen [dir], sign <dir> <key>, check <dir>
   --sandbox CMD ...    Manage isolated agent worktrees: create [--name ID] [FOLDER],

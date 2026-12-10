@@ -88,6 +88,8 @@ const BY_EXTENSION: &[(&[&str], &str)] = &[
     (&["nix"], "nix"),
     (&["ml", "mli"], "ocaml"),
     (&["jl"], "julia"),
+    (&["gleam"], "gleam"),
+    (&["elm"], "elm"),
 ];
 
 /// The known identifier of a file, by its exact name or its lowercase extension.

@@ -97,20 +97,20 @@ pub(super) fn draw_row(
 }
 
 /// A part of a row to append, and the gap before it.
-struct Span {
+pub(crate) struct Span {
     range: Range<usize>,
     gap: f32,
 }
 
 impl Span {
-    fn new(range: Range<usize>, gap: f32) -> Self {
+    pub(crate) fn new(range: Range<usize>, gap: f32) -> Self {
         Self { range, gap }
     }
 }
 
 /// Appends `row[span]` to `job` after the span's gap, in `font` and `color`, with the parts
 /// inside `marks` in `marked`.
-fn append_marked(
+pub(crate) fn append_marked(
     job: &mut LayoutJob,
     row: &str,
     span: Span,
@@ -144,7 +144,7 @@ fn append_marked(
 /// Where the words of `query` match `row`, as the ranking finds them
 /// ([`crate::editor::files::best_matches`]): each word in the name after the last `/`, else
 /// anywhere, else as letters in order. Sorted and without overlaps.
-pub(super) fn marks(query: &str, row: &str) -> Vec<Range<usize>> {
+pub(crate) fn marks(query: &str, row: &str) -> Vec<Range<usize>> {
     let name_start = row.rfind('/').map_or(0, |slash| slash + 1);
     let mut marks: Vec<Range<usize>> = Vec::new();
     for word in query.split_whitespace() {

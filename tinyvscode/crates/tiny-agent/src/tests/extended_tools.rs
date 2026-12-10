@@ -135,6 +135,7 @@ fn lsp_supports_references_and_document_symbols_with_strict_validation() {
     assert_eq!(
         win.lsp,
         Some(LspQuery {
+            refactor: crate::window::RefactorQuery::default(),
             action: LspAction::References,
             query: None,
             path: Some("src/lib.rs".to_owned()),
@@ -174,6 +175,7 @@ fn lsp_supports_references_and_document_symbols_with_strict_validation() {
     assert_eq!(
         win.lsp,
         Some(LspQuery {
+            refactor: crate::window::RefactorQuery::default(),
             action: LspAction::DocumentSymbols,
             query: None,
             path: Some("src/lib.rs".to_owned()),
@@ -286,6 +288,7 @@ fn wasm_eval_validates_mutually_exclusive_inputs_paths_defaults_and_dispatch() {
     assert_eq!(
         win.wasm,
         Some(WasmEvalQuery {
+            plugin_id: None,
             wasm_base64: None,
             wasm_path: Some("tools/calc.wasm".to_owned()),
             input_json: "{}".to_owned(),
@@ -305,6 +308,7 @@ fn wasm_eval_validates_mutually_exclusive_inputs_paths_defaults_and_dispatch() {
     assert_eq!(
         win.wasm,
         Some(WasmEvalQuery {
+            plugin_id: None,
             wasm_base64: Some("AGFzbQEAAAA=".to_owned()),
             wasm_path: None,
             input_json: "{\"n\":7}".to_owned(),
@@ -363,6 +367,7 @@ fn lsp_supports_type_def_implementation_declaration_and_inlay_hints() {
     assert_eq!(
         win.lsp,
         Some(LspQuery {
+            refactor: crate::window::RefactorQuery::default(),
             action: LspAction::InlayHints,
             query: None,
             path: Some("src/lib.rs".to_owned()),
@@ -372,3 +377,5 @@ fn lsp_supports_type_def_implementation_declaration_and_inlay_hints() {
         })
     );
 }
+
+mod refactor;

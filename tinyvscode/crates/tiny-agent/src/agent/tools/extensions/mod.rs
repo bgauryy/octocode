@@ -102,7 +102,7 @@ pub(super) fn run(
         "A matching trusted workspace is required"
     );
     ensure_active(state)?;
-    let result = skills::lookup(
+    let mut result = skills::lookup(
         Path::new(&scope.cwd),
         &scope
             .harness
@@ -113,5 +113,11 @@ pub(super) fn run(
         call.name != "list_skills",
         &call.args,
     )?;
+    if call.name != "list_skills" {
+        let (_, permission) = preview(call, scope)?;
+        if let crate::direct::permissions::PermissionScope::Skill { revision, .. } = permission {
+            result["revision"] = json!(revision);
+        }
+    }
     Ok(json!({"content":[{"type":"text","text":result.to_string()}]}))
 }

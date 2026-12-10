@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -108,7 +109,11 @@ pub(in crate::agent) fn model_turn(listener: &TcpListener, reply: &Value) -> Val
     model_response(listener, reply, "200 OK")
 }
 
-fn model_response(listener: &TcpListener, reply: &Value, status: &str) -> Value {
+pub(in crate::agent) fn model_response(
+    listener: &TcpListener,
+    reply: &Value,
+    status: &str,
+) -> Value {
     let (mut socket, _) = listener.accept().unwrap();
     let mut reader = BufReader::new(socket.try_clone().unwrap());
     let mut length = None;
@@ -185,6 +190,7 @@ fn call(id: &str, name: &str, args: &Value) -> Value {
 fn direct_tools_read_live_buffers_and_only_apply_approved_edits() {
     for wire in [
         Wire::OpenAiChat,
+        Wire::OpenAiResponses,
         Wire::AnthropicMessages {
             adaptive_thinking: false,
         },
@@ -216,6 +222,7 @@ fn run_workspace_turn(wire: Wire) {
     let pending = request(format!("http://{}/v1", model.local_addr().unwrap()), wire);
     let model = std::thread::spawn(move || match wire {
         Wire::OpenAiChat => exercise_tool_model(&model),
+        Wire::OpenAiResponses => responses_turn::exercise(&model),
         _ => native_tools::exercise_native_tool_model(&model, wire),
     });
     let (approvals, decisions) = mpsc::channel();
@@ -348,7 +355,7 @@ fn exercise_tool_model(model: &TcpListener) {
     assert_eq!(
         functions,
         [
-            "mcp", "swarm", "plan", "compact", "ask", "search", "edit", "debug", "lsp"
+            "mcp", "swarm", "plan", "compact", "ask", "search", "edit", "debug", "lsp", "open"
         ]
     );
     let expected_revision = crate::window::file_revision(b"live unsaved");
@@ -386,3 +393,7 @@ fn exercise_tool_model(model: &TcpListener) {
 mod flow_and_permissions;
 mod loop_recovery;
 pub(in crate::agent) mod native_tools;
+mod responses_turn;
+mod steer_and_retry;
+mod thinking_cut;
+mod thinking_replay;

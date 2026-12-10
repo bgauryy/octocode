@@ -284,14 +284,8 @@ impl Overlay {
             if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
-                cursor = (cursor + 1) % len;
-                self.follow = true;
-            }
-            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
-                cursor = (cursor + len - 1) % len;
-                self.follow = true;
-            }
+            self.follow |=
+                tiny_ui::list::navigate(input, len, &mut cursor, tiny_ui::list::KeyScope::Arrows);
             if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Enter) && cursor < len {
                 chosen = Some(indices[cursor]);
             }

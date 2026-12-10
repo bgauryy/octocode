@@ -89,7 +89,8 @@ pub(in crate::agent) fn body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::direct::{CachePolicy, HarnessConfig, Message, Wire, json};
+    use crate::direct::{CachePolicy, HarnessConfig, Message, Wire};
+    use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 

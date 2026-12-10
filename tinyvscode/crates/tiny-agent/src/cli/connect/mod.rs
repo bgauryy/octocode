@@ -9,7 +9,7 @@ use crate::direct::Wire;
 use crate::launch::{granted, revision, server_connector};
 
 mod stdio;
-mod terminal_mcp;
+pub(crate) mod terminal_mcp;
 
 pub fn workspace_skills(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     ensure!(
@@ -191,9 +191,11 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
         api_wire(&p)?,
         p.base_url.clone().context("Missing base URL")?,
         crate::direct::HarnessConfig {
+            hooks: p.hooks.clone(),
             anthropic_cache_one_hour: p.anthropic_cache_one_hour,
             max_turn_input_tokens: p.max_turn_input_tokens,
             max_turn_requests: p.max_turn_requests,
+            reasoning: crate::direct::Reasoning::of(&p),
             http_servers,
             default_model: p
                 .default_model
@@ -214,6 +216,7 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
 pub fn api_wire(profile: &tiny_config::AgentProfile) -> Result<Wire> {
     Ok(match profile.wire.context("Missing API dialect")? {
         ApiWire::OpenAiChat => Wire::OpenAiChat,
+        ApiWire::OpenAiResponses => Wire::OpenAiResponses,
         ApiWire::AnthropicMessages => Wire::AnthropicMessages {
             adaptive_thinking: profile.adaptive_thinking,
         },

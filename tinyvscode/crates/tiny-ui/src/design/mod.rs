@@ -7,8 +7,8 @@
 //! search results and plugin views all look like one product.
 //!
 //! The grid is 4 points. The sizes people already know from VS Code are kept, as read from
-//! its source: rows and the status bar are 22 points high (`ExplorerDelegate.ITEM_HEIGHT`,
-//! `StatusbarPart.HEIGHT`), the rail of view icons is 48 wide (`activitybarPart.ts`), and
+//! its source: rows are 22 points high (`ExplorerDelegate.ITEM_HEIGHT`),
+//! the footer adds a spacing unit above and below its controls, the rail of view icons is 48 wide (`activitybarPart.ts`), and
 //! editor tabs and view title rows are 35 high (`TAB_HEIGHT`, `PaneView` header).
 
 mod badge;
@@ -22,8 +22,12 @@ pub mod loader;
 pub mod logo;
 pub mod long_text;
 mod menu;
+mod meter;
 pub mod motion;
 mod paint;
+mod strike;
+pub use strike::paint_struck_range;
+pub mod panel;
 mod status;
 mod surface;
 mod tab;
@@ -31,32 +35,36 @@ pub mod toolbar;
 
 pub use badge::{count_badge, tag, tag_fill, tag_label};
 pub use controls::{
-    IconButton, button, chosen_fill, danger_button, pill, primary_button, segment, title_bar,
+    IconButton, button, chosen_fill, danger_button, disclosure_info, pill, primary_button, segment,
 };
 pub use keycap::keycaps;
 pub use menu::{menu_entry, menu_item, menu_separator, submenu};
+pub use meter::{METER_ALARM, METER_WARN, context_meter, meter_tone};
 pub use motion::Spring;
 pub use paint::{
     chat_mark, chevron, focus_outline, focus_ring, hover_fill, label_galley, line_color, list_row,
     list_row_draggable, one_line, padded, paint_centered, paint_left, row_text, selected_fill,
     soft_line_color, tight,
 };
+pub use panel::title_bar;
 pub use status::{
     banner, disclosure_row, elevate, meta_line, morph_pill, segmented, status_colors, status_pill,
     status_pill_width,
 };
 pub use surface::{
     card, control_backdrop, drop_target, focus_stroke, line, overlay_frame, rail_item, raised_fill,
-    soft_line,
+    soft_line, tone_rule, well,
 };
-pub use tab::{TabKind, TabOutput, tab};
+pub use tab::{TabKind, TabOutput, counted_tab, tab};
 
 use egui::{Context, FontFamily, FontId, TextStyle, Ui, Vec2};
 
 /// The spacing unit. Gaps and paddings are multiples of it.
 pub const UNIT: f32 = 4.0;
-/// The height of a list row, a small button and the status bar.
+/// The height of a list row and compact footer control.
 pub const ROW: f32 = 22.0;
+/// Bottom controls retain a full row target inside a breathing margin.
+pub const STATUS_HEIGHT: f32 = ROW + 2.0 * UNIT;
 /// The height of an editor tab, a terminal tab and the title row of a view or panel.
 pub const TAB: f32 = 35.0;
 /// The narrowest an editor or terminal tab gets.
@@ -249,15 +257,7 @@ pub fn apply(ctx: &Context, code_size: f32) {
         spacing.indent = INDENT;
         spacing.menu_margin = (1.5 * UNIT).into();
         spacing.window_margin = (3.0 * UNIT).into();
-        // Scroll bars float over the content as a thin line and widen under the pointer.
-        spacing.scroll.floating = true;
-        spacing.scroll.bar_width = SCROLL_BAR;
-        spacing.scroll.floating_allocated_width = 0.0;
-        spacing.scroll.dormant_handle_opacity = 0.0;
-        // A list, an editor or a terminal stops at its first and last row, as in VS Code:
-        // egui's default lets a trackpad pull the rows past the edge and springs them back,
-        // which moves text the views lay out by its row.
-        spacing.scroll.kinetic.rubber_band = false;
+        crate::scroll::apply_style(&mut spacing.scroll);
     });
 }
 

@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::app::msg::Msg;
 use crate::app::server_worker::{Jobs, LspJob};
 use crate::app::tabs::Tab;
+use crate::lsp::offer::PlanAction;
 
 use super::{ServerId, server_key};
 
@@ -61,8 +62,8 @@ impl App {
         None
     }
 
-    /// Reads the stored choice for a key with no `[lsp]` entry, off the UI thread, with the
-    /// offer planned there; asked once per key in a window.
+    /// Reads the stored choice for a key with no `[lsp]` entry, off the UI thread; else uses an
+    /// installed server, or plans an offer to install one. Asked once per key in a window.
     fn resolve_key(&mut self, key: String, path: &Path) {
         if self.lsp.unserved.contains(&key) || !self.lsp.resolving.insert(key.clone()) {
             return;
@@ -73,11 +74,27 @@ impl App {
         let ctx = crate::lsp::offer::find_context(&self.root, &self.home, true);
         self.spawn(
             move || match store.as_ref().and_then(|store| store.server_choice(&key)) {
-                Some(command) => Msg::LspChosen { key, command },
+                Some(command) => Msg::LspChosen {
+                    key,
+                    command,
+                    found: None,
+                },
                 None if ask => {
-                    let offer = crate::lsp::offer::plan_file(&catalog, &ctx, &path, |_| false)
-                        .map(Box::new);
-                    Msg::LspFileOffer { key, offer }
+                    let offer = crate::lsp::offer::plan_file(&catalog, &ctx, &path, |_| false);
+                    // An installed server starts without asking; it is found again on each
+                    // launch (cheaply, from the discovery caches), never stored as a choice.
+                    if let Some(PlanAction::Use { found }) = offer.as_ref().map(|plan| &plan.action)
+                    {
+                        return Msg::LspChosen {
+                            key,
+                            command: found.command_line(),
+                            found: Some(found.how.label()),
+                        };
+                    }
+                    Msg::LspFileOffer {
+                        key,
+                        offer: offer.map(Box::new),
+                    }
                 }
                 None => Msg::LspFileOffer { key, offer: None },
             },
@@ -98,6 +115,7 @@ impl App {
             .map(|(path, name, _)| (path, name))
             .collect();
         let command = server.command();
+        let events = self.server_event_handler(generation);
         self.spawn(move || {
             let report: tiny_core::lsp::OnDiagnostics =
                 Box::new(move |path, version, diagnostics| {
@@ -110,7 +128,13 @@ impl App {
                     });
                     ctx.request_repaint();
                 });
-            let result = tiny_core::lsp::Server::start_roots(&command, &root, &folders, report);
+            let result = tiny_core::lsp::Server::start_roots_with_events(
+                &command,
+                &root,
+                &folders,
+                report,
+                Some(events),
+            );
             Msg::LspStarted {
                 server,
                 generation,
@@ -130,6 +154,12 @@ impl App {
             text: text.to_owned(),
             saved,
         });
+        if let Some(ed) = super::super::tabs::editor_ref(&self.tabs, path) {
+            jobs.push(LspJob::Revision {
+                path: path.to_owned(),
+                revision: ed.revision,
+            });
+        }
         self.lsp.sent(path, server);
         self.lsp_attach(path);
     }
@@ -152,6 +182,12 @@ impl App {
             fallback_text,
             saved,
         });
+        if let Some(ed) = super::super::tabs::editor_ref(&self.tabs, path) {
+            jobs.push(LspJob::Revision {
+                path: path.to_owned(),
+                revision: ed.revision,
+            });
+        }
         self.lsp.sent(path, server);
         self.lsp_attach(path);
     }
@@ -166,6 +202,12 @@ impl App {
             text,
             saved,
         });
+        if let Some(ed) = super::super::tabs::editor_ref(&self.tabs, path) {
+            jobs.push(LspJob::Revision {
+                path: path.to_owned(),
+                revision: ed.revision,
+            });
+        }
         self.lsp.sent(path, server);
         self.lsp_attach(path);
     }
@@ -209,6 +251,7 @@ impl App {
 
     /// Tells the server a file was sent to that it is no longer open.
     pub(in crate::app) fn lsp_close(&mut self, path: &Path) {
+        self.lsp.synced.remove(path);
         if let Some(server) = self.lsp.closed(path)
             && let Some(running) = self.lsp.running.get(&server)
         {
@@ -306,6 +349,7 @@ impl App {
         let Some(running) = self.lsp.running.remove(server) else {
             return false;
         };
+        self.clear_server_events(running.generation);
         let documents: Vec<PathBuf> = self
             .lsp
             .documents

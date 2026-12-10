@@ -361,7 +361,14 @@ pub(super) fn unknown_keys_notice(unknown: &[String]) -> Option<String> {
 }
 
 pub(super) fn read_config(home: &Path, problems: &mut Vec<String>) -> (Config, ConfigFile) {
-    let mut config_file = ConfigFile::new(home);
+    read_config_from(ConfigFile::new(home), problems)
+}
+
+/// [`read_config`] from a config file already set up, such as a test's without Pi.
+pub(super) fn read_config_from(
+    mut config_file: ConfigFile,
+    problems: &mut Vec<String>,
+) -> (Config, ConfigFile) {
     let config = match config_file.poll() {
         Some(Ok((config, unknown))) => {
             problems.extend(unknown_keys_notice(&unknown));

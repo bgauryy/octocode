@@ -173,16 +173,19 @@ impl App {
         use tiny_ui::{design, icons};
 
         let lsp = self.file_lsp_status(path);
+        let origin = self
+            .file_lsp_origin(path)
+            .map_or_else(String::new, |found| format!(" · {found}"));
         let (label, tip, summary) = match &lsp {
             FileLspStatus::Running(srv) => (
                 format!("{} {lang}", icons::ACTIVE_DOT),
-                format!("{lang} — Language server running ({srv}). Click for LSP options."),
-                format!("{} {srv} (running)", icons::ACTIVE_DOT),
+                format!("{lang} — Language server running ({srv}{origin}). Click for LSP options."),
+                format!("{} {srv} (running){origin}", icons::ACTIVE_DOT),
             ),
             FileLspStatus::Starting(srv) => (
                 format!("◌ {lang}"),
-                format!("{lang} — Starting language server ({srv})…"),
-                format!("◌ Starting {srv}…"),
+                format!("{lang} — Starting language server ({srv}{origin})…"),
+                format!("◌ Starting {srv}…{origin}"),
             ),
             FileLspStatus::Failed(srv) => (
                 format!("{} {lang}", icons::WARNING),

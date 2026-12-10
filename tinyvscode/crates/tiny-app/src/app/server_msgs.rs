@@ -46,12 +46,14 @@ impl App {
         result: Result<tiny_core::lsp::Server>,
     ) {
         if self.lsp.starting.get(&server) != Some(&generation) {
+            self.clear_server_events(generation);
             return;
         }
         self.lsp.starting.remove(&server);
         let started = match result {
             Ok(started) => started,
             Err(err) => {
+                self.clear_server_events(generation);
                 if let Some(queued) = self.lsp.pending_headless.remove(&server) {
                     let msg = format!("language server {server} failed to start: {err:#}");
                     for job in queued {
@@ -60,9 +62,17 @@ impl App {
                         }
                     }
                 }
-                // Reported once; started again only by a restart or a new choice.
+                // Reported once; started again only by a restart or a new choice. The
+                // catalog's note says what the server needs (TypeScript 5 beside it, …).
+                let note = crate::lsp::offer::start_failure_note(
+                    &self.lsp_offers.catalog(),
+                    &server.command(),
+                );
                 self.lsp.failed.insert(server);
-                return self.fail(err);
+                return self.fail(match note {
+                    Some(note) => anyhow::anyhow!("{err:#}\n{note}"),
+                    None => err,
+                });
             }
         };
         let jobs = Jobs::default();
@@ -87,6 +97,7 @@ impl App {
         let capabilities = Arc::new(started.capabilities().clone());
         spawn_lsp_worker(
             started,
+            generation,
             jobs.clone(),
             self.lsp_offers.catalog(),
             self.tx.clone(),
@@ -119,9 +130,11 @@ impl App {
         }
         for job in queued_headless {
             if let LspJob::Headless {
-                ref path, action, ..
+                ref path,
+                ref query,
+                ..
             } = job
-                && action != tiny_core::agent::window::LspAction::Symbols
+                && query.action != tiny_core::agent::window::LspAction::Symbols
             {
                 self.lsp.sent(path, server.clone());
             }
@@ -187,12 +200,12 @@ impl App {
     pub(super) fn on_lsp_event(&mut self, path: PathBuf, event: crate::lsp::Event) {
         match event {
             crate::lsp::Event::Ask(request) => {
-                let pending_deltas = self
+                let (pending_deltas, revision) = self
                     .tabs
                     .iter_mut()
                     .find_map(|tab| match tab {
                         Tab::Editor(ed) if ed.path == path && !ed.pending_deltas.is_empty() => {
-                            Some(ed.take_lsp_deltas())
+                            Some((ed.take_lsp_deltas(), ed.revision))
                         }
                         _ => None,
                     })
@@ -209,6 +222,10 @@ impl App {
                             deltas: pending_deltas,
                             fallback_text: None,
                             saved: false,
+                        });
+                        running.jobs.push(LspJob::Revision {
+                            path: path.clone(),
+                            revision,
                         });
                     }
                     running.jobs.push(LspJob::Ask { path, request });
@@ -245,8 +262,17 @@ impl App {
     }
 
     /// A key's stored choice was read: its open files go to that server.
-    pub(super) fn on_lsp_chosen(&mut self, key: String, command: String) {
+    pub(super) fn on_lsp_chosen(
+        &mut self,
+        key: String,
+        command: String,
+        found: Option<&'static str>,
+    ) {
         self.lsp.resolving.remove(&key);
+        match found {
+            Some(found) => self.lsp.found.insert(key.clone(), found),
+            None => self.lsp.found.remove(&key),
+        };
         self.lsp.chosen.insert(key, command);
         self.reconcile_lsp();
     }

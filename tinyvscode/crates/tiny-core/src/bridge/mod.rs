@@ -7,7 +7,9 @@ pub mod fs_access;
 pub mod listen;
 pub mod locks;
 pub mod lsp_queries;
+mod lsp_refactor;
 pub mod lsp_tools;
+pub mod ocr;
 pub mod roots;
 
 use std::path::PathBuf;

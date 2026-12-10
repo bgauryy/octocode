@@ -24,6 +24,7 @@ fn script() -> Smoke {
         pictures: crate::shell::smoke::burst::Pictures::from_env(&|_| None),
         input: std::collections::VecDeque::default(),
         last_input_frame: None,
+        isolated_input: false,
         probe: None,
         probe_nonce: 0,
         probe_sent: None,
@@ -101,4 +102,29 @@ fn typing_waits_for_the_focused_composer_and_finishes_before_submit_or_capture()
     assert!(matches!(smoke.tick(&ctx), SmokeStep::Wait));
     smoke.acted_at = Instant::now().checked_sub(STEP * 3);
     assert!(matches!(smoke.tick(&ctx), SmokeStep::Picture));
+}
+
+#[test]
+fn isolated_audits_deliver_synthetic_input_without_taking_native_focus() {
+    let ctx = Context::default();
+    let mut smoke = script();
+    smoke.isolated_input = true;
+    smoke.queue_input(&ctx, "click-at:20,20").unwrap().unwrap();
+    let mut input = RawInput {
+        focused: false,
+        ..RawInput::default()
+    };
+    smoke.inject(&ctx, &mut input);
+    assert!(
+        !input.events.is_empty(),
+        "isolated screenshots must exercise clicks"
+    );
+    assert!(input.focused, "egui must accept the synthetic frame");
+    let mut hidden = script();
+    hidden.isolated_input = true;
+    hidden.queue_input(&ctx, "click-at:20,20").unwrap().unwrap();
+    input.events.clear();
+    input.viewports.get_mut(&ViewportId::ROOT).unwrap().occluded = Some(true);
+    hidden.inject(&ctx, &mut input);
+    assert!(input.events.is_empty(), "hidden windows still wait");
 }

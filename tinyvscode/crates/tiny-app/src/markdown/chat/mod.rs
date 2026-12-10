@@ -8,7 +8,7 @@ use tiny_core::fs::roots::{ResolvedPath, WorkspaceRoots};
 mod links;
 pub(crate) use links::link_widgets;
 mod pictures;
-pub(crate) use pictures::{Picture, Thumbnail};
+pub(crate) use pictures::Picture;
 
 #[derive(Clone)]
 pub(crate) enum Folder {

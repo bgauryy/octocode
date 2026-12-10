@@ -27,7 +27,9 @@ mod scripted;
 #[cfg(not(any(test, feature = "scripted")))]
 #[path = "scripted_off.rs"]
 mod scripted;
+mod server_events;
 mod server_msgs;
+mod server_navigation;
 mod server_worker;
 pub(crate) mod servers;
 mod session;
@@ -226,6 +228,7 @@ pub struct App {
     opening_paths: BTreeMap<PathBuf, (Option<u32>, bool)>,
     /// The files of the restored session in their saved order, to put their tabs back in it.
     restore_order: Vec<Option<PathBuf>>,
+    restore_editors: BTreeMap<PathBuf, tiny_core::config::EditorCheckpoint>,
     /// The language servers: by identity (one process per command), with the server each
     /// open document was sent to.
     lsp: servers::Servers,

@@ -16,12 +16,13 @@ use super::{
 use crate::{LocalStream, tools};
 
 pub(super) const MAX_PARALLEL: usize = 4;
-const READS: &[&str] = &["read", "search", "context", "lsp", "diagnostics"];
+const READS: &[&str] = &["read", "search", "context", "lsp", "diagnostics", "ocr"];
 const POLL: Duration = Duration::from_millis(50);
 
 /// Whether a routed call is an editor read that may run beside the others of its batch.
 pub(super) fn parallel_safe(routed: &ToolCall<'_>, scope: &ToolScope) -> bool {
     scope.socket.is_some()
+        && !super::hooks::matches(scope, routed.name)
         && READS.contains(&routed.name)
         && tools::find(routed.name).is_some_and(|spec| spec.read_only)
 }

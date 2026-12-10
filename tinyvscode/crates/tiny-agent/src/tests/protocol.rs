@@ -67,7 +67,12 @@ fn tools_list_exposes_all_registered_tools_with_schemas_and_annotations() {
     let reply = session.answer(&req.to_string(), &mut win).unwrap();
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let expected: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+    // A window that offers no host-dependent tool lists every other built-in.
+    let expected: Vec<&str> = TOOLS
+        .iter()
+        .filter(|t| !t.host_offered)
+        .map(|t| t.name)
+        .collect();
     assert!(expected.contains(&"debug"));
     assert!(expected.contains(&"ask"));
     assert!(expected.contains(&"a2a"));

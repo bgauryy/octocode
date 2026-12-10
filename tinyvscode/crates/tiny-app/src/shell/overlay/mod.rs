@@ -20,6 +20,7 @@ mod row;
 mod tests;
 
 pub use prompt::NameFor;
+pub(crate) use row::{Span, append_marked, marks};
 
 /// Rows shown at once. The list is a view of the best matches; typing narrows it.
 const VISIBLE_ROWS: usize = 40;

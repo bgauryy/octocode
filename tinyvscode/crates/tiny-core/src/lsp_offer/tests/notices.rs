@@ -74,43 +74,43 @@ fn a_file_offer_names_its_installer_and_its_never_key() {
 #[test]
 fn plugin_servers_join_the_catalog_offers_come_from() {
     let mut offers = LspOffers::new(Path::new("/nowhere"), no_wake());
-    let gleam: toml::Table = toml::from_str(
-        "name = \"gleam\"\nlanguages = [\"gleam\"]\ncommand = \"gleam lsp\"\nruntime = \"none\"\n[[install]]\nkind = \"brew\"\nformula = \"gleam\"\n",
+    let ols: toml::Table = toml::from_str(
+        "name = \"ols\"\nlanguages = [\"odin\"]\ncommand = \"ols\"\nruntime = \"none\"\n[[install]]\nkind = \"brew\"\nformula = \"ols\"\n",
     )
     .unwrap();
     let bad: toml::Table = toml::from_str("name = \"bad\"\nlanguages = [\"x\"]\n").unwrap();
-    let servers = vec![("lang-gleam".to_owned(), gleam), ("broken".to_owned(), bad)];
+    let servers = vec![("lang-odin".to_owned(), ols), ("broken".to_owned(), bad)];
     let problems = offers.set_plugin_servers(servers.clone());
     assert!(
         problems.len() == 1 && problems[0].starts_with("broken"),
         "{problems:?}"
     );
     let catalog = offers.catalog();
-    assert_eq!(catalog.servers_for("gleam")[0].name, "gleam");
+    assert_eq!(catalog.servers_for("odin")[0].name, "ols");
     assert!(offers.set_plugin_servers(servers).is_empty());
     assert!(
         Arc::ptr_eq(&offers.catalog(), &catalog),
         "a reload builds nothing"
     );
-    let Effect::Choose { servers, .. } = &offers.clicked("k", "lsp.choose:gleam")[0] else {
+    let Effect::Choose { servers, .. } = &offers.clicked("k", "lsp.choose:odin")[0] else {
         panic!()
     };
-    assert_eq!(servers, &["gleam".to_owned()]);
+    assert_eq!(servers, &["ols".to_owned()]);
 
     // A plan made from this catalog outlives it: it owns its server entry.
-    let gleam = catalog.server("gleam").unwrap();
+    let ols = catalog.server("ols").unwrap();
     offers.project_offer(Vec::new(), |_| false);
     let toast = offers
         .file_offer(
             offer(
-                &["gleam"],
-                &["gleam"],
+                &["odin"],
+                &["odin"],
                 OfferAction::Use {
-                    server: gleam,
-                    found: found("/g/gleam"),
+                    server: ols,
+                    found: found("/o/ols"),
                 },
             ),
-            "gleam",
+            "odin",
         )
         .expect("the project's plan is in and does not cover the key");
     let plugin_catalog = Arc::downgrade(&catalog);
@@ -120,13 +120,13 @@ fn plugin_servers_join_the_catalog_offers_come_from() {
         plugin_catalog.upgrade().is_none(),
         "the replaced catalog is freed, not leaked"
     );
-    assert!(offers.catalog().server("gleam").is_none());
+    assert!(offers.catalog().server("ols").is_none());
     assert_eq!(
-        offers.clicked(&toast.key, "lsp.use:gleam"),
+        offers.clicked(&toast.key, "lsp.use:ols"),
         [Effect::Use {
-            server: "gleam".into(),
-            keys: vec!["gleam".into()],
-            command: "/g/gleam".into()
+            server: "ols".into(),
+            keys: vec!["odin".into()],
+            command: "/o/ols".into()
         }]
     );
 }

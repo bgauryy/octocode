@@ -66,7 +66,11 @@ impl App {
         let Some(attachment) = self.agent.pending_context.take() else {
             return;
         };
-        if self.restricted || self.context_path(&attachment.path).is_err() {
+        let outside = attachment
+            .path
+            .as_deref()
+            .is_some_and(|path| self.context_path(path).is_err());
+        if self.restricted || outside {
             self.notify(
                 "Trust the source folder before attaching this context",
                 true,

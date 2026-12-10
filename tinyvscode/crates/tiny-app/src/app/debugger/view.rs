@@ -20,7 +20,11 @@ impl App {
         debug.poll();
         if debug.thread.is_none() {
             debug.followed_frame = None;
-        } else if let Some(frame) = debug.frames.first() {
+        } else if let Some(frame) = debug
+            .frames
+            .iter()
+            .find(|frame| frame["id"].as_i64() == debug.inspected_frame)
+        {
             let key = (
                 debug.session_id,
                 debug.epoch,
@@ -48,7 +52,11 @@ impl App {
             } else {
                 self.debug_start_button(ui, &mut debug);
             }
-            ui.label(egui::RichText::new(&debug.status).small().weak());
+            let status = debug.pause_reason.as_ref().map_or_else(
+                || debug.status.clone(),
+                |reason| format!("{} · {reason}", debug.status),
+            );
+            design::panel::note(ui, &status);
             if design::button(ui, "Debug Console").clicked() {
                 self.actions.push(Action::ShowDebugConsole);
             }
@@ -75,7 +83,7 @@ impl App {
                             tiny_ui::scroll::vertical()
                                 .id_salt("debug-stack")
                                 .max_height(ui.available_height() * 0.5)
-                                .show(ui, |ui| debug.stack_ui(ui, &mut self.actions));
+                                .show(ui, |ui| debug.stack_ui(ui));
                         });
                     egui::CollapsingHeader::new("BREAKPOINTS")
                         .default_open(true)
@@ -91,9 +99,7 @@ impl App {
         self.bottom_view = BottomView::DebugConsole;
     }
     pub(crate) fn debug_console(&mut self, ui: &mut egui::Ui) {
-        let debug = std::mem::take(&mut self.ui_state.debugger);
-        design::padded(ui, |ui| debug.output_ui(ui));
-        self.ui_state.debugger = debug;
+        design::padded(ui, |ui| self.ui_state.debugger.output_ui(ui));
     }
     pub(crate) fn debug_start_or_continue(&mut self) {
         self.open_debug_sidebar();
@@ -202,7 +208,10 @@ impl App {
             if lines.is_empty() {
                 continue;
             }
-            let name = path.strip_prefix(&self.root).unwrap_or(path);
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
             for (index, line) in lines.iter().enumerate() {
                 let point = debug.verified.get(path).and_then(|p| p.get(index));
                 let state = match point.and_then(|p| p["verified"].as_bool()) {
@@ -212,7 +221,8 @@ impl App {
                 };
                 ui.horizontal(|ui| {
                     if ui
-                        .selectable_label(false, format!("{}:{line}", name.display()))
+                        .add(egui::Button::selectable(false, format!("{name}:{line}")).truncate())
+                        .on_hover_text(path.display().to_string())
                         .clicked()
                     {
                         self.actions.push(Action::OpenFileAt(path.clone(), *line));
@@ -240,18 +250,20 @@ impl Debugger {
         self.state
             .start(root, trusted, Arc::new(move || ctx.request_repaint()));
     }
-    fn stack_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn stack_ui(&mut self, ui: &mut egui::Ui) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         if self.frames.is_empty() {
-            ui.weak("Pause at a breakpoint to inspect stack frames and variables.");
+            design::panel::note(
+                ui,
+                "Pause at a breakpoint to inspect stack frames and variables.",
+            );
         }
 
         let mut selected = None;
         for frame in &self.frames {
             if ui
                 .selectable_label(
-                    self.followed_frame
-                        .is_some_and(|(_, _, id)| Some(id) == frame["id"].as_i64()),
+                    self.inspected_frame == frame["id"].as_i64(),
                     format!(
                         "{} · {}:{}",
                         frame["name"].as_str().unwrap_or("Frame"),
@@ -266,27 +278,16 @@ impl Debugger {
                 .clicked()
             {
                 selected = frame["id"].as_i64();
-                if let (Some(path), Some(line)) =
-                    (frame["source"]["path"].as_str(), frame["line"].as_u64())
-                    && let Ok(line) = u32::try_from(line)
-                {
-                    actions.push(Action::OpenFileAt(path.into(), line));
-                }
             }
         }
         if let Some(id) = selected {
             self.inspect_frame(id);
-            self.followed_frame = self
-                .frames
-                .first()
-                .and_then(|f| f["id"].as_i64())
-                .map(|first| (self.session_id, self.epoch, first));
         }
     }
     fn variables_ui(&mut self, ui: &mut egui::Ui) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         if self.scopes.is_empty() {
-            ui.weak("Variables appear when execution pauses.");
+            design::panel::note(ui, "Variables appear when execution pauses.");
         }
         let mut requests = Vec::new();
         for (index, scope) in self.scopes.iter().enumerate() {
@@ -310,7 +311,7 @@ impl Debugger {
     }
     fn output_ui(&self, ui: &mut egui::Ui) {
         if self.output.is_empty() {
-            ui.weak("Debuggee output appears here when the program runs.");
+            design::panel::note(ui, "Debuggee output appears here when the program runs.");
         }
         ui.label(format!(
             "Output ({} older entries discarded)",
@@ -347,7 +348,7 @@ fn variable_children(
         return;
     }
     let Some(values) = children.get(&reference) else {
-        ui.label("Loading…");
+        design::panel::loading(ui, "Loading…");
         if !requests.contains(&reference) {
             requests.push(reference);
         }

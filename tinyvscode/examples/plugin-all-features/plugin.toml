@@ -1,0 +1,280 @@
+# Manifest v1 executable acceptance fixture: Feature Lab.
+# Exercises Left Rail + Right Panel + Bottom Panel `ViewNode` widgets, 2 Footer status items,
+# context/status/panel menus, CSP-sandboxed HTML form, revision-checked `editor.apply_edit`,
+# inline diagnostics, global + workspace `storage.*`, `config.get`, paginated `fs.list`,
+# `terminal.propose`, all 16 named `[[on]]` events, and read-only + mutating MCP agent tools.
+manifest_version = 1
+id = "all-features"
+name = "Feature Lab"
+version = "1.0.0"
+description = "Full-surface UX, scoped storage, revision-safe editor stamps, live 16-event inspector, CSP form, and MCP workspace tools."
+author = "tinyeditor"
+homepage = "https://github.com/bgauryy/tiny-editor"
+icon = "icon.png"
+form = "pages/settings.html"
+
+permissions = [
+  "read:workspace",
+  "write:editor",
+  "diagnostics",
+  "storage",
+  "ui",
+  "events",
+  "agent",
+  "terminal",
+  "net:http",
+]
+
+host_permissions = ["http://127.0.0.1:18765/*"]
+
+[[trigger]]
+kind = "startup"
+
+[[trigger]]
+kind = "view"
+values = ["all-features.rail", "all-features.inspector", "all-features.events"]
+
+[[trigger]]
+kind = "agent_tool"
+values = ["inspect_workspace", "record_note"]
+
+[[command]]
+id = "all-features.stamp_header"
+title = "Feature Lab: Stamp Header Comment"
+
+[[command]]
+id = "all-features.clear_diagnostics"
+title = "Feature Lab: Clear Diagnostics"
+
+[[command]]
+id = "all-features.open_form"
+title = "Feature Lab: Open Preferences Form…"
+
+[[command]]
+id = "all-features.propose_check"
+title = "Feature Lab: Propose Workspace Check"
+
+[[keybinding]]
+command = "all-features.stamp_header"
+key = "Cmd/Ctrl+Alt+H"
+when = "editor"
+
+[[view]]
+id = "all-features.rail"
+title = "Feature Lab"
+placement = "rail"
+icon = "🧭"
+
+[[view]]
+id = "all-features.inspector"
+title = "Feature Lab UX"
+placement = "right"
+icon = "🧭"
+
+[[view]]
+id = "all-features.events"
+title = "Plugin Events"
+placement = "bottom"
+icon = "⚡"
+
+[[status]]
+id = "all-features.status_left"
+title = "Feature Lab"
+align = "left"
+priority = 30
+tooltip = "Feature Lab quick actions"
+click = { kind = "menu", menu = "all-features.footer" }
+
+[[status]]
+id = "all-features.status_right"
+title = "Feature Lab Prefs"
+align = "right"
+priority = 35
+tooltip = "Open Feature Lab CSP HTML Preferences"
+click = { kind = "open_form" }
+
+[[menu]]
+where = "status"
+target = "all-features.footer"
+command = "all-features.stamp_header"
+
+[[menu]]
+where = "status"
+target = "all-features.footer"
+command = "all-features.clear_diagnostics"
+
+[[menu]]
+where = "panel"
+target = "all-features.inspector"
+command = "all-features.open_form"
+
+[[menu]]
+where = "editor"
+command = "all-features.stamp_header"
+result = "notice"
+
+[[menu]]
+where = "file"
+command = "all-features.propose_check"
+
+[[on]]
+event = "file:opened"
+
+[[on]]
+event = "file:saved"
+
+[[on]]
+event = "file:closed"
+
+[[on]]
+event = "file:created"
+
+[[on]]
+event = "file:renamed"
+
+[[on]]
+event = "file:deleted"
+
+[[on]]
+event = "editor:active-changed"
+
+[[on]]
+event = "editor:selection-changed"
+
+[[on]]
+event = "git:status-changed"
+
+[[on]]
+event = "git:committed"
+
+[[on]]
+event = "git:branch-switched"
+
+[[on]]
+event = "action:invoked"
+
+[[on]]
+event = "ui:notification"
+
+[[on]]
+event = "ui:view-action"
+
+[[on]]
+event = "ui:form-submitted"
+
+[[on]]
+event = "agent:tool-called"
+
+[agent.context]
+summary = "Feature Lab Suite inspects workspace files, git branch, scoped notes, preferences, and live editor/git/UI event counts."
+
+[[agent.tool]]
+name = "inspect_workspace"
+description = "Return workspace file count, git branch, active editor, saved note, preferences, and observed event counts."
+read_only = true
+input_schema = { type = "object", properties = { prefix = { type = "string", description = "Optional path prefix filter for fs.list" } }, additionalProperties = false }
+
+[[agent.tool]]
+name = "record_note"
+description = "Save a workspace-scoped note in PLUGIN_KV and refresh Feature Lab UI panels."
+read_only = false
+input_schema = { type = "object", properties = { note = { type = "string", description = "Workspace note text to persist" } }, required = ["note"], additionalProperties = false }
+
+[[view]]
+id = "all-features.side"
+title = "Feature Lab Side"
+placement = "side"
+icon = "🧪"
+
+[[command]]
+id = "all-features.probe"
+title = "Feature Lab: Exercise Host APIs"
+
+[[command]]
+id = "all-features.show"
+title = "Feature Lab: Show Inspector"
+
+[[trigger]]
+kind = "command"
+values = ["all-features.probe", "all-features.show"]
+
+[[trigger]]
+kind = "language"
+values = ["afdemo"]
+
+[[trigger]]
+kind = "file_glob"
+values = ["*.afdemo"]
+
+[[language]]
+extensions = ["afdemo"]
+line_comments = ["#"]
+block_comment = ["/*", "*/"]
+quotes = ['"']
+keywords = ["feature", "enabled", "image"]
+brackets = [["(", ")"], ["[", "]"], ["{", "}"]]
+
+[[snippet]]
+extensions = ["afdemo"]
+prefix = "feature"
+body = "feature ${1:name} { enabled = ${2:true} }$0"
+description = "Feature Lab declaration"
+
+[[server]]
+name = "feature-lab-python"
+languages = ["py"]
+command = "pylsp"
+runtime = "python"
+[[server.install]]
+kind = "uv"
+package = "python-lsp-server"
+bin = "pylsp"
+
+[[adapter]]
+name = "feature-lab-debugpy"
+languages = ["py"]
+command = "python3 -m debugpy.adapter"
+
+[[menu]]
+where = "folder"
+command = "all-features.show"
+
+[[menu]]
+where = "tab"
+command = "all-features.show"
+
+[[menu]]
+where = "change"
+command = "all-features.show"
+
+[[menu]]
+where = "search"
+command = "all-features.show"
+
+[[menu]]
+where = "terminal"
+command = "all-features.show"
+
+[[menu]]
+where = "plugin_row"
+command = "all-features.show"
+
+[[command]]
+id = "all-features.copy_sample"
+title = "Feature Lab: Copy Sample"
+
+[[command]]
+id = "all-features.replace_selection"
+title = "Feature Lab: Replace Selection with Sample"
+
+[[menu]]
+where = "editor"
+command = "all-features.copy_sample"
+result = "copy"
+
+[[menu]]
+where = "editor"
+command = "all-features.replace_selection"
+extensions = ["afdemo"]
+selection = true
+result = "replace"

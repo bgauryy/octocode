@@ -31,7 +31,7 @@ fn imports_compatible_model_groups_with_origin_scoped_env_references() {
         }
     });
     let result = plan(&document, &BTreeMap::new()).unwrap();
-    assert_eq!(result.report.profiles.len(), 3);
+    assert_eq!(result.report.profiles.len(), 4);
     let gateway = &result.profiles["pi-gateway"];
     assert_eq!(gateway.models, ["first", "second"]);
     assert_eq!(gateway.default_model.as_deref(), Some("first"));
@@ -49,6 +49,10 @@ fn imports_compatible_model_groups_with_origin_scoped_env_references() {
     assert_eq!(gemini.auth, AuthKind::Keychain);
     assert!(gemini.credential_ref.is_none());
     assert!(gemini.api_key_env.is_none());
+    let responses = &result.profiles["pi-gateway-4"];
+    assert_eq!(responses.wire, Some(ApiWire::OpenAiResponses));
+    assert_eq!(responses.models, ["responses-only"]);
+    assert_eq!(responses.api_key_env, gateway.api_key_env);
     assert!(
         result
             .profiles
@@ -57,7 +61,7 @@ fn imports_compatible_model_groups_with_origin_scoped_env_references() {
     );
     let notices = &result.report.notices;
     assert!(
-        notices
+        !notices
             .iter()
             .any(|notice| notice.skipped && notice.model_number == Some(5))
     );

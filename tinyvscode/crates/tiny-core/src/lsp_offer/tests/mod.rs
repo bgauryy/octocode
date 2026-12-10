@@ -170,3 +170,50 @@ fn the_project_offer_groups_servers_and_maps_clicks() {
             .is_none()
     );
 }
+
+#[test]
+fn an_installed_server_is_used_without_an_offer_and_a_missing_one_is_offered() {
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/lsp-auto");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gopls = bin.join(if cfg!(windows) { "gopls.exe" } else { "gopls" });
+    std::fs::write(&gopls, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gopls, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ctx = FindContext::new(dir.path().join("servers"), bin.clone().into_os_string());
+    let catalog = Catalog::embedded();
+
+    let command = auto_command_for_file(catalog, &ctx, Path::new("main.go")).unwrap();
+    assert!(command.contains("gopls"), "{command}");
+
+    let files = [PathBuf::from("main.go"), PathBuf::from("lib.lua")];
+    let plans = plan_project(catalog, &ctx, &files, |_| false);
+    assert!(
+        plans
+            .iter()
+            .all(|p| !matches!(p.action, PlanAction::Use { .. })),
+        "an installed server needs no offer"
+    );
+    assert!(
+        plans.iter().any(|p| p.languages.iter().any(|l| l == "lua")),
+        "a language with no installed server is still offered: {plans:?}"
+    );
+}
+
+#[test]
+fn a_failed_start_names_what_the_catalog_says_the_server_needs() {
+    let catalog = Catalog::embedded();
+    let note = |command: &str| start_failure_note(catalog, command);
+    let ts = note("/h/.npm-global/bin/typescript-language-server --stdio").unwrap();
+    assert!(ts.contains("TypeScript 5"), "{ts}");
+    let windows = note("'C:\\Users\\u\\AppData\\Roaming\\npm\\typescript-language-server.cmd' --stdio");
+    assert_eq!(windows.as_deref(), Some(ts.as_str()), "the .cmd shim is the same server");
+    let gem = note("env GEM_PATH=/h/gems /h/gems/bin/ruby-lsp").unwrap();
+    assert!(gem.contains("Ruby"), "{gem}");
+    assert_eq!(note("my-own-server --stdio"), None);
+}

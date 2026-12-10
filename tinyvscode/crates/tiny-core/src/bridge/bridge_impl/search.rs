@@ -75,7 +75,7 @@ impl Bridge {
             match_case: query.match_case,
             whole_word: query.whole_word,
             regex: query.regex,
-            exclude_globs: roots.exclude_globs.clone(),
+            exclude_globs: query.engine_globs(&roots.exclude_globs)?,
         };
 
         let targets: Vec<(String, PathBuf)> = match query.path.as_deref() {

@@ -1,10 +1,49 @@
 //! Commit checkpoints under the session writer lock and keep a failed commit out of memory.
 use super::{Host, Message, RpcError, Session, emit, rpc};
-use crate::direct::{Wire, compact, history::History};
+use crate::direct::{Wire, compact, context::thinking_cut, history::History};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 impl Host {
+    /// From the running turn: journals the thinking blocks it dropped from its request (a change
+    /// since the last request, or a refused replay), so later turns replay exactly what it sent.
+    pub(super) fn cut_thinking(&mut self, sid: &str, p: &Value) -> Result<Value> {
+        let cut: std::collections::BTreeSet<String> = p["blocks"]
+            .as_array()
+            .context("Expected `blocks`")?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let session = self.sessions.get_mut(sid).context("Unknown session")?;
+        ensure!(
+            session.pending.as_ref().is_some_and(|turn| !turn.cancelled),
+            "Turn cancelled"
+        );
+        let mut previous = Vec::new();
+        for (at, message) in session.history.iter_mut().enumerate() {
+            if let Message::ToolExchange { rows, .. } = message {
+                let mut kept = rows.clone();
+                if thinking_cut::strip_ids(&mut kept, &cut) > 0 {
+                    previous.push((at, std::mem::replace(rows, kept)));
+                }
+            }
+        }
+        if !previous.is_empty()
+            && let Err(error) =
+                self.journal
+                    .write_turn(sid, &session.cwd, &session.history, &session.model)
+        {
+            for (at, rows) in previous {
+                if let Message::ToolExchange { rows: cut_rows, .. } = &mut session.history[at] {
+                    *cut_rows = rows;
+                }
+            }
+            return Err(error.context("Could not save the thinking cut"));
+        }
+        Ok(json!({"sessionId": sid, "cutRows": previous.len()}))
+    }
+
     pub(super) fn compact(&mut self, sid: &str, p: &Value, active: bool) -> Result<Value> {
         self.binding.check()?;
         let summary = compact::params(p, self.secret.as_deref().map(String::as_str))?;
@@ -113,7 +152,7 @@ impl Session {
             };
         }
         let summary = match crate::direct::plan::unfinished_summary(&self.history) {
-            Some(plan_note) if !summary.contains("Active plan steps:") => {
+            Some(plan_note) => {
                 format!("{summary}\n{plan_note}")
             }
             _ => summary.to_owned(),
@@ -216,3 +255,7 @@ impl Session {
 #[cfg(test)]
 #[path = "compact_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "compact_plan_tests.rs"]
+mod plan_tests;

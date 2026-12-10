@@ -62,8 +62,13 @@ fn parallel_chats_keep_approvals_drafts_and_output_isolated_even_with_equal_remo
     pump(&mut app, |a| !a.agent.acp.pending.is_empty());
     let first = app.agent.acp.connection_id;
     app.agent.acp.draft = "A draft".into();
+    app.agent.acp.browser.open = Some(false);
     app.start_new_acp_session();
     pump(&mut app, |a| a.agent.acp.session_id.is_some());
+    assert!(
+        !app.sessions_open(800.0),
+        "new chats retain the history layout"
+    );
     let second = app.agent.acp.connection_id;
     assert_ne!(first, second);
     assert!(app.agent.acp.pending.is_empty());
@@ -78,7 +83,12 @@ fn parallel_chats_keep_approvals_drafts_and_output_isolated_even_with_equal_remo
     );
     app.send_acp_prompt("hold");
     pump(&mut app, |a| !a.agent.acp.pending.is_empty());
+    app.agent.acp.browser.open = Some(true);
     app.restore_parallel_chat(first);
+    assert!(
+        app.sessions_open(800.0),
+        "switching retains the visible history"
+    );
     assert_eq!(app.agent.acp.draft, "A draft");
     assert_eq!(app.agent.acp.pending.len(), 1);
     assert_eq!(app.agent.acp.phase, AcpPhase::Busy);
@@ -112,4 +122,50 @@ fn parallel_chats_keep_approvals_drafts_and_output_isolated_even_with_equal_remo
             .any(|e| matches!(e, ChatEntry::Agent {text,..} if text.contains("approved A")))
     );
     assert!(app.agent.acp.pending.is_empty());
+}
+
+#[test]
+fn disconnected_session_actions_preserve_the_unsent_draft() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    app.agent.acp.draft = "Unsent message".into();
+    app.start_new_acp_session();
+    assert_eq!(app.agent.acp.draft, "Unsent message");
+    app.switch_acp_session("saved");
+    assert_eq!(app.agent.acp.draft, "Unsent message");
+    assert_eq!(app.agent.acp.phase, AcpPhase::Idle);
+}
+
+#[test]
+fn reopening_the_workspace_resumes_the_selected_chat_after_parked_chats_settle() {
+    let (_home, _repo, mut app) = fixture();
+    app.agent.acp.connection_id = app.agent.connections.next_generation();
+    let first = app.agent.acp.connection_id;
+    let other = app.agent.connections.next_generation();
+    let key = app.agent_session_key();
+    let store = app.store.clone().unwrap();
+    app.on_acp_event(AcpEvent::SessionReady {
+        session_id: "selected".into(),
+    });
+    let mut parked = AcpSession::default();
+    parked.connection_id = other;
+    parked.phase = AcpPhase::LoadingSaved;
+    parked.session_id = Some("background".into());
+    app.agent
+        .connections
+        .parked_chats
+        .insert((key.clone(), other), parked);
+    app.route_acp_event(
+        other,
+        AcpEvent::SessionReady {
+            session_id: "background".into(),
+        },
+    );
+    assert_eq!(store.choice(&key).unwrap().as_deref(), Some("selected"));
+    app.restore_parallel_chat(other);
+    assert_eq!(store.choice(&key).unwrap().as_deref(), Some("background"));
+    app.switch_acp_session("selected");
+    assert_eq!(app.agent.acp.connection_id, first);
+    assert_eq!(store.choice(&key).unwrap().as_deref(), Some("selected"));
 }

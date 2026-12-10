@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, Galley, Pos2, Rangef, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Galley, Pos2, Rangef, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use super::{GLYPH_STROKE, ROW, motion};
 use crate::theme::mix;
@@ -41,14 +41,20 @@ pub fn wait_arc_in(ui: &Ui, rect: Rect, color: Color32) {
         time.rem_euclid(1.0) as f32 * std::f32::consts::TAU
     });
     let radius = side * 0.365;
-    let points = (0..=12_u8)
-        .map(|i| {
-            let angle = phase + f32::from(i) * std::f32::consts::TAU / 16.0;
+    // A tapered trail makes the direction legible without pulsing the whole row.
+    // More segments keep a small arc smooth at Retina scale.
+    for segment in 0..32_u8 {
+        let start = f32::from(segment) / 32.0;
+        let end = f32::from(segment + 1) / 32.0;
+        let point = |fraction: f32| {
+            let angle = phase + fraction * std::f32::consts::TAU * 0.75;
             rect.center() + Vec2::angled(angle) * radius
-        })
-        .collect();
-    ui.painter()
-        .add(Shape::line(points, Stroke::new(GLYPH_STROKE, color)));
+        };
+        ui.painter().line_segment(
+            [point(start), point(end)],
+            Stroke::new(GLYPH_STROKE, color.gamma_multiply(0.25 + 0.75 * end)),
+        );
+    }
 }
 
 /// Three dots that ripple while a reply streams. They keep a row's height whether or not
@@ -233,7 +239,7 @@ mod tests {
                 let rect = Rect::from_min_size(pos2(20.0, 20.0), galley.size());
                 text_sweep(ui, rect.min, &galley, rect, (ink, Color32::WHITE), true);
                 ui.painter().for_each_shape(|shape| {
-                    if matches!(shape.shape, Shape::Text(_)) {
+                    if matches!(shape.shape, egui::Shape::Text(_)) {
                         clips.push(shape.clip_rect);
                     }
                 });
@@ -276,7 +282,7 @@ mod tests {
                     );
                     text_sweep(ui, rect.min, &galley, rect, (ink, Color32::WHITE), moving);
                     ui.painter().for_each_shape(|shape| {
-                        if matches!(shape.shape, Shape::Text(_)) {
+                        if matches!(shape.shape, egui::Shape::Text(_)) {
                             cuts.push((shape.clip_rect, glyphs));
                         }
                     });

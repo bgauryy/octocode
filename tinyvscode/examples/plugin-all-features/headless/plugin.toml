@@ -1,0 +1,22 @@
+manifest_version = 1
+id = "feature-lab-headless"
+name = "Feature Lab Headless"
+version = "1.0.0"
+description = "Tool-only version of Feature Lab: workspace inspection and scoped notes."
+permissions = ["read:workspace", "storage", "agent"]
+
+[[trigger]]
+kind = "agent_tool"
+values = ["inspect_workspace", "record_note"]
+
+[[agent.tool]]
+name = "inspect_workspace"
+description = "Inspect workspace files and the saved note."
+read_only = true
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+
+[[agent.tool]]
+name = "record_note"
+description = "Save a workspace-scoped note."
+read_only = false
+input_schema = { type = "object", properties = { note = { type = "string" } }, required = ["note"], additionalProperties = false }

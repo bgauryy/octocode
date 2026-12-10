@@ -1,6 +1,7 @@
 mod approval;
 pub(super) mod display;
 mod models;
+mod output;
 mod usage;
 use super::sessions::{Sessions, ThreadLock, replay};
 use crate::rpc;
@@ -27,6 +28,7 @@ struct Turn {
     remote: Option<String>,
     cancel: bool,
     usage: usage::Meter,
+    output: output::ToolStreams,
 }
 struct Bound {
     last_usage: Option<usage::Totals>,
@@ -100,7 +102,7 @@ impl Bridge {
             self.initialized = true;
             return Ok(reply(
                 id,
-                json!({"protocolVersion":1,"agentInfo":{"name":"Codex (API key)","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}},"authMethods":[]}),
+                json!({"protocolVersion":1,"agentInfo":{"name":"Codex (API key)","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"promptCapabilities":{"image":true},"loadSession":true,"sessionCapabilities":{"list":{}}},"authMethods":[]}),
             ));
         }
         if !self.initialized {
@@ -127,6 +129,7 @@ impl Bridge {
                         remote: None,
                         cancel: false,
                         usage: usage::Meter::new(self.threads[thread].last_usage),
+                        output: output::ToolStreams::default(),
                     },
                 );
                 let mut params = json!({"threadId":thread,"input":input});
@@ -361,7 +364,11 @@ impl Bridge {
                     && p["turnId"] == remote
                     && (method.starts_with("item/") || method == "turn/plan/updated") =>
             {
-                display::live(method, p, &self.secret)
+                self.turns
+                    .get_mut(thread)
+                    .expect("matching turn")
+                    .output
+                    .project(method, p, &self.secret)
                     .map_or_else(Vec::new, |update| vec![display::notify(thread, &update)])
             }
             "thread/tokenUsage/updated" if p["turnId"] == remote => {

@@ -158,7 +158,7 @@ pub(crate) fn locations_of(result: &Value) -> Vec<Location> {
         .collect()
 }
 
-pub(crate) fn workspace_edit_of(value: &Value) -> Option<WorkspaceEdit> {
+pub fn workspace_edit_of(value: &Value) -> Option<WorkspaceEdit> {
     if value.is_null() {
         return None;
     }

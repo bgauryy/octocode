@@ -8,11 +8,22 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent provider error facts can coexist in one response"
+)]
 #[derive(Debug, Default)]
-pub(super) struct HttpStatus {
+pub(in crate::agent::providers) struct HttpStatus {
     pub status: u16,
+    /// The provider's `x-should-retry` answer, when it gives one.
+    pub should_retry: Option<bool>,
+    /// The account's balance or quota is spent: repeating the request fails the same way.
+    pub out_of_credit: bool,
     pub stream_unsupported: bool,
     pub cache_param_unsupported: bool,
+    /// The provider refused a reasoning field (`reasoning_effort`, `output_config.effort`,
+    /// Gemini `thinkingConfig`) that this model or server does not take.
+    pub reasoning_param_unsupported: bool,
     /// The provider refused the request because the conversation exceeds its context window.
     pub context_overflow: bool,
     pub retry_after_ms: Option<u64>,
@@ -43,6 +54,7 @@ struct WireHeaders {
     status: u16,
     sse: bool,
     retry_after_ms: Option<u64>,
+    should_retry: Option<bool>,
     rate_limit: ProviderRateLimit,
 }
 
@@ -109,9 +121,12 @@ pub(super) fn exchange<T>(
                 status: hdrs.status,
                 stream_unsupported: refusal.is_some_and(rejected_stream),
                 cache_param_unsupported: refusal.is_some_and(rejected_cache_param),
+                reasoning_param_unsupported: refusal.is_some_and(rejected_reasoning_param),
                 context_overflow: hdrs.status == 413
                     || (matches!(hdrs.status, 400 | 422) && refusal.is_some_and(rejected_context)),
                 retry_after_ms: hdrs.retry_after_ms,
+                should_retry: hdrs.should_retry,
+                out_of_credit: err_body.as_ref().is_some_and(spent_credit),
                 detail: err_body.as_ref().and_then(error_detail),
             }
             .into());
@@ -178,6 +193,12 @@ fn record_header(out: &mut WireHeaders, name: &str, val: &str) {
             .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
     } else if name.eq_ignore_ascii_case("retry-after-ms") {
         out.retry_after_ms = val.parse::<u64>().ok();
+    } else if name.eq_ignore_ascii_case("x-should-retry") {
+        out.should_retry = match val.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
     } else if name.eq_ignore_ascii_case("retry-after") {
         out.retry_after_ms = val.parse::<u64>().ok().map(|s| s.saturating_mul(1_000));
     } else if name.eq_ignore_ascii_case("x-ratelimit-remaining-requests")
@@ -242,6 +263,16 @@ fn rejected_stream(body: &Value) -> bool {
     rejected_field(body, &["stream", "stream_options"])
 }
 
+/// A refusal that repeats until someone pays: `OpenAI` `insufficient_quota`,
+/// `credit_balance_exhausted` or a spend limit, Anthropic's `billing_error`.
+fn spent_credit(body: &Value) -> bool {
+    let error = &body["error"];
+    let code = error["code"].as_str().unwrap_or_default();
+    matches!(code, "insufficient_quota" | "credit_balance_exhausted")
+        || code.ends_with("spend_limit_exceeded")
+        || error["type"] == "billing_error"
+}
+
 fn rejected_cache_param(body: &Value) -> bool {
     rejected_field(
         body,
@@ -252,6 +283,24 @@ fn rejected_cache_param(body: &Value) -> bool {
             "cache_control",
         ],
     )
+}
+
+/// `OpenAI`-compatible servers without `reasoning_effort`, Anthropic models without `effort`,
+/// Gemini models that refuse a `thinkingConfig` (`thinking_level`, `thinking_budget`), and
+/// Responses refusing `reasoning.*` or the encrypted reasoning it was asked to `include` (named
+/// only by `param`: "include" is too common a word to find in a message).
+fn rejected_reasoning_param(body: &Value) -> bool {
+    body["error"]["param"] == "include"
+        || rejected_field(
+            body,
+            &[
+                "reasoning_effort",
+                "output_config",
+                "effort",
+                "thinking",
+                "reasoning",
+            ],
+        )
 }
 
 fn rejected_field(body: &Value, fields: &[&str]) -> bool {

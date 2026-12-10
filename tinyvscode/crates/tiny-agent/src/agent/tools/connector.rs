@@ -149,6 +149,16 @@ impl ToolScope {
             )?;
             external.register_editor(&list)?;
             external.discover_workspace(std::path::Path::new(&self.cwd), &mut self.update)?;
+        } else if self.socket.is_some() {
+            // A restricted workspace still reads files, so it keeps read-only built-ins such as
+            // `ocr`; plugin and workspace MCP tools stay out.
+            let list = connector_request(
+                self,
+                connector,
+                ("tools/list", &json!({}), Some(SETUP_REPLY_BOUND)),
+                state,
+            )?;
+            external.register_editor_offered(&list);
         }
         Ok(external)
     }

@@ -11,7 +11,7 @@ fn prompt_bubbles_fit_content_and_wrap_at_both_chat_widths() {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 350.))),
                 ..RawInput::default()
             },
-            |ui| user_turn(ui, prompt, Color32::WHITE),
+            |ui| user::show(ui, prompt, Color32::WHITE),
         );
         let bubble = output
             .shapes
@@ -70,7 +70,7 @@ fn reply_cue_is_quiet_for_permission_tool_and_stop_states() {
     }
     let tool_index = slot.entries.len();
     slot.push_entry(ChatEntry::Tool(ToolUpdate {
-        metadata: Default::default(),
+        metadata: tiny_core::agent::acp::ToolMetadata::default(),
         id: "read".into(),
         title: "Read example".into(),
         outcome: Outcome::Running,
@@ -78,6 +78,8 @@ fn reply_cue_is_quiet_for_permission_tool_and_stop_states() {
         has_diff: false,
         request: None,
         output: None,
+        diffs: Vec::new(),
+        workers: None,
     }));
     assert!(!streaming_reply_is_current(slot.entries, busy));
     slot.append_markdown("I have a result.", false);

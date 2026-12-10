@@ -3,6 +3,11 @@
 use super::{CHUNK_MAX_BYTES, CHUNK_SPLIT_BYTES, Chunk, GROUP_WIDTH, GroupSum, PieceBuffer};
 
 impl PieceBuffer {
+    #[cfg(test)]
+    pub(crate) fn has_cached_snapshot(&self) -> bool {
+        self.snapshot.get().is_some()
+    }
+
     /// Computes minimal `(start_byte..end_byte)` in `self` that changed to produce `new_text`
     /// and applies it in place, returning `Some(EditDelta)` when bytes differed.
     pub fn sync_from_text(&mut self, new_text: &str) -> Option<tiny_lsp::EditDelta> {
@@ -111,7 +116,37 @@ impl PieceBuffer {
         matched
     }
 
+    pub(super) fn refresh_groups(&mut self, groups: std::ops::RangeInclusive<usize>) {
+        #[cfg(test)]
+        {
+            self.summary_chunks = 0;
+        }
+        for index in groups {
+            let start = index * GROUP_WIDTH;
+            let end = (start + GROUP_WIDTH).min(self.chunks.len());
+            let old = self.groups[index];
+            let mut updated = GroupSum::default();
+            for chunk in &self.chunks[start..end] {
+                updated.bytes += chunk.bytes();
+                updated.chars += chunk.chars;
+                updated.lines += chunk.lines;
+            }
+            self.total_bytes = self.total_bytes - old.bytes + updated.bytes;
+            self.total_chars = self.total_chars - old.chars + updated.chars;
+            self.total_lines_breaks = self.total_lines_breaks - old.lines + updated.lines;
+            self.groups[index] = updated;
+            #[cfg(test)]
+            {
+                self.summary_chunks += end - start;
+            }
+        }
+    }
+
     pub(super) fn rebuild_sums(&mut self) {
+        #[cfg(test)]
+        {
+            self.summary_chunks = self.chunks.len();
+        }
         self.groups.clear();
         self.total_bytes = 0;
         self.total_chars = 0;
@@ -233,5 +268,29 @@ mod tests {
             buf.char_to_position(total),
             tiny_lsp::position_of(&sample, total)
         );
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    #[test]
+    fn stable_edit_refreshes_one_group_and_matches_full_rebuild() {
+        let text = "abc🦀\n".repeat(100_000);
+        let mut buf = PieceBuffer::from_text(&text);
+        let at = text.len() / 2;
+        buf.replace_bytes(at..at + 1, "z");
+        assert!(buf.summary_chunks <= GROUP_WIDTH);
+        let actual = buf.snapshot();
+        let oracle = PieceBuffer::from_text(&actual);
+        assert_eq!(buf.len_bytes(), oracle.len_bytes());
+        assert_eq!(buf.len_chars(), oracle.len_chars());
+        assert_eq!(buf.len_lines(), oracle.len_lines());
+        for line in [0, 1, 50_000, 99_999] {
+            assert_eq!(
+                buf.line_start_offsets(line),
+                oracle.line_start_offsets(line)
+            );
+        }
     }
 }

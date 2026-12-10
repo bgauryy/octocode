@@ -8,6 +8,7 @@ use tiny_ui::design::{self, loader};
 
 /// The side of the arc beside a status: the height of its text's capitals and a little more.
 const ARC: f32 = 13.0;
+const STOPPING_RESPONSE: &str = "Stopping response…";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Indicator {
@@ -17,7 +18,7 @@ enum Indicator {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Activity<'a> {
-    text: &'a str,
+    text: std::borrow::Cow<'a, str>,
     indicator: Indicator,
 }
 
@@ -32,14 +33,14 @@ pub(super) fn current(
         AcpPhase::LoadingSaved => "Opening conversation…",
         AcpPhase::Configuring => "Updating session…",
         AcpPhase::Compacting => "Compacting conversation…",
-        AcpPhase::Cancelling => "Stopping response…",
+        AcpPhase::Cancelling => STOPPING_RESPONSE,
         AcpPhase::Busy => "",
         // Authentication controls already provide the status and next action.
         AcpPhase::NeedsAuthentication | AcpPhase::Authenticating | AcpPhase::Idle => return None,
     };
     if !transition.is_empty() {
         return Some(Activity {
-            text: transition,
+            text: transition.into(),
             indicator: Indicator::WaitArc,
         });
     }
@@ -49,7 +50,7 @@ pub(super) fn current(
             tiny_core::agent::acp::PromptKind::Permission => "Waiting for approval",
         };
         return Some(Activity {
-            text,
+            text: text.into(),
             indicator: Indicator::Still,
         });
     }
@@ -59,31 +60,57 @@ pub(super) fn current(
     }
     if entries.last().and_then(ChatEntry::role) == Some(Role::Thought) {
         return Some(Activity {
-            text: "Thinking…",
+            text: "Thinking…".into(),
             indicator: Indicator::WaitArc,
         });
     }
+    // A running tool shows its own row in the transcript; the status says only the phase.
     let running = entries
         .iter()
         .rev()
         .take_while(|row| row.role() != Some(Role::User))
-        .find_map(|row| match row {
-            ChatEntry::Tool(tool) if tool.outcome == Outcome::Running && !tool.title.is_empty() => {
-                Some(tool.title.as_str())
-            }
-            _ => None,
-        });
-    let (text, indicator) = match running {
-        Some(tool) => (tool, Indicator::Still),
-        None if entries.last().and_then(ChatEntry::role) == Some(Role::Agent) => {
-            ("Responding…", Indicator::Still)
-        }
-        None => ("Thinking…", Indicator::WaitArc),
+        .any(|row| matches!(row, ChatEntry::Tool(tool) if tool.outcome == Outcome::Running));
+    let (text, indicator) = if running {
+        (WORKING, Indicator::Still)
+    } else if entries.last().and_then(ChatEntry::role) == Some(Role::Agent) {
+        ("Responding…", Indicator::Still)
+    } else {
+        ("Thinking…", Indicator::WaitArc)
     };
-    Some(Activity { text, indicator })
+    Some(Activity {
+        text: text.into(),
+        indicator,
+    })
+}
+
+const WORKING: &str = "Working";
+
+/// `42s`, `3m 05s`, `1h 02m`.
+fn elapsed_label(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
 }
 
 impl Activity<'_> {
+    /// The working phase with how long the turn has run: `Working · 42s`.
+    pub(super) fn with_elapsed(mut self, elapsed: Option<std::time::Duration>) -> Self {
+        if self.text == WORKING
+            && let Some(elapsed) = elapsed
+        {
+            self.text = format!("{WORKING} · {}", elapsed_label(elapsed)).into();
+        }
+        self
+    }
+
+    /// Whether the status counts time and wants a frame each second.
+    pub(super) fn ticks(&self) -> bool {
+        self.text.starts_with(WORKING)
+    }
+
     pub(super) fn show(&self, ui: &mut Ui, base: Color32, highlight: Color32) {
         if self.indicator == Indicator::WaitArc {
             ui.horizontal(|ui| {
@@ -96,21 +123,32 @@ impl Activity<'_> {
     }
 
     fn label(&self, ui: &mut Ui, base: Color32, _highlight: Color32) {
-        let label = Label::new(
-            RichText::new(self.text)
-                .size(design::STATUS_TEXT)
-                .color(base),
-        )
-        .selectable(false)
-        .truncate();
+        let caption = if self.text == STOPPING_RESPONSE {
+            "Stopping…"
+        } else {
+            self.text.as_ref()
+        };
+        let label = Label::new(RichText::new(caption).size(design::STATUS_TEXT).color(base))
+            .selectable(false)
+            .truncate();
         let (pos, galley, response) = label.layout_in_ui(ui);
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), self.text));
+        response.widget_info(|| {
+            WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), self.text.as_ref())
+        });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_live(egui::accesskit::Live::Polite);
         });
+        // Centered on the row it sits in, like the meter and Send, and clipped only at the
+        // row's edges so a descender is never cut.
+        let row = ui.max_rect();
+        let pos = egui::pos2(pos.x, row.center().y - galley.size().y / 2.0);
+        let clip = egui::Rect::from_x_y_ranges(response.rect.x_range(), row.y_range());
         ui.painter()
-            .with_clip_rect(response.rect)
+            .with_clip_rect(clip.intersect(ui.clip_rect()))
             .galley(pos, galley, base);
+        if caption != self.text {
+            response.on_hover_text(self.text.as_ref());
+        }
     }
 }
 
@@ -121,7 +159,7 @@ mod tests {
 
     fn tool(outcome: Outcome) -> ChatEntry {
         ChatEntry::Tool(ToolUpdate {
-            metadata: Default::default(),
+            metadata: tiny_core::agent::acp::ToolMetadata::default(),
             id: "call".into(),
             title: "Search workspace symbols".into(),
             outcome,
@@ -129,6 +167,8 @@ mod tests {
             has_diff: false,
             request: None,
             output: None,
+            diffs: Vec::new(),
+            workers: None,
         })
     }
 
@@ -151,9 +191,37 @@ mod tests {
         let (_, status) = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some(activity.text) || n.value() == Some(activity.text))
+            .find(|(_, n)| {
+                n.label() == Some(activity.text.as_ref())
+                    || n.value() == Some(activity.text.as_ref())
+            })
             .unwrap();
         assert_eq!(status.live(), Some(egui::accesskit::Live::Polite));
+    }
+
+    #[test]
+    fn stopping_uses_a_short_caption_and_announces_the_complete_status() {
+        let ctx = tiny_ui::typeface::test_context();
+        ctx.enable_accesskit();
+        let activity = current(AcpPhase::Cancelling, None, &[], false).unwrap();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            activity.show(ui, Color32::GRAY, Color32::WHITE);
+        });
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Stopping…")
+        }));
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(STOPPING_RESPONSE)
+                    || node.value() == Some(STOPPING_RESPONSE),)
+        );
+        output.drop_without_applying_deltas();
     }
 
     #[test]
@@ -169,7 +237,10 @@ mod tests {
         let active = [tool(Outcome::Running)];
         let activity = current(AcpPhase::Busy, None, &active, false).unwrap();
         assert_eq!(activity.indicator, Indicator::Still);
-        assert_eq!(activity.text, "Search workspace symbols");
+        assert_eq!(activity.text, "Working", "the tool's own row names it");
+        let timed = activity.with_elapsed(Some(std::time::Duration::from_secs(185)));
+        assert_eq!(timed.text, "Working · 3m 05s");
+        assert!(timed.ticks());
         assert_eq!(
             current(
                 AcpPhase::Busy,
@@ -178,7 +249,7 @@ mod tests {
                 false
             ),
             Some(Activity {
-                text: "Waiting for approval",
+                text: "Waiting for approval".into(),
                 indicator: Indicator::Still,
             })
         );
@@ -190,7 +261,7 @@ mod tests {
                 false
             ),
             Some(Activity {
-                text: "Waiting for your answer",
+                text: "Waiting for your answer".into(),
                 indicator: Indicator::Still,
             })
         );
@@ -231,7 +302,7 @@ mod tests {
             assert_eq!(
                 current(phase, None, &active, false),
                 Some(Activity {
-                    text: label,
+                    text: label.into(),
                     indicator
                 })
             );

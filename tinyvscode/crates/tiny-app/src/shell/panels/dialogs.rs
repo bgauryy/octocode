@@ -2,6 +2,9 @@
 //! running a plugin's command, closing a busy terminal, and unsaved edits; and [`ask`], the
 //! one dialog they all use.
 
+mod unsaved;
+mod workspace;
+
 use eframe::egui::{self, Align, Context, Key, Layout, RichText, Ui};
 
 use crate::app::{Action, App, Tab, Unsaved};
@@ -9,7 +12,13 @@ use crate::scm::diff::DiffAction;
 use tiny_ui::design;
 
 /// Answers that destroy work: drawn as danger buttons, and the dialog starts on Cancel.
-const DESTRUCTIVE: [&str; 4] = ["Discard", "Delete", "Revert", "Kill and close"];
+const DESTRUCTIVE: [&str; 5] = [
+    "Discard",
+    "Delete",
+    "Revert",
+    "Kill and close",
+    "Stop and close",
+];
 
 /// A question in a dialog over the window: a title, whatever `body` draws, and one button per
 /// label, at the bottom right. The first label is the answer the question is about and is
@@ -88,6 +97,8 @@ pub(super) fn ask(
 
 impl App {
     pub(crate) fn dialogs(&mut self, ctx: &Context) {
+        self.exit_checkpoint_dialog(ctx);
+        self.workspace_close_dialog(ctx);
         self.discard_dialog(ctx);
         self.delete_dialog(ctx);
         self.patch_dialog(ctx);
@@ -304,86 +315,6 @@ impl App {
                 let count = self.tabs.iter().filter(|tab| dirty(tab)).count();
                 format!("Save the changes to {count} open file(s) before closing?")
             }
-        }
-    }
-
-    /// Asks what to do with unsaved edits before a tab or the window closes.
-    fn unsaved_dialog(&mut self, ctx: &Context) {
-        // Tabs with unsaved edits that "Close Others" or "Close All" left: one question each.
-        if self.unsaved.is_none()
-            && let Some(path) = self.close_queue.pop()
-        {
-            self.unsaved = Some(Unsaved::Tab(path));
-        }
-        let Some(unsaved) = self.unsaved.clone() else {
-            return;
-        };
-        // The tab is found by its file each frame: tabs can close while the question is open.
-        let asked_tab = match &unsaved {
-            Unsaved::Tab(path) => {
-                let found = crate::app::editor_index(&self.tabs, path);
-                if found.is_none() {
-                    self.unsaved = None;
-                    return;
-                }
-                found
-            }
-            Unsaved::Quit => None,
-        };
-        // With saving on, the question comes only for edits a save could not write: it says
-        // why, and Save tries again, writing over a change made on disk.
-        let failed: Vec<String> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| asked_tab.is_none_or(|asked| asked == *index))
-            .filter_map(|(_, tab)| match tab {
-                Tab::Editor(editor) if editor.dirty => editor.save_error.clone(),
-                _ => None,
-            })
-            .collect();
-        let question = self.unsaved_question(&unsaved, &failed);
-        let buttons = ["Save", "Don't save", "Cancel"];
-        let answer = ask(ctx, &self.theme, &question, &buttons, |ui| {
-            for why in &failed {
-                ui.label(why.as_str());
-            }
-            if failed.is_empty() {
-                ui.label("Your edits are lost if you do not save them.");
-            } else {
-                ui.label(
-                    "Save writes your edits, also over a change made on disk; Don't save \
-                     leaves the file on disk as it is and your edits are lost.",
-                );
-            }
-        });
-        let Some(button) = answer else { return };
-        self.unsaved = None;
-        if button == 2 {
-            return;
-        }
-        if button == 0 {
-            let targets = match asked_tab {
-                Some(index) => index..index + 1,
-                None => 0..self.tabs.len(),
-            };
-            for index in targets {
-                // The user chose to save: also over a change made on disk.
-                if let Some(Tab::Editor(editor)) = self.tabs.get_mut(index)
-                    && editor.dirty
-                    && let Err(err) = editor.keep_mine()
-                {
-                    // Nothing closes while a file could not be saved.
-                    return self.fail(err);
-                }
-            }
-            self.actions.push(Action::Refresh);
-        }
-        if let Some(index) = asked_tab {
-            self.close_tab(index);
-        } else {
-            self.quitting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }

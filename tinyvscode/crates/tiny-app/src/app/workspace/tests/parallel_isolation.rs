@@ -375,6 +375,14 @@ fn parking_and_closing_workspaces_trims_caches_coalesces_acp_chunks_and_frees_eg
     // Park ws_a again and close it from the warm pool: egui TextEditState must be freed!
     app.switch_workspace(WorkspaceSpec::SingleFolder(ws_b));
     app.close_parked_workspace(&key_a);
+    assert_eq!(
+        app.ui_state.workspace_close.as_deref(),
+        Some(key_a.as_str())
+    );
+    app.ui_state.workspace_close = None;
+    app.checkpoint_and_close_workspace(&key_a, false);
+    crate::app::workspace::persistence::wait(&app.home);
+    app.poll_workspace_close();
     assert!(
         TextEditState::load(&app.ctx, text_id).is_none(),
         "closing or evicting a parked workspace must purge egui TextEditState"

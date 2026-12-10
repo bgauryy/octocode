@@ -1,10 +1,10 @@
 # Features and workflows
 
-Editing, workspaces, Git, search, terminals, language servers, previews, and `config.toml`.
+Editing, workspaces, Git, search, debugging, terminals, language servers, previews, agent chat, hooks, plugins and settings. See the [workbench layout](WORKBENCH.md) and [keyboard shortcuts](../Keys.md) for navigation. Integration availability and live-test coverage are separate: consult the [feature audit](FEATURE_AUDIT.md) and [debugger validation](DEBUGGER_VALIDATION.md) for tested environments.
 
 ## Editor, viewer, and file operations
 
-Syntax coloring covers the built-in languages and languages added by plugins, plus declarative `[[snippet]]` packs. Rainbow brackets, indent guides, sticky scope headers, viewport LSP inlay hints, and inline diagnostics are on by default (`bracket_colorization`, `bracket_guides`, `sticky_scroll`, `inlay_hints`, `error_lens`). `Alt+Shift+⏵` and `Alt+Shift+⏴` expand and shrink structural selections across words, paths, strings, brackets, and blocks; `Cmd/Ctrl+Shift+\` jumps to the matching bracket. `Cmd/Ctrl+D` adds the next match. Alt+click adds a cursor. `Alt+Z` wraps lines. `Cmd/Ctrl+\` splits the editor. Linked editing joins an HTML or JSX tag pair.
+Syntax coloring covers the built-in languages and languages added by plugins, plus declarative `[[snippet]]` packs. Servers that support semantic tokens add symbol-aware colors; local coloring remains available during startup, errors and edits. Rainbow brackets, indent guides, sticky scope headers, viewport LSP inlay hints, and inline diagnostics are on by default (`bracket_colorization`, `bracket_guides`, `sticky_scroll`, `inlay_hints`, `error_lens`). `Alt+Shift+⏵` and `Alt+Shift+⏴` expand and shrink structural selections across words, paths, strings, brackets, and blocks; `Cmd/Ctrl+Shift+\` jumps to the matching bracket. `Cmd/Ctrl+D` adds the next match. Alt+click adds a cursor. `Alt+Z` wraps lines. `Cmd/Ctrl+\` splits the editor. Linked editing joins an HTML or JSX tag pair.
 
 Tab and Shift+Tab indent the selection in the file's own style: tabs, or 2, 4, or 8 spaces. Enter keeps that indent and opens a level after `{`, `[`, `(`, and `:` in Python. `Cmd/Ctrl+/` toggles a line comment. `Alt+Shift+A` toggles a block comment. Alt+Up and Alt+Down move a line. Alt+Shift+Up and Alt+Shift+Down copy it. `Cmd/Ctrl+Shift+K` deletes it. Brackets and quotes close themselves and wrap a selection (`auto_closing_brackets`). **Format Document** (`Alt+Shift+F`) and **Format Selection** apply the language server's edits as one undo step, and only where those edits were computed.
 **Fold** and **Unfold** are `Cmd/Ctrl+Alt+[` and `]`. **Fold All** and **Unfold All** apply to indentation and balanced bracket regions in files up to 2,000 lines and 1 MiB. Language packs can declare custom `brackets` for folds, selection expansion, and bracket navigation. The caret entering a fold opens it. On a clean file in a trusted folder, the status line shows who last changed the caret's line, after the caret rests 300 ms. The editor exposes accessibility information through egui/AccessKit; platform screen-reader interoperability needs separate testing.
@@ -25,7 +25,7 @@ Each folder in the file tree loads off the UI thread. Ignored files are faded. A
 
 Open a folder, or a `.code-workspace` file with up to 16 roots. **File: Add Folder to Workspace...**, **File: Save Workspace As...**, and **File: Duplicate Workspace** change the roots while the window is open.
 
-`Ctrl+R` (**File: Open Recent…**) switches project in this window and keeps up to 8 workspaces warm. `Cmd/Ctrl+Enter` opens the choice in a new window. **Go: Back** and **Go: Forward** are `Ctrl+−` and `Ctrl+Shift+−` on macOS, and Alt+Left and Alt+Right elsewhere.
+`Ctrl+R` (**File: Open Recent…**) switches project in this window and keeps up to 8 evictable workspaces warm; unsaved files and running agents/debuggers pin their workspace. `Cmd/Ctrl+Enter` opens the choice in a new window. **Go: Back** and **Go: Forward** are `Ctrl+−` and `Ctrl+Shift+−` on macOS, and Alt+Left and Alt+Right elsewhere.
 
 Undo is available for buffers up to 1 MiB; larger editable buffers retain incremental edits and saving but do not retain undo history.
 
@@ -61,7 +61,9 @@ In a trusted workspace, open **Run and Debug** from the left activity rail or **
 
 Click the source margin or press **F9** to toggle a breakpoint, then **F5** to start or continue. The paused source line is highlighted. Inspect **VARIABLES**, **CALL STACK** and **BREAKPOINTS** in the sidebar; use the icon controls or **F10**, **F11**, **Shift+F11** to step. Recent output appears in the bottom **Debug Console**. The info button provides language and setup tips without covering the source editor.
 
-**Stop** / **Shift+F5** requests termination for launch or detachment for attach and waits for adapter acknowledgement. Changing workspaces tears down the session group. Adapters cannot start in restricted folders. Node child targets share the approved parent endpoint; arbitrary terminal-launch reverse requests remain refused. See the debugger guide for current limitations and live integration coverage.
+**Stop** / **Shift+F5** requests termination for launch or detachment for attach and waits for adapter acknowledgement. Changing workspaces parks its debugger session and continues polling it; explicit stop or window shutdown ends the app-owned session. Adapters cannot start in restricted folders. Node child targets share the approved parent endpoint; arbitrary terminal-launch reverse requests remain refused. See the debugger guide for current limitations and live integration coverage.
+
+See [close and resume](WORKBENCH.md#close-and-resume) for draft checkpoints, terminal reconnection, background work and recovery limits.
 
 ## Persistent terminals and tasks
 
@@ -75,7 +77,7 @@ Trackpad scroll is by the pixel. The grid draws true color, bold, italic, underl
 
 ## Language servers, themes, and notifications
 
-The editor detects a language server and can install it under `~/.tinyeditor/servers/`. You get diagnostics, go to definition (`F12`), go to declaration, go to type definition, go to implementation (`Cmd/Ctrl+F12`), references (`Shift+F12`), viewport inlay hints (`inlay_hints`), documentation on the symbol under the pointer, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates when you rename a file (`update_imports_on_rename`).
+In a trusted folder, opening a file starts the language server for its language when one is already installed: nothing to click. The editor looks, in order, at your `[lsp]` setting, its own installs under `~/.tinyeditor/servers/`, your `PATH` plus the usual install folders of your OS (Homebrew, MacPorts, Nix, `~/.cargo/bin`, `go/bin`, npm/pnpm/bun/Volta/nvm, uv/pipx, mason, Scoop, WinGet, Chocolatey and more), toolchains (`rustup which`, `xcrun --find` when developer tools are installed), the folder's own `node_modules/.bin`, and last your login shell's `PATH`, for an editor started from the Dock or a desktop launcher. Discovery adds nothing to startup: it runs on a worker when a file opens, lists each folder once and keeps what it learned (`~/.tinyeditor/servers/.discovery/`) so later launches skip the work. A language with no installed server gets an offer to install one. The catalog covers 45 languages. The language item in the status indicator says where the running server came from (for example `gopls (running) · found on PATH`), and `tinyeditor --lsp-health [FOLDER]` prints, for every language, the server a file of it starts and where it was found, or what installing one needs. You get diagnostics, go to definition (`F12`), go to declaration, go to type definition, go to implementation (`Cmd/Ctrl+F12`), references (`Shift+F12`), viewport inlay hints (`inlay_hints`), documentation on the symbol under the pointer, completion (`Ctrl+Space`), signature help, quick fixes (`Cmd/Ctrl+.`), and import updates when you rename a file (`update_imports_on_rename`).
 
 Workspace text edits from rename and quick fixes respect the 16 MiB editor limit. Successful files remain applied when another file fails; the workspace-edit report names each failure. Closed-file writes check the source again before replacing it. File create/rename/delete resource operations in an LSP workspace edit are refused.
 
@@ -90,20 +92,36 @@ On short windows, the project's language-server setup prompt is available from t
 
 Switching Settings sections preserves open form drafts until you return to them. **Reload** discards drafts and reads the saved settings.
 
+## Agent chat, models and connections
+
+Open the agent panel with `Ctrl+Cmd+I` on macOS or `Ctrl+Alt+I` on Windows/Linux. Structured chat can also occupy an editor tab or a second pane. [Coding agents](AGENTS.md) owns setup and detailed workflows; the [README connection table](../README.md#choose-your-connection) compares supported connections.
+
+- **Tiny Agent:** direct OpenAI Chat-compatible, Anthropic Messages and Gemini GenerateContent APIs, saved profiles/models, credential storage and compatible local endpoints.
+- **CLI chat:** installed Claude Code, Codex, Cursor and Antigravity adapters, with up to eight independent sessions. The vendor CLI owns authentication; its allowed actions is set in Settings → Installed CLIs (Full access by default).
+- **Structured external agents:** ACP v1 commands and the Codex app-server bridge. History, forks, search, models and attachments depend on the connected agent's capabilities. Configured CLI agents can also run in persistent terminals.
+- **Pi configuration:** link or import compatible `models.json` definitions. Supported dialects are `openai-completions`, `anthropic-messages` and `google-generative-ai`; unsupported fields/dialects generate compatibility notices. This does not run Pi extensions or import Pi OAuth. See [Pi discovery and import](AGENTS.md#import-pi-models-and-declare-workspace-servers).
+- **MCP:** connect stdio and Streamable HTTP servers, select them per profile, and expose workspace tools to external agents with `tinyeditor --mcp`. Workspace declarations support `mcp.json` and `.agent/mcp.json`.
+
+Compose with selections, unsaved buffers, file references, diffs, image/PDF attachments, `@file` references and `/` skills. Queue or edit pending messages, send now, stop/resume work and switch independent chats. The transcript renders streaming Markdown, code, supported diagrams/images, plans, tool details, shell output, usage and elapsed time. Review changed-file cards and diffs or revert agent changes.
+
+Session controls include recent/archived history, search, rename, resume, supported forks and Markdown/JSON export. Tiny Agent supports manual/automatic context compaction, paged tool outputs, prompt caching, budgets, persistent journals and repository memory. Its [tool catalog](../crates/tiny-agent/TINY_AGENT.md#complete-tool-catalog) covers search/edit, LSP, debugging, shell jobs, codemods, plans, questions, skills, MCP and delegation. Advisors, subagents, up to four swarm workers, CoW worktrees and A2A messages/tasks support parallel work.
+
+## Hooks and WebAssembly plugins
+
+[Tiny Agent hooks](AGENT_HOOKS.md) run before or after dispatched model tools, including swarm calls. Configure them per API profile using a workspace Wasm module or an installed plugin asset, optionally filtered by exact tool names. A before-hook can block a call; an after-hook reports checks without rolling back its effects. Pure evaluators have no filesystem/network/WASI imports and use bounded memory and fuel. External CLI, Codex app-server and external ACP agents do not run these hooks; installing a plugin does not enable one.
+
+The [plugin platform](PLUGINS.md) supports signed packages, install/update/disable/uninstall and bisect workflows, capability grants, panels/forms, commands, events, persistent plugin data and agent tools. Declarative packs add languages, snippets, language-server recipes and debugger adapter declarations. Plugins run through the Wasm host API; they are not arbitrary VS Code extensions. See the [create-plugin toolkit](../skills/create-plugin/README.md) to scaffold, validate, sign and package one.
+
+## Command-line and headless operation
+
+The [command-line overview](../README.md#command-line) covers opening workspaces, installing plugins, managing agents and connecting external clients. `tinyeditor --headless [FOLDER]` hosts a workspace without the graphical editor; `--mcp` exposes workspace tools, `--agent-api ID` exposes a saved agent through ACP, and `--agent-mcp ID` exposes agent orchestration through MCP. See [runtime surfaces](../crates/tiny-agent/TINY_AGENT.md#runtime-surfaces-and-cli-modes) for mode ownership and limits.
+
 ## `config.toml` settings reference
 
-Edit `~/.tinyeditor/config.toml` (`Cmd/Ctrl+,`); saving applies changes immediately.
+See [Configure tinyeditor](CONFIGURATION.md) for every top-level setting, defaults and limits, agent profiles, Pi discovery, MCP credentials and grants, plugin settings, and debugger setup.
 
-| Key / Table | Default | Effect |
-|---|---|---|
-| `theme` · `font_size` · `menu_bar` | system · `13.0` · `"auto"` | Color theme name, UI/editor/terminal text size (`8..=32`), and top menu mode (`"auto"`, `"top"`, `"compact"`, `"off"`). |
-| `shell` · `scrollback` | login shell · `10000` | Terminal shell executable and retained scrollback lines per tab. |
-| `autosave_ms` · `refresh_min_secs` | `1000` · `2` | Autosave delay (`0` = manual only) and minimum Git working-tree poll interval. |
-| `startup_welcome` | `true` | Show the Welcome screen when launched without a target path. |
-| `bracket_colorization` · `bracket_guides` · `linked_editing` · `sticky_scroll` · `inlay_hints` · `auto_closing_brackets` | `true` | Editor visual and structural editing aids; `inlay_hints` renders viewport-bounded LSP type/parameter pills without reflowing text; `auto_closing_brackets` closes brackets and the language's quotes as you type. |
-| `error_lens` · `error_lens_max_problems` | `true` · `25` | Inline end-of-line diagnostic text and per-file cap (`1..=200`). |
-| `update_imports_on_rename` | `true` | Request LSP `workspace/willRenameFiles` edits when renaming files. |
-| `workspace_warm_lsp` · `workspace_lsp_idle_secs` · `lsp_max_rss_mb` | `2` · `600` · `4096` | Warm parked LSP slot cap (`0..=8`), idle stop timeout (`>= 30 s`), and per-server RSS ceiling (`256..=65536 MiB`). |
-| `exclude_globs` | 16 build/cache globs | Glob patterns excluded from search, Quick Open, and indexing. |
-| `[tasks]` · `[lsp]` · `[keys]` | `{}` | Named shell tasks, extension-to-server overrides, and shortcut overrides: a command title as the palette shows it (`"Edit: Toggle Line Comment" = "ctrl+shift+7"`, two presses as `"cmd+k cmd+s"`, `"none"` unbinds) or `"<plugin_id>.<command>"`. A user shortcut takes its chord from the command that had it; unknown names, unreadable chords and clashes are listed when the settings apply. **Preferences: Open Keyboard Shortcuts** lists every command and writes this table for you: click a command and press its new keys. |
-| `[agent]` · `[agent.profiles.<id>]` · `[mcp.servers.<name>]` · `[plugins]` | enabled | Coding-agent mode/build slots, personal API/CLI profiles (including `adaptive_thinking`, `anthropic_cache_one_hour`, `max_turn_input_tokens`, `max_turn_requests`), external MCP servers, and plugin catalog/settings (see [Coding agents](AGENTS.md) and [Plugins](PLUGINS.md)). |
+## Language-server notifications and actions
+
+Server warnings and errors appear in the notification center; server logs stay in its history. Progress updates replace one entry, and cancellable work exposes a Cancel button. Server action requests show the offered buttons and return the selected action or a dismissal.
+
+Opening a server-requested document and applying text edits require an explicit click and a trusted workspace path. Text edits reject stale document versions and use the existing checked-write and undo flow. External URLs and resource create/rename/delete operations are refused. Navigation reveals the requested line; column/range selection is not yet applied. See [LSP validation](LSP_HIGHLIGHT_VALIDATION.md) for executed checks and limits.

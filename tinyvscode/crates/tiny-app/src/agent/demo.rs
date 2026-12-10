@@ -5,21 +5,16 @@
 //!
 //! `chat-demo:<state>[:editor]` (see [`crate::shell::smoke`]): `done` (a finished turn),
 //! `thinking`, `tool`, `streaming`, `ask` (a permission and a question), `connecting`,
-//! `stopping`, `stopped` (a reply cut short), `auth` (a sign-in is asked for), `error` and
+//! `stopping`, `queued` (prompts wait behind the turn), `swarm` (subagents at work), `swarm-done` (mixed results), `stopped` (a reply cut short), `auth` (a sign-in is asked for), `error` and
 //! `empty`. `:editor` shows the chat as an editor tab instead of in
 //! the right panel.
 
-use tiny_core::agent::acp::{
-    AcpCapabilities, AcpEvent, ModelOptions, PermissionOption, PlanEntry, PlanOutcome,
-    PlanPriority, PlanStatus, PromptKind, ToolUpdate,
-};
+use tiny_core::agent::acp::{AcpCapabilities, AcpEvent, ModelOptions, PlanStatus, PromptKind};
 use tiny_core::agent::event::Outcome;
 use tiny_core::agent::usage::{ContextWindow, TurnUsage};
 
 use super::AcpPhase;
 use crate::app::App;
-
-const SESSION: &str = "demo";
 
 const REPLY: &str = "## Status as JSON\n\n\
 `status --json` now prints one object for each change:\n\n\
@@ -37,112 +32,19 @@ serde_json::to_string(changes).unwrap_or_default()\n\
 The serializer is in [src/lib.rs](src/lib.rs). Two tests still fail: they expect the old \
 column order.";
 
-/// A small picture, as an agent sends one: a ramp of two colors.
-fn picture() -> Option<std::sync::Arc<[u8]>> {
-    let (width, height) = (96_u32, 48_u32);
-    let shade = |at: u32, of: u32| u8::try_from(at * 255 / of).unwrap_or(u8::MAX);
-    let pixels: Vec<u8> = (0..height)
-        .flat_map(|y| (0..width).flat_map(move |x| [shade(x, width), shade(y, height), 160]))
-        .collect();
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&pixels).ok()?;
-    writer.finish().ok()?;
-    Some(bytes.into())
-}
+mod events;
+mod overview;
+mod picture;
 
-fn session() -> String {
-    SESSION.to_owned()
-}
-
-fn user(text: &str) -> AcpEvent {
-    AcpEvent::UserChunk {
-        session_id: session(),
-        text: text.to_owned(),
-    }
-}
-
-fn thought(text: &str) -> AcpEvent {
-    AcpEvent::ThoughtChunk {
-        session_id: session(),
-        text: text.to_owned(),
-    }
-}
-
-fn reply(text: &str) -> AcpEvent {
-    AcpEvent::AgentChunk {
-        session_id: session(),
-        text: text.to_owned(),
-    }
-}
-
-fn plan(steps: &[(&str, PlanStatus)]) -> AcpEvent {
-    AcpEvent::Plan {
-        session_id: session(),
-        entries: steps
-            .iter()
-            .enumerate()
-            .map(|(at, (content, status))| PlanEntry {
-                content: (*content).to_owned(),
-                priority: PlanPriority::Medium,
-                status: status.clone(),
-                id: Some(at.to_string()),
-            })
-            .collect(),
-        outcome: PlanOutcome::Active,
-    }
-}
-
-/// A tool call: its title and outcome, the public request and output, and the place it names.
-fn tool(
-    id: &str,
-    title: &str,
-    outcome: Outcome,
-    receipts: (Option<&str>, Option<&str>),
-    place: Option<(&str, u32, bool)>,
-) -> AcpEvent {
-    AcpEvent::ToolCall {
-        session_id: session(),
-        update: ToolUpdate {
-            metadata: Default::default(),
-            id: id.to_owned(),
-            title: title.to_owned(),
-            outcome,
-            locations: place
-                .iter()
-                .map(|(path, line, _)| ((*path).to_owned(), Some(*line)))
-                .collect(),
-            has_diff: place.is_some_and(|(_, _, diff)| diff),
-            request: receipts.0.map(Into::into),
-            output: receipts.1.map(Into::into),
-        },
-    }
-}
-
-fn ask(request_id: u64, kind: PromptKind, title: &str, options: &[&str]) -> AcpEvent {
-    AcpEvent::PermissionRequest {
-        request_id,
-        session_id: session(),
-        kind,
-        title: title.to_owned(),
-        options: options
-            .iter()
-            .map(|name| PermissionOption {
-                option_id: (*name).to_owned(),
-                name: (*name).to_owned(),
-                kind: "allow_once".to_owned(),
-            })
-            .collect(),
-    }
-}
+use events::{
+    ask, edit_with_diff, live_usage, long_output, plan, reply, session, swarm, thought, tool, user,
+};
 
 /// A whole turn: a prompt, reasoning, a plan, tools that ended each way, and a reply with
 /// every kind of Markdown block.
 fn finished_turn() -> Vec<AcpEvent> {
     use PlanStatus::Completed;
+    let long = long_output();
     vec![
         user("Add a `--json` flag to the status command and cover it with a test."),
         thought(
@@ -159,18 +61,12 @@ fn finished_turn() -> Vec<AcpEvent> {
             "Read file · Find how status formats its rows",
             Outcome::Ok("240 lines".to_owned()),
             (
-                Some("{\"path\": \"src/lib.rs\"}"),
-                Some("pub fn f_0(x: u32) -> u32 {\n    let y = x * 2; // step 0\n    y + 0\n}"),
+                Some("{\"path\": \"src/lib.rs\", \"goal\": \"Preserve the table output\"}"),
+                Some(&long),
             ),
             Some(("src/lib.rs", 12, false)),
         ),
-        tool(
-            "edit",
-            "Edit file · Add the serializer and the flag",
-            Outcome::Ok(String::new()),
-            (None, None),
-            Some(("src/lib.rs", 3, true)),
-        ),
+        edit_with_diff(),
         tool(
             "test",
             "Run shell command · Run the status tests",
@@ -188,7 +84,7 @@ fn finished_turn() -> Vec<AcpEvent> {
         reply(REPLY),
         AcpEvent::Image {
             session_id: session(),
-            bytes: picture(),
+            bytes: picture::bytes(),
         },
         AcpEvent::TurnFinished {
             session_id: session(),
@@ -225,7 +121,24 @@ fn live_turn(state: &str) -> Vec<AcpEvent> {
             prompt,
             thought("The README has a commands table. I am looking for its last row."),
         ],
-        "tool" | "stopping" => vec![prompt, steps, search],
+        "tool" | "stopping" | "queued" => vec![prompt, steps, search],
+        "swarm" => vec![prompt, steps, swarm(false), live_usage()],
+        "swarm-done" => vec![prompt, swarm(true), live_usage()],
+        "tool-output" => vec![
+            prompt,
+            tool(
+                "shell-live",
+                "Run shell command · Run the status tests",
+                Outcome::Running,
+                (
+                    Some("cargo test status"),
+                    Some(
+                        "Compiling tiny-app\nrunning 14 tests\nstatus::json_has_every_field ... ok\nstatus::table_remains_default ... ok",
+                    ),
+                ),
+                None,
+            ),
+        ],
         "streaming" | "stopped" => vec![
             prompt,
             reply("The README has a **Commands** table. I am adding a row for `--json` under"),
@@ -276,6 +189,8 @@ impl App {
         } else {
             self.place_chat_in_panel();
         }
+        // The pictures show the composer at rest; a scene about typing clicks into it.
+        self.agent.acp.focus_input = false;
         self.agent.acp.capabilities = AcpCapabilities {
             agent_name: "demo".to_owned(),
             ..AcpCapabilities::default()
@@ -299,6 +214,10 @@ impl App {
             }),
             ack: false,
         });
+        if state == "overview" {
+            overview::show(self);
+            return;
+        }
         if state == "empty" {
             return;
         }
@@ -320,6 +239,18 @@ impl App {
                 stop_reason: "cancelled".to_owned(),
                 usage: None,
             }),
+            "queued" => {
+                for text in [
+                    "Also update the changelog",
+                    "Then run the tests\nand report failures",
+                ] {
+                    let _ = self
+                        .agent
+                        .acp
+                        .queue
+                        .push(super::acp::queue::Queued::text(text));
+                }
+            }
             _ => {}
         }
     }
@@ -370,6 +301,9 @@ mod tests {
         for (state, phase, pending) in [
             ("thinking", AcpPhase::Busy, 0),
             ("tool", AcpPhase::Busy, 0),
+            ("queued", AcpPhase::Busy, 0),
+            ("swarm", AcpPhase::Busy, 0),
+            ("swarm-done", AcpPhase::Busy, 0),
             ("streaming", AcpPhase::Busy, 0),
             ("ask", AcpPhase::Busy, 2),
             ("stopping", AcpPhase::Cancelling, 0),

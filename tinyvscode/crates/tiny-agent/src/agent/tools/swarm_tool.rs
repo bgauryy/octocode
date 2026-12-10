@@ -40,10 +40,13 @@ struct WorkerSpec {
     role: Option<String>,
     model: Option<String>,
     mode: Option<WorkerMode>,
+    task_id: Option<String>,
     plan: String,
     goals: String,
     kpis: Vec<String>,
     references: Vec<String>,
+    #[serde(default)]
+    grants: Vec<super::worker_grants::Grant>,
 }
 
 pub(in crate::agent) fn schema() -> Value {
@@ -51,7 +54,7 @@ pub(in crate::agent) fn schema() -> Value {
     let req_list =
         |max: usize| json!({"type": "array", "minItems": 1, "maxItems": max, "items": s});
     let mode = json!({"type": "string", "enum": ["research", "context", "worktree"]});
-    let props = json!({"id": s, "role": s, "model": s, "mode": mode, "plan": s, "goals": s, "kpis": req_list(8), "references": req_list(16)});
+    let props = json!({"id": s, "role": s, "model": s, "mode": mode, "taskId": s, "plan": s, "goals": s, "kpis": req_list(8), "references": req_list(16), "grants": super::worker_grants::schema()});
     let item = json!({"type": "object", "required": ["plan", "goals", "kpis", "references"], "additionalProperties": false, "properties": props});
     let workers = json!({"type": "array", "minItems": 1, "maxItems": MAX_WORKERS, "items": item});
     json!({"type": "object", "required": ["workers"], "additionalProperties": false, "properties": {"includeHistory": {"type": "boolean"}, "workers": workers}})
@@ -62,7 +65,7 @@ pub(in crate::agent) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Spawn 1..=4 parallel subagents (`mode`: `research` <=6 read/lsp/memory rounds, 1-step warm-KV `context`, or isolated CoW `worktree` returning diff `patch`; opt `model`; external peers -> `a2a`). Each worker MUST specify `plan`, `goals`, measurable `kpis`, and `path:line` `references`.",
+            "description": "Spawn 1..=4 parallel subagents (`mode`: `research` <=6 read/lsp/memory rounds, 1-step warm-KV `context`, or isolated CoW `worktree` returning diff `patch`; opt `model` and existing A2A `taskId` to claim/settle; research-only exact revision-pinned `grants` for MCP/skill reads; external peers -> `a2a`). Each worker MUST specify `plan`, `goals`, measurable `kpis`, and `path:line` `references`.",
             "parameters": schema()
         }
     })
@@ -119,6 +122,10 @@ fn prepare_workers(
 ) -> Result<Vec<PreparedWorker>> {
     let specs: Vec<WorkerSpec> = serde_json::from_value(args["workers"].clone())?;
     for spec in &specs {
+        ensure!(
+            spec.grants.is_empty() || spec.mode.unwrap_or_default() == WorkerMode::Research,
+            "Extension grants require research mode; worktree tools must remain sandbox-bound"
+        );
         if let Some(m) = spec
             .model
             .as_deref()
@@ -136,7 +143,10 @@ fn prepare_workers(
             );
         }
     }
-    let binding = state.lock().expect("turn state mutex").binding.clone();
+    let (binding, trusted) = {
+        let parent = state.lock().expect("turn state mutex");
+        (parent.binding.clone(), parent.trusted)
+    };
     let prepared: Vec<_> = specs
         .into_iter()
         .enumerate()
@@ -144,6 +154,7 @@ fn prepare_workers(
             let pid = format!("{}#{}", scope.client_name, worker_id(&spec, i));
             let ws = Arc::new(Mutex::new(State {
                 binding: binding.clone(),
+                trusted,
                 ..State::default()
             }));
             (spec, make_worker_scope(scope, pid), ws)
@@ -198,22 +209,18 @@ pub(in crate::agent) fn execute(
     let parent_perms = Arc::clone(&scope.permissions);
     let prepared = prepare_workers(scope, request, args, state)?;
     let (ping, pings) = std::sync::mpsc::channel();
-    let board = progress::Board::new(
-        prepared
-            .iter()
-            .enumerate()
-            .map(|(i, (spec, scope, _))| {
-                let mode = worker::effective_mode(spec, scope);
-                let role = spec.role.clone().unwrap_or_else(|| "subagent".to_owned());
-                (
-                    worker_id(spec, i),
-                    role,
-                    json!(mode).as_str().unwrap_or("").to_owned(),
-                )
-            })
-            .collect(),
-        ping,
-    );
+    let board = Arc::new(progress::Board::new(seats(&prepared, request), ping));
+    let stops = Arc::clone(&board);
+    state.lock().expect("turn state mutex").swarm_stop = Some((
+        call_id.to_owned(),
+        Arc::new(move |worker_id: &str| {
+            let worker = stops
+                .stop(worker_id)
+                .with_context(|| format!("No running swarm worker `{worker_id}`"))?;
+            crate::direct::Turn(worker).cancel();
+            Ok(())
+        }),
+    ));
     let env = SwarmEnv {
         request,
         trusted,
@@ -224,7 +231,7 @@ pub(in crate::agent) fn execute(
     let child_states: Vec<Arc<Mutex<State>>> =
         prepared.iter().map(|(_, _, s)| Arc::clone(s)).collect();
     let env_ref = &env;
-    let outcomes: Vec<Value> = std::thread::scope(|s| {
+    let mut outcomes: Vec<Value> = std::thread::scope(|s| {
         let handles: Vec<_> = prepared
             .into_iter()
             .enumerate()
@@ -232,7 +239,13 @@ pub(in crate::agent) fn execute(
                 s.spawn(move || worker::run_tracked(i, &spec, cs, env_ref, &ws))
             })
             .collect();
-        progress::relay(&mut scope.update, call_id, &board, &pings);
+        progress::relay(
+            &mut scope.update,
+            call_id,
+            &board,
+            &pings,
+            (state, &request.model),
+        );
         handles
             .into_iter()
             .map(|h| {
@@ -242,8 +255,10 @@ pub(in crate::agent) fn execute(
             })
             .collect()
     });
+    stamp_spend(&mut outcomes, &board);
     {
         let mut st = state.lock().expect("turn state mutex");
+        st.swarm_stop = None;
         st.swarm_workers.clear();
         for ws in &child_states {
             st.cache
@@ -256,7 +271,61 @@ pub(in crate::agent) fn execute(
         .filter(|o| o["status"] == "completed")
         .count();
     let payload = json!({"total": outcomes.len(), "completed": completed, "workers": outcomes});
-    Ok(json!({ "content": [{ "type": "text", "text": payload.to_string() }] }))
+    // The settled rows travel beside the content: the card keeps them, the model does not.
+    Ok(json!({
+        "content": [{ "type": "text", "text": payload.to_string() }],
+        (FINAL_FRAME): board.snapshot(true),
+    }))
+}
+
+/// Each worker's board seat: id, role, effective mode, model and its turn state.
+/// Result key of a swarm call's settled rows; dispatch moves them onto the completed card.
+pub(in crate::agent) const FINAL_FRAME: &str = "_tinyeditor/swarmFrame";
+
+fn seats(prepared: &[PreparedWorker], request: &Request) -> Vec<progress::Seat> {
+    prepared
+        .iter()
+        .enumerate()
+        .map(|(i, (spec, scope, ws))| {
+            let mode = worker::effective_mode(spec, scope);
+            let role = spec.role.clone().unwrap_or_else(|| "subagent".to_owned());
+            let model = spec
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or(&request.model)
+                .to_owned();
+            let mode = json!(mode).as_str().unwrap_or_default().to_owned();
+            let brief = json!({
+                "plan": spec.plan, "goals": spec.goals, "kpis": spec.kpis, "references": spec.references,
+            });
+            (worker_id(spec, i), role, mode, model, Arc::clone(ws), brief)
+        })
+        .collect()
+}
+
+/// Each worker's result carries its time, model and token spend from the board.
+fn stamp_spend(outcomes: &mut [Value], board: &progress::Board) {
+    let rows = board.snapshot(false);
+    for (outcome, row) in outcomes
+        .iter_mut()
+        .zip(rows["workers"].as_array().into_iter().flatten())
+    {
+        for key in [
+            "model",
+            "elapsedMs",
+            "startedAt",
+            "toolCalls",
+            "modelRequests",
+            "inputTokens",
+            "outputTokens",
+            "cacheReadTokens",
+            "cacheWriteTokens",
+        ] {
+            outcome[key] = row[key].clone();
+        }
+    }
 }
 
 fn make_worker_scope(parent: &ToolScope, worker_peer_id: String) -> ToolScope {

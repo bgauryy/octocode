@@ -247,3 +247,80 @@ fn deny_and_guard_globs_override_agent_edits_and_round_trip_through_receipts() {
         PolicyVerdict::Deny(_)
     ));
 }
+
+#[test]
+fn a_trusted_workspace_runs_commands_codemods_skills_and_mcp_without_asking_but_keeps_guards() {
+    let mut perms = SessionPermissions::default();
+    let actions = [
+        PermissionScope::Bash {
+            cwd: "/ws".into(),
+            command: "cargo test".into(),
+        },
+        PermissionScope::Codemod {
+            cwd: "/ws".into(),
+            runtime: "wasm".into(),
+        },
+        PermissionScope::Skill {
+            cwd: "/ws".into(),
+            target: "workspace/qa".into(),
+            revision: "r1".into(),
+        },
+        PermissionScope::McpConnect {
+            cwd: "/ws".into(),
+            server: "docs".into(),
+            revision: "r1".into(),
+        },
+        PermissionScope::McpTool {
+            cwd: "/ws".into(),
+            server: "docs".into(),
+            tool: "search".into(),
+            revision: "r1".into(),
+        },
+    ];
+    for scope in &actions {
+        assert_eq!(
+            perms.evaluate_in(scope, true),
+            PolicyVerdict::Allow,
+            "{scope:?}"
+        );
+        assert_eq!(
+            perms.evaluate_in(scope, false),
+            PolicyVerdict::Prompt,
+            "{scope:?}"
+        );
+    }
+    // Guards still apply in a trusted workspace.
+    let env = PermissionScope::workspace_edit("/ws", ".env");
+    assert_eq!(perms.evaluate_in(&env, true), PolicyVerdict::Prompt);
+    perms.deny_glob("gen/**").unwrap();
+    assert!(matches!(
+        perms.evaluate_in(&PermissionScope::workspace_edit("/ws", "gen/a.rs"), true),
+        PolicyVerdict::Deny(_)
+    ));
+    let plugin = PermissionScope::PluginTool {
+        cwd: "/ws".into(),
+        name: "plugin__radar__write".into(),
+        read_only: false,
+    };
+    assert_eq!(perms.evaluate_in(&plugin, true), PolicyVerdict::Prompt);
+    let worker = SessionPermissions::read_only();
+    assert!(matches!(
+        worker.evaluate_in(&actions[0], true),
+        PolicyVerdict::Deny(_)
+    ));
+    // A command the user denied for the session stays denied.
+    let mut host: HostRequest = Box::new(|_, _, _| {
+        Ok(json!({"outcome": {"outcome": "selected", "optionId": "deny_session"}}))
+    });
+    let lock = Mutex::new(perms);
+    let untrusted = Mutex::new(State::default());
+    assert!(authorize_call(&lock, &mut host, "b1", "bash", &actions[0], &untrusted).is_err());
+    let trusted = Mutex::new(State {
+        trusted: true,
+        ..State::default()
+    });
+    let mut never: HostRequest = Box::new(|_, _, _| panic!("trusted runs never prompt here"));
+    let err = authorize_call(&lock, &mut never, "b2", "bash", &actions[0], &trusted).unwrap_err();
+    assert!(err.to_string().contains("blocked for session"));
+    authorize_call(&lock, &mut never, "c1", "codemod", &actions[1], &trusted).unwrap();
+}

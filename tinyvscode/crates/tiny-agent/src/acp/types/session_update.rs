@@ -34,17 +34,33 @@ pub(in crate::acp) fn parse_session_update(params: &Value, root: &Path) -> Optio
                 .is_none_or(|(before, after)| before > after)
                 .then_some(AcpEvent::Checkpoint { session_id, bytes })
         }
-        crate::acp::COMPACTION_UPDATE => match update["status"].as_str()? {
-            "in_progress" => Some(AcpEvent::Compaction {
+        crate::acp::TURN_USAGE_UPDATE => Some(AcpEvent::TurnUsage {
+            session_id,
+            usage: super::tool_detail::live_usage(update),
+        }),
+        crate::acp::RETRY_UPDATE => Some(AcpEvent::Retry {
+            session_id,
+            attempt: u32::try_from(update["attempt"].as_u64()?).ok()?,
+            max_attempts: u32::try_from(update["maxAttempts"].as_u64()?).ok()?,
+            retry_in_ms: update["retryInMs"].as_u64().unwrap_or(0),
+            reason: update["reason"]
+                .as_str()
+                .unwrap_or("server_error")
+                .to_owned(),
+        }),
+        crate::acp::COMPACTION_UPDATE => {
+            let (active, failed) = match update["status"].as_str()? {
+                "in_progress" => (true, false),
+                "completed" => (false, false),
+                "failed" => (false, true),
+                _ => return None,
+            };
+            Some(AcpEvent::Compaction {
                 session_id,
-                active: true,
-            }),
-            "completed" | "failed" => Some(AcpEvent::Compaction {
-                session_id,
-                active: false,
-            }),
-            _ => None,
-        },
+                active,
+                failed,
+            })
+        }
         crate::usage::HISTORY_UPDATE => {
             crate::usage::TurnUsage::from_metadata(update).map(|report| AcpEvent::Usage {
                 session_id,
@@ -94,19 +110,47 @@ mod tests {
     fn compaction_status_maps_to_an_active_flag_and_unknown_statuses_are_ignored() {
         let frame = |status: &str| json!({"sessionId":"s1","update":{"sessionUpdate":"_tinyeditor/compaction","status":status,"reason":"overflow"}});
         let root = Path::new("/ws");
-        for (status, active) in [
-            ("in_progress", true),
-            ("completed", false),
-            ("failed", false),
+        for (status, active, failed) in [
+            ("in_progress", true, false),
+            ("completed", false, false),
+            ("failed", false, true),
         ] {
             assert_eq!(
                 parse_session_update(&frame(status), root),
                 Some(AcpEvent::Compaction {
                     session_id: "s1".into(),
-                    active
+                    active,
+                    failed
                 })
             );
         }
         assert_eq!(parse_session_update(&frame("later"), root), None);
+        let retry = json!({"sessionId":"s1","update":{"sessionUpdate":"_tinyeditor/retry","attempt":2,"maxAttempts":3,"retryInMs":900,"reason":"overloaded"}});
+        assert_eq!(
+            parse_session_update(&retry, root),
+            Some(AcpEvent::Retry {
+                session_id: "s1".into(),
+                attempt: 2,
+                max_attempts: 3,
+                retry_in_ms: 900,
+                reason: "overloaded".into()
+            })
+        );
+        let usage = json!({"sessionId":"s1","update":{"sessionUpdate":"_tinyeditor/turn_usage","model":"m","elapsedMs":4200,"modelRequests":3,"inputTokens":1050,"outputTokens":55,"cacheReadTokens":800,"cacheWriteTokens":null,"activeSubagents":2}});
+        let Some(AcpEvent::TurnUsage { usage, .. }) = parse_session_update(&usage, root) else {
+            panic!("turn usage event");
+        };
+        assert_eq!(
+            (
+                usage.elapsed_ms,
+                usage.model_requests,
+                usage.active_subagents
+            ),
+            (4200, 3, 2)
+        );
+        assert_eq!(
+            (usage.input_tokens, usage.cache_write_tokens),
+            (Some(1050), None)
+        );
     }
 }

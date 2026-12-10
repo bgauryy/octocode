@@ -16,8 +16,6 @@ use crate::window::{ABSENT_REVISION, check_revision, file_revision};
 
 const MAX_READ_LINES: usize = 400;
 const MAX_SEARCH_MATCHES: usize = 100;
-const MAX_PATCH_BYTES: usize = 256 * 1024;
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", ".pnpm-store"];
 
 fn resolve_safe_wt_path(wt_root: &Path, rel: &str, allow_missing_leaf: bool) -> Result<PathBuf> {
     let normalized = normalize_relative(rel)?;
@@ -94,7 +92,12 @@ pub(super) fn wt_read(wt_root: &Path, args: &Value) -> Result<Value> {
     )
 }
 
-pub(super) fn wt_search(wt_root: &Path, args: &Value) -> Result<Value> {
+pub(super) fn wt_search(
+    wt_root: &Path,
+    args: &Value,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value> {
+    ensure!(!cancelled(), "Turn cancelled");
     let needle = args["text"].as_str().context("Missing `text`")?;
     let sub = args.get("path").and_then(Value::as_str);
     let start_root = match sub {
@@ -109,61 +112,72 @@ pub(super) fn wt_search(wt_root: &Path, args: &Value) -> Result<Value> {
             .unwrap_or(MAX_SEARCH_MATCHES)
             .clamp(1, MAX_SEARCH_MATCHES)
     });
+    let wire_query = crate::window::SearchQuery {
+        text: needle.to_owned(),
+        path: sub.map(str::to_owned),
+        include_globs: args["includeGlobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        exclude_globs: args["excludeGlobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        regex: args["regex"].as_bool().unwrap_or(false),
+        whole_word: args["wholeWord"].as_bool().unwrap_or(false),
+        match_case: args["matchCase"].as_bool().unwrap_or(false),
+        result_mode: args["resultMode"].as_str().unwrap_or("matches").to_owned(),
+    };
+    let query = tiny_search::Query {
+        text: needle.to_owned(),
+        match_case: args["matchCase"].as_bool().unwrap_or(false),
+        whole_word: args["wholeWord"].as_bool().unwrap_or(false),
+        regex: args["regex"].as_bool().unwrap_or(false),
+        exclude_globs: wire_query.engine_globs(&[])?,
+    };
     let mut hits = Vec::new();
-    walk_search(wt_root, &start_root, needle, offset + limit + 1, &mut hits);
-    let has_more = hits.len() > offset + limit;
-    let page: Vec<Value> = hits.into_iter().skip(offset).take(limit).collect();
-    let payload = json!({
-        "matches": page,
-        "hasMore": has_more,
-        "nextOffset": has_more.then_some(offset + limit),
-    });
+    let unread = if start_root.is_file() {
+        let text = fs::read_to_string(&start_root)?;
+        let (found, more) = tiny_search::search_text_bounded(&start_root, &text, &query)?;
+        hits = found;
+        more
+    } else {
+        let result = tiny_search::search(&start_root, &query, cancelled, &mut |batch| {
+            hits.extend(batch);
+        })?;
+        for hit in &mut hits {
+            hit.path = start_root.join(&hit.path);
+        }
+        result.more
+    };
+    ensure!(!cancelled(), "Turn cancelled");
+    hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    let result = crate::window::SearchResult {
+        matches: hits
+            .into_iter()
+            .map(|hit| crate::window::SearchMatch {
+                path: hit
+                    .path
+                    .strip_prefix(wt_root)
+                    .unwrap_or(&hit.path)
+                    .to_string_lossy()
+                    .into_owned(),
+                line: hit.line as usize,
+                text: hit.text,
+            })
+            .collect(),
+        unread_beyond: unread,
+        not_searched: Vec::new(),
+    };
+    let mut payload = crate::search::page_mode(&result, &wire_query.result_mode, offset, limit);
+    payload["source"] = json!("sandbox_disk");
     Ok(json!({"content": [{"type": "text", "text": payload.to_string()}]}))
-}
-
-fn walk_search(root: &Path, cur: &Path, needle: &str, cap: usize, out: &mut Vec<Value>) {
-    if out.len() >= cap {
-        return;
-    }
-    let Ok(meta) = fs::symlink_metadata(cur) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    if meta.is_file() {
-        if let Ok(text) = fs::read_to_string(cur)
-            && let Ok(rel) = cur.strip_prefix(root)
-        {
-            let rel_s = rel.to_string_lossy().replace('\\', "/");
-            for (idx, line) in text.lines().enumerate() {
-                if line.contains(needle) {
-                    out.push(json!({"path": rel_s, "line": idx + 1, "preview": line}));
-                    if out.len() >= cap {
-                        break;
-                    }
-                }
-            }
-        }
-        return;
-    }
-    let Ok(entries) = fs::read_dir(cur) else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for p in paths {
-        if p.file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|n| SKIP_DIRS.contains(&n))
-        {
-            continue;
-        }
-        walk_search(root, &p, needle, cap, out);
-        if out.len() >= cap {
-            break;
-        }
-    }
 }
 
 pub(super) fn wt_edit(
@@ -276,11 +290,69 @@ pub(super) fn capture_worktree_diff(
         .current_dir(tree)
         .output()
         .context("Capturing git diff in swarm worktree")?;
-    let mut patch = String::from_utf8_lossy(&diff.stdout).into_owned();
-    if patch.len() > MAX_PATCH_BYTES {
-        let end = patch.floor_char_boundary(MAX_PATCH_BYTES);
-        patch.truncate(end);
-        patch.push_str("\n... [worktree patch capped at 256 KiB]\n");
-    }
+    ensure!(
+        diff.status.success(),
+        "git diff failed: {}",
+        String::from_utf8_lossy(&diff.stderr)
+    );
+    let patch = String::from_utf8(diff.stdout).context("Worktree patch is not UTF-8")?;
     Ok((changed, patch))
+}
+
+/// Persist before the sandbox disappears. The parent can retrieve complete evidence via read.
+pub(super) fn persist_patch(root: &Path, patch: &str, files: &[String]) -> Result<Value> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Write as _;
+    let digest = hex::encode(Sha256::digest(patch.as_bytes()));
+    let relative = format!(".octocode/tmp/swarm-artifacts/{digest}.patch");
+    let target = resolve_safe_wt_path(root, &relative, true)?;
+    let directory = target.parent().context("Patch artifact directory")?;
+    fs::create_dir_all(directory)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(patch.as_bytes())?;
+    temp.as_file().sync_all()?;
+    if let Err(error) = temp.persist_noclobber(&target) {
+        ensure!(
+            error.error.kind() == std::io::ErrorKind::AlreadyExists,
+            "Save patch: {}",
+            error.error
+        );
+        ensure!(
+            fs::read(&target)? == patch.as_bytes(),
+            "Patch artifact digest collision"
+        );
+    }
+    Ok(
+        json!({"path":relative,"sha256":digest,"bytes":patch.len(),"changedFiles":files,"next":{"action":"read","path":relative,"line":1,"limit":120}}),
+    )
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+    #[test]
+    fn saved_patch_is_complete_and_search_uses_regex_case_and_filters() {
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.octocode/tmp/tiny-worker-evidence-tests");
+        fs::create_dir_all(&scratch).unwrap();
+        let root = tempfile::tempdir_in(scratch).unwrap();
+        let patch = "+changed line\n".repeat(30_000);
+        let artifact = persist_patch(root.path(), &patch, &["a.rs".into()]).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join(artifact["path"].as_str().unwrap())).unwrap(),
+            patch
+        );
+        fs::write(root.path().join("a.rs"), "ALPHA12\nalpha13\n").unwrap();
+        fs::write(root.path().join("b.txt"), "ALPHA12\n").unwrap();
+        let result = wt_search(
+            root.path(),
+            &json!({"text":"ALPHA[0-9]+","regex":true,"matchCase":true,"includeGlobs":["*.rs"]}),
+            &|| false,
+        )
+        .unwrap();
+        let result: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"][0]["path"], "a.rs");
+    }
 }

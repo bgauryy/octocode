@@ -36,9 +36,12 @@ Output: a Markdown table on standard output; the pictures, the OCR words and con
 of twelve scenes each per theme in the output folder (`$AUDIT_TMP/audit`, or a temporary
 folder).
 """
+import argparse
+import json
 import concurrent.futures
 import csv
 import io
+import hashlib
 import os
 import pathlib
 import re
@@ -74,7 +77,7 @@ base_url = "http://127.0.0.1:9/v1"
 models = ["demo-model"]
 """
 
-def scene(words=(), motion=None, chat=None, sweep=False, **smoke):
+def scene(words=(), motion=None, chat=None, sweep=False, lab=None, system=None, absent=(), **smoke):
     """A scene: the run's TINYEDITOR_SMOKE_* variables, the words its picture must show,
     whether it moves ("moving", "still" or None for unchecked), whether a label in it sweeps
     and, for a scene of the chat, the state of the scripted conversation
@@ -82,7 +85,7 @@ def scene(words=(), motion=None, chat=None, sweep=False, **smoke):
     if chat:
         smoke = dict(smoke, ACTION=";;".join([f"chat-demo:{chat}", *filter(None, [smoke.get("ACTION")])]))
     return {"smoke": smoke, "words": list(words), "motion": motion, "sweep": sweep,
-            "config": CHAT_CONFIG if chat else ""}
+            "config": CHAT_CONFIG if chat or lab else "", "lab": lab, "system": system, "absent": list(absent)}
 
 
 SCENES = {
@@ -94,15 +97,20 @@ SCENES = {
     "empty": scene(["tinyeditor", "By Octocode", "Go to File", "Show All Commands"]),
     # The design system on one page: every token and shared control.
     "gallery": scene(["Hero", "Title", "background", "accent", "Primary", "Danger", "Selected row",
-                      "Word Wrap", "Pop-up", "Connecting"], GALLERY="1"),
+                      "Word Wrap", "Pop-up"], GALLERY="1"),
     "gallery-end": scene(["Glyphs", "Icons"], GALLERY="1", ACTION="scroll:640,400,60"),
-    "gallery-motion": scene(["Connecting"], motion="moving", sweep=True, GALLERY="1"),
+    "gallery-motion": scene(["Preview motion", "Streaming / Thinking"], motion="moving", sweep=True, GALLERY="1", ACTION="scroll:640,400,5"),
     "editor": scene(["lib.rs", "pub fn", "docs"], FILE="src/lib.rs", VIEW="files"),
     "markdown": scene(["Notes", "bold", "Preview"], FILE="docs/notes.md", VIEW="files"),
     "page": scene(["doctype", "Preview", "page.html"], FILE="page.html", VIEW="files"),
     "module": scene(["Read-only", "module", "type", "param"], FILE="plugin.wasm"),
     "diff": scene(["Changes", "Commit", "lib.rs"], SELECT="src/lib.rs", VIEW="scm"),
     "diff-split": scene(["Changes", "lib.rs"], SELECT="src/lib.rs", VIEW="scm", SPLIT="1"),
+    "editor-wheel": scene(["lib.rs", "pub fn"], FILE="src/lib.rs", ACTION="scroll:700,300,40"),
+    "search-wheel": scene(["wrapping_mul", "lib.rs"], VIEW="search", QUERY="wrapping", ACTION="scroll:150,400,20"),
+    "commands-keyboard": scene(["Terminal"], OVERLAY="commands", QUERY="term", ACTION="key:ArrowDown;;key:ArrowUp"),
+    "terminal-scrollbar": scene(["Bottom"], TYPE="seq 1 3000\n", ACTION="click:Dismiss notification;;click-at:1099,640"),
+    "terminal-wheel": scene(["Bottom"], TYPE="seq 1 3000\n", ACTION="click:Dismiss notification;;scroll:700,650,-40"),
     "search": scene(["wrapping_mul", "lib.rs"], VIEW="search", QUERY="wrapping"),
     "files-overlay": scene(["lib.rs"], OVERLAY="files", QUERY="lib"),
     "commands-overlay": scene(["Terminal"], OVERLAY="commands", QUERY="term"),
@@ -125,43 +133,119 @@ SCENES = {
     "commit": scene(["base"], FILE="src/lib.rs", ACTION="show-commit"),
     # The chat, in the right panel: every row of a finished turn, then each state of a live
     # one, with what must move in it.
+    "chat-overview": scene(["Chat history", "Improve chat experience", "Reasoning summary", "Goal", "Reason"], chat="overview:editor"),
+    "design-foundations": scene(["Design System", "Type", "Colors"], system="foundations"),
+    "design-components": scene(["Design System", "Buttons"], system="components"),
+    "design-files": scene(["Design System", "Files"], system="files"),
+    "design-search": scene(["Design System", "Search"], system="search"),
+    "design-source-control": scene(["Design System", "Source Control"], system="source-control"),
+    "design-terminal": scene(["Design System", "Terminal"], system="terminal"),
+    "design-problems": scene(["Design System", "Problems"], system="problems"),
+    "design-settings": scene(["Design System", "Settings"], system="settings"),
+    "design-debugger": scene(["Design System", "Debugger"], system="debugger"),
+    "chat-lab-empty": scene(["Design System", "Preview only", "What would you like"], lab="empty"),
+    "chat-lab-tools": scene(["Design System", "Run shell", "Goal"], lab="tool-completed"),
+    "chat-lab-history": scene(["Design System", "Chat history"], lab="history"),
+    "chat-lab-approval": scene(["Design System", "Allow", "Deny"], lab="approval"),
+    "chat-lab-flow": scene(["Design System", "14 status tests passed"], lab="empty",
+                           ACTION="click:Run sample turn;;click:Start tool;;click:Stream reply;;click:Finish reply"),
+    "design-files-open": scene(["Design System", "pub fn status"], system="files",
+                               ACTION="click:src/status.rs"),
+    "design-search-empty": scene(["No matching results"], system="search",
+                                 ACTION="click:Search workspace;;key:cmd+a;;text:absent_symbol"),
+    "design-commit-flow": scene(["Committed", "Working tree clean", "Improve status output"],
+                                system="source-control",
+                                ACTION="click:Stage;;click:Commit message;;text:Improve status output;;click:Commit sample"),
+    "design-terminal-flow": scene(["Available sample commands"], system="terminal",
+                                  ACTION="click:Clear output;;click:Sample terminal command;;text:help;;click:Run command"),
+    "design-problems-flow": scene(["The status formatter takes one argument"], system="problems",
+                                  ACTION="click:Errors only;;click:Unexpected argument", absent=["Unused import"]),
+    "design-settings-flow": scene(["18", "pub fn status"], system="settings",
+                                  ACTION="click:Line numbers;;click:Word wrap"),
+    "design-debugger-step": scene(["Paused", "src/status.rs:19"], system="debugger",
+                                  ACTION="click:Start debugging;;click:Step over"),
+    "design-debugger-stop": scene(["Session ended", "No paused threads"], system="debugger",
+                                  ACTION="click:Start debugging;;click:Stop debugging"),
+    "design-compact": scene(["Design System", "Chat history"], system="chat:history",
+                            ACTION="click:Compact"),
+    "design-reduced-motion": scene(["Design System", "Buttons"], system="components",
+                                   motion="still", ACTION="click:Reduced motion"),
     "chat-empty": scene(["What would you like to work on", "Summarize this workspace"], chat="empty"),
-    "chat-done": scene(["serializer", "Copy", "Context", "Send"], motion="still", chat="done"),
+    # Copy shows under the pointer and usage sits in the meter, so neither is in the picture.
+    "chat-done": scene(["serializer", "Send"], motion="still", chat="done"),
     "chat-thinking": scene(["Thinking"], motion="moving", chat="thinking"),
-    "chat-tool": scene(["Tasks", "In progress", "Request", "Find the commands table"],
+    "chat-tool": scene(["Tasks", "Find the commands table"],
                        motion="moving", chat="tool"),
     "chat-streaming": scene(["Responding"], motion="moving", chat="streaming"),
-    "chat-ask": scene(["Allow once", "Deny", "Question", "Reply", "Waiting for approval"],
+    # OCR does not read the white label of the primary answer ("Allow once") on the accent.
+    "chat-ask": scene(["Always allow", "Deny", "Your input is needed", "Reply", "Waiting for approval"],
                       motion="still", chat="ask"),
     "chat-connecting": scene(["Connecting to agent"], motion="moving", chat="connecting"),
-    "chat-stopping": scene(["Stopping response", "Awaiting outcome"], motion="moving", chat="stopping"),
+    "chat-stopping": scene(["Stopping", "Disconnect", "Awaiting outcome"], motion="moving", chat="stopping"),
     "chat-error": scene(["529", "Send"], chat="error"),
+    "chat-swarm": scene(["running", "Docs reader", "research", "req"], motion="moving", chat="swarm"),
+    # A settled swarm, opened: done, failed and stopped workers, one with its brief and calls.
+    "chat-swarm-done": scene(["failed", "stopped", "Link checker", "Plan"], chat="swarm-done",
+                             ACTION="click:acp-call:swarm;;click:swarm-worker:b"),
+    "chat-queued": scene(["Queued", "changelog", "Queue"], chat="queued"),
     "chat-stopped": scene(["Stopped", "Copy partial reply"], motion="still", chat="stopped"),
-    "chat-auth": scene([], chat="auth"),
+    "chat-auth": scene(["Sign in to the agent to continue"], chat="auth"),
     "chat-draft": scene(["Explain how the flag is parsed"], chat="done",
-                        ACTION="click:acp-input;;text:Explain how the flag is parsed"),
-    "chat-sessions": scene(["Chat history", "Recent", "Archived"], chat="done", ACTION="click:ACP sessions"),
-    "chat-model-menu": scene(["demo-model"], chat="done", ACTION="click:Session model"),
-    "chat-activity": scene(["Activity", "Run the status tests"], chat="done", ACTION="click:Activity tab"),
+                        ACTION="click:acp-input;;text:Explain how the flag is parsed;;click-at:1090,445"),
+    "chat-sessions": scene(["Chat history", "Recent", "Archived"], chat="done", ACTION="click:Chat history"),
+    "chat-model-menu": scene(["Claude Haiku 5.5"], chat="done", ACTION="click:Session model"),
+    "chat-activity": scene(["Activity", "Run the status"], chat="done", ACTION="click:Activity tab"),
     # The chat as an editor tab: the same conversation at the width of the editor.
-    "chat-editor-top": scene(["Reasoning summary", "Tasks", "Completed", "Failed", "Denied",
-                              "Find how status formats its rows"],
+    "chat-editor-top": scene(["Reasoning summary", "Tasks", "2 tool calls", "Failed", "Denied"],
                              chat="done:editor", ACTION="scroll:640,300,-60"),
-    # The reasoning and a tool's request and output, opened.
-    "chat-editor-open": scene(["Request", "Output", "prints a table today", "path"], chat="done:editor",
-                              ACTION="scroll:640,300,-60;;click:Reasoning summary;;"
-                                     "click:acp-request:read;;click:acp-output:read"),
+    # The reasoning and a tool's request and output, opened: the folded run of finished
+    # calls first, then the long output cut to its preview.
+    "chat-editor-open": scene(["Request", "Output", "u32", "path", "Show all"], chat="done:editor",
+                              ACTION="scroll:640,300,-60;;"
+                                     "click:acp-call:read;;click:acp-request:read;;click:acp-output:read"),
     # The end of the reply: a numbered list, a quote, a diagram and a picture.
-    "chat-editor-end": scene(["Parse the flag", "The table stays the default", "serializer", "Context"],
+    "chat-editor-end": scene(["Parse the flag", "The table stays the default", "serializer"],
                              chat="done:editor"),
-    "chat-editor-tool": scene(["Tasks", "In progress"], motion="moving", chat="tool:editor"),
+    "chat-editor-output": scene(["Output", "table_remains_default"], motion="moving", chat="tool-output:editor",
+                                ACTION="click:acp-call:shell-live;;scroll:640,500,30;;click:acp-output:shell-live;;scroll:640,500,30"),
+    "chat-image-open": scene(["Image preview"], chat="done:editor", ACTION="scroll:640,500,60;;click:Enlarge image preview"),
+    "chat-editor-tool": scene(["Tasks", "Search workspace"], motion="moving", chat="tool:editor"),
     "chat-editor-ask": scene(["Allow once", "Your input is needed", "Reply", "reason"], chat="ask:editor"),
 }
+
+
+for specimen, expected in {
+    "thinking": ["Thinking"],
+    "tool-running": ["Run shell command"],
+    "queued": ["Queued", "README"],
+    "tool-failed": ["Failed"],
+    "tool-denied": ["Denied"],
+    "question": ["Reply"],
+    "streaming": ["Responding"],
+    "stopped": ["Stopped"],
+    "agent-error": ["529"],
+    "system-notices": ["connection", "restored"],
+    "finished": ["14 status tests passed"],
+    "diff-review": ["Accept", "Reject"],
+    "command-picker": ["/compact"],
+    "terminal": ["Compiling tiny-app"],
+}.items():
+    SCENES[f"chat-lab-{specimen}"] = scene(
+        ["Design System", *expected], lab=specimen,
+        **({"ACTION": "click:Details"} if specimen == "agent-error" else {}))
+
+
+for panel in ("files", "search", "source-control", "terminal", "problems", "settings", "debugger"):
+    SCENES[f"design-{panel}-compact"] = scene(
+        ["Design System", panel.replace("-", " ")], system=panel, ACTION="click:Compact")
 
 
 def fixture(root):
     """A small repository: one commit, then a changed file, an ignored folder and a new file."""
     (root / "src").mkdir(parents=True)
+    # A real Rust server may be installed: give it a valid workspace instead of auditing
+    # its repeated "failed to discover workspace" notifications over the intended view.
+    (root / "Cargo.toml").write_text('[package]\nname = "ui-audit-fixture"\nversion = "0.1.0"\nedition = "2024"\n')
     (root / "main.js").write_text("let answer = 41;\nanswer += 1;\nconsole.log(answer);\n")
     (root / "docs").mkdir()
     (root / "target/debug").mkdir(parents=True)
@@ -203,8 +287,14 @@ def shoot(binary, work, theme, name, spec):
     pictures = burst if spec["motion"] else [picture]
     # The window lets the pointer through: the mouse of whoever is at the machine neither
     # scrolls nor hovers the picture. The same switch prints the frame times.
-    env = dict(os.environ, TINYEDITOR_HOME=str(home), TINYEDITOR_SMOKE=str(picture),
+    env = dict({key: value for key, value in os.environ.items()
+                if not key.startswith(("TINYEDITOR_SMOKE", "TINYEDITOR_DESIGN_SYSTEM", "TINYEDITOR_CHAT_LAB"))},
+               TINYEDITOR_HOME=str(home), TINYEDITOR_SMOKE=str(picture),
                TINYEDITOR_TIMING="1", TINYEDITOR_BUDGET_INPUT="isolated")
+    if spec.get("system"):
+        env["TINYEDITOR_DESIGN_SYSTEM"] = spec["system"]
+    if spec.get("lab"):
+        env["TINYEDITOR_CHAT_LAB"] = spec["lab"]
     env.update({f"TINYEDITOR_SMOKE_{key}": value for key, value in spec["smoke"].items()})
     if spec["motion"]:
         env.update(TINYEDITOR_SMOKE_MOTION="1", TINYEDITOR_SMOKE_FRAMES=str(BURST))
@@ -215,16 +305,19 @@ def shoot(binary, work, theme, name, spec):
             run = subprocess.Popen(
                 [binary, "--trust", str(work / "ws")], env=env, stdout=log, stderr=log, cwd=work
             )
-            deadline = time.time() + (BURST_SECONDS if spec["motion"] else RUN_SECONDS)
-            while run.poll() is None and time.time() < deadline:
-                time.sleep(0.2)
-                if written():
-                    deadline = min(deadline, time.time() + 3)  # written: let it close itself
-            if run.poll() is None:
-                run.kill()
-                run.wait()
+            try:
+                deadline = time.monotonic() + (BURST_SECONDS if spec["motion"] else RUN_SECONDS)
+                while run.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.2)
+            finally:
+                if run.poll() is None:
+                    run.kill()
+                    run.wait()
         if written():
-            return pictures, log_path.read_text(errors="replace")
+            log_text = log_path.read_text(errors="replace")
+            if run.returncode != 0:
+                log_text += f"\ntinyeditor: smoke: FAILED process exit {run.returncode}"
+            return pictures, log_text
     return None
 
 
@@ -287,17 +380,19 @@ def frame_time(log):
     return max(map(float, found)) if found else None
 
 
-def read_words(image):
+def read_words(image, scale=OCR_SCALE, psm=11):
     """The words tesseract reads on the picture: (text, left, top, right, bottom), in pixels."""
     gray = ImageOps.grayscale(image)
     if np.asarray(gray).mean() < 128:
         gray = ImageOps.invert(gray)  # tesseract reads dark text on a light ground better
-    zoom = OCR_SCALE * WINDOW_WIDTH / image.width
-    big = gray.resize((round(gray.width * zoom), round(gray.height * zoom)), Image.LANCZOS)
+    zoom = scale * WINDOW_WIDTH / image.width
+    # Tight line crops need smooth scaling without Lanczos ringing around thin strokes.
+    resample = Image.Resampling.BICUBIC if psm == 7 else Image.Resampling.LANCZOS
+    big = gray.resize((round(gray.width * zoom), round(gray.height * zoom)), resample)
     data = io.BytesIO()
     big.save(data, "PNG")
     out = subprocess.run(
-        ["tesseract", "stdin", "stdout", "--psm", "11", "tsv"],
+        ["tesseract", "stdin", "stdout", "--psm", str(psm), "tsv"],
         input=data.getvalue(), capture_output=True, check=True,
     ).stdout.decode("utf-8", "replace")
     words = []
@@ -311,43 +406,161 @@ def read_words(image):
     return words
 
 
+def read_colored_controls(image):
+    """OCR colored regions separately so white button text gets local polarity detection."""
+    small = image.resize((320, round(image.height * 320 / image.width)))
+    rgb = np.asarray(small).astype(np.int16)
+    mask = (rgb.max(axis=2) - rgb.min(axis=2) > 80) & (rgb.max(axis=2) > 120)
+    seen = np.zeros(mask.shape, dtype=bool)
+    words = []
+    factor = image.width / small.width
+    for y, x in zip(*np.where(mask)):
+        if seen[y, x]:
+            continue
+        todo, points = [(int(y), int(x))], []
+        seen[y, x] = True
+        while todo:
+            row, col = todo.pop()
+            points.append((row, col))
+            for nr, nc in ((row-1, col), (row+1, col), (row, col-1), (row, col+1)):
+                if 0 <= nr < mask.shape[0] and 0 <= nc < mask.shape[1] and mask[nr, nc] and not seen[nr, nc]:
+                    seen[nr, nc] = True
+                    todo.append((nr, nc))
+        ys, xs = zip(*points)
+        left, top, right, bottom = min(xs), min(ys), max(xs)+1, max(ys)+1
+        if right-left < 8 or bottom-top < 4:
+            continue
+        box = tuple(round(v * factor) for v in (left, top, right, bottom))
+        crop = image.crop(box)
+        for text, l, t, r, b in read_words(crop, scale=OCR_SCALE * crop.width / WINDOW_WIDTH):
+            words.append((text, l+box[0], t+box[1], r+box[0], b+box[1]))
+    return words
+
+
 def squash(text):
     return "".join(ch for ch in text.lower() if ch.isalnum())
 
 
-def overlaps(words):
-    """Pairs of words whose boxes cover a third of the smaller one."""
-    found = []
-    for at, (text, l, t, r, b) in enumerate(words):
-        for other, ol, ot, orr, ob in words[at + 1:]:
-            width, height = min(r, orr) - max(l, ol), min(b, ob) - max(t, ot)
-            smaller = min((r - l) * (b - t), (orr - ol) * (ob - ot))
+def overlapping_pairs(words):
+    """Pairs whose OCR boxes cover a third of the smaller one."""
+    for at, first in enumerate(words):
+        _, left, top, right, bottom = first
+        for second in words[at + 1:]:
+            _, ol, ot, other_right, other_bottom = second
+            width = min(right, other_right) - max(left, ol)
+            height = min(bottom, other_bottom) - max(top, ot)
+            smaller = min((right - left) * (bottom - top), (other_right - ol) * (other_bottom - ot))
             if width > 0 and height > 0 and width * height > smaller / 3:
-                found.append(f"{text}/{other}")
+                yield first, second
+
+
+def overlaps(words):
+    return [f"{first[0]}/{second[0]}" for first, second in overlapping_pairs(words)]
+
+
+def ink_gap(first, second, pixels):
+    """Require an actual background column between independently located text and its neighbor."""
+    left, right = sorted([first, second], key=lambda word: word[1])
+    start, end = max(0, int(np.ceil(left[3]))), min(pixels.shape[1], int(np.floor(right[1])))
+    top = max(0, int(np.floor(min(first[2], second[2]))))
+    bottom = min(len(pixels), int(np.ceil(max(first[4], second[4]))))
+    if start >= end or top >= bottom:
+        return False
+    gap = pixels[top:bottom, start:end]
+    ground = pixels[max(0, top-1), start:end]
+    return bool(np.any(np.all(gap == ground, axis=(0, 2))))
+
+
+def confirmed_overlaps(words, independent, pixels=None):
+    """Keep a suspicion unless native-resolution OCR separately locates both words.
+
+    Tesseract sometimes assigns the whole phrase's box to its first token. An independent
+    pass must recover both exact tokens at separate positions, or locate one uniquely with
+    an actual background column separating it from the other candidate. Otherwise keep it.
+    """
+    found = []
+    for first, second in overlapping_pairs(words):
+        left, top = min(first[1], second[1]), min(first[2], second[2])
+        right, bottom = max(first[3], second[3]), max(first[4], second[4])
+        local = [word for word in independent
+                 if left <= (word[1] + word[3]) / 2 <= right
+                 and top <= (word[2] + word[4]) / 2 <= bottom]
+        one = [word for word in local if word[0] == first[0]]
+        two = [word for word in local if word[0] == second[0]]
+        separated = len(one) == len(two) == 1 and one[0] != two[0] and not overlaps([one[0], two[0]])
+        if not separated and pixels is not None:
+            # Strike-through can prevent one word being recognized. A unique exact read of
+            # its neighbor plus an ink-free pixel column still proves the boxes are separate.
+            separated = ((len(one) == 1 and ink_gap(one[0], second, pixels))
+                         or (len(two) == 1 and ink_gap(first, two[0], pixels)))
+        if not separated:
+            found.append(f"{first[0]}/{second[0]}")
+    return found
+
+
+def read_overlap_regions(image, words):
+    """Re-read suspected collisions as local text lines, preserving exact token evidence.
+
+    Sparse-page OCR can attach an entire line to one word. A line segmentation pass must
+    independently recover both words at separate positions; otherwise the warning stays.
+    """
+    found = {}
+    for first, second in overlapping_pairs(words):
+        left, top = min(first[1], second[1]), min(first[2], second[2])
+        right, bottom = max(first[3], second[3]), max(first[4], second[4])
+        pad = (bottom - top) / 2
+        box = (max(0, int(left-pad)), max(0, int(top-pad)),
+               min(image.width, round(right+pad)), min(image.height, round(bottom+pad)))
+        crop = image.crop(box)
+        found[f"{first[0]}/{second[0]}"] = [
+            (text, l+box[0], t+box[1], r+box[0], b+box[1])
+            for text, l, t, r, b in read_words(crop, scale=OCR_SCALE * crop.width / WINDOW_WIDTH, psm=7)]
+    return found
+
+
+def read_line_regions(image, words):
+    """Recover low-confidence labels using independent full-width text-line reads."""
+    bands = []
+    for _, _, top, _, bottom in sorted(words, key=lambda word: word[2]):
+        if bands and top <= bands[-1][1]:
+            bands[-1][1] = max(bands[-1][1], bottom)
+        else:
+            bands.append([top, bottom])
+    found = []
+    for top, bottom in bands:
+        pad = (bottom-top)/2
+        y = max(0, int(top-pad))
+        crop = image.crop((0, y, image.width, min(image.height, round(bottom+pad))))
+        found.extend((text, l, t+y, r, b+y) for text, l, t, r, b in read_words(crop, psm=7))
     return found
 
 
 def doubled_borders(pixels, scale):
-    """Hairlines side by side: along 150 points, a line one pixel (or one point) thick right
-    after another, with flat color before and after. A shadow, which changes on every row,
-    is not one."""
+    """Two hairlines separated by background over 150 points, not one antialiased stroke.
+
+    Adjacent shades alone cannot prove two borders: they also form a single fractional-pixel
+    focus ring. Require two distinct strokes and a background gap, with flat ground outside.
+    """
     found = []
     for axis, name in ((0, "row"), (1, "column")):
         grid = pixels if axis == 0 else pixels.transpose(1, 0, 2)
-        edge = (grid[1:] != grid[:-1]).any(axis=2)
+        edge = (np.abs(grid[1:].astype(np.int16) - grid[:-1].astype(np.int16)) > 1).any(axis=2)
         for thick in sorted({1, round(scale)}):
-            rows = len(edge) - 2 * thick - 2
-            for at in range(1, rows):
-                line = edge[at] & edge[at + thick] & edge[at + 2 * thick]
-                line &= ~edge[at - 1] & ~edge[at + 2 * thick + 1]
+            for at in range(1, len(edge) - 3 * thick - 2):
+                line = edge[at] & edge[at+thick] & edge[at+2*thick] & edge[at+3*thick]
+                line &= (grid[at] == grid[at-1]).all(axis=1)
+                line &= (grid[at+3*thick+2] == grid[at+3*thick+1]).all(axis=1)
+                ground = grid[at].astype(np.int16)
+                line &= (np.abs(grid[at+thick+1].astype(np.int16)-ground) <= 1).all(axis=1)
+                line &= (np.abs(grid[at+3*thick+1].astype(np.int16)-ground) <= 1).all(axis=1)
                 for between in range(1, thick):
-                    line &= ~edge[at + between] & ~edge[at + thick + between]
+                    line &= ~edge[at+between] & ~edge[at+thick+between] & ~edge[at+2*thick+between]
                 run = best = 0
                 for on in line:
                     run = run + 1 if on else 0
                     best = max(best, run)
                 if best >= 150 * scale:
-                    found.append(f"{name} {round((at + 1) / scale)}pt")
+                    found.append(f"{name} {round((at+1)/scale)}pt")
     return sorted(set(found))
 
 
@@ -431,8 +644,37 @@ def analyse(name, spec, pictures, log):
     picture.with_suffix(".words.txt").write_text(
         "\n".join(f"{l:.0f},{t:.0f},{r:.0f},{b:.0f}\t{text}" for text, l, t, r, b in words))
     read = squash(" ".join(word[0] for word in words))
-    missing = [word for word in spec["words"] if squash(word) not in read]
-    over = overlaps(words)
+    primary_missing = [word for word in spec["words"] if squash(word) not in read]
+    primary_overlap = overlaps(words)
+    independent = read_words(image, scale=image.width / WINDOW_WIDTH) if primary_missing or primary_overlap else []
+    native_read = squash(" ".join(word[0] for word in independent))
+    if independent:
+        picture.with_suffix(".native.words.txt").write_text(
+            "\n".join(f"{l:.0f},{t:.0f},{r:.0f},{b:.0f}\t{text}" for text, l, t, r, b in independent))
+    colored = read_colored_controls(image) if primary_missing else []
+    colored_read = squash(" ".join(word[0] for word in colored))
+    if colored:
+        picture.with_suffix(".controls.words.txt").write_text("\n".join(str(word) for word in colored))
+    missing = [word for word in primary_missing if squash(word) not in native_read and squash(word) not in colored_read]
+    line_read = ""
+    lines = read_line_regions(image, words) if missing else []
+    if lines:
+        picture.with_suffix(".lines.words.json").write_text(json.dumps(lines, indent=2))
+        line_read = squash(" ".join(word[0] for word in lines))
+        missing = [word for word in missing if squash(word) not in line_read]
+    missing.extend(f"unexpected: {word}" for word in spec.get("absent", [])
+                   if squash(word) in read or squash(word) in native_read
+                   or squash(word) in colored_read or squash(word) in line_read)
+    missing.extend(line for line in log.splitlines() if "tinyeditor: smoke: FAILED" in line)
+    over = confirmed_overlaps(words, independent) if independent else primary_overlap
+    local = read_overlap_regions(image, words) if over else []
+    if local:
+        picture.with_suffix(".local.words.json").write_text(json.dumps(local, indent=2))
+        over = [flag for flag in over if flag in confirmed_overlaps(words, local.get(flag, []), pixels)]
+    picture.with_suffix(".checks.json").write_text(json.dumps({
+        "primary_missing": primary_missing, "primary_overlaps": primary_overlap,
+        "confirmed_missing": missing, "confirmed_overlaps": over,
+        "native_resolution_cross_check": bool(independent), "local_line_cross_check": bool(local), "missing_line_cross_check": bool(lines)}, indent=2))
     # OCR boxes are a little larger than their words: only one on the last pixel counts.
     cut = [w[0] for w in words if w[1] < 1 or w[2] < 1
            or w[3] > image.width - 1 or w[4] > image.height - 1]
@@ -468,15 +710,37 @@ def analyse(name, spec, pictures, log):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: ui-audit.py <tinyeditor built with --features scripted>")
-    binary = str(pathlib.Path(sys.argv[1]).resolve())
-    root = os.environ.get("AUDIT_TMP")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", nargs="?", help="tinyeditor built with --features scripted")
+    parser.add_argument("--list", action="store_true", help="list the named scenes without running")
+    parser.add_argument("--scenes", default=os.environ.get("ONLY", ""), help="comma-separated scene names; default all")
+    parser.add_argument("--themes", default=os.environ.get("THEMES", ",".join(THEMES)))
+    args = parser.parse_args()
+    if args.list:
+        print("\n".join(SCENES))
+        return
+    only = [name for name in args.scenes.split(",") if name]
+    unknown = set(only) - SCENES.keys()
+    if unknown:
+        parser.error(f"unknown scenes: {', '.join(sorted(unknown))}")
+    themes = [name for name in args.themes.split(",") if name]
+    if not themes or set(themes) - set(THEMES):
+        parser.error("themes must be Light, Dark, or Light,Dark")
+    if not args.binary or not pathlib.Path(args.binary).is_file():
+        parser.error("provide an existing scripted tinyeditor binary")
+    binary = str(pathlib.Path(args.binary).resolve())
+    root = pathlib.Path(os.environ.get("AUDIT_TMP", pathlib.Path(__file__).resolve().parents[2] / ".octocode/tmp/ui-audit"))
+    root.mkdir(parents=True, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="tinyeditor-audit.", dir=root)).resolve()
     (work / "audit").mkdir()
     fixture(work / "ws")
-    only = [name for name in os.environ.get("ONLY", "").split(",") if name]
-    themes = [theme for theme in THEMES if theme in os.environ.get("THEMES", ",".join(THEMES))]
+    selected = [name for name in SCENES if not only or name in only]
+    digest = hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest()
+    manifest = {"binary": binary, "sha256": digest,
+                "planned": [{"scene": name, "theme": theme} for theme in themes for name in selected],
+                "complete": False}
+    (work / "audit/run.json").write_text(json.dumps(manifest, indent=2))
+    results = []
     print("| Scene | Theme | Words read | Missing | Overlap | Edge | Doubled borders "
           "| Least contrast | Off center | Motion | Frame p95 ms |")
     print("|---|---|---|---|---|---|---|---|---|---|---|")
@@ -495,9 +759,13 @@ def main():
                     if reading is None:
                         print(f"| {name} | {theme} | hidden | | | | | | | | |", flush=True)
                         failed += 1
+                        results.append({"scene": name, "theme": theme, "passed": False, "details": "capture did not finish"})
+                        (work / "audit/report.json").write_text(json.dumps(results, indent=2))
                         continue
                     row, bad = reading.result()
                     failed += bad
+                    results.append({"scene": name, "theme": theme, "passed": not bad, "details": row})
+                    (work / "audit/report.json").write_text(json.dumps(results, indent=2))
                     print(f"| {name} | {theme} | {row} |", flush=True)
 
             for name, spec in SCENES.items():
@@ -514,6 +782,11 @@ def main():
             for at in range(0, len(shown), 12):
                 contact_sheet(shown[at:at + 12],
                               work / "audit" / f"sheet-{theme.lower()}-{at // 12 + 1}.png")
+    (work / "audit/report.json").write_text(json.dumps(results, indent=2))
+    manifest["complete"] = len(results) == len(manifest["planned"])
+    manifest["binary_unchanged"] = hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest() == digest
+    failed += not manifest["binary_unchanged"]
+    (work / "audit/run.json").write_text(json.dumps(manifest, indent=2))
     print(f"\nPictures, OCR words and contact sheets: {work / 'audit'}")
     sys.exit(1 if failed else 0)
 

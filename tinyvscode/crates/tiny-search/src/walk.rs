@@ -118,6 +118,19 @@ pub(crate) fn regular_file(entry: &DirEntry, root: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
+/// Apply the same explicit filters to unsaved text and single-file searches.
+pub(crate) fn path_matches(path: &Path, patterns: &[String]) -> anyhow::Result<bool> {
+    let mut builder = OverrideBuilder::new("");
+    for pattern in patterns {
+        let rule = pattern.strip_prefix('+').map_or_else(
+            || format!("!{}", pattern.trim_start_matches('!')),
+            str::to_owned,
+        );
+        builder.add(&rule)?;
+    }
+    Ok(!builder.build()?.matched(path, false).is_ignore())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

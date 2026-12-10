@@ -12,6 +12,8 @@ use crate::editor::buffer::PieceBuffer;
 use crate::editor::highlight::Language;
 use crate::editor::history::History;
 
+mod checkpoint;
+
 const MAX_PENDING_DELTAS: usize = 64;
 /// The largest text whose edits the undo history records. Recording compares the whole text
 /// with a copy of it on every edit; above this, typing would pay for that on each key.
@@ -62,6 +64,7 @@ pub struct Editor {
     pub cursor: Option<usize>,
     /// Monotonic edit counter incremented on every user edit, plugin edit, undo/redo, or disk reload.
     pub revision: u64,
+    checkpoint_text: std::cell::RefCell<Option<(u64, Arc<str>)>>,
     /// The language the text is colored in: chosen when the file opens and again when the
     /// plugins load (`App::languages`).
     pub language: Option<Arc<Language>>,
@@ -101,32 +104,7 @@ fn read_text(path: &Path) -> Result<String> {
 
 impl Editor {
     pub fn open(path: &Path) -> Result<Self> {
-        let stamp = stamp(path);
-        let text = read_text(path)?;
-        let buf = PieceBuffer::from_text(&text);
-        Ok(Self {
-            path: path.to_owned(),
-            history: History::new(&text),
-            text,
-            buf,
-            pending_deltas: Vec::new(),
-            dirty: false,
-            stamp,
-            overwrite: false,
-            disk_changed: false,
-            deleted: false,
-            save_error: None,
-            edited_at: None,
-            id: next_editor_id(),
-            scroll_to_line: None,
-            view: crate::editor::view::Cache::default(),
-            cursor: None,
-            revision: 0,
-            language: crate::editor::highlight::builtin_shared(path),
-            saving: false,
-            history_current: true,
-            save_gate: Arc::default(),
-        })
+        Ok(Self::from_text(path, read_text(path)?, stamp(path)))
     }
 
     /// Applies a direct `[range.start .. range.end)` byte replacement in `O(touched_chunks)` on

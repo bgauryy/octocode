@@ -1,35 +1,20 @@
 //! Structured [`ViewNode`] widget renderer for `manifest_version = 1` plugin panels.
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Key, Margin, RichText, Ui};
+use eframe::egui::{self, CornerRadius, Frame, Key, Margin, RichText, Ui};
 use serde_json::json;
 use tiny_core::plugin::{BadgeTone, RowAction, ViewItem, ViewNode};
 
-use super::{heading, note};
+use super::heading;
 use crate::app::Action;
 use crate::shell::menu;
 use tiny_ui::design;
 use tiny_ui::theme::mix;
-
-fn paint_row(
-    ui: &Ui,
-    rect: egui::Rect,
-    label: &str,
-    detail: &str,
-    (text, weak): (Color32, Color32),
-) {
-    let job = design::row_text(ui, &[(label, text), (detail, weak)]);
-    // On the line the headings, texts and controls of the view start at.
-    let left = rect.left() + f32::from(design::PAD);
-    let galley = design::one_line(ui, job, rect.right() - left);
-    design::paint_left(ui, rect, left, galley);
-}
 
 /// Renders legacy `ViewItem` rows (`api = 2..4`).
 pub(super) fn render_legacy_items(
     ui: &mut Ui,
     items: &[ViewItem],
     (plugin_idx, view_idx): (usize, usize),
-    colors: (Color32, Color32),
     run_cmd: &dyn Fn(&str) -> Action,
     actions: &mut Vec<Action>,
 ) {
@@ -58,7 +43,6 @@ pub(super) fn render_legacy_items(
                     detail,
                     None,
                     action.as_ref(),
-                    colors,
                     run_cmd,
                     actions,
                 );
@@ -93,7 +77,6 @@ pub(super) fn render_view_nodes(
         plugin_idx,
         view_idx,
     } = *vctx;
-    let colors = (theme.text, theme.weak_text);
     // The room between two parts is set here, by what they are, not by the layout.
     ui.spacing_mut().item_spacing.y = 0.0;
     for (node_idx, node) in nodes.iter().enumerate() {
@@ -159,7 +142,6 @@ pub(super) fn render_view_nodes(
                     detail,
                     badge.as_deref(),
                     mapped.as_ref(),
-                    colors,
                     run_cmd,
                     actions,
                 );
@@ -264,7 +246,7 @@ pub(super) fn render_view_nodes(
     }
     if nodes.is_empty() {
         ui.add_space(2.0 * design::UNIT);
-        design::padded(ui, |ui| note(ui, "Nothing to show."));
+        design::panel::empty(ui, "Nothing to show.");
     }
     ui.add_space(2.0 * design::UNIT);
 }
@@ -285,7 +267,7 @@ fn gap(before: Option<&ViewNode>, node: &ViewNode) -> f32 {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "draws one list row with its menu coordinates, badge, action, and theme colors"
+    reason = "draws one list row with its menu coordinates, badge and action"
 )]
 fn draw_action_row(
     ui: &mut Ui,
@@ -294,7 +276,6 @@ fn draw_action_row(
     detail: &str,
     badge: Option<&str>,
     action: Option<&RowAction>,
-    colors: (Color32, Color32),
     run_cmd: &dyn Fn(&str) -> Action,
     actions: &mut Vec<Action>,
 ) {
@@ -318,7 +299,7 @@ fn draw_action_row(
         (Some(b), false) => format!("[{b}] {detail}"),
         (None, _) => detail.to_owned(),
     };
-    paint_row(ui, rect, label, &shown_detail, colors);
+    design::panel::row_description(ui, rect, label, &shown_detail);
     if response.clicked() {
         match action {
             Some(RowAction::Open { path, line }) => {

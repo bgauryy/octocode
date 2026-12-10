@@ -2,13 +2,11 @@
 //! selectable tabbed right/bottom panels (`Placement::Right`, `Placement::Bottom`),
 //! and legacy `Placement::Side` sections.
 
-use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Popup, Sense, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, FontId, Popup, Sense, Ui, Vec2};
 use tiny_core::plugin::Placement;
 
+use super::heading;
 use super::plugin_widgets::{ViewCtx, render_legacy_items, render_view_nodes};
-use super::{heading, note};
 use crate::app::{Action, App};
 use tiny_ui::design::{self, IconButton};
 use tiny_ui::icons;
@@ -184,53 +182,44 @@ impl App {
         let (chosen_idx, chosen_plugin, chosen_view, _) = tabs[active_idx].clone();
 
         let mut actions = Vec::new();
-        let bar_rect = ui
-            .allocate_exact_size(Vec2::new(ui.available_width(), design::TAB), Sense::hover())
-            .0;
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(bar_rect.shrink2(Vec2::new(design::UNIT * 1.5, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                for (t_idx, (t_p_idx, plugin_key, view_key, label)) in tabs.iter().enumerate() {
-                    let selected = t_idx == active_idx;
-                    let tab_resp =
-                        design::tab(ui, design::TabKind::View, label, selected, false, label)
-                            .response;
-                    let menu_key = crate::shell::menu::key::plugin_panel(*t_p_idx, view_key);
-                    let menu_p = *t_p_idx;
-                    crate::shell::menu::attach_row(ui, &tab_resp, menu_key, move || {
-                        crate::shell::menu::Target::PluginPanel { plugin: menu_p }
-                    });
-                    if tab_resp.clicked() {
-                        let pair = Some((plugin_key.clone(), view_key.clone()));
-                        match placement {
-                            Placement::Right => self.selected_right_view = pair,
-                            _ => self.selected_bottom_view = pair,
-                        }
+        let mut bar = design::toolbar::tab_row(ui, |ui| {
+            let hide = "Hide panel; opening Plugins shows it again";
+            if ui.add(IconButton::new(icons::CLOSE, hide)).clicked() {
+                match placement {
+                    Placement::Right => self.show_plugin_right = false,
+                    _ => self.show_plugin_bottom = false,
+                }
+            }
+            let more = ui.add(IconButton::new(icons::MORE, "Panel actions"));
+            Popup::menu(&more).show(|ui| {
+                self.draw_panel_more_menu(
+                    ui,
+                    chosen_idx,
+                    &chosen_plugin,
+                    &chosen_view,
+                    &mut actions,
+                );
+            });
+        });
+        design::toolbar::tabs(&mut bar, "plugin-panel-tabs", |ui| {
+            for (t_idx, (t_p_idx, plugin_key, view_key, label)) in tabs.iter().enumerate() {
+                let selected = t_idx == active_idx;
+                let tab_resp =
+                    design::tab(ui, design::TabKind::View, label, selected, false, label).response;
+                let menu_key = crate::shell::menu::key::plugin_panel(*t_p_idx, view_key);
+                let menu_p = *t_p_idx;
+                crate::shell::menu::attach_row(ui, &tab_resp, menu_key, move || {
+                    crate::shell::menu::Target::PluginPanel { plugin: menu_p }
+                });
+                if tab_resp.clicked() {
+                    let pair = Some((plugin_key.clone(), view_key.clone()));
+                    match placement {
+                        Placement::Right => self.selected_right_view = pair,
+                        _ => self.selected_bottom_view = pair,
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let hide = "Hide panel; opening Plugins shows it again";
-                    if ui.add(IconButton::new(icons::CLOSE, hide)).clicked() {
-                        match placement {
-                            Placement::Right => self.show_plugin_right = false,
-                            _ => self.show_plugin_bottom = false,
-                        }
-                    }
-                    let more = ui.add(IconButton::new(icons::MORE, "Panel actions"));
-                    Popup::menu(&more).show(|ui| {
-                        self.draw_panel_more_menu(
-                            ui,
-                            chosen_idx,
-                            &chosen_plugin,
-                            &chosen_view,
-                            &mut actions,
-                        );
-                    });
-                });
-            },
-        );
+            }
+        });
 
         tiny_ui::scroll::vertical()
             .id_salt((
@@ -275,7 +264,7 @@ impl App {
         };
         if plugin.is_v1() {
             match plugin.view_nodes.get(view_id) {
-                None => design::padded(ui, |ui| note(ui, "Loading…")),
+                None => design::panel::loading(ui, "Loading…"),
                 Some(nodes) => render_view_nodes(
                     ui,
                     &ViewCtx {
@@ -291,14 +280,13 @@ impl App {
                 ),
             }
         } else {
-            let colors = (self.theme.text, self.theme.weak_text);
             match plugin.content.get(view_id) {
-                None => design::padded(ui, |ui| note(ui, "Loading…")),
+                None => design::panel::loading(ui, "Loading…"),
                 Some(items) if items.is_empty() => {
-                    design::padded(ui, |ui| note(ui, "Nothing to show."));
+                    design::panel::empty(ui, "Nothing to show.");
                 }
                 Some(items) => {
-                    render_legacy_items(ui, items, (plugin_idx, view_idx), colors, &run, actions);
+                    render_legacy_items(ui, items, (plugin_idx, view_idx), &run, actions);
                 }
             }
         }

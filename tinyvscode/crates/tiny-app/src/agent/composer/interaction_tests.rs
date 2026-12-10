@@ -63,7 +63,7 @@ fn a_message_sent_while_busy_or_compacting_waits_and_shows_its_row() {
     }
     let queue = &app.agent.acp.queue;
     assert_eq!(
-        queue.iter().collect::<Vec<_>>(),
+        queue.iter().map(|(t, _)| t).collect::<Vec<_>>(),
         ["after this", "after this"]
     );
     let ctx = tiny_ui::typeface::test_context();
@@ -109,4 +109,184 @@ fn draft_grows_with_wrapped_lines_without_moving_actions_on_the_first_letter() {
     assert!(single < wrapped && wrapped <= many);
     assert!((render(&"workspace ".repeat(256)) - many).abs() < f32::EPSILON);
     assert!((render("") - single).abs() < f32::EPSILON);
+}
+
+#[test]
+fn the_context_meter_sits_left_of_send_and_a_click_offers_compact() {
+    let home = super::super::tests::tmp_dir();
+    let root = super::super::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let mut usage = tiny_core::agent::usage::TurnUsage::default();
+    usage.context = Some(tiny_core::agent::usage::ContextWindow {
+        used: 150_000,
+        size: 200_000,
+    });
+    app.agent.acp.turn.report(&usage);
+    let ctx = tiny_ui::typeface::test_context();
+    let frame = |app: &mut App, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            app.draw_acp_composer(ui, egui::Id::NULL.with("test-chat"));
+        })
+        .drop_without_applying_deltas();
+    };
+    frame(&mut app, vec![]);
+    let meter = button_rect(&ctx, "Context meter").expect("meter");
+    let send = button_rect(&ctx, "Send").expect("send");
+    assert!(meter.right() <= send.left());
+    let pos = meter.center();
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.agent.acp.draft, "/compact ");
+}
+
+#[test]
+fn add_context_starts_an_at_word_and_an_empty_send_still_reads() {
+    let home = super::super::tests::tmp_dir();
+    let root = super::super::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let ctx = tiny_ui::typeface::test_context();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.draw_acp_composer(ui, egui::Id::NULL.with("test-chat"));
+    });
+    output.drop_without_applying_deltas();
+    assert!(button_rect(&ctx, "Add context (@)").is_some());
+    app.agent.acp.draft = "look at".into();
+    app.start_reference(egui::Id::NULL.with("draft"));
+    assert_eq!(app.agent.acp.draft, "look at @");
+    let colors = &app.theme;
+    let fill = theme::mix(colors.panel, colors.text, 0.10);
+    let ink = theme::ink_on(colors.weak_text, colors.text, fill);
+    assert!(theme::contrast(ink, fill) >= theme::TEXT_CONTRAST);
+}
+
+/// The strokes of the rectangles a frame painted.
+fn strokes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_field_rings_with_the_accent_only_while_it_has_the_focus() {
+    let home = super::super::tests::tmp_dir();
+    let root = super::super::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let ctx = tiny_ui::typeface::test_context();
+    let draw = |app: &mut App| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.draw_acp_composer(ui, egui::Id::NULL.with("test-chat"));
+        });
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let accent = app.theme.accent;
+    let at_rest = strokes(&draw(&mut app));
+    assert!(!at_rest.is_empty());
+    assert!(
+        !at_rest.contains(&accent),
+        "an unfocused field draws the neutral hairline"
+    );
+    app.agent.acp.focus_input = true;
+    draw(&mut app);
+    let focused = strokes(&draw(&mut app));
+    assert!(
+        focused.contains(&accent),
+        "the focused field draws the accent ring"
+    );
+}
+
+#[test]
+fn queue_rows_above_do_not_change_the_fields_padding_or_height() {
+    use crate::agent::acp::queue::Queued;
+    let home = super::super::tests::tmp_dir();
+    let root = super::super::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let ctx = tiny_ui::typeface::test_context();
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 600.0));
+    let measure = |app: &mut App| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| app.agent_chat_body(ui),
+        )
+        .textures_delta
+        .clear();
+        let input = button_rect(&ctx, "acp-input").expect("draft");
+        let send = button_rect(&ctx, "Send").expect("send");
+        (
+            input.height(),
+            send.top() - input.bottom(),
+            bounds.bottom() - send.bottom(),
+        )
+    };
+    let alone = measure(&mut app);
+    app.agent.acp.session_id = Some("s1".into());
+    app.agent.acp.phase = AcpPhase::Busy;
+    for text in ["first", "second"] {
+        assert!(app.agent.acp.queue.push(Queued::text(text)).is_ok());
+    }
+    let queued = measure(&mut app);
+    for (a, b) in [
+        (alone.0, queued.0),
+        (alone.1, queued.1),
+        (alone.2, queued.2),
+    ] {
+        assert!((a - b).abs() < 0.5, "{alone:?} vs {queued:?}");
+    }
+}
+
+#[test]
+fn busy_draft_names_its_queue_action_and_keeps_stop_independent() {
+    let ctx = tiny_ui::typeface::test_context();
+    let colors = theme::Theme::base(false).legible();
+    for phase in [AcpPhase::Busy, AcpPhase::Compacting, AcpPhase::LoadingSaved] {
+        let mut labels = Vec::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            actions::row(
+                ui,
+                &colors,
+                |_| {},
+                &actions::Row {
+                    phase,
+                    draft: actions::Draft::Sendable,
+                    allow_file: true,
+                    compact_context: None,
+                    starters: false,
+                    meter: None,
+                },
+            );
+        });
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                labels.push(text.galley.text().to_owned());
+            }
+        }
+        output.drop_without_applying_deltas();
+        assert!(
+            labels.iter().any(|text| text == "Queue"),
+            "{phase:?}: {labels:?}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
-//! Brand glyphs for CLI agent executables, from the bundled `providers.ttf` subset.
+//! Provider brand glyphs for CLI agent executables and API endpoints, from the bundled
+//! `providers.ttf` subset.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -7,6 +8,10 @@ pub const CLAUDE: &str = "\u{e100}";
 pub const CODEX: &str = "\u{e101}";
 pub const CURSOR: &str = "\u{e102}";
 pub const GEMINI: &str = "\u{e103}";
+pub const GOOGLE: &str = "\u{e104}";
+/// The xAI mark, shown for profiles on xAI's API (no CLI executable maps to it).
+pub const XAI: &str = "\u{e105}";
+pub const OPENCODE: &str = "\u{e106}";
 
 /// Prefixes `label` with the provider's glyph when `program` matches a known CLI executable.
 pub fn cli_label<'a>(label: &'a str, program: Option<&str>) -> Cow<'a, str> {
@@ -27,6 +32,8 @@ pub fn executable_icon(program: Option<&str>) -> Option<&'static str> {
         "codex" | "codex-acp" => Some(CODEX),
         "agent" | "cursor-agent" | "cursor" => Some(CURSOR),
         "gemini" => Some(GEMINI),
+        "agy" => Some(GOOGLE),
+        "opencode" => Some(OPENCODE),
         _ => None,
     }
 }
@@ -42,6 +49,8 @@ mod tests {
             ("codex.exe", CODEX),
             ("cursor-agent", CURSOR),
             ("gemini.cmd", GEMINI),
+            ("agy", GOOGLE),
+            ("opencode", OPENCODE),
         ] {
             assert_eq!(executable_icon(Some(command)), Some(glyph));
             assert!(cli_label("My agent", Some(command)).starts_with(glyph));
@@ -57,7 +66,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
         let font = egui::FontId::proportional(14.0);
-        for glyph in [CLAUDE, CODEX, CURSOR, GEMINI] {
+        for glyph in [CLAUDE, CODEX, CURSOR, GEMINI, GOOGLE, XAI] {
             assert!(
                 ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, glyph)),
                 "no glyph for {glyph}"

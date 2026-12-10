@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const TOOL = fileURLToPath(new URL('../plugin-tool.mjs', import.meta.url));
-const TMP_BASE = fileURLToPath(new URL('../../../../../.octocode/tmp/plugin-tool-tests/', import.meta.url));
+const TMP_BASE = fileURLToPath(new URL('../../../../../.octocode/tmp/create-plugin/tests/', import.meta.url));
 
 function makeTmp(prefix) {
   mkdirSync(TMP_BASE, { recursive: true });
@@ -80,6 +80,9 @@ test('init + Zod/Wasm validate + keygen protection + sign + tamper detection + p
     assert.equal(initRes.status, 0);
     assert.equal(initRes.json.ok, true);
     assert.equal(initRes.json.validator, 'zod');
+
+    assert.match(readFileSync(join(dir, 'skills', 'SKILL.md'), 'utf8'),
+      /plugin__gh-issues__inspect/, 'MCP wire names preserve plugin-ID hyphens');
 
     // Empty 8-byte `(module)` must be rejected because runtime contributions require ABI exports
     writeFileSync(join(dir, 'plugin.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));

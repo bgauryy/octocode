@@ -11,28 +11,58 @@ use tiny_lsp::{
 /// request's text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
+    Semantic {
+        start_line: u32,
+        end_line: u32,
+    },
     /// What the symbol at `at` is.
-    Hover { at: usize },
+    Hover {
+        at: usize,
+    },
     /// The first lines of where the symbol at `at` is defined (Cmd+hover).
-    Preview { at: usize },
+    Preview {
+        at: usize,
+    },
     /// Go to where the symbol at `at` is defined (Cmd+click).
-    GoTo { at: usize },
+    GoTo {
+        at: usize,
+    },
     /// What may be typed at `at`; `trigger` is the typed character that asked, if one did.
-    Completion { at: usize, trigger: Option<String> },
+    Completion {
+        at: usize,
+        trigger: Option<String>,
+    },
     /// The details of a suggestion the server left out of its list.
     Resolve(Box<Completion>),
     /// The signature of the call around `at`.
-    Signature { at: usize, trigger: Option<String> },
+    Signature {
+        at: usize,
+        trigger: Option<String>,
+    },
     /// All references to the symbol at `at` (`Shift+F12`).
-    References { at: usize },
+    References {
+        at: usize,
+    },
     /// Extended semantic jump (`TypeDefinition`, `Implementation`, `Declaration`) at `at`.
-    Navigate { target: NavTarget, at: usize },
+    Navigate {
+        target: NavTarget,
+        at: usize,
+    },
     /// Viewport-bounded `textDocument/inlayHint` query across `[start_line..end_line]`.
-    InlayHints { start_line: u32, end_line: u32 },
+    InlayHints {
+        start_line: u32,
+        end_line: u32,
+    },
     /// Rename the symbol at `at` to `new_name`.
-    Rename { at: usize, new_name: String },
+    Rename {
+        at: usize,
+        new_name: String,
+    },
     /// Code actions / quick fixes overlapping `start..end` (`Cmd/Ctrl+.`).
-    CodeAction { start: usize, end: usize },
+    CodeAction {
+        start: usize,
+        end: usize,
+    },
     /// Hierarchical / flat outline symbols of the file (`textDocument/documentSymbol`).
     DocumentSymbols,
     /// The edits that format the file, or the characters `range` of it.
@@ -105,6 +135,7 @@ impl Ask {
             } => Some((pos_of(start), Some(pos_of(end)))),
             Self::Resolve(_)
             | Self::DocumentSymbols
+            | Self::Semantic { .. }
             | Self::InlayHints { .. }
             | Self::Format { range: None, .. } => None,
         }
@@ -114,6 +145,7 @@ impl Ask {
 /// A server's answer, for the request of the same `seq`.
 #[derive(Debug)]
 pub enum Answer {
+    Semantic(Vec<tiny_lsp::SemanticToken>),
     Hover(Option<Hover>),
     /// Markdown with the definition's first lines.
     Preview(Option<String>),

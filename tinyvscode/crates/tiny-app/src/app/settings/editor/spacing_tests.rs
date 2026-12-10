@@ -43,8 +43,8 @@ fn settings_controls_remain_separate_and_reachable_at_narrow_and_wide_widths() {
             };
             let actions = if section == Section::Api {
                 vec![
+                    "Pi models.json…",
                     "Review workspace providers…",
-                    "Pi model source…",
                     "Add API Provider",
                 ]
             } else if section == Section::Mcp {
@@ -235,4 +235,43 @@ fn opened_settings() -> (tempfile::TempDir, Box<super::SettingsEditor>) {
     assert!(loaded.settings.is_some(), "{}", loaded.status);
     editor.settings = loaded.settings;
     (home, editor)
+}
+
+#[test]
+fn shortcut_choices_wrap_inside_a_narrow_pane() {
+    let (home, mut editor) = opened_settings();
+    editor.section = Section::Keys;
+    editor.keys.record("View: Toggle Terminal");
+    for width in [300., 980.] {
+        let ctx = tiny_ui::typeface::test_context();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 740.))),
+                ..RawInput::default()
+            },
+            |ui| {
+                editor.show(ui, false, home.path());
+            },
+        );
+        out.textures_delta.clear();
+        let nodes: HashMap<_, _> = out
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.role() == egui::Role::Button)
+            .filter_map(|(_, n)| Some((n.label()?.trim().to_owned(), n.bounds()?)))
+            .collect();
+        for label in ["Save", "Reset to Default", "Remove Shortcut", "Cancel"] {
+            let r = nodes
+                .get(label)
+                .unwrap_or_else(|| panic!("{label} at {width}: {:?}", nodes.keys()));
+            assert!(
+                r.x0 >= 0.0 && r.x1 <= f64::from(width) && r.height() >= f64::from(design::BUTTON),
+                "{label} at {width} has bounds {r:?}"
+            );
+        }
+    }
 }

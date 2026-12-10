@@ -93,7 +93,13 @@ fn switch_workspace_parks_warm_state_and_restores_in_place_without_losing_tabs()
     assert_eq!(app.tabs.len(), 0);
 
     // Switch B -> Welcome: both A and B are Warm, Welcome tab is shown
+    let closing_key = app.workspace_spec.storage_key();
     app.close_workspace_to_welcome();
+    assert_eq!(
+        app.ui_state.workspace_close.take(),
+        Some(closing_key.clone())
+    );
+    app.keep_workspace_running(&closing_key);
     assert!(app.workspace_spec.is_empty());
     assert!(matches!(app.tabs.as_slice(), [Tab::Welcome]));
     assert_eq!(app.parked_summaries().len(), 2);

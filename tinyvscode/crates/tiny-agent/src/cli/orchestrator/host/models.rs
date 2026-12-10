@@ -253,6 +253,9 @@ default_model = "one"
         let plan = |sid: &str, status, outcome| AcpEvent::Plan {
             session_id: sid.into(),
             entries: vec![PlanEntry {
+                description: None,
+                task_ref: None,
+                shared_status: None,
                 id: Some("step".into()),
                 content: "Read".into(),
                 priority: PlanPriority::Medium,

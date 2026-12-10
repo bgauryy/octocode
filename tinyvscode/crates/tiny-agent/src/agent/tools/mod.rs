@@ -9,15 +9,19 @@ pub(in crate::agent) mod a2a_tool;
 pub(in crate::agent) mod ask;
 mod auto_compact;
 mod batch;
-mod parallel;
 pub(in crate::agent) mod codemod;
 pub(in crate::agent) mod connector;
 mod dispatch;
 mod display;
+mod parallel;
+mod replay;
+pub(in crate::agent) mod steer;
+pub(in crate::agent) mod turn_usage;
 pub(in crate::agent) use display::Texts;
 pub(in crate::agent) mod external;
 pub(in crate::agent) mod facade;
 mod guardrails;
+mod hooks;
 pub(in crate::agent) mod memory_tool;
 pub(in crate::agent) mod plan_tool;
 pub(in crate::agent) mod swarm_tool;
@@ -27,6 +31,8 @@ use external::Catalog;
 use guardrails::{LoopGuard, check_turn_budget, maybe_inject_context_pressure, spill_if_oversized};
 pub(in crate::agent) mod prefix;
 mod terminal;
+pub(in crate::agent) mod worker_capabilities;
+mod worker_grants;
 pub(in crate::agent) use terminal::resolve_shell_runner;
 use terminal::{bash, cleanup_bg_terminals, effective_action as bash_action, validate_bash_args};
 mod extensions;
@@ -114,10 +120,12 @@ fn run_loop(
 ) -> Result<(String, Vec<Value>)> {
     let mut connector = None;
     let trusted = connector::trusted_workspace(scope, &mut connector, state)?;
+    state.lock().expect("turn state mutex").trusted = trusted;
     a2a_tool::set_turn_presence(scope, trusted, &request.model, crate::a2a::PeerStatus::Busy);
     let wire = request.wire;
     let mut external = scope.catalog(trusted, &mut connector, state)?;
     let (mut body, mut prefix) = prefix::body(request, scope, trusted, &external)?;
+    let journaled_prompt = body.to_string().len();
     selected_skill::activate(
         scope,
         &mut connector,
@@ -127,7 +135,12 @@ fn run_loop(
         &mut body,
         trusted,
     )?;
-    register_tools(scope, request, &mut body, trusted);
+    if body.to_string().len() != journaled_prompt {
+        // The journal keeps the prompt without the selected skill the model reads beside it.
+        prefix.diverge_journal();
+    }
+    register_tools(scope, request, &mut body, trusted, &external);
+    replay::cut_since_previous(scope, request, (&mut body, &mut prefix), state);
     let mut used = BTreeSet::new();
     let mut loop_guard = LoopGuard::default();
     let mut gate = ContextGate::default();
@@ -149,23 +162,26 @@ fn run_loop(
     for round in 0..MAX_MODEL_REQUESTS {
         check_turn_budget(scope, state, round)?;
         let reply = send_round(scope, request, &mut live, state)?;
+        let sent = live.prefix.edits();
         let Some(batch) = wire.batch(&reply, round)? else {
-            if matches!(wire, crate::direct::Wire::AnthropicMessages { .. })
-                && reply["stop_reason"] == "pause_turn"
-                && round + 1 < MAX_MODEL_REQUESTS
-            {
-                if let Some(rows) = live.body[wire.rows_key()].as_array_mut() {
-                    rows.push(json!({ "role": "assistant", "content": reply["content"] }));
-                }
+            if paused(wire, &reply, round, live.body) {
+                // The journal records no partial reply; later turns replay without it.
+                live.prefix.diverge_journal();
                 continue;
             }
             // After tool rounds a model may end without closing text; the turn still succeeded.
-            let text = if round == 0 {
+            let text = if round == 0 && !steer::pending(state) {
                 wire.decode(&reply)?
             } else {
                 wire.final_text(&reply)?
             };
-            return Ok((redact(&text, request.secret.as_deref()), exchange));
+            if !steer::pending(state) {
+                return Ok((redact(&text, request.secret.as_deref()), exchange));
+            }
+            let text = redact(&text, request.secret.as_deref());
+            let kept = (writer.as_ref(), &mut exchange);
+            steer::resume(scope, (wire, &reply, &text), kept, &mut live, state)?;
+            continue;
         };
         ensure!(
             round + 1 < MAX_MODEL_REQUESTS,
@@ -178,41 +194,85 @@ fn run_loop(
             "Provider tool message contained a credential"
         );
         let prepared = prepare_calls(&batch.calls, secret, &mut used)?;
-        let commentary = wire.public_text(&reply);
-        if !commentary.is_empty() {
-            (scope.update)(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":commentary}}),
-            )?;
-        }
+        show_commentary(scope, wire, &reply)?;
         let results = batch::execute_batch(
             scope, &mut turn, &mut live, &batch, prepared, request, state,
         )?;
-        round_history::finish(
+        round_history::finish_round(
+            &mut live,
             wire,
-            live.body,
-            batch.assistant,
+            (batch.assistant, sent),
             results,
             turn.external,
             writer.is_none().then_some(&mut exchange),
         );
-        a2a_tool::inject_between_round_inbox(scope, trusted, wire, live.body);
-        let round_in = reply["usage"]["input_tokens"]
-            .as_u64()
-            .or_else(|| reply["usage"]["prompt_tokens"].as_u64());
-        maybe_auto_compact(scope, request, &mut live, state, round_in);
-        maybe_inject_context_pressure(
-            scope,
-            wire,
-            live.body,
-            round_in,
-            &mut live.gate.warned_pressure,
-        );
+        between_rounds(scope, request, &mut live, state, (trusted, &reply));
+        turn_usage::tick(&mut scope.update, state, &request.model, &mut None, true);
     }
     bail!("The turn reached its model request limit")
 }
 
-fn register_tools(scope: &ToolScope, request: &Request, body: &mut Value, trusted: bool) {
-    let tools = facade::definitions(scope, trusted);
+/// Appends what arrived during the round (peer messages, steer messages), compacts when due and
+/// warns of context pressure. Rows appended here that the journal does not record (all but steer
+/// messages, which it records in place) make later turns replay this turn without its thinking.
+fn between_rounds(
+    scope: &mut ToolScope,
+    request: &Request,
+    live: &mut Live<'_>,
+    state: &Mutex<State>,
+    (trusted, reply): (bool, &Value),
+) {
+    let wire = request.wire;
+    let rows = |live: &Live<'_>| live.body[wire.rows_key()].as_array().map_or(0, Vec::len);
+    let journaled = rows(live);
+    a2a_tool::inject_between_round_inbox(scope, trusted, wire, live.body);
+    let unrecorded = rows(live) != journaled;
+    steer::inject(scope, wire, live.body, state);
+    let round_in = prompt_tokens(&reply["usage"]);
+    maybe_auto_compact(scope, request, live, state, round_in);
+    let before_pressure = rows(live);
+    maybe_inject_context_pressure(
+        scope,
+        wire,
+        live.body,
+        round_in,
+        &mut live.gate.warned_pressure,
+    );
+    if unrecorded || rows(live) != before_pressure {
+        live.prefix.diverge_journal();
+    }
+}
+
+/// An Anthropic `pause_turn` keeps its partial blocks and asks for the rest in the same turn.
+fn paused(wire: crate::direct::Wire, reply: &Value, round: usize, body: &mut Value) -> bool {
+    let paused = matches!(wire, crate::direct::Wire::AnthropicMessages { .. })
+        && reply["stop_reason"] == "pause_turn"
+        && round + 1 < MAX_MODEL_REQUESTS;
+    if paused && let Some(rows) = body[wire.rows_key()].as_array_mut() {
+        rows.push(json!({ "role": "assistant", "content": reply["content"] }));
+    }
+    paused
+}
+
+/// The visible text a model wrote beside its tool calls.
+fn show_commentary(scope: &mut ToolScope, wire: crate::direct::Wire, reply: &Value) -> Result<()> {
+    let commentary = wire.public_text(reply);
+    if !commentary.is_empty() {
+        (scope.update)(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":commentary}}),
+        )?;
+    }
+    Ok(())
+}
+
+fn register_tools(
+    scope: &ToolScope,
+    request: &Request,
+    body: &mut Value,
+    trusted: bool,
+    catalog: &Catalog,
+) {
+    let tools = facade::definitions(scope, trusted, catalog);
     let core_count = tools.len();
     request.wire.register(body, tools);
     super::instructions::cache_core_tools(body, request, core_count);
@@ -277,6 +337,21 @@ pub(in crate::agent) fn ensure_active(state: &Mutex<State>) -> Result<()> {
         "Turn cancelled"
     );
     Ok(())
+}
+
+/// How large the prompt of a round was. Anthropic splits it: `input_tokens` counts only what
+/// came after the last cache breakpoint, and cache reads and writes are reported beside it,
+/// so a well-cached prompt would look nearly empty and never trigger compaction. `OpenAI`'s
+/// `prompt_tokens` already counts its cached part.
+fn prompt_tokens(usage: &Value) -> Option<u64> {
+    usage["input_tokens"]
+        .as_u64()
+        .map(|fresh| {
+            fresh
+                + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
+                + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+        })
+        .or_else(|| usage["prompt_tokens"].as_u64())
 }
 
 #[cfg(test)]

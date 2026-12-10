@@ -210,6 +210,15 @@ impl App {
         }
     }
 
+    /// Where the server for `path` came from when it was found installed rather than set in
+    /// `[lsp]` or chosen in an offer ("found on PATH").
+    pub(crate) fn file_lsp_origin(&self, path: &Path) -> Option<&'static str> {
+        let key = self.file_key(path);
+        (!self.config.lsp.contains_key(&key))
+            .then(|| self.lsp.found.get(&key).copied())
+            .flatten()
+    }
+
     /// How many errors and warnings the language servers report.
     pub(crate) fn problem_counts(&self) -> (usize, usize) {
         let count = |wanted: tiny_core::lsp::Severity| {

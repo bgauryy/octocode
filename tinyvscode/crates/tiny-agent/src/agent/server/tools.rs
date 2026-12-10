@@ -100,6 +100,11 @@ impl Host {
             let _ = request.reply.send(result);
             return Ok(());
         }
+        if request.method == crate::direct::context::thinking_cut::METHOD {
+            let result = self.cut_thinking(&request.sid, &request.params);
+            let _ = request.reply.send(result);
+            return Ok(());
+        }
         if request.method == crate::direct::plan::METHOD {
             let result = self.update_plan(&request.sid, &request.params);
             let _ = request.reply.send(result);

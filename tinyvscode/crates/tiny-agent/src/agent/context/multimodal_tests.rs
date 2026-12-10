@@ -138,11 +138,45 @@ fn tool_image_results_encode_natively_on_anthropic_openai_and_gemini() {
     assert_eq!(oai[1]["role"], "user");
     assert_eq!(oai[1]["content"][1]["type"], "image_url");
 
-    // Gemini: `functionResponse` + `inlineData` part!
+    // Gemini: the image travels in its `functionResponse.parts`.
     let gem = Wire::GeminiGenerateContent.results(
         &json!({"parts": [{"functionCall": {"id": "call-img", "name": "mcp"}}]}),
         &[(call, tool_out)],
     );
-    assert_eq!(gem[0]["parts"].as_array().unwrap().len(), 2);
-    assert_eq!(gem[0]["parts"][1]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(gem[0]["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        gem[0]["parts"][0]["functionResponse"]["parts"][0]["inlineData"]["mimeType"],
+        "image/png"
+    );
+}
+
+#[test]
+fn xai_refuses_an_image_format_it_cannot_read_and_names_the_ones_it_can() {
+    let gif = STANDARD.encode(b"GIF89a\x01\x00\x01\x00");
+    let attach = |mime: &str, data: &str| {
+        parse_prompt_blocks(
+            &[json!({"type": "image", "mimeType": mime, "data": data})],
+            None,
+        )
+        .unwrap()
+    };
+    let animated = attach("image/gif", &gif);
+    let error = check_provider_images(tiny_config::ApiPreset::XAI.base_url, &animated)
+        .unwrap_err()
+        .to_string();
+    for named in ["image/gif", "JPEG", "PNG", "WebP"] {
+        assert!(error.contains(named), "{error}");
+    }
+    check_provider_images(
+        tiny_config::ApiPreset::XAI.base_url,
+        &attach("image/png", TINY_PNG_B64),
+    )
+    .unwrap();
+    // Other hosts keep every format the prompt parser accepts.
+    check_provider_images(tiny_config::ApiPreset::OPENAI.base_url, &animated).unwrap();
+    check_provider_images(
+        tiny_config::ApiPreset::XAI.base_url,
+        &Message::User("hi".into()),
+    )
+    .unwrap();
 }

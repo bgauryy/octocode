@@ -28,6 +28,8 @@ pub struct DiscoveredPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
     pub manifest_sha256: String,
+    /// Verified digest of every shipped package asset, including the guest module.
+    pub package_sha256: String,
     pub trust: TrustTier,
     pub initial_state: PluginRuntimeState,
     pub has_wasm: bool,
@@ -87,7 +89,7 @@ fn inspect_folder(
     let dir_hint = folder.file_name().and_then(|n| n.to_str());
     let manifest = PluginManifest::parse_any(&text, dir_hint)?;
     let manifest_sha256 = sha256_hex(text.as_bytes());
-    let (_, trust) = verify_directory(folder, extra_trusted_keys)?;
+    let (package_sha256, trust) = verify_directory(folder, extra_trusted_keys)?;
     let has_wasm = folder.join("plugin.wasm").is_file();
 
     let initial_state =
@@ -96,6 +98,7 @@ fn inspect_folder(
         dir: folder.to_path_buf(),
         manifest,
         manifest_sha256,
+        package_sha256,
         trust,
         initial_state,
         has_wasm,

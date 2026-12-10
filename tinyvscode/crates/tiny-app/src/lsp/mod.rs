@@ -23,6 +23,8 @@ mod hover;
 pub(crate) mod inlay_hints;
 pub(crate) mod path_complete;
 mod place;
+mod probe;
+pub(crate) mod semantic;
 mod signature;
 pub(crate) mod snippets;
 pub(crate) mod text;
@@ -135,6 +137,7 @@ pub struct State {
     error_lens: Option<ErrorLensCache>,
     /// Viewport-bounded LSP inlay hints state and rendered pill cache.
     pub(crate) inlays: inlay_hints::InlayState,
+    pub(crate) semantic: semantic::SemanticState,
     outbox: Vec<Request>,
     /// The format request waiting for its answer, and the text revision it was asked at.
     pending_format: Option<(u64, u64)>,
@@ -233,6 +236,7 @@ impl State {
     pub fn detach(&mut self) {
         self.server = None;
         self.inlays.clear();
+        self.semantic.clear();
         self.set_diagnostics(Arc::default());
         self.close_all();
     }
@@ -384,17 +388,5 @@ impl State {
             sink(req);
         }
         true
-    }
-
-    /// Screen rectangles of all popups drawn on the most recent frame, bottom-to-top.
-    #[cfg(test)]
-    pub fn popup_rects(&self) -> &[Rect] {
-        &self.rects
-    }
-
-    /// Screen rectangle of the active caret line on the most recent frame.
-    #[cfg(test)]
-    pub fn active_line_rect(&self) -> Option<Rect> {
-        self.active_line
     }
 }

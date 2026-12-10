@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ACP Tiny Agent + deterministic local provider + real bundled JS adapter.
 Run from repository root after building: python3 tinyvscode/scripts/check-debugger-agent.py [--dev]
-No external provider or API key is used. Each requested control must receive ACP approval.
+No external provider or API key is used. Trusted workspace UI controls run under the current agent permission policy.
 """
 import http.server
 import importlib.util
@@ -16,6 +16,7 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location('debug_probe', Path(__file__).with_name('check-debuggers.py'))
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+probe.prepare_fixtures()
 action = None
 sent = False
 catalog_checked = False
@@ -90,7 +91,7 @@ def command(name, **kwargs):
     before = approvals
     start = len(updates)
     rpc('session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': 'Perform the requested debug check.'}]})
-    assert approvals == before + 1, (name, approvals, before)
+    assert approvals == before, ('trusted workspace UI control unexpectedly prompted', name, approvals, before)
     failures = [r for r in updates[start:] if r.get('params', {}).get('update', {}).get('status') == 'failed']
     assert not failures, failures
 try:

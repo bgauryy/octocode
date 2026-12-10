@@ -132,7 +132,6 @@ impl Block {
                 self.text.push_str(&thought);
             }
             ("thinking", "signature_delta") => self.signature.push_str(field(d, "signature")?),
-            ("redacted_thinking", _) => {}
             ("tool_use", "input_json_delta") => self.args.push_str(field(d, "partial_json")?),
             ("text", "citations_delta") => {
                 if self.native.get("citations").is_none() {
@@ -143,7 +142,9 @@ impl Block {
                     .context("Invalid streamed citations")?
                     .push(d["citation"].clone());
             }
-            _ => bail!("Unsupported provider content delta"),
+            // The API adds delta types over time; one this client does not know carries
+            // nothing it shows or replays.
+            _ => {}
         }
         Ok((visible, thought))
     }

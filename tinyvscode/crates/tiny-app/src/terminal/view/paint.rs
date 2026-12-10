@@ -30,7 +30,6 @@ impl TermView {
         self.paint_images(ui, &painter, terminal, snapshot, frame);
         self.paint_cursor(ui, &painter, snapshot, frame, focused);
         self.paint_hits(&painter, search_hits, snapshot, terminal, frame);
-        super::chrome::paint_scroll_thumb(&outer_painter, snapshot, terminal, frame);
     }
 
     /// 1. Cell backgrounds, procedural box/block/Braille/Powerline, styled runs, hyperlinks.

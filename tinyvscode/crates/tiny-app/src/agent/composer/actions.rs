@@ -22,13 +22,16 @@ pub(super) struct Row<'a> {
     pub compact_context: Option<&'a str>,
     /// An idle, empty draft offers `/skills` and `@file` as words.
     pub starters: bool,
+    /// The context window the agent last reported.
+    pub meter: Option<crate::agent::acp::turn::ContextMeter>,
 }
 
 #[derive(Default)]
 pub(super) struct Clicks {
     pub send: bool,
     pub stop: bool,
-    pub skills: bool,
+    /// A word or the meter asked to start the draft with a command.
+    pub start: Option<&'static str>,
     pub context: Option<egui::Response>,
 }
 
@@ -47,6 +50,10 @@ pub(super) fn row(
             let send = send_button(ui, colors, spec, narrow).clicked();
             let running = matches!(spec.phase, AcpPhase::Busy | AcpPhase::Cancelling);
             let stop = running && stop_button(ui, colors, spec.phase).clicked();
+            let compact = spec
+                .meter
+                .is_some_and(|meter| meter_control(ui, colors, meter))
+                .then_some("/compact ");
             let starters = spec.starters && ui.available_width() >= 300.0;
             let (context, skills) = ui
                 .with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -60,12 +67,47 @@ pub(super) fn row(
             Clicks {
                 send,
                 stop,
-                skills,
+                start: compact.or(skills.then_some("/")),
                 context,
             }
         },
     )
     .inner
+}
+
+/// The ring beside Send: how full the context window is. A click offers `/compact`.
+fn meter_control(
+    ui: &mut Ui,
+    colors: &theme::Theme,
+    meter: crate::agent::acp::turn::ContextMeter,
+) -> bool {
+    let share = meter.fill();
+    let tip = format!(
+        "Context · {} of {} tokens ({:.0}%) · click to compact",
+        grouped(meter.used),
+        grouped(meter.size),
+        share * 100.0
+    );
+    let tones = (colors.weak_text, colors.modified, colors.removed);
+    let used = super::super::transcript::footer::tokens(meter.used);
+    let shown = design::context_meter(ui, share, &used, tones, &tip);
+    let response = ui.interact(shown.rect, shown.id.with("compact"), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    publish_button(ui.ctx(), "Context meter", response.rect);
+    response.clicked()
+}
+
+/// `150000` as `150,000`.
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn context_control(ui: &mut Ui, spec: &Row<'_>, starters: bool) -> Option<egui::Response> {
@@ -88,7 +130,7 @@ fn context_control(ui: &mut Ui, spec: &Row<'_>, starters: bool) -> Option<egui::
     let (icon, name) = if spec.compact_context.is_some() {
         (icons::CLOSE, "Remove attached context")
     } else {
-        (icons::NEW, "Reference an open file")
+        ("@", "Add context (@)")
     };
     let mut response = if starters && spec.compact_context.is_none() {
         word(ui, "@file", name)
@@ -116,29 +158,68 @@ fn send_button(ui: &mut Ui, colors: &theme::Theme, spec: &Row<'_>, narrow: bool)
     } else {
         "Queue (Enter): sends when the agent is ready"
     };
-    let width = if narrow { design::BUTTON } else { 58.0 };
+    let label = if spec.phase == AcpPhase::Idle {
+        "Send"
+    } else {
+        "Queue"
+    };
+    let width = if narrow { design::BUTTON } else { 64.0 };
     let fill = (spec.draft == Draft::Sendable).then_some(colors.accent);
-    round_button(ui, colors, ("Send", tip, width), fill, narrow, false)
+    send_face(ui, colors, (label, tip, width), fill, narrow)
 }
 
+/// Stop is a ghost: a hairline ring and the stop mark in the text color, washed red under the
+/// pointer. Send is the composer's one accent.
 fn stop_button(ui: &mut Ui, colors: &theme::Theme, phase: AcpPhase) -> egui::Response {
-    let tip = if phase == AcpPhase::Busy {
-        "Stop this response"
+    let enabled = phase == AcpPhase::Busy;
+    let tip = if enabled {
+        "Stop this response (Esc)"
     } else {
         "Waiting for the agent to acknowledge Stop"
     };
-    let fill = (phase == AcpPhase::Busy).then_some(colors.text);
-    round_button(ui, colors, ("Stop", tip, design::BUTTON), fill, true, true)
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.allocate_exact_size(Vec2::splat(design::BUTTON), egui::Sense::click())
+                .1
+        })
+        .inner;
+    let rect = response.rect;
+    let radius = design::BUTTON / 2.0;
+    if enabled && response.hovered() {
+        let wash = theme::mix(colors.panel, colors.removed, 0.18);
+        ui.painter().rect_filled(rect, radius, wash);
+    }
+    // A ring at a third of the text's tone reads as a button in light and dark themes.
+    let ring = egui::Stroke::new(
+        design::HAIRLINE,
+        theme::mix(colors.panel, colors.text, 0.35),
+    );
+    ui.painter().rect_stroke(
+        rect.shrink(ring.width / 2.0),
+        radius,
+        ring,
+        egui::StrokeKind::Inside,
+    );
+    let ink = if enabled {
+        colors.text
+    } else {
+        colors.weak_text
+    };
+    let icon = egui::Rect::from_center_size(rect.center(), Vec2::splat(design::ICON));
+    design::glyphs::stop_square(ui.painter(), icon, ink);
+    design::focus_ring(ui, &response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Stop"));
+    publish_button(ui.ctx(), "Stop", rect);
+    response.on_hover_text(tip).on_disabled_hover_text(tip)
 }
 
-/// A pill-shaped action: filled with `fill` when enabled, a glyph and (unless `narrow`) a word.
-fn round_button(
+/// Send's pill: filled with `fill` when enabled, the send mark and (unless `narrow`) a word.
+fn send_face(
     ui: &mut Ui,
     colors: &theme::Theme,
     (label, tip, width): (&str, &str, f32),
     fill: Option<egui::Color32>,
     narrow: bool,
-    stop: bool,
 ) -> egui::Response {
     let enabled = fill.is_some();
     let size = Vec2::new(width, design::BUTTON);
@@ -156,23 +237,18 @@ fn round_button(
         };
         (fill, theme::readable_on(fill))
     } else {
-        (
-            theme::mix(colors.panel, colors.text, 0.10),
-            colors.weak_text,
-        )
+        // An empty draft's Send still reads: its word keeps the text contrast floor.
+        let fill = theme::mix(colors.panel, colors.text, 0.10);
+        (fill, theme::ink_on(colors.weak_text, colors.text, fill))
     };
-    ui.painter().rect_filled(rect, design::BUTTON / 2.0, fill);
+    ui.painter().rect_filled(rect, design::RADIUS, fill);
     let center = if narrow {
         rect.center()
     } else {
         rect.left_center() + egui::vec2(13.0, 0.0)
     };
     let icon_rect = egui::Rect::from_center_size(center, Vec2::splat(design::ICON));
-    if stop {
-        design::glyphs::stop_square(ui.painter(), icon_rect, ink);
-    } else {
-        design::glyphs::send_arrow(ui.painter(), icon_rect, ink);
-    }
+    design::glyphs::send_arrow(ui.painter(), icon_rect, ink);
     if !narrow {
         ui.painter().text(
             center + egui::vec2(9.0, 0.0),
@@ -184,6 +260,6 @@ fn round_button(
     }
     design::focus_ring(ui, &response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    publish_button(ui.ctx(), label, rect);
+    publish_button(ui.ctx(), "Send", rect);
     response.on_hover_text(tip).on_disabled_hover_text(tip)
 }

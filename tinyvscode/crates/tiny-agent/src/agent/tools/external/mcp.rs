@@ -34,6 +34,11 @@ impl Catalog {
         .then_some(raw)
     }
 
+    pub(in crate::agent) fn workspace_revision(&self, args: &Value) -> Option<&str> {
+        let id = self.workspace_server_id(args)?;
+        Some(self.workspace.available.get(id)?.revision.as_str())
+    }
+
     pub(in crate::agent) fn mcp_connect_args(&self, args: &Value) -> Option<Value> {
         self.needs_workspace_connection(args)
             .then(|| json!({"server":self.workspace_server_id(args)}))
@@ -78,10 +83,13 @@ impl Catalog {
                 "tools",
                 offset,
                 matches,
-                |(name, f)| json!({"name":name,"description":f["description"],"inputSchema":f["parameters"]}),
+                |(name, f)| json!({"name":name,"description":f["description"],"inputSchema":f["parameters"],"revision":self.tools.values().find(|tool| tool.server == server && tool.name == name).map(|tool| &tool.revision)}),
             );
             if let Some(inst) = self.server_instructions.get(server) {
                 result["instructions"] = json!(inst);
+            }
+            if let Some(revision) = self.workspace_revision(args) {
+                result["serverRevision"] = json!(revision);
             }
             Ok(result)
         } else {

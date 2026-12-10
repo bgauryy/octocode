@@ -20,6 +20,7 @@ impl Host {
             .context("Prompt must contain content blocks")?;
         let user_msg =
             multimodal::parse_prompt_blocks(blocks, self.secret.as_deref().map(String::as_str))?;
+        multimodal::check_provider_images(&self.base_url, &user_msg)?;
         let text = user_msg.parts().1.to_owned();
         if let Some(skill) = crate::direct::workspace_tools::selected_id(
             std::path::Path::new(&session.cwd),
@@ -68,17 +69,21 @@ impl Host {
         } else if let Some(sub_prompt) = warm_subagent {
             apply_ephemeral_subagent(&mut messages, &session.history, sub_prompt);
         }
-        let cache_policy = session.cache_policy;
         let events = self.events.clone();
         let key = sid.to_owned();
-        let (pub_sink, thought_sink) = stream_sinks(&self.events, sid);
+        let sinks = stream_sinks(&self.events, sid);
         let turn = start_inner_with_thoughts(
             Request {
                 options: super::super::TurnOptions {
                     role: turn_role(advisory, is_warm_subagent),
                     one_hour: self.harness.anthropic_cache_one_hour,
-                    cache_policy,
+                    cache_policy: session.cache_policy,
                     routing_key: Some(self.binding.routing_key(&session.cwd, advisory)),
+                    reasoning: self.harness.reasoning,
+                    // Only an agent turn rebuilds the session's request; others send their own.
+                    previous: (!advisory && !is_warm_subagent)
+                        .then(|| session.last_request.clone())
+                        .flatten(),
                 },
                 wire: self.wire,
                 base_url: self.base_url.clone(),
@@ -88,8 +93,7 @@ impl Host {
             },
             scope,
             Some(self.binding.clone()),
-            Some(pub_sink),
-            Some(thought_sink),
+            sinks,
             Some(round_writer),
             move |result| {
                 let _ = events.send(Event::Done(key, result));
@@ -141,22 +145,25 @@ fn announce_checkpoint(sid: &str, compacted: Option<(usize, usize)>) -> Result<(
     )
 }
 
-fn stream_sinks(
-    tx: &std::sync::mpsc::SyncSender<Event>,
-    sid: &str,
-) -> (crate::agent::PublicDelta, crate::agent::PublicDelta) {
+fn stream_sinks(tx: &std::sync::mpsc::SyncSender<Event>, sid: &str) -> crate::agent::Sinks {
     let (live, live_id) = (tx.clone(), sid.to_owned());
     let (th, th_id) = (tx.clone(), sid.to_owned());
-    (
-        std::sync::Arc::new(move |delta| {
+    let (note, note_id) = (tx.clone(), sid.to_owned());
+    crate::agent::Sinks {
+        public: Some(std::sync::Arc::new(move |delta| {
             live.send(Event::Delta(live_id.clone(), delta))
                 .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
-        }),
-        std::sync::Arc::new(move |thought| {
+        })),
+        thought: Some(std::sync::Arc::new(move |thought| {
             th.send(Event::Thought(th_id.clone(), thought))
                 .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
-        }),
-    )
+        })),
+        // Ephemeral status (retries) travels like a tool update and is never journaled.
+        notice: Some(std::sync::Arc::new(move |update| {
+            note.send(Event::ToolUpdate(note_id.clone(), update))
+                .map_err(|_| anyhow::anyhow!("Chat closed during streaming"))
+        })),
+    }
 }
 
 /// Only material in the user's current submission crosses the advisory boundary.

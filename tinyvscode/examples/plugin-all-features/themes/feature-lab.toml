@@ -1,0 +1,18 @@
+name = "Feature Lab"
+dark = true
+background = "#101827"
+panel = "#172338"
+text = "#edf5ff"
+weak_text = "#a5b4cc"
+accent = "#55e0c0"
+border = "#455570"
+added = "#6ee7a0"
+removed = "#ff8394"
+modified = "#f5cc75"
+ai = "#c5a0ff"
+
+[terminal]
+background = "#101827"
+foreground = "#edf5ff"
+cyan = "#55e0c0"
+bright_cyan = "#9cf3df"

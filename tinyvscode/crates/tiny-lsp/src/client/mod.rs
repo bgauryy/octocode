@@ -4,7 +4,10 @@
 
 mod command;
 mod documents;
+mod events;
 mod nav;
+mod semantic;
+pub use semantic::{SemanticOptions, SemanticToken};
 mod reader;
 mod requests;
 mod server;
@@ -19,6 +22,7 @@ use std::time::Duration;
 
 pub use command::{join_command, quote_word, split_command};
 pub use documents::EditDelta;
+pub use events::{EventInbox, OnServerEvent, ProgressCancel, ServerEvent, ServerReply};
 use reader::{Pending, RawDiagnostics};
 pub use requests::FormatOptions;
 use transport::Outbox;

@@ -2,8 +2,8 @@ Load when choosing `plugin.toml` fields, permissions, `host_permissions`, UI pla
 
 # Manifest v1 and permissions
 
-Package files in `~/.tinyeditor/plugins/<id>/`:
-- `plugin.toml` (`<= 1 MiB`), `plugin.sig` (Ed25519 signature), optional `plugin.wasm` (`<= 64 MiB`), optional `icon.png` (`<= 512 KiB`, `<= 128x128`), optional `pages/*.html` (`<= 1 MiB` each), and optional `skills/*.md`.
+Installed packages live under `$TINYEDITOR_HOME/plugins/<id>/` (default `~/.tinyeditor/plugins/<id>/`):
+- `plugin.toml` (`<= 1 MiB`), `plugin.sig` (Ed25519 signature), optional `plugin.wasm` (`<= 64 MiB`), optional `icon.png` (`<= 256 KiB` for GUI loading, `<= 128x128`), optional `pages/*.html` (`<= 1 MiB` each), and optional skill bundles, hook modules and theme assets (separate activation).
 
 ## Top-level keys (`manifest_version = 1`)
 
@@ -32,7 +32,7 @@ host_permissions = ["https://api.github.com/*"]
 | `ui` | `ui.notify`, `ui.open_panel`, `ui.open_form`, `ui.refresh_view` | Keys namespaced under `plugin/<id>/...` |
 | `events` | `[[on]]` subscriptions | Bounded 64-slot worker queue + coalesced snapshots |
 | `net:http` | `net.fetch` (`curl`) | Requires `host_permissions` (`https://` or `http://127.0.0.1:<port>/*`); blocks SSRF IPs and unapproved redirects |
-| `agent` | `[[agent.tool]]`, `[agent.context]`, `skills/` | Exposed on `tinyeditor --mcp` as `plugin__<id>__<tool>`; non-`read_only` tools blocked in restricted folders |
+| `agent` | `[[agent.tool]]`, `[agent.context]` | Exposed on `tinyeditor --mcp` as `plugin__<id>__<tool>`; non-`read_only` tools blocked in restricted folders |
 | `terminal` | `terminal.propose` | User confirms exact command before execution |
 
 ## Contributions
@@ -44,3 +44,6 @@ host_permissions = ["https://api.github.com/*"]
 - `[[keybinding]]`: `command`, `key = "Cmd/Ctrl+Alt+K"`, `when = "editor" | "files" | "terminal" | "always"`.
 - `[[on]]`: `event` (`file:opened|saved|closed|created|renamed|deleted`, `editor:active-changed|selection-changed`, `git:status-changed|committed|branch-switched`, `action:invoked`, `ui:notification|view-action|form-submitted`, `agent:tool-called`), optional `extensions` / `glob` / `commands`.
 - Data packs (`--template data`, no `plugin.wasm`): declare `[[language]]` lexical highlighting rules and `[[server]]` LSP entries (`id`, `name`, `languages`, `extensions`, `program`, `args`, `runtime = "system" | "node" | "python" | "dotnet"`, plus at least one `[[server.install]]` recipe).
+
+- `[[command]]` declares `id` and `title`. Menus reference it and choose `result = "tab" | "copy" | "notice" | "replace"`; replacement requires `where = "editor"` and `write:editor`.
+- `[[snippet]]`: `extensions`, `prefix`, `body`, optional `description`; `[[adapter]]`: `name`, `languages`, `command` for an installed external debugger. No Wasm is needed for either. Unknown manifest fields are rejected.

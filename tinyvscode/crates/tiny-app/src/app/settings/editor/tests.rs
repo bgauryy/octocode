@@ -1,11 +1,12 @@
+use super::test_home::{assert_unwritten, personal_home, pi_off};
 use super::{App, Form, Section, SettingsEditor, Tab, operations::Change};
 use crate::app::Action;
 use tiny_core::config::{AgentKind, AgentProfile, ApiWire, AuthKind, PersonalSettings};
 
 #[test]
 fn settings_menu_and_profile_gear_share_the_tab_without_connecting() {
-    let home = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let home = personal_home("tiny-app-tests");
+    let folder = personal_home("tiny-app-tests");
     let mut snapshot = PersonalSettings::load(home.path()).unwrap();
     let definition = AgentProfile {
         kind: AgentKind::Api,
@@ -40,7 +41,7 @@ fn settings_menu_and_profile_gear_share_the_tab_without_connecting() {
 
 #[test]
 fn new_profile_form_cannot_overwrite_an_existing_name() {
-    let home = tempfile::tempdir().unwrap();
+    let home = personal_home("tiny-app-tests");
     let first = AgentProfile {
         kind: AgentKind::Terminal,
         program: Some("claude".into()),
@@ -68,10 +69,7 @@ fn new_profile_form_cannot_overwrite_an_existing_name() {
 
 #[test]
 fn pi_preview_writes_only_after_the_import_action() {
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-pi-import-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let home = tempfile::tempdir_in(scratch).unwrap();
+    let home = personal_home("tiny-pi-import-tests");
     let file = home.path().join("models.json");
     std::fs::write(
         &file,
@@ -80,7 +78,7 @@ fn pi_preview_writes_only_after_the_import_action() {
     let settings = PersonalSettings::load(home.path()).unwrap();
     let preview = Change::PreviewPi(file).run(home.path(), Some(settings));
     assert!(!preview.close_form);
-    assert!(!home.path().join("config.toml").exists());
+    assert_unwritten(home.path());
     let Some(super::pi_import::Outcome::Preview(plan)) = preview.pi_import else {
         unreachable!("The import preview contains the compatible profiles");
     };
@@ -102,10 +100,7 @@ fn pi_preview_writes_only_after_the_import_action() {
 #[test]
 fn compact_section_chooser_keeps_the_clicked_section_on_the_next_frame() {
     use egui::{Event, Modifiers, PointerButton, RawInput, Rect, ViewportCommand, pos2, vec2};
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-app-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let home = tempfile::tempdir_in(scratch).unwrap();
+    let home = personal_home("tiny-app-tests");
     let mut app = App::for_test(home.path().into(), home.path().into(), true);
     app.open_settings(None);
     let Tab::Settings(editor) = &mut app.tabs[0] else {
@@ -194,10 +189,7 @@ fn compact_section_chooser_keeps_the_clicked_section_on_the_next_frame() {
 
 #[test]
 fn changing_sections_preserves_the_existing_form_draft() {
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-app-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let home = tempfile::tempdir_in(scratch).unwrap();
+    let home = personal_home("tiny-app-tests");
     let mut app = App::for_test(home.path().into(), home.path().into(), false);
     app.open_settings(None);
     let Tab::Settings(editor) = &mut app.tabs[0] else {
@@ -215,15 +207,12 @@ fn changing_sections_preserves_the_existing_form_draft() {
     editor.select_section(Section::Cli);
     editor.select_section(Section::Cli);
     assert!(matches!(&editor.form, Some(Form::Profile {id, ..}) if id == "unsaved-cli"));
-    assert!(!home.path().join("config.toml").exists());
+    assert_unwritten(home.path());
 }
 
 #[test]
 fn short_settings_pane_exposes_the_primary_action_without_scrolling() {
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.octocode/tmp/tiny-app-tests");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let home = tempfile::tempdir_in(scratch).unwrap();
+    let home = personal_home("tiny-app-tests");
     let mut app = App::for_test(home.path().into(), home.path().into(), true);
     app.open_settings(None);
     let Tab::Settings(editor) = &mut app.tabs[0] else {
@@ -264,6 +253,7 @@ fn a_changed_workspace_endpoint_requires_a_new_settings_review() {
     let root = temp.path().join("project");
     let home = temp.path().join("personal");
     std::fs::create_dir_all(&root).unwrap();
+    pi_off(&home);
     let write_proposal = |host: &str| {
         std::fs::write(
             root.join("mcp.json"),
@@ -281,12 +271,12 @@ fn a_changed_workspace_endpoint_requires_a_new_settings_review() {
         panic!("Missing review");
     };
     assert_eq!(plan.report().profiles[0].auth, AuthKind::Keychain);
-    assert!(!home.join("config.toml").exists());
+    assert_unwritten(&home);
     write_proposal("https://second.example/v1");
     let stale =
         Change::ImportWorkspace(root.clone(), plan.review_id()).run(&home, preview.settings);
     assert!(!stale.close_form);
-    assert!(!home.join("config.toml").exists());
+    assert_unwritten(&home);
     let fresh = Change::PreviewWorkspace(root.clone()).run(&home, stale.settings);
     let Some(super::pi_import::Outcome::Preview(plan)) = fresh.pi_import else {
         panic!("Missing fresh review");

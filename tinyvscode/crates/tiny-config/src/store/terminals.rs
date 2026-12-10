@@ -10,7 +10,7 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use super::{
     FolderTerminals, MAX_TERMINAL_SNAPSHOTS, SNAP_HEADER_BYTES, Store, TERM_META_PREFIX,
-    TERM_SNAP_PREFIX, TERMINAL_SNAPSHOT_BYTES, TERMINAL_STATE, failed, key,
+    TERM_SNAP_PREFIX, TERMINAL_SNAPSHOT_BYTES, TERMINAL_STATE, failed,
 };
 
 const TERM_SNAP_SEQ_PREFIX: &str = "snap_seq:";
@@ -53,24 +53,123 @@ fn decode_snapshot_payload(payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Store {
-    pub fn folder_terminals(&self, folder: &Path) -> Result<Option<FolderTerminals>> {
-        let full = format!("{TERM_META_PREFIX}{}", key(folder));
+    /// Full workspace identity; single-folder keys retain compatibility with old releases.
+    pub fn workspace_terminals(
+        &self,
+        spec: &crate::WorkspaceSpec,
+    ) -> Result<Option<FolderTerminals>> {
+        let full = format!("{TERM_META_PREFIX}{}", spec.storage_key());
         let read = self.db.begin_read().map_err(failed)?;
         let table = read.open_table(TERMINAL_STATE).map_err(failed)?;
         let found = table.get(full.as_str()).map_err(failed)?;
-        Ok(found.and_then(|value| serde_json::from_slice(value.value()).ok()))
+        found
+            .map(|value| serde_json::from_slice(value.value()).map_err(failed))
+            .transpose()
+    }
+
+    pub fn folder_terminals(&self, folder: &Path) -> Result<Option<FolderTerminals>> {
+        self.workspace_terminals(&crate::WorkspaceSpec::SingleFolder(folder.to_owned()))
     }
 
     pub fn save_folder_terminals(&self, folder: &Path, state: &FolderTerminals) -> Result<()> {
-        let full = format!("{TERM_META_PREFIX}{}", key(folder));
-        let json = serde_json::to_vec(state).map_err(failed)?;
+        self.save_workspace_state(
+            &crate::WorkspaceSpec::SingleFolder(folder.to_owned()),
+            None,
+            Some(state),
+        )
+    }
+
+    /// Publish editor and terminal metadata together, or update just the supplied fields.
+    pub fn save_workspace_state(
+        &self,
+        spec: &crate::WorkspaceSpec,
+        session: Option<&super::Session>,
+        terms: Option<&FolderTerminals>,
+    ) -> Result<()> {
+        self.compare_workspace_state(spec, None, None, session, terms)
+    }
+
+    /// Compare the last acknowledged state inside the transaction, fencing stale windows.
+    pub fn compare_workspace_state(
+        &self,
+        spec: &crate::WorkspaceSpec,
+        expected_session: Option<&super::Session>,
+        expected_terms: Option<&FolderTerminals>,
+        session: Option<&super::Session>,
+        terms: Option<&FolderTerminals>,
+    ) -> Result<()> {
+        if spec.is_empty() {
+            return Ok(());
+        }
+        let key = spec.storage_key();
+
+        let terms = terms.map(serde_json::to_vec).transpose().map_err(failed)?;
         let write = self.db.begin_write().map_err(failed)?;
-        write
-            .open_table(TERMINAL_STATE)
-            .map_err(failed)?
-            .insert(full.as_str(), json.as_slice())
-            .map_err(failed)?;
+        if let Some(expected) = expected_session {
+            let table = write.open_table(super::SESSION).map_err(failed)?;
+            if let Some(found) = table.get(key.as_str()).map_err(failed)? {
+                let current = super::checkpoint::decode(&table, found.value())?;
+                anyhow::ensure!(
+                    current == *expected || session == Some(&current),
+                    "workspace state changed in another window; reopen it before saving state"
+                );
+            }
+        }
+        if let Some(expected) = expected_terms {
+            let table = write.open_table(TERMINAL_STATE).map_err(failed)?;
+            let term_key = format!("{TERM_META_PREFIX}{key}");
+            if let Some(found) = table.get(term_key.as_str()).map_err(failed)? {
+                let current: FolderTerminals =
+                    serde_json::from_slice(found.value()).map_err(failed)?;
+                anyhow::ensure!(
+                    current == *expected,
+                    "workspace terminals changed in another window; reopen it before saving state"
+                );
+            }
+        }
+        if let Some(session) = session {
+            let bytes = super::checkpoint::encode(&write, session)?;
+            write
+                .open_table(super::SESSION)
+                .map_err(failed)?
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(failed)?;
+        }
+        if let Some(bytes) = terms {
+            let key = format!("{TERM_META_PREFIX}{key}");
+            write
+                .open_table(TERMINAL_STATE)
+                .map_err(failed)?
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(failed)?;
+        }
+        if session.is_some() {
+            super::checkpoint::collect(&write)?;
+        }
         write.commit().map_err(failed)
+    }
+
+    /// Never reuse a terminal ID across daemon restarts, even within the same clock tick.
+    pub fn allocate_terminal_id(&self, floor: u64) -> Result<u64> {
+        let write = self.db.begin_write().map_err(failed)?;
+        let id = {
+            let mut table = write.open_table(TERMINAL_STATE).map_err(failed)?;
+            let previous = table
+                .get("next-id")
+                .map_err(failed)?
+                .and_then(|v| <[u8; 8]>::try_from(v.value()).ok())
+                .map_or(0, u64::from_be_bytes);
+            let id = previous
+                .max(floor)
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("terminal identity exhausted"))?;
+            table
+                .insert("next-id", id.to_be_bytes().as_slice())
+                .map_err(failed)?;
+            id
+        };
+        write.commit().map_err(failed)?;
+        Ok(id)
     }
 
     pub fn terminal_snapshot(&self, id: u64) -> Result<Option<Vec<u8>>> {
@@ -178,5 +277,50 @@ impl Store {
             }
         }
         Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    #[test]
+    fn workspaces_sharing_a_root_keep_distinct_terminal_groups() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.octocode/tmp/workspace-resume-tests");
+        std::fs::create_dir_all(&base).unwrap();
+        let home = tempfile::TempDir::new_in(base).unwrap();
+        let (store, _) = Store::open(home.path()).unwrap();
+        let root = crate::WorkspaceFolderSpec {
+            name: Some("shared".into()),
+            path: home.path().join("shared"),
+        };
+        let a = crate::WorkspaceSpec::MultiRoot {
+            name: None,
+            file: Some(home.path().join("a.code-workspace")),
+            folders: vec![root.clone()],
+        };
+        let b = crate::WorkspaceSpec::MultiRoot {
+            name: None,
+            file: Some(home.path().join("b.code-workspace")),
+            folders: vec![root],
+        };
+        let first = FolderTerminals {
+            tabs: vec![super::super::SavedTerminal {
+                id: 1,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+        let second = FolderTerminals {
+            tabs: vec![super::super::SavedTerminal {
+                id: 2,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+        store.save_workspace_state(&a, None, Some(&first)).unwrap();
+        store.save_workspace_state(&b, None, Some(&second)).unwrap();
+        assert_eq!(store.workspace_terminals(&a).unwrap(), Some(first));
+        assert_eq!(store.workspace_terminals(&b).unwrap(), Some(second));
     }
 }

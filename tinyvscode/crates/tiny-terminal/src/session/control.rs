@@ -64,7 +64,6 @@ impl Terminal {
         self.state == SessionState::Running && self.foreground_process.is_some()
     }
 
-    #[cfg(test)]
     pub fn disconnected(&self) -> bool {
         self.state == SessionState::Disconnected
     }

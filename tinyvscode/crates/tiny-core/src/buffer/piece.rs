@@ -75,6 +75,8 @@ pub struct PieceBuffer {
     /// The whole text as one shared string, made the first time something asks for it after
     /// an edit: most edits are never asked.
     snapshot: std::sync::OnceLock<Arc<str>>,
+    #[cfg(test)]
+    summary_chunks: usize,
 }
 
 impl PieceBuffer {
@@ -301,7 +303,8 @@ impl PieceBuffer {
         }
     }
 
-    /// Replaces `range` (`byte` offsets) in `O(touched_chunks + replacement.len())` and returns
+    /// Replaces `range`; stable chunk counts refresh only touched groups, structural edits
+    /// rebuild summaries. Returns
     /// the exact incremental [`EditDelta`] without scanning the whole document.
     pub fn replace_bytes(&mut self, range: Range<usize>, replacement: &str) -> EditDelta {
         let start = range.start.min(self.total_bytes);
@@ -337,9 +340,14 @@ impl PieceBuffer {
         combined.push_str(&self.chunks[end_ci].text[end_local..]);
 
         let new_chunks = split_into_chunks(&combined);
+        let stable_groups = new_chunks.len() == end_ci - start_ci + 1;
         self.chunks.splice(start_ci..=end_ci, new_chunks);
         self.snapshot = std::sync::OnceLock::new();
-        self.rebuild_sums();
+        if stable_groups {
+            self.refresh_groups(start_ci / GROUP_WIDTH..=end_ci / GROUP_WIDTH);
+        } else {
+            self.rebuild_sums();
+        }
         delta
     }
 
@@ -354,11 +362,6 @@ impl PieceBuffer {
             }
             Arc::from(text)
         }))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_cached_snapshot(&self) -> bool {
-        self.snapshot.get().is_some()
     }
 
     fn byte_at(&self, byte_idx: usize) -> Option<u8> {

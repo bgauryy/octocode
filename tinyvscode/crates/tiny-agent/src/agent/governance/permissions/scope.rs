@@ -109,8 +109,13 @@ pub(crate) enum PermissionScope {
 impl PermissionScope {
     #[must_use]
     pub fn workspace_edit(cwd: &str, path: &str) -> Self {
-        // `./src/a.rs` is `src/a.rs`; a path the tools would refuse stays as given (sensitive).
-        let path = crate::paths::normalize_relative(path)
+        // `./src/a.rs` and `<cwd>/src/a.rs` are `src/a.rs`; a path the tools would refuse stays
+        // as given (sensitive).
+        let inside = Path::new(path)
+            .strip_prefix(cwd)
+            .ok()
+            .map(|rest| rest.to_string_lossy().into_owned());
+        let path = crate::paths::normalize_relative(inside.as_deref().unwrap_or(path))
             .ok()
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| path.replace('\\', "/"));
@@ -180,6 +185,18 @@ impl PermissionScope {
             Self::McpTool { .. } | Self::PluginTool { .. } => "Allow tool in session",
             Self::WorkspaceUi { .. } | Self::SafeRead | Self::Codemod { .. } => "Allow in session",
         }
+    }
+
+    /// Actions an agent runs without asking once the workspace is trusted.
+    pub(super) const fn auto_allowed_when_trusted(&self) -> bool {
+        matches!(
+            self,
+            Self::Bash { .. }
+                | Self::Codemod { .. }
+                | Self::Skill { .. }
+                | Self::McpConnect { .. }
+                | Self::McpTool { .. }
+        )
     }
 
     pub(super) const fn blocked_in_read_only(&self) -> bool {

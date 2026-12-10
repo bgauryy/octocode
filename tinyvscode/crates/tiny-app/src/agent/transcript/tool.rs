@@ -1,21 +1,31 @@
 //! Inline tool activity and independent disclosures for the public request and output.
 use egui::{
-    Button, Color32, Id, Label, Margin, Rect, RichText, Sense, TextFormat, TextStyle, Ui, Vec2,
-    WidgetInfo, collapsing_header::CollapsingState, text::LayoutJob, vec2,
+    Color32, Id, Rect, Sense, TextStyle, Ui, Vec2, collapsing_header::CollapsingState, vec2,
 };
-use tiny_core::agent::{acp::ToolUpdate, event::Outcome};
+use tiny_core::agent::{
+    acp::{ToolStatus, ToolUpdate},
+    event::Outcome,
+};
 
 use super::Target;
 use crate::agent::AcpPhase;
 use crate::shell::smoke::publish_button;
-use tiny_ui::{design, icons, theme::mix};
+use tiny_ui::{design, icons};
 
 /// The side of a running tool's arc: the height of its title's capitals and a little more.
 const ARC: f32 = 13.0;
+mod diff;
+mod label;
+mod receipt;
+pub(super) mod run;
+mod swarm;
+mod trim;
+use receipt::Receipt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
     Running,
+    Queued,
     Waiting,
     AwaitingOutcome,
     Unknown,
@@ -45,6 +55,7 @@ impl Status {
         muted: Color32,
     ) -> (&'static str, &'static str, Color32) {
         match self {
+            Self::Queued => ("Pending", icons::MORE, muted),
             Self::Waiting => ("Approval pending", icons::MORE, ui.visuals().warn_fg_color),
             Self::Running => ("In progress", icons::MORE, ui.visuals().hyperlink_color),
             Self::AwaitingOutcome => ("Awaiting outcome", icons::MORE, muted),
@@ -59,50 +70,157 @@ impl Status {
 pub(super) fn show(
     ui: &mut Ui,
     tool: &ToolUpdate,
+    state: (AcpPhase, bool),
+    scroll_id: Id,
+    colors: (Color32, Color32, Color32, Color32),
+    target: &mut Option<Target>,
+) {
+    // No box: a tool is one quiet row that opens in place; its receipts sit in wells.
+    contents(ui, tool, state, scroll_id, colors, target);
+}
+
+fn contents(
+    ui: &mut Ui,
+    tool: &ToolUpdate,
     (phase, live): (AcpPhase, bool),
     scroll_id: Id,
-    (ink, muted, added): (Color32, Color32, Color32),
+    (ink, muted, added, ai): (Color32, Color32, Color32, Color32),
     target: &mut Option<Target>,
 ) {
     let status = if phase == AcpPhase::Busy && !live && tool.outcome == Outcome::Running {
         Status::Waiting
+    } else if phase == AcpPhase::Busy
+        && tool.outcome == Outcome::Running
+        && tool.metadata.status == Some(ToolStatus::Pending)
+    {
+        Status::Queued
     } else {
         Status::from_outcome(&tool.outcome, phase)
     };
+    // A call keeps its disclosure and clock when the containing batch grows around it.
+    let id = scroll_id.with(("tool-card", &tool.id));
+    // A failure first seen in history offers its details immediately.
+    let failed = status == Status::Failed;
+    let mut disclosure = CollapsingState::load_with_default_open(ui.ctx(), id, failed);
+    let elapsed = super::clock::seconds(ui, id, status == Status::Running);
     let (label, glyph, tone) = status.appearance(ui, added, muted);
+    // Agent work in progress is the agent's violet; a finished call keeps only its green
+    // check in the gutter, so a long list of calls is not a column of pills.
+    let tone = if status == Status::Running { ai } else { tone };
+    // A running call says so with its turning mark and its clock; a pill is kept for the
+    // outcomes that need reading (failed, denied, unknown, waiting).
+    let pill = !matches!(status, Status::Completed | Status::Running);
     ui.spacing_mut().indent = super::GUTTER;
-    ui.horizontal(|ui| {
+    let header = ui.horizontal(|ui| {
+        // The chevron in the gutter cell every activity row opens with, so the chevrons of
+        // reasoning, tasks and tools stand in one column.
+        let height = ui.text_style_height(&TextStyle::Body);
+        let (cell, _) = ui.allocate_exact_size(vec2(super::GUTTER, height), Sense::hover());
+        design::chevron(ui, cell.center(), disclosure.is_open(), muted);
         let gap = design::UNIT * 1.5;
         ui.spacing_mut().item_spacing.x = 0.0;
         // A turn that waits for the person's answer stands still: nothing is running.
         let running = status == Status::Running && live;
         mark(ui, running, glyph, tone);
-        // The outcome sits at the right in a pill of its tone ("Completed" in green); the
-        // title takes the room before it.
-        let status_width = design::status_pill_width(ui, "", label);
+        // The outcome sits at the right in a pill of its tone, after how long the call ran;
+        // the title takes the room before them.
+        let clock = elapsed.map(|secs| clock_galley(ui, secs, muted));
+        let clock_width = clock.as_ref().map_or(0.0, |g| g.size().x + gap);
+        let pill_width = f32::from(u8::from(pill)) * design::status_pill_width(ui, "", label);
+        let status_width = pill_width + clock_width;
         let title_width = (ui.available_width() - status_width - gap).max(0.0);
         ui.scope(|ui| {
             ui.set_max_width(title_width);
-            title(ui, &tool.title, (ink, muted));
+            label::show(ui, tool, (ink, muted));
             ui.response()
-                .on_hover_text(format!("Tool call: {}", tool.id));
+                .on_hover_text(match tool.metadata.name.as_deref() {
+                    Some(name) => format!("Tool call: {name} · {}", tool.id),
+                    None => format!("Tool call: {}", tool.id),
+                });
         });
         let spare = (ui.available_width() - status_width).max(gap);
         ui.add_space(spare);
-        design::status_pill(ui, "", label, tone);
+        if let Some(clock) = clock {
+            let (cell, _) = ui.allocate_exact_size(clock.size(), Sense::hover());
+            ui.painter().galley(cell.min, clock, muted);
+            ui.add_space(gap);
+            if running {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        if pill {
+            design::status_pill(ui, "", label, tone);
+        }
     });
-    if tool.request.is_some() || tool.output.is_some() || !tool.locations.is_empty() {
-        details(ui, tool, scroll_id, muted, target);
+    let toggle = ui.interact(header.response.rect, id.with("toggle"), Sense::click());
+    design::disclosure_info(
+        ui,
+        &toggle,
+        &format!("{} · {label}", tool.title),
+        disclosure.is_open(),
+    );
+    design::focus_ring(ui, &toggle);
+    publish_button(ui.ctx(), &format!("acp-call:{}", tool.id), toggle.rect);
+    if toggle.clicked() {
+        disclosure.toggle(ui);
+        super::scroll::inspect(ui, scroll_id, id, disclosure.is_open());
     }
-    if let Outcome::Error(reason) = &tool.outcome
-        && status != Status::Denied
-        && !reason.is_empty()
-        && !reason.eq_ignore_ascii_case(label)
-    {
-        ui.indent("tool-error", |ui| {
-            ui.add(Label::new(RichText::new(reason).small().color(tone)).wrap());
+    parts(
+        ui,
+        tool,
+        (id, scroll_id),
+        status == Status::Running,
+        &mut disclosure,
+        (muted, added, ai),
+        target,
+    );
+    disclosure.store(ui.ctx());
+}
+
+/// What a call holds under its row: a swarm's subagents (on show while they run, folded with
+/// the call once done), the diffs of an edit, and the request and result receipts.
+fn parts(
+    ui: &mut Ui,
+    tool: &ToolUpdate,
+    (id, scroll_id): (Id, Id),
+    running: bool,
+    disclosure: &mut CollapsingState,
+    (muted, added, ai): (Color32, Color32, Color32),
+    target: &mut Option<Target>,
+) {
+    let tones = swarm::Tones {
+        ai,
+        done: added,
+        warn: ui.visuals().warn_fg_color,
+        error: ui.visuals().error_fg_color,
+        muted,
+    };
+    let workers = tool.workers.as_deref().unwrap_or_default();
+    if running && !disclosure.is_open() && !workers.is_empty() {
+        ui.indent("swarm-live", |ui| {
+            swarm::show(ui, (id, &tool.id), workers, tones);
         });
     }
+    disclosure.show_body_unindented(ui, |ui| {
+        if !workers.is_empty() {
+            ui.indent("swarm", |ui| {
+                swarm::show(ui, (id, &tool.id), workers, tones);
+            });
+        }
+        if !tool.diffs.is_empty() {
+            let tones = (added, ui.visuals().error_fg_color);
+            ui.indent("diffs", |ui| diff::show(ui, id, &tool.diffs, tones, target));
+        }
+        details(ui, tool, (id, scroll_id), muted, target);
+    });
+}
+
+/// How long a call ran, in figures of one width so a running clock does not shake.
+fn clock_galley(ui: &Ui, secs: f64, muted: Color32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::monospace(design::SMALL);
+    ui.painter()
+        .layout_no_wrap(super::clock::label(secs), font, muted)
 }
 
 /// The mark of a tool row, centered in the gutter. A running tool's turns: the row itself
@@ -120,38 +238,24 @@ fn mark(ui: &mut Ui, running: bool, glyph: &str, tone: Color32) {
     }
 }
 
-/// The title of a tool row: what the tool does, then (after the first ` · `) what the call
-/// is for, in a quieter ink. The gutter owns the running animation.
-fn title(ui: &mut Ui, text: &str, (ink, muted): (Color32, Color32)) {
-    let font = TextStyle::Small.resolve(ui.style());
-    let (action, purpose) = text.split_once(" · ").unwrap_or((text, ""));
-    let mut job = LayoutJob::default();
-    job.append(action, 0.0, TextFormat::simple(font.clone(), ink));
-    if !purpose.is_empty() {
-        let quiet = mix(ink, muted, 0.55);
-        job.append("\n", 0.0, TextFormat::simple(font.clone(), quiet));
-        job.append(purpose, 0.0, TextFormat::simple(font, quiet));
-    }
-    let (pos, galley, response) = Label::new(job).wrap().layout_in_ui(ui);
-    if ui.is_rect_visible(response.rect) {
-        ui.painter().galley(pos, galley, ink);
-    }
-    response.on_hover_text(text);
-}
-
 fn details(
     ui: &mut Ui,
     tool: &ToolUpdate,
-    scroll_id: Id,
+    (id, scroll_id): (Id, Id),
     muted: Color32,
     target: &mut Option<Target>,
 ) {
     ui.indent("tool-details", |ui| {
+        let failure = match &tool.outcome {
+            Outcome::Error(reason) if !reason.trim().is_empty() => Some(reason.as_str()),
+            _ => None,
+        };
         let mut receipts = [
             ("Request", "request", tool.request.as_deref()),
             ("Output", "output", tool.output.as_deref()),
+            ("Error details", "failure", failure),
         ]
-        .map(|(label, key, text)| text.map(|text| Receipt::new(ui, label, key, text)));
+        .map(|(label, key, text)| text.map(|text| Receipt::new(ui, id, label, key, text)));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(design::UNIT, design::UNIT);
             for receipt in receipts.iter_mut().flatten() {
@@ -172,141 +276,12 @@ fn details(
         for receipt in receipts.iter_mut().flatten() {
             receipt.body(ui);
         }
-        if let Some(output) = tool
-            .output
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            && receipts[1]
-                .as_ref()
-                .is_some_and(|receipt| !receipt.state.is_open())
-        {
-            ui.label(RichText::new("Latest output").small().color(muted));
-            ui.add(Label::new(RichText::new(output_tail(output)).monospace().small()).wrap());
-        }
     });
-}
-
-struct Receipt<'a> {
-    label: &'static str,
-    key: &'static str,
-    text: &'a str,
-    state: CollapsingState,
-}
-
-impl<'a> Receipt<'a> {
-    fn new(ui: &Ui, label: &'static str, key: &'static str, text: &'a str) -> Self {
-        let id = ui.make_persistent_id(key);
-        Self {
-            label,
-            key,
-            text,
-            state: CollapsingState::load_with_default_open(ui.ctx(), id, false),
-        }
-    }
-
-    fn toggle(&mut self, ui: &mut Ui, tool_id: &str, scroll_id: Id, muted: Color32) {
-        let expanded = self.state.is_open();
-        let arrow = if expanded {
-            icons::EXPANDED
-        } else {
-            icons::COLLAPSED
-        };
-        let ink = if expanded {
-            ui.visuals().text_color()
-        } else {
-            muted
-        };
-        let button = ui.add(
-            Button::new(
-                RichText::new(format!("{arrow} {}", self.label))
-                    .small()
-                    .color(ink),
-            )
-            .frame_when_inactive(expanded)
-            .selected(expanded)
-            .min_size(vec2(0., design::ROW))
-            .truncate(),
-        );
-        if button.clicked() {
-            self.state.toggle(ui);
-            super::scroll::inspect(ui, scroll_id, self.state.id(), self.state.is_open());
-            if self.state.is_open() {
-                button.scroll_to_me(Some(egui::Align::Min));
-            }
-        }
-        button.widget_info(|| {
-            WidgetInfo::selected(
-                egui::Role::Button,
-                ui.is_enabled(),
-                self.state.is_open(),
-                self.label,
-            )
-        });
-        design::focus_ring(ui, &button);
-        publish_button(
-            ui.ctx(),
-            &format!("acp-{}:{tool_id}", self.key),
-            button.rect,
-        );
-    }
-
-    fn body(&mut self, ui: &mut Ui) {
-        let label = self.label;
-        let text = self.text;
-        let id = self.state.id();
-        self.state.show_body_unindented(ui, |ui| {
-            design::card(ui)
-                .inner_margin(Margin::symmetric(design::PAD, design::PAD / 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).small().strong());
-                        let copy = ui
-                            .small_button("Copy")
-                            .on_hover_text(format!("Copy full {label}"));
-                        if copy.clicked() {
-                            ui.ctx().copy_text(text.to_owned());
-                        }
-                    });
-                    // The outer transcript keeps its own scroll position when details are opened.
-                    tiny_ui::scroll::vertical()
-                        .id_salt(id)
-                        .max_height(240.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                Label::new(RichText::new(text).monospace().small())
-                                    .wrap()
-                                    .selectable(true),
-                            );
-                        });
-                });
-        });
-    }
-}
-
-/// Only a preview: the disclosure and Copy retain the complete original output.
-fn output_tail(text: &str) -> &str {
-    let text = text.trim_end_matches(['\r', '\n']);
-    let lines = text.rmatch_indices('\n').nth(2).map_or(0, |(at, _)| at + 1);
-    let bytes = text
-        .char_indices()
-        .rev()
-        .nth(240)
-        .map_or(0, |(at, ch)| at + ch.len_utf8());
-    &text[lines.max(bytes)..]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn output_preview_keeps_latest_lines_and_unicode_boundaries() {
-        assert_eq!(output_tail("old\none\ntwo\nthree\n"), "one\ntwo\nthree");
-        assert_eq!(output_tail(""), "");
-        let long = "🦀".repeat(300);
-        assert_eq!(output_tail(&long).chars().count(), 240);
-        assert!(long.ends_with(output_tail(&long)));
-    }
 
     #[test]
     fn pending_stop_and_missing_final_result_have_different_labels() {

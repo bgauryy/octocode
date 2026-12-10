@@ -1,34 +1,36 @@
 ---
 name: create-plugin
-description: "Load this skill first when asked to create, scaffold, port, Zod-validate, sign, or package a tinyeditor plugin (plugin.toml, WASM module, UI panels, footer dropdowns, local HTML forms, scoped data, events, network calls, or MCP agent tools). Scaffolds a Manifest v1 or legacy api = 4 package, validates schemas with Zod, signs with Ed25519, and verifies all limits."
+description: "Load this skill first when asked to create, extend, test, install, or package a tinyeditor plugin, including UI or headless Wasm tools and bundled skills, hooks or themes. Produces a validated package and instructions for activating its contributions."
 ---
 
-# Create `tinyeditor` plugin
+# Create a tinyeditor plugin
 
-Identify the plugin `id` (`^[a-z0-9][a-z0-9_-]{0,63}$`), target directory (`<workspace>/.octocode/tmp/create-plugin/<id>` while prototyping or `~/.tinyeditor/plugins/<id>` when installing locally), required surfaces, and manifest format (`manifest_version = 1` by default, or `legacy-v4`). Ask only when purpose or `host_permissions` domains cannot be inferred.
+Deliver a working package, focused tests and exact install/use instructions. Use Manifest v1 unless porting a legacy guest. Infer the ID, destination and capabilities from the request; ask only for missing choices that affect implementation. Keep development sources outside the installed plugins directory.
 
-## Workflow
+## Choose the route
 
-1. **Choose capabilities, storage scope, UI slots, and events.**
-   - Read [manifest and permissions](references/manifest-and-permissions.md) for `plugin.toml` fields, permissions, `host_permissions`, and data-pack schemas (`assets/plugin-manifest-v1.schema.json`).
-   - Read [data flow, UI surfaces, and event handling](references/data-ui-and-events.md) for `storage`, panels, footer menus, `pages/*.html` forms, `editor.apply_edit`, and `[[trigger]]` / `[[on]]` events.
-2. **Scaffold with [plugin-tool.mjs](scripts/plugin-tool.mjs)** (prints JSON; exits `0` on success, `2` on validation error):
-   ```bash
-   node <skill-folder>/scripts/plugin-tool.mjs init --dir <dir> --id <id> --name "<Title>" --template <panel|net|agent|full|data|legacy-v4>
-   ```
-   Pass `--permissions <csv>` and `--hosts <csv>` for custom capabilities.
-3. **Implement WebAssembly exports, views, forms, or MCP tools.**
-   - Read [WebAssembly ABI, UI nodes, and local forms](references/wasm-and-abi.md) for `tiny_alloc`, `tiny_view`, `tiny_event`, `tiny.call`, `ViewNode`, and CSP HTML forms.
-   - Read [agent MCP tools, signing, and publishing](references/agent-and-publishing.md) for `[[agent.tool]]`, Ed25519 signing, and catalog publishing.
-4. **Build `plugin.wasm` (when `Cargo.toml` is present):**
-   ```bash
-   cargo build --manifest-path <dir>/Cargo.toml --release --target wasm32-unknown-unknown
-   cp <dir>/target/wasm32-unknown-unknown/release/plugin_<id_underscored>.wasm <dir>/plugin.wasm
-   ```
-5. **Validate, sign, and pack:**
-   ```bash
-   node <skill-folder>/scripts/plugin-tool.mjs validate --dir <dir>
-   node <skill-folder>/scripts/plugin-tool.mjs sign --dir <dir> --key <publisher.key> --key-id <key-id>
-   node <skill-folder>/scripts/plugin-tool.mjs validate --dir <dir> --strict
-   ```
-   Resolve all `errors[]` before finishing. Install into `~/.tinyeditor/plugins/` only when requested.
+Read only the guides needed by the requested features. All required guides and tooling travel with this skill.
+
+| Need | Guide |
+|---|---|
+| Manifest, permissions, language highlighting, brackets, snippets, LSP or debugger | [Manifest](references/manifest-and-permissions.md) and the bundled [complete schema](assets/plugin-manifest-v1.schema.json) |
+| Panels, icons/images, footer, menus, shortcuts, forms, events or settings | [UI and events](references/data-ui-and-events.md) |
+| Guest logic, memory ownership and exports | [Wasm ABI](references/wasm-and-abi.md) |
+| Files, buffers, Git, storage, networking, diagnostics or terminal proposals | [All host calls](references/host-api.md) |
+| GUI or headless tools exposed to Tiny Agent/MCP; signing and distribution | [Agent tools and packaging](references/agent-and-publishing.md) |
+| External MCP servers or discoverable skills | [Agent integrations](references/agent-integrations.md) |
+| Tool-policy hooks or color themes | [Hooks and themes](references/hooks-and-themes.md) |
+| Build, install, update, use, test or remove the result | [Delivery checks](references/build-install-test.md) |
+
+## Execute
+
+1. Choose `panel`, `net`, `agent`, `full` or `data`; use `legacy-v4` only for legacy work. `agent` includes UI: remove its view/status/UI calls and permission for a tool-only guest. `full` is a starting point, not every supported feature.
+2. Scaffold with `node <skill-folder>/scripts/plugin-tool.mjs init --dir <dir> --id <id> --name "<Title>" --template <template>`. Add `--permissions <csv>` and `--hosts <csv>` when needed; retain only capabilities the implementation uses.
+3. Implement the requested declarations and handlers using the relevant guides. Read errors from host calls; do not treat an unavailable UI operation or a terminal proposal as execution.
+4. Build, validate and exercise the actual requested surface using the delivery guide. Test refusals as well as success. Install when the request authorizes it; use an isolated editor home for test installs.
+5. For distribution, sign after the final asset change, validate strictly, then pack. Never include a private signing key.
+6. Report package path, activation steps, checks passed and untested surfaces. Distinguish plugin install from separate skill, MCP, hook and theme setup.
+
+## Boundaries
+
+`[[server]]` declares an LSP server, not MCP. Installing a package does not register external MCP servers or activate bundled skills, hooks or themes. Plugins cannot replace native chat UI, register model providers, run VS Code JavaScript, or inject arbitrary native widgets. A headless host executes agent tools; it does not run GUI event subscriptions as a background scheduler.

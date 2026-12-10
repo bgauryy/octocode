@@ -17,6 +17,7 @@ pub mod package;
 mod running;
 mod runtime;
 pub mod sig;
+pub mod hook_module;
 #[cfg(test)]
 mod tests;
 pub mod view;

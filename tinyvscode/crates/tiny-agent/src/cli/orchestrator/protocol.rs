@@ -226,6 +226,7 @@ fn tools_list() -> Value {
                     "action": {"type": "string", "enum": ["set", "claim", "update", "changed", "status", "clear"]},
                     "tasks": {"type": "array", "maxItems": 64, "items": crate::a2a::task_item_schema()},
                     "taskId": {"type": "string", "minLength": 1},
+                    "expectedRevision": {"type":"string","minLength":1},
                     "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "failed", "stale"]},
                     "owner": {"type": "string", "minLength": 1},
                     "path": {"type": "string", "minLength": 1},

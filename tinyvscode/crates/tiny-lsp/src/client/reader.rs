@@ -41,6 +41,7 @@ impl Waiter {
 #[derive(Default)]
 pub(super) struct Live {
     pub(super) requests: HashMap<u64, Waiter>,
+    pub(super) events: Option<super::OnServerEvent>,
     pub(super) exits: Vec<OnExit>,
     pub(super) inlay_refreshes: Vec<OnRefresh>,
 }
@@ -118,6 +119,11 @@ pub(super) fn read_loop(
             Frame::End => break,
         };
         let id = message.get("id");
+        if let Some(method) = message.get("method").and_then(Value::as_str)
+            && super::events::deliver(pending, replies, method, message.get("params"), id)
+        {
+            continue;
+        }
         let method = message.get("method").and_then(Value::as_str);
         match (id, method) {
             (Some(id), None) => {

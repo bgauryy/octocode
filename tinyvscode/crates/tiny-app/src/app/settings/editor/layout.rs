@@ -2,56 +2,25 @@
 //! the right, a navigation column of list rows under small-capital group names, a full-height
 //! divider, and rows for the entries of a section.
 
-use egui::{Align, Layout, Pos2, Rect, Response, RichText, Sense, Ui, UiBuilder, Vec2};
+use egui::{Response, RichText, Sense, Ui, Vec2};
 
 use tiny_ui::design;
 use tiny_ui::icons;
 
 /// The margin around the page.
 pub(super) const PAGE_MARGIN: i8 = 16;
-/// The height of the title row: a dialog button with room around it.
-const HEADER: f32 = design::BUTTON + 2.0 * design::UNIT;
-/// The size of the page title.
-const PAGE_TITLE: f32 = design::TITLE + 4.0;
+pub(super) use design::panel::note;
 
-/// The title row: "Settings" at the left and `actions` laid out right to left at the right
-/// (add the rightmost first), all centered on one line.
 pub(super) fn header(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEADER), Sense::hover());
-    let title = design::label_galley(
-        ui,
-        "Settings",
-        PAGE_TITLE,
-        ui.visuals().strong_text_color(),
-        rect.width() / 2.0,
-    );
-    let title_end = rect.left() + title.size().x + 2.0 * design::UNIT;
-    design::paint_left(ui, rect, rect.left(), title);
-    let tools = Rect::from_min_max(Pos2::new(title_end, rect.top()), rect.max);
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(tools)
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0 * design::UNIT;
-            if rect.width() < design::DIALOG_WIDTH {
-                let menu = design::toolbar::icon(ui, icons::MORE, "Settings actions");
-                egui::Popup::menu(&menu).show(actions);
-            } else {
-                actions(ui);
-            }
-        },
-    );
-}
-
-/// A line of secondary text: the status under the title, a section's description.
-pub(super) fn note(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(design::SMALL)
-            .line_height(Some(design::SMALL_LINE))
-            .color(ui.visuals().weak_text_color()),
-    );
+    let compact = ui.available_width() < design::DIALOG_WIDTH;
+    design::panel::page_header(ui, "Settings", |ui| {
+        if compact {
+            let menu = design::toolbar::icon(ui, icons::MORE, "Settings actions");
+            egui::Popup::menu(&menu).show(actions);
+        } else {
+            actions(ui);
+        }
+    });
 }
 
 /// A full-width line under the title row.
@@ -125,9 +94,9 @@ pub(super) fn entry_row(ui: &mut Ui, name: &str, detail: &str) -> bool {
     let chevron = design::label_galley(ui, icons::COLLAPSED, design::SMALL, weak, f32::INFINITY);
     let chevron_left = rect.right() - pad - chevron.size().x;
     design::paint_left(ui, rect, chevron_left, chevron);
-    let job = design::row_text(ui, &[(name, ui.visuals().text_color()), (detail, weak)]);
-    let galley = design::one_line(ui, job, chevron_left - rect.left() - 3.0 * pad);
-    design::paint_left(ui, rect, rect.left() + pad, galley);
+    let mut content = rect;
+    content.max.x = chevron_left - pad;
+    design::panel::row_description(ui, content, name, detail);
     response.clicked()
 }
 
@@ -145,6 +114,12 @@ pub(super) fn form_style(ui: &mut Ui) {
     spacing.interact_size.y = design::BUTTON;
     // Short of the form's edge, where the scroll bar floats.
     spacing.text_edit_width = (width - design::SCROLL_BAR - 4.0 * design::UNIT).max(0.0);
+}
+
+/// A secondary button, dimmed and inert while `enabled` is false.
+pub(super) fn button_if(ui: &mut Ui, enabled: bool, text: &str) -> Response {
+    // No child scope, so a wrapping row still wraps it.
+    ui.add_enabled(enabled, |ui: &mut Ui| design::button(ui, text))
 }
 
 /// The caption above a field.

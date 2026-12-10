@@ -61,6 +61,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(Shared {
             stdin: None,
             next_id: 1,
+            prompt_capabilities: super::super::negotiation::PromptCapabilities::default(),
             pending: [
                 (
                     1,

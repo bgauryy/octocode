@@ -15,6 +15,8 @@ struct Header {
     generation: String,
     base: usize,
     count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_progress: Option<String>,
 }
 
 impl History {
@@ -41,6 +43,7 @@ impl History {
             generation: generation.into(),
             base,
             count: rows.len(),
+            plan_progress: Some(crate::direct::plan::progress(rows).unwrap_or_default()),
         };
         let mut temp = tempfile::NamedTempFile::new_in(&self.0)?;
         {
@@ -69,6 +72,12 @@ impl History {
         temp.persist(hot.with_extension("recovery"))?;
         archive::sync_parent(&hot)?;
         Ok(())
+    }
+
+    pub(super) fn recovery_plan(&self, id: &str, listing: &Value) -> Result<Option<String>> {
+        Ok(self
+            .recovery(id, listing)?
+            .and_then(|(header, _)| header.plan_progress))
     }
 
     fn recovery(&self, id: &str, listing: &Value) -> Result<Option<(Header, File)>> {

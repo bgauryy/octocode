@@ -32,7 +32,7 @@ fn list_snapshot(settings: &PersonalSettings) -> serde_json::Value {
             json!({
                 "id":id,"source":if settings.is_pi_profile(id) {"pi"} else {"personal"},"kind":p.kind,"wire":p.wire,"auth":p.auth,"models":p.models,
                 "defaultModel":p.default_model,"adaptiveThinking":p.adaptive_thinking,"anthropicCacheOneHour":p.anthropic_cache_one_hour,
-                "maxTurnInputTokens":p.max_turn_input_tokens,"maxTurnRequests":p.max_turn_requests,"mcpServers":p.mcp_servers
+                "maxTurnInputTokens":p.max_turn_input_tokens,"maxTurnRequests":p.max_turn_requests,"reasoning":p.reasoning,"maxOutputTokens":p.max_output_tokens,"mcpServers":p.mcp_servers
             })
         })
         .collect::<Vec<_>>();

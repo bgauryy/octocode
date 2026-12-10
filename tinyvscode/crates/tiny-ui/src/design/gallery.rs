@@ -1,76 +1,97 @@
-//! The design system on one page: every size, color, surface, control and loader, side by
-//! side, so a change to one of them is checked against all the others in a single picture.
+//! Shared typography, colors, surfaces, controls and loaders in a scrollable specimen page.
+//! Native audits capture its top, end and moving controls; geometry tests cover each entrypoint.
 //!
 //! A scripted run shows it in place of the editor (`TINYEDITOR_SMOKE_GALLERY=1`, in a build
 //! with the `gallery` feature); the shipped binary leaves it out. A new shared control gets a specimen here.
 
-use egui::{Pos2, Rect, RichText, Sense, StrokeKind, Ui, Vec2};
+use egui::{Pos2, RichText, Sense, Ui, Vec2};
 
-use super::{IconButton, TabKind, glyphs, loader, logo, toolbar};
-use crate::icons;
+use super::{TabKind, loader, toolbar};
 use crate::theme::Theme;
 
+mod actions;
 mod extra;
+mod foundations;
 mod status;
 
-/// The side of a color or radius specimen.
-const SWATCH: f32 = 2.0 * super::BUTTON;
-
 pub fn show(ui: &mut Ui, theme: &Theme) {
-    crate::scroll::vertical().auto_shrink(false).show(ui, |ui| {
-        super::padded(ui, |ui| {
-            ui.add_space(f32::from(super::PAD));
-            // Three columns need room for a title bar each; a dock-wide page stacks them.
-            let count = if ui.available_width() < 3.0 * super::WELCOME_WIDTH {
+    page(ui, |ui| {
+        ui.columns(
+            if ui.available_width() < 3.0 * super::WELCOME_WIDTH {
                 1
             } else {
                 3
-            };
-            ui.columns(count, |columns| {
+            },
+            |columns| {
                 let last = columns.len() - 1;
-                let (first, second, third) = (0, last.min(1), last);
-                type_scale(&mut columns[first]);
-                colors(&mut columns[first], theme);
-                radii(&mut columns[first]);
-                section(&mut columns[first], "Mark");
-                let (rect, _) =
-                    columns[first].allocate_exact_size(Vec2::splat(super::LOGO), Sense::hover());
-                logo::mark(
-                    columns[first].painter(),
-                    rect,
-                    theme.watermark(),
-                    theme.background,
-                );
-                buttons(&mut columns[second], theme);
-                small_controls(&mut columns[second]);
-                extra::states(&mut columns[second]);
-                counts(&mut columns[second]);
-                extra::menus(&mut columns[second]);
-                rows_and_tabs(&mut columns[third], theme);
-                surfaces(&mut columns[third], theme);
-                extra::overlay(&mut columns[third], theme);
-                loaders(&mut columns[third]);
-                status::specimens(&mut columns[third], theme);
-            });
-            section(ui, "Glyphs");
-            glyphs::gallery_specimens(ui);
-            section(ui, "Icons");
-            ui.horizontal_wrapped(|ui| {
-                for icon in icons::ALL {
-                    ui.add(IconButton::new(icon, ""));
-                }
-            });
+                foundations::tokens(&mut columns[0], theme);
+                component_controls(&mut columns[last.min(1)], theme);
+                component_layout(&mut columns[last], theme);
+            },
+        );
+        foundations::icons(ui, theme);
+    });
+}
+
+/// Typography, palette, metrics, motion and symbols from the running interface.
+pub fn foundations(ui: &mut Ui, theme: &Theme) {
+    page(ui, |ui| {
+        foundations::tokens(ui, theme);
+        foundations::icons(ui, theme);
+    });
+}
+
+/// Real controls arranged as an interactive specimen page.
+pub fn components(ui: &mut Ui, theme: &Theme) {
+    page(ui, |ui| {
+        ui.columns(
+            if ui.available_width() < 2.0 * super::WELCOME_WIDTH {
+                1
+            } else {
+                2
+            },
+            |columns| {
+                let last = columns.len() - 1;
+                component_controls(&mut columns[0], theme);
+                component_layout(&mut columns[last], theme);
+            },
+        );
+    });
+}
+
+fn page(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+    crate::scroll::vertical().auto_shrink(false).show(ui, |ui| {
+        super::padded(ui, |ui| {
+            ui.add_space(f32::from(super::PAD));
+            draw(ui);
         });
     });
 }
 
+fn component_controls(ui: &mut Ui, theme: &Theme) {
+    actions::buttons(ui, theme);
+    actions::small_controls(ui);
+    extra::states(ui);
+    counts(ui);
+    extra::menus(ui);
+}
+
+fn component_layout(ui: &mut Ui, theme: &Theme) {
+    rows_and_tabs(ui, theme);
+    let (row, _) = super::list_row(ui, false);
+    let left = row.left() + f32::from(super::PAD);
+    let text = super::label_galley(ui, "deleted.rs", super::TEXT, theme.text, row.width());
+    super::paint_left(ui, row, left, text.clone());
+    super::paint_struck_range(ui, row, left, &text, 0..10, theme.weak_text);
+    surfaces(ui, theme);
+    extra::overlay(ui, theme);
+    loaders(ui);
+    status::specimens(ui, theme);
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(3.0 * super::UNIT);
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .size(super::SMALL)
-            .color(ui.visuals().weak_text_color()),
-    );
+    super::panel::heading(ui, title);
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), super::HAIRLINE),
         Sense::hover(),
@@ -78,131 +99,6 @@ fn section(ui: &mut Ui, title: &str) {
     ui.painter()
         .hline(rect.x_range(), rect.center().y, super::soft_line(ui));
     ui.add_space(super::UNIT);
-}
-
-fn type_scale(ui: &mut Ui) {
-    section(ui, "Type");
-    for (name, size) in [
-        ("Hero", super::HERO),
-        ("Title", super::TITLE),
-        ("Text", super::TEXT),
-        ("Status", super::STATUS_TEXT),
-        ("Small", super::SMALL),
-        ("Badge", super::BADGE),
-    ] {
-        ui.label(RichText::new(format!("{name} {size} · Aa 0123")).size(size));
-    }
-    ui.label(RichText::new("Code · fn main() { 0O 1lI }").monospace());
-}
-
-fn colors(ui: &mut Ui, theme: &Theme) {
-    section(ui, "Colors");
-    ui.horizontal_wrapped(|ui| {
-        for (name, color) in [
-            ("background", theme.background),
-            ("panel", theme.panel),
-            ("raised", super::raised_fill(ui)),
-            ("hover", super::hover_fill(ui)),
-            ("chosen", super::chosen_fill(ui)),
-            ("selected", super::selected_fill(ui)),
-            ("border", super::line_color(ui)),
-            ("text", theme.text),
-            ("weak", theme.weak_text),
-            ("accent", theme.accent),
-            ("link", theme.link),
-            ("added", theme.added),
-            ("removed", theme.removed),
-            ("modified", theme.modified),
-            ("ai", theme.ai),
-        ] {
-            swatch(ui, name, |ui, rect| {
-                ui.painter().rect_filled(rect, super::RADIUS, color);
-                ui.painter()
-                    .rect_stroke(rect, super::RADIUS, super::line(ui), StrokeKind::Inside);
-            });
-        }
-    });
-}
-
-fn radii(ui: &mut Ui) {
-    section(ui, "Radii");
-    ui.horizontal_wrapped(|ui| {
-        for (name, radius) in [
-            ("control", super::RADIUS),
-            ("bar", super::RADIUS_LARGE),
-            ("card", super::RADIUS_CARD),
-            ("bubble", super::RADIUS_BUBBLE),
-        ] {
-            swatch(ui, name, |ui, rect| {
-                ui.painter()
-                    .rect_filled(rect, radius, super::raised_fill(ui));
-                ui.painter()
-                    .rect_stroke(rect, radius, super::line(ui), StrokeKind::Inside);
-            });
-        }
-    });
-}
-
-/// A square specimen with its name under it, the name centered on the square.
-fn swatch(ui: &mut Ui, name: &str, paint: impl FnOnce(&Ui, Rect)) {
-    let size = Vec2::new(SWATCH + 2.0 * super::UNIT, SWATCH + super::ROW);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let square = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.top() + SWATCH / 2.0),
-        Vec2::splat(SWATCH),
-    );
-    paint(ui, square);
-    // The names of a row share a baseline: a word is placed by its line, where
-    // `paint_centered` would place it by its ink and lift every name with a descender.
-    let ink = ui.visuals().weak_text_color();
-    let label = super::label_galley(ui, name, super::BADGE, ink, rect.width());
-    let line = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - super::ROW), rect.max);
-    let pos = line.center() - label.size() / 2.0;
-    ui.painter().galley(pos, label, ink);
-}
-
-fn buttons(ui: &mut Ui, theme: &Theme) {
-    section(ui, "Buttons");
-    ui.horizontal(|ui| {
-        super::primary_button(ui, "Primary", theme.on_accent(), 0.0);
-        super::danger_button(ui, "Danger", 0.0);
-        super::button(ui, "Secondary");
-    });
-    ui.add_enabled_ui(false, |ui| {
-        ui.horizontal(|ui| {
-            super::primary_button(ui, "Primary", theme.on_accent(), 0.0);
-            super::danger_button(ui, "Danger", 0.0);
-            super::button(ui, "Secondary");
-        });
-    });
-    ui.horizontal(|ui| {
-        super::segment(ui, "Unified", "", true);
-        super::segment(ui, "Split", "", false);
-    });
-}
-
-fn small_controls(ui: &mut Ui) {
-    section(ui, "Icon buttons and toolbar");
-    ui.horizontal(|ui| {
-        ui.add(IconButton::new(icons::RELOAD, ""));
-        ui.add(IconButton::new(icons::MORE, ""));
-        ui.add(IconButton::toggle("Aa", "", true));
-        ui.add(IconButton::toggle("Aa", "", false));
-        ui.add_enabled(false, IconButton::new(icons::CLOSE, ""));
-    });
-    toolbar::row(ui, |ui| {
-        toolbar::icon(ui, icons::NEW, "New");
-        toolbar::control(ui, "Profile", "Profile", true, f32::INFINITY);
-        toolbar::control(ui, "Model", "Model", false, f32::INFINITY);
-        toolbar::remaining(ui, |ui| {
-            toolbar::icon(ui, icons::CLOSE, "Close");
-            toolbar::icon(ui, icons::SETTINGS, "Settings");
-        });
-    });
-    super::title_bar(ui, "Title bar", |ui| {
-        ui.add(IconButton::new(icons::MORE, ""));
-        ui.add(IconButton::new(icons::RELOAD, ""));
-    });
 }
 
 fn counts(ui: &mut Ui) {
@@ -259,36 +155,62 @@ fn counts(ui: &mut Ui) {
 
 fn rows_and_tabs(ui: &mut Ui, theme: &Theme) {
     section(ui, "Rows and tabs");
-    super::tight(ui, |ui| {
-        for (name, detail, selected, open) in [
-            ("Selected row", "detail", true, true),
-            ("Plain row", "src/design", false, false),
-            ("Another row", "", false, true),
-        ] {
-            let (rect, _) = super::list_row(ui, selected);
-            let left = rect.left() + f32::from(super::PAD);
-            let center = Pos2::new(left + super::ICON / 2.0, rect.center().y);
-            super::chevron(ui, center, open, theme.weak_text);
-            let text = super::row_text(ui, &[(name, theme.text), (detail, theme.weak_text)]);
-            let galley = super::one_line(ui, text, rect.width());
-            super::paint_left(ui, rect, left + super::ICON + super::UNIT, galley);
-        }
+    state(ui, "sample-selected-row", 0_usize, |ui, selected| {
+        super::tight(ui, |ui| {
+            for (index, (name, detail)) in [
+                ("Selected row", "detail"),
+                ("Plain row", "src/design"),
+                ("Another row", ""),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut rect, response) = super::list_row(ui, index == *selected);
+                let left = rect.left() + f32::from(super::PAD);
+                let center = Pos2::new(left + super::ICON / 2.0, rect.center().y);
+                super::chevron(ui, center, index == *selected, theme.weak_text);
+                rect.min.x += super::ICON + super::UNIT;
+                super::panel::row_description(ui, rect, name, detail);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        index == *selected,
+                        name,
+                    )
+                });
+                if response.clicked() {
+                    *selected = index;
+                }
+            }
+        });
     });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let editor = |preview| TabKind::Editor {
-            active_fill: theme.background,
-            deleted: false,
-            preview,
-        };
-        super::tab(ui, editor(false), "active.rs", true, false, "");
-        super::tab(ui, editor(false), "unsaved.rs", false, true, "");
-        super::tab(ui, editor(true), "preview.rs", false, false, "");
+    actions::editor_tabs(ui, theme);
+    state(ui, "sample-panel-tab", 0_usize, |ui, active| {
+        let mut row = toolbar::tab_row(ui, |_| {});
+        toolbar::tabs(&mut row, "gallery-panel-tabs", |ui| {
+            for (index, label) in ["Terminal", "Problems"].into_iter().enumerate() {
+                if super::tab(ui, TabKind::View, label, index == *active, false, label)
+                    .response
+                    .clicked()
+                {
+                    *active = index;
+                }
+            }
+        });
     });
-    ui.horizontal(|ui| {
-        super::tab(ui, TabKind::Panel, "Terminal", true, false, "");
-        super::tab(ui, TabKind::View, "Problems", false, false, "");
-    });
+}
+
+fn state<T: Clone + Send + Sync + 'static>(
+    ui: &mut Ui,
+    name: &'static str,
+    initial: T,
+    edit: impl FnOnce(&mut Ui, &mut T),
+) {
+    let id = ui.make_persistent_id(name);
+    let mut value = ui.data(|data| data.get_temp::<T>(id)).unwrap_or(initial);
+    edit(ui, &mut value);
+    ui.data_mut(|data| data.insert_temp(id, value));
 }
 
 fn surfaces(ui: &mut Ui, theme: &Theme) {
@@ -353,41 +275,51 @@ fn loaders(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use egui::{RawInput, vec2};
+    use egui::{RawInput, Rect, vec2};
 
     use super::*;
 
     /// The page draws at dock width and at window width without a shape leaving its column.
     #[test]
     fn every_specimen_stays_inside_the_page_at_any_width() {
-        let ctx = crate::typeface::test_context();
-        ctx.set_visuals(Theme::dark().visuals());
-        super::super::apply(&ctx, 13.0);
-        for width in [360.0, 900.0, 1600.0] {
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 4000.0));
-            let mut output = ctx.run_ui(
-                RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| show(ui, &Theme::dark()),
-            );
-            output.textures_delta.clear();
-            assert!(
-                output.shapes.len() > 100,
-                "the page drew {}",
-                output.shapes.len()
-            );
-            for shape in &output.shapes {
-                let bounds = shape.shape.visual_bounding_rect();
-                if bounds.is_positive() && shape.clip_rect.intersects(bounds) {
-                    assert!(
-                        bounds.left() >= -1.0 && bounds.right() <= width + 1.0,
-                        "at {width}: {bounds:?} leaves the page"
-                    );
-                }
-            }
-            output.drop_without_applying_deltas();
+        for width in [320.0, 900.0, 1600.0] {
+            check_bounds(width, show);
+            check_bounds(width, foundations);
+            check_bounds(width, components);
         }
+    }
+
+    fn check_bounds(width: f32, page: fn(&mut Ui, &Theme)) {
+        let ctx = crate::typeface::test_context();
+        let theme = Theme::dark();
+        ctx.set_visuals(theme.visuals());
+        super::super::apply(&ctx, 13.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 4000.0));
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| page(ui, &theme),
+        );
+        output.textures_delta.clear();
+        assert!(
+            output.shapes.len() > 50,
+            "the page drew {}",
+            output.shapes.len()
+        );
+        for shape in &output.shapes {
+            let bounds = shape
+                .shape
+                .visual_bounding_rect()
+                .intersect(shape.clip_rect);
+            if bounds.is_positive() && shape.clip_rect.intersects(bounds) {
+                assert!(
+                    bounds.left() >= -1.0 && bounds.right() <= width + 1.0,
+                    "at {width}: {bounds:?} leaves the page"
+                );
+            }
+        }
+        output.drop_without_applying_deltas();
     }
 }

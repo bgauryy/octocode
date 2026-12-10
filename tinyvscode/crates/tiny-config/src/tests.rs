@@ -249,3 +249,19 @@ fn ensure_home_and_store_enforce_private_directory_permissions() {
         "home directory must be locked down to 0700, got {mode:o}"
     );
 }
+
+/// The CLI side runs with full access unless `[cli_chat]` says otherwise, and keeps each
+/// CLI's extra arguments in order.
+#[test]
+fn cli_chat_defaults_to_full_access_and_reads_its_table() {
+    let (config, unknown) = Config::parse("").unwrap();
+    assert!(unknown.is_empty());
+    assert_eq!(config.cli_chat.access, crate::CliAccess::Full);
+    assert!(config.cli_chat.mcp_servers);
+    let text = "[cli_chat]\naccess = \"edit\"\nmcp_servers = false\n\n[cli_chat.args]\nclaude = [\"--model\", \"opus\"]\n";
+    let (config, unknown) = Config::parse(text).unwrap();
+    assert!(unknown.is_empty(), "{unknown:?}");
+    assert_eq!(config.cli_chat.access, crate::CliAccess::Edit);
+    assert!(!config.cli_chat.mcp_servers);
+    assert_eq!(config.cli_chat.args["claude"], ["--model", "opus"]);
+}

@@ -7,10 +7,10 @@ use super::{ICON, PAD, RADIUS, TAB, TEXT, UNIT};
 pub const TARGET: f32 = 6.0 * UNIT;
 pub const GAP: f32 = UNIT;
 
-/// Reserve the row before laying out its children, so a right-aligned tool stays inside the header.
-pub fn row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+fn row_ui(ui: &mut Ui) -> Ui {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TAB), Sense::hover());
-    let inside = rect.shrink2(vec2(f32::from(PAD), 0.0));
+    let inset = f32::from(PAD).min(rect.width() * 0.5);
+    let inside = rect.shrink2(vec2(inset, 0.0));
     let mut bar = ui.new_child(
         UiBuilder::new()
             .max_rect(inside)
@@ -18,7 +18,55 @@ pub fn row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     );
     bar.set_clip_rect(inside.intersect(ui.clip_rect()));
     bar.spacing_mut().item_spacing.x = GAP;
-    contents(&mut bar);
+    bar
+}
+
+/// Reserve a toolbar row before laying out its children.
+pub fn row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    contents(&mut row_ui(ui));
+}
+
+/// Lay out the trailing actions once and return the remaining space for a title or tabs.
+pub(super) fn before_actions(
+    ui: &mut Ui,
+    rect: Rect,
+    gap: f32,
+    actions: impl FnOnce(&mut Ui),
+) -> Rect {
+    let mut end = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    end.set_clip_rect(rect.intersect(ui.clip_rect()));
+    end.spacing_mut().item_spacing.x = gap;
+    actions(&mut end);
+    let mut leading = rect;
+    leading.max.x = (end.min_rect().left() - gap).clamp(rect.left(), rect.right());
+    leading
+}
+
+/// Reserve fixed actions on the right. The returned UI owns the space for scrollable tabs.
+pub fn tab_row(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) -> Ui {
+    let mut bar = row_ui(ui);
+    let rect = bar.max_rect();
+    let leading = before_actions(&mut bar, rect, GAP, actions);
+    let mut tabs = bar.new_child(UiBuilder::new().max_rect(leading));
+    tabs.set_clip_rect(leading.intersect(bar.clip_rect()));
+    tabs
+}
+
+/// Show all tabs in a horizontally scrollable strip bounded by the row's remaining width.
+pub fn tabs(ui: &mut Ui, id: &'static str, contents: impl FnOnce(&mut Ui)) {
+    crate::scroll::horizontal()
+        .id_salt(id)
+        .min_scrolled_width(0.0)
+        .max_width(ui.available_width())
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.set_min_height(TAB);
+            ui.horizontal_centered(contents);
+        });
 }
 
 pub fn label_width(ui: &Ui, label: &str) -> f32 {

@@ -182,3 +182,113 @@ fn linkage_rejects_commands_oauth_and_cross_origin_key_reuse() {
         assert!(settings.resolve_profile_secret(id, p).is_err());
     }
 }
+
+#[test]
+fn default_source_follows_pi_agent_dir_then_the_home_folder() {
+    let source = PiModelsSource::default();
+    let home = PathBuf::from("/home/fixture");
+    let standard = home.join(".pi/agent/models.json");
+    assert_eq!(
+        source.resolve(None, Some(home.clone())),
+        Some(standard.clone())
+    );
+    assert_eq!(
+        source.resolve(Some("".into()), Some(home.clone())),
+        Some(standard)
+    );
+    assert_eq!(
+        source.resolve(Some("/opt/pi".into()), Some(home.clone())),
+        Some(PathBuf::from("/opt/pi/models.json"))
+    );
+    assert_eq!(
+        source.resolve(Some("~/pi".into()), Some(home.clone())),
+        Some(home.join("pi/models.json"))
+    );
+    assert_eq!(
+        source.resolve(Some("relative".into()), Some(home.clone())),
+        None
+    );
+    let chosen = PiModelsSource {
+        enabled: true,
+        path: Some("~/chosen.json".into()),
+    };
+    assert_eq!(
+        chosen.resolve(Some("/opt/pi".into()), Some(home.clone())),
+        Some(home.join("chosen.json"))
+    );
+    let off = PiModelsSource {
+        enabled: false,
+        ..chosen
+    };
+    assert_eq!(off.resolve(None, Some(home)), None);
+}
+
+#[test]
+fn default_location_reports_what_it_linked_and_stays_quiet_while_missing() {
+    let dir = scratch();
+    let path = dir.path().join("models.json");
+    let mut config = Config::default();
+    let missing = Projection::apply_at(&mut config, None, Some(path.clone()));
+    assert!(missing.error.is_none());
+    assert_eq!(
+        missing.status,
+        PiSourceStatus {
+            path: Some(path.clone()),
+            ..PiSourceStatus::default()
+        }
+    );
+    write_source(
+        &path,
+        &json!({"gateway":provider("fixture-key"),
+                "bare":{"baseUrl":"https://example.invalid","api":"openai-completions"}}),
+    );
+    let mut config = Config::default();
+    let found = Projection::apply_at(&mut config, None, Some(path.clone()));
+    assert!(found.error.is_none(), "{:?}", found.error);
+    assert!(found.status.found);
+    assert_eq!(found.status.providers, 2);
+    assert_eq!(found.status.models, 2);
+    assert_eq!(found.status.skipped, 1);
+    assert!(config.agent.profiles.contains_key("pi-gateway"));
+    fs::write(&path, "{").unwrap();
+    let mut config = Config::default();
+    let broken = Projection::apply_at(&mut config, None, Some(path.clone()));
+    assert!(broken.error.unwrap().contains("Invalid Pi models.json"));
+    assert!(!broken.status.found);
+    assert_eq!(broken.status.path, Some(path));
+    assert!(config.agent.profiles.is_empty());
+}
+
+#[test]
+fn settings_carry_the_status_of_the_chosen_file() {
+    let dir = scratch();
+    let source = dir.path().join("chosen.json");
+    write_source(&source, &json!({"gateway":provider("fixture-key")}));
+    let settings = bind(dir.path(), &source);
+    assert!(settings.pi_source_error.is_none());
+    assert_eq!(settings.pi_source.path.as_deref(), Some(source.as_path()));
+    assert!(settings.pi_source.found);
+    assert_eq!(settings.pi_source.providers, 1);
+}
+
+/// The watcher finds Pi's default file in the folders it is given, and with none it links
+/// nothing, whatever this machine holds.
+#[test]
+fn the_watcher_looks_for_pi_only_in_the_folders_it_is_given() {
+    let dir = scratch();
+    let pi_home = dir.path().join("person");
+    fs::create_dir_all(pi_home.join(".pi/agent")).unwrap();
+    write_source(
+        &pi_home.join(".pi/agent/models.json"),
+        &json!({"local":{"baseUrl":"http://127.0.0.1:11434/v1","api":"openai-completions","models":[{"id":"local"}]}}),
+    );
+    let folders = crate::PiFolders {
+        pi_dir: None,
+        home: Some(pi_home),
+    };
+    let mut found = ConfigFile::with_pi_folders(dir.path(), folders);
+    let config = found.poll().unwrap().unwrap().0;
+    assert!(config.agent.profiles.contains_key("pi-local"));
+    let mut none = ConfigFile::with_pi_folders(dir.path(), crate::PiFolders::none());
+    assert!(none.poll().unwrap().unwrap().0.agent.profiles.is_empty());
+}

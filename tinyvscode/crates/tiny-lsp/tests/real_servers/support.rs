@@ -17,7 +17,7 @@ pub(crate) const RETRY_EVERY: Duration = Duration::from_millis(250);
 
 /// The folder raw answers go to, and scratch projects are made in.
 pub(crate) fn base() -> PathBuf {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.octocode");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode");
     let base = if repo.is_dir() {
         repo.join("tmp/te-lsp-real")
     } else {
@@ -29,9 +29,22 @@ pub(crate) fn base() -> PathBuf {
 
 /// The server's program, or `None` (with a note) when it is not installed.
 pub(crate) fn installed(candidates: &[PathBuf], name: &str) -> Option<PathBuf> {
-    let found = candidates.iter().find(|path| path.is_file()).cloned();
+    let found = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .or_else(|| {
+            let path = std::env::var_os("PATH");
+            let home = home();
+            tiny_lsp::which(
+                name,
+                &tiny_lsp::detect::search_path(path.as_deref(), Some(&home)),
+            )
+        });
     if found.is_none() {
-        eprintln!("skipped: {name} is not installed (looked at {candidates:?})");
+        eprintln!(
+            "skipped: {name} was not found in candidates, PATH or user tool directories ({candidates:?})"
+        );
     }
     found
 }

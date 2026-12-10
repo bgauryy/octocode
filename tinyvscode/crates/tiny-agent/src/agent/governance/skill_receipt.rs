@@ -93,23 +93,37 @@ pub(in crate::agent) fn restore(rows: &mut [Value]) {
     for row in rows {
         if row["role"] == "assistant" {
             active.clear();
-            for call in row["tool_calls"].as_array().into_iter().flatten().chain(
-                row["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v["type"] == "tool_use"),
-            ) {
+            let content = row["content"].as_array().into_iter().flatten();
+            // A Responses round's calls are `function_call` items named by their `call_id`.
+            let output = row["output"].as_array().into_iter().flatten();
+            for call in row["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(content.filter(|v| v["type"] == "tool_use"))
+                .chain(output.filter(|v| v["type"] == "function_call"))
+            {
                 let name = call
                     .pointer("/function/name")
                     .unwrap_or(&call["name"])
                     .as_str();
                 if let (Some(name), Some(id)) = (
                     name.filter(|n| !receipt_fields(n).is_empty() || *n == "mcp"),
-                    call["id"].as_str(),
+                    call["call_id"].as_str().or_else(|| call["id"].as_str()),
                 ) {
                     active.insert(id.to_owned(), name.to_owned());
                 }
+            }
+        } else if row["type"] == "function_call_output" && !active.is_empty() {
+            let id = row["call_id"].as_str().map(str::to_owned);
+            match row.get_mut("output") {
+                Some(Value::Array(parts)) => {
+                    for part in parts.iter_mut().filter(|p| p["type"] == "input_text") {
+                        restore_text(&active, id.as_deref(), &mut part["text"]);
+                    }
+                }
+                Some(text) => restore_text(&active, id.as_deref(), text),
+                None => {}
             }
         } else if row["role"] == "tool" && !active.is_empty() {
             let id = row["tool_call_id"].as_str().map(str::to_owned);
@@ -154,6 +168,8 @@ mod tests {
         let call = json!({"id":"c","type":"function","function":{"name":name,"arguments":"{}"}});
         let assistant = match wire {
             Wire::OpenAiChat => json!({"role":"assistant","tool_calls":[call]}),
+            Wire::OpenAiResponses => json!({"role":"assistant","output":[
+                {"type":"function_call","id":"fc_c","call_id":"c","name":name,"arguments":"{}"}]}),
             Wire::AnthropicMessages { .. } => {
                 json!({"role":"assistant","content":[{"type":"tool_use","name":name,"id":"c"}]})
             }
@@ -173,6 +189,7 @@ mod tests {
     fn replay_identifies_original_delivery_on_each_wire() {
         for wire in [
             Wire::OpenAiChat,
+            Wire::OpenAiResponses,
             Wire::AnthropicMessages {
                 adaptive_thinking: true,
             },
@@ -221,6 +238,7 @@ mod tests {
     fn legacy_journal_restores_receipts_on_each_wire_without_touching_other_tools() {
         for wire in [
             Wire::OpenAiChat,
+            Wire::OpenAiResponses,
             Wire::AnthropicMessages {
                 adaptive_thinking: true,
             },

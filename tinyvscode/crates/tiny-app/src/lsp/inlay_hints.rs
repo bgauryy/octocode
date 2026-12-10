@@ -204,7 +204,7 @@ impl InlayState {
     clippy::cast_sign_loss,
     reason = "viewport coordinates and row height are finite positive pixel counts"
 )]
-fn viewport_bucket(ui: &Ui, drawn: &Drawn<'_>) -> (u32, u32) {
+pub(super) fn viewport_bucket(ui: &Ui, drawn: &Drawn<'_>) -> (u32, u32) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let row_h = design::code_row(ui, &font).height.max(1.0);
     let base_line = if drawn.char_offset == 0 {

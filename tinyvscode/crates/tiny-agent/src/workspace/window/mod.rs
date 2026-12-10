@@ -1,21 +1,28 @@
 //! The window side of the tools: the trait the app implements, and the plain data it receives.
 //!
-//! Every path reaching the trait has passed [`crate::paths::check_relative`] and is relative to
-//! the window's root; the implementer still confines it through the app's `fileops`. An `Err`
-//! becomes a tool result with `isError: true` whose text is the error's message, so the message
-//! should tell the agent what to do next.
+//! Every path reaching the trait passed [`crate::paths::check_relative`] (absolute ones mapped by
+//! [`Window::relative_path`]) and is root-relative; the implementer still confines it. An `Err`
+//! becomes an `isError` tool result whose text should tell the agent what to do next.
 //!
 //! Every method also gets a [`CallContext`]: which tool runs and, when known, which agent client
 //! sent the call. The app shows the client as the source of notifications and Activity rows.
 
+mod lsp;
+mod ocr;
 mod prompt;
 mod read_stream;
+mod wasm;
+pub use lsp::{DiagnosticsQuery, LspAction, LspQuery, RefactorQuery};
+pub use ocr::{OcrLines, OcrQuery};
 pub use prompt::{
     AskChoice, AskOutcome, AskPrompt, Button, CANCELLED, CUSTOM_OPTION_ID, DISMISSED, Notice,
 };
+pub use wasm::WasmEvalQuery;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
@@ -142,49 +149,6 @@ impl CallContext {
     }
 }
 
-/// Query arguments for the read-only `diagnostics` tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiagnosticsQuery {
-    pub path: Option<String>,
-    pub severity: Option<String>,
-    pub offset: usize,
-    pub limit: usize,
-    pub wait_for_diagnostics_ms: u64,
-}
-
-/// Sub-operation of the read-only `lsp` tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LspAction {
-    Symbols,
-    Definition,
-    TypeDefinition,
-    Implementation,
-    Declaration,
-    Hover,
-    References,
-    DocumentSymbols,
-    InlayHints,
-}
-
-/// Query arguments for the read-only `lsp` tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LspQuery {
-    pub action: LspAction,
-    pub query: Option<String>,
-    pub path: Option<String>,
-    pub line: Option<usize>,
-    pub column: Option<usize>,
-    pub limit: usize,
-}
-
-/// Query arguments for the read-only `wasm_eval` tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WasmEvalQuery {
-    pub wasm_base64: Option<String>,
-    pub wasm_path: Option<String>,
-    pub input_json: String,
-}
-
 /// What the app does for each tool. Calls come from a connection thread; an implementer that
 /// needs the UI thread sends the request there with a reply channel and fails closed when no
 /// answer comes.
@@ -204,6 +168,11 @@ pub trait Window {
     /// place of those files on disk. `unread_beyond` is true when the engine stopped at its limit.
     /// Paging is done here from the kept result, so this runs once per query.
     fn search(&mut self, call: &CallContext, query: &SearchQuery) -> Result<SearchResult>;
+
+    /// Root-relative form of an absolute `path` inside an open root; rootless windows refuse it.
+    fn relative_path(&mut self, path: &str) -> Result<String> {
+        anyhow::bail!("{path} is absolute; give a path relative to the open folder")
+    }
 
     /// Applies `edit` with [`Edit::apply`] to the file's current text (the open tab's, else the
     /// disk's) and saves, in one step on the owner of that text.
@@ -272,6 +241,17 @@ pub trait Window {
         bail!("wasm_eval is not available in this window")
     }
 
+    /// Whether this window offers `tool`, one of the built-ins listed only where the host can run
+    /// them ([`crate::tools::ToolSpec::host_offered`]).
+    fn offers(&self, _tool: &str) -> bool {
+        false
+    }
+
+    /// Recognizes the text lines in one workspace image with the OS recognizer (`ocr`).
+    fn ocr(&mut self, _call: &CallContext, _query: &OcrQuery) -> Result<OcrLines> {
+        bail!("ocr is not available in this window")
+    }
+
     /// Dynamic `MCP` tools contributed by enabled plugins (`plugin__<id>__<tool>`).
     fn plugin_tools(&self) -> Vec<super::plugin_spec::DynamicToolSpec> {
         Vec::new()
@@ -334,6 +314,9 @@ impl ReadResult {
 /// Search query parameters independent of pagination offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
+    pub include_globs: Vec<String>,
+    pub exclude_globs: Vec<String>,
+    pub result_mode: String,
     pub text: String,
     pub path: Option<String>,
     pub regex: bool,

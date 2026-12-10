@@ -1,8 +1,21 @@
 //! Only compact, public tool metadata belongs in conversation cards. Consent uses the full proposal.
 mod diff;
 mod receipts;
+mod redact;
 use super::{ToolCall, Value, json};
 pub(in crate::agent) use diff::Texts;
+
+/// One-line public summary of a call (its request receipt), for a swarm worker's trail.
+pub(super) fn summary(call: &ToolCall<'_>) -> String {
+    receipts::request(call)
+        .map(|text| {
+            text.lines()
+                .map(|line| line.replacen("  ", " ", 1))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default()
+}
 
 /// Learns file text from complete `read` pages and adds ACP `diff` content to a completed
 /// `edit` / `write` card (credential redacted), keeping its existing text line.
@@ -45,6 +58,7 @@ pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
         "mcp" => ("other", "Call MCP tool"),
         "codemod" => ("execute", "Run codemod"),
         "read" => ("read", "Read file"),
+        "ocr" => ("read", "Extract image text"),
         "context" => ("read", "Inspect workspace context"),
         "edit" => ("edit", "Edit file"),
         "write" => ("edit", "Write file"),
@@ -73,7 +87,7 @@ pub(super) fn presentation<'a>(call: &ToolCall<'a>) -> (&'static str, &'a str) {
 
 pub(super) fn tool(call: &ToolCall<'_>, status: &str) -> Value {
     let (kind, title) = presentation(call);
-    let mut event = json!({"sessionUpdate":if status=="pending" {"tool_call"}else{"tool_call_update"}, "toolCallId": call.id,"title":title,"kind":kind,"status":status});
+    let mut event = json!({"sessionUpdate":if status=="pending" {"tool_call"}else{"tool_call_update"}, "toolCallId": call.id,"name":call.name,"title":title,"kind":kind,"status":status});
     if status == "pending" {
         event["rawInput"] = receipts::raw_input(call);
     }
@@ -90,7 +104,7 @@ pub(super) fn tool(call: &ToolCall<'_>, status: &str) -> Value {
     {
         event["title"] = json!(format!("{title} · {id}"));
     }
-    if matches!(call.name, "read" | "edit" | "write" | "lsp")
+    if matches!(call.name, "read" | "edit" | "write" | "lsp" | "ocr")
         && let Some(path) = call.args["path"].as_str()
     {
         event["locations"] = json!([{"path":path}]);
@@ -110,7 +124,13 @@ pub(super) fn finished(
     let success = result.as_ref().is_ok_and(|value| value["isError"] != true);
     let mut update = tool(call, if success { "completed" } else { "failed" });
     match result {
-        Err(err) => update["error"] = json!(super::redact(&err.to_string(), key)),
+        Err(err) => {
+            // Standard ACP `content` carries the reason to every client; `error` stays for
+            // the outcome parser of this crate's own client.
+            let text = super::redact(&err.to_string(), key);
+            update["content"] = json!([{"type":"content","content":{"type":"text","text":text}}]);
+            update["error"] = json!(text);
+        }
         Ok(value) if success && (!visible || call.name == "list_skills") => {
             if let Some(receipt) = receipts::skill(call, value) {
                 update["content"] = receipt;

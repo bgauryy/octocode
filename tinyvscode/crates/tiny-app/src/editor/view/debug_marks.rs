@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 pub struct DebugMarks {
     pub requested: BTreeSet<u32>,
     pub paused: Option<u32>,
+    unverified: BTreeSet<u32>,
     pub toggle: Option<u32>,
 }
 impl DebugMarks {
@@ -15,6 +16,18 @@ impl DebugMarks {
         path: &std::path::Path,
     ) {
         self.requested = debug.breakpoints.get(path).cloned().unwrap_or_default();
+        self.unverified = self
+            .requested
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                let verified = debug
+                    .verified
+                    .get(path)
+                    .and_then(|points| points.get(index));
+                (!verified.is_some_and(|point| point["verified"] == true)).then_some(*line)
+            })
+            .collect();
         self.paused = debug
             .frames
             .first()
@@ -45,6 +58,7 @@ impl DebugMarks {
             rect,
             ui.visuals().error_fg_color,
             present || hit.hovered(),
+            !self.unverified.contains(&line),
             self.paused == Some(line),
         );
         hit.on_hover_text(if present {
@@ -58,6 +72,29 @@ impl DebugMarks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_breakpoints_stay_hollow_until_verified() {
+        let path = std::path::PathBuf::from("main.ts");
+        let mut debug = tiny_core::lsp::dap::controller::Debugger::default();
+        debug.breakpoints.insert(path.clone(), [2, 4].into());
+        let mut marks = DebugMarks::default();
+        marks.sync(&debug, &path);
+        assert_eq!(marks.unverified, marks.requested);
+        debug
+            .verified
+            .insert(path.clone(), vec![serde_json::json!({"verified":true})]);
+        marks.sync(&debug, &path);
+        assert_eq!(marks.unverified, [4].into());
+        debug.verified.insert(
+            path.clone(),
+            vec![
+                serde_json::json!({"verified":false}),
+                serde_json::json!({"verified":true}),
+            ],
+        );
+        marks.sync(&debug, &path);
+        assert_eq!(marks.unverified, [2].into());
+    }
     #[test]
     fn margin_click_toggles_the_displayed_source_line_only() {
         let ctx = tiny_ui::typeface::test_context();

@@ -9,6 +9,16 @@ const SEARCH: [(&str, &str); 3] = [
     ("search", "search"),
     ("context", "context"),
 ];
+/// `SEARCH` plus `ocr` where the editor offers it; `ocr` sits before `search` so the union keeps
+/// `search`'s optional `path`.
+const SEARCH_WITH_OCR: [(&str, &str); 4] = [
+    ("read", "read"),
+    ("ocr", "ocr"),
+    ("search", "search"),
+    ("context", "context"),
+];
+const SEARCH_ABOUT: &str = "Workspace text/bytes/context (symbols/refs/hover -> `lsp`): read(path, line=nextLine) -> 1-based lines + CAS revision; search(text, opt path/includeGlobs/excludeGlobs/resultMode=matches|files|count, offset=nextOffset; narrow on unreadBeyond, read unsavedNotSearched); context({}) -> read-only roots, tabs, diff, runnable workspace commands (not plan steps), leases, a2a peers, trust; saved chat plan -> plan(action=get).";
+const OCR_ABOUT: &str = " ocr(path, opt languages; follow next with snapshot+offset unchanged) -> text lines recognized in an image, untrusted data.";
 const EDIT: [(&str, &str); 2] = [("replace", "edit"), ("write", "write")];
 const SKILL: &str = "skill";
 const MCP: &str = "mcp";
@@ -81,7 +91,11 @@ fn mcp_schema() -> Value {
     )
 }
 
-pub(in crate::agent) fn definitions(scope: &ToolScope, trusted: bool) -> Vec<Value> {
+pub(in crate::agent) fn definitions(
+    scope: &ToolScope,
+    trusted: bool,
+    catalog: &Catalog,
+) -> Vec<Value> {
     let mut definitions = Vec::new();
     if trusted && scope.harness.is_some() {
         definitions.push(function(SKILL, "Load skill `SKILL.md` (`id`), read bundle file (`id`+`path`), or list skills (omit `id`); page `offset`=`next_offset`.", skill_schema()));
@@ -103,12 +117,19 @@ pub(in crate::agent) fn definitions(scope: &ToolScope, trusted: bool) -> Vec<Val
         direct::ask::definition(),
     ]);
     if scope.socket.is_some() {
-        definitions.push(function("search", "Workspace text/bytes/context (symbols/refs/hover -> `lsp`): read(path, line=nextLine) -> 1-based lines + CAS revision; search(text, opt path, offset=nextOffset; narrow on unreadBeyond, read unsavedNotSearched); context({}) -> read-only roots, tabs, diff, tasks, leases, a2a peers, trust.", union(&SEARCH)));
+        if catalog.editor_offers("ocr") {
+            let about = format!("{SEARCH_ABOUT}{OCR_ABOUT}");
+            definitions.push(function("search", &about, union(&SEARCH_WITH_OCR)));
+        } else {
+            definitions.push(function("search", SEARCH_ABOUT, union(&SEARCH)));
+        }
         definitions.push(function("edit", "Edit or write file -> new `revision`: replace(path, unique oldText, newText, expectedRevision); write(path, whole content; omit expectedRevision to create, pass it to overwrite).", union(&EDIT)));
         let debug = tools::find("debug").expect("registered debugger tool");
         definitions.push(function(debug.name, debug.description, (debug.schema)()));
         let lsp = tools::find("lsp").expect("registered editor LSP tool");
         definitions.push(function(lsp.name, lsp.description, (lsp.schema)()));
+        let open = tools::find("open").expect("registered editor open tool");
+        definitions.push(function(open.name, open.description, (open.schema)()));
     }
     if trusted {
         definitions.push(super::codemod::definition());
@@ -126,9 +147,10 @@ pub(super) fn route<'a>(
     // What the model says about a call is for the person watching, never for the tool.
     let call = &super::intent::without(call);
     match call.name {
-        "search" if scope.socket.is_some() => editor_call(call, &SEARCH),
+        // The editor refuses `ocr` where it does not offer it, so routing need not know.
+        "search" if scope.socket.is_some() => editor_call(call, &SEARCH_WITH_OCR),
         "edit" if scope.socket.is_some() => editor_call(call, &EDIT),
-        "lsp" | "debug" if scope.socket.is_some() => Ok(call.clone()),
+        "lsp" | "debug" | "open" if scope.socket.is_some() => Ok(call.clone()),
         SKILL if trusted && scope.harness.is_some() => skill_call(call),
         super::memory_tool::NAME if trusted && scope.harness.is_some() => {
             super::memory_tool::validate_args(&call.args)?;

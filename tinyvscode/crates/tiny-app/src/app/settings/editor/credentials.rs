@@ -1,10 +1,24 @@
 //! Human-only credential provisioning for a selected provider or connector.
 use super::{
     forms::{Form, removal},
+    layout::button_if,
     operations::Change,
 };
 use egui::Ui;
 use tiny_core::config::AuthKind;
+use tiny_ui::design;
+
+/// A credential source as the provider form names it.
+fn source_label(auth: AuthKind) -> &'static str {
+    match auth {
+        AuthKind::None => "Unauthenticated loopback",
+        AuthKind::External => "Vendor CLI sign-in",
+        AuthKind::Env => "Environment variable",
+        AuthKind::Keychain => "System keychain",
+        AuthKind::PiFile => "Pi models.json",
+        AuthKind::Oauth => "OAuth",
+    }
+}
 
 impl Form {
     pub(super) fn show_credential(&mut self, ui: &mut Ui) -> Option<Change> {
@@ -24,12 +38,12 @@ impl Form {
                 if let Some(input) = secret {
                     super::layout::caption(ui, "New credential");
                     ui.add(egui::TextEdit::singleline(input).password(true));
-                    if ui
-                        .add_enabled(
-                            !input.is_empty() && !variable.is_empty(),
-                            egui::Button::new("Store credential"),
-                        )
-                        .clicked()
+                    if button_if(
+                        ui,
+                        !input.is_empty() && !variable.is_empty(),
+                        "Store credential",
+                    )
+                    .clicked()
                     {
                         return Some(Change::ServerEnv(
                             id.clone(),
@@ -37,7 +51,7 @@ impl Form {
                             secret.take(),
                         ));
                     }
-                } else if ui.button("Replace credential").clicked() {
+                } else if design::button(ui, "Replace credential").clicked() {
                     *secret = Some(String::new());
                 }
                 if *remove {
@@ -70,9 +84,9 @@ impl Form {
                 } else {
                     ui.label(format!("Destination · {destination}"));
                 }
-                ui.label(format!("Source · {auth:?}"));
+                ui.label(format!("Source · {}", source_label(*auth)));
                 ui.label(format!("Binding · {binding}"));
-                if ui.button("Check credential state").clicked() {
+                if design::button(ui, "Check credential state").clicked() {
                     return Some(Change::State(id.clone(), *server));
                 }
                 if *auth == AuthKind::External {
@@ -89,13 +103,10 @@ impl Form {
                     } else {
                         "Store replacement"
                     };
-                    if ui
-                        .add_enabled(!input.is_empty(), egui::Button::new(label))
-                        .clicked()
-                    {
+                    if button_if(ui, !input.is_empty(), label).clicked() {
                         return Some(Change::Secret(id.clone(), *server, secret.take()));
                     }
-                } else if ui.button("Replace credential").clicked() {
+                } else if design::button(ui, "Replace credential").clicked() {
                     *secret = Some(String::new());
                 }
                 if *remove {
@@ -103,7 +114,7 @@ impl Form {
                 }
                 removal(ui, true, remove).then(|| Change::Secret(id.clone(), *server, None))
             }
-            Self::Linked(_) | Self::Profile { .. } | Self::Server { .. } => None,
+            Self::Linked(_) | Self::Catalog(_) | Self::Profile { .. } | Self::Server { .. } => None,
         }
     }
 }

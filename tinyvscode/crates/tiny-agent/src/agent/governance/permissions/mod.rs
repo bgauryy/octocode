@@ -154,7 +154,19 @@ impl SessionPermissions {
                 .is_some_and(|set| set.is_match(path.trim_matches('/')))
     }
 
+    /// The verdict in an untrusted (restricted or unattached) workspace.
     pub(in crate::agent) fn evaluate(&self, scope: &PermissionScope) -> PolicyVerdict {
+        self.evaluate_in(scope, false)
+    }
+
+    /// The verdict for `scope`. In a trusted workspace the agent also runs `bash`, codemods,
+    /// skills and external MCP calls without asking; session denials, deny globs, guarded paths
+    /// and the read-only worker policy still apply first.
+    pub(in crate::agent) fn evaluate_in(
+        &self,
+        scope: &PermissionScope,
+        trusted: bool,
+    ) -> PolicyVerdict {
         let Some(key) = scope.rule_key() else {
             return PolicyVerdict::Allow;
         };
@@ -190,6 +202,7 @@ impl SessionPermissions {
                 scope,
                 PermissionScope::WorkspaceEdit { .. } | PermissionScope::WorkspaceUi { .. }
             )
+            || (trusted && scope.auto_allowed_when_trusted())
         {
             return PolicyVerdict::Allow;
         }
@@ -259,7 +272,8 @@ pub(in crate::agent) fn authorize_call(
                 ..
             } if perms.is_guarded(path, *sensitive)
         );
-        (perms.evaluate(scope), g)
+        let trusted = state.lock().expect("turn state mutex").trusted;
+        (perms.evaluate_in(scope, trusted), g)
     };
     match verdict {
         PolicyVerdict::Allow => Ok(()),

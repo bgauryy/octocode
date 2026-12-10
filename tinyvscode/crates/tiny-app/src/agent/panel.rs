@@ -7,80 +7,13 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, UiBuilder,
 use tiny_core::agent::event::{AgentEvent, Outcome};
 use tiny_core::git::DiffKind;
 
-use super::acp::AgentTab;
 use crate::app::{Action, App, Msg, Selected};
 use crate::scm::diff::multi_buffer::MultiReviewAction;
 use crate::shell::smoke::publish_button;
 use tiny_ui::design;
-use tiny_ui::{file_icons, icons};
+use tiny_ui::icons;
 
 impl App {
-    pub(crate) fn agent_panel_toolbar_buttons(&mut self, ui: &mut Ui, tab: AgentTab, width: f32) {
-        use design::toolbar::{self, GAP, TARGET};
-        let available = ui.available_width();
-        let compact = available < 10.0 * TARGET;
-        if tab == AgentTab::Chat && available < 5.0 * TARGET + 4.0 * GAP {
-            self.profile_picker(ui, (available - TARGET - GAP).max(TARGET));
-            let more = toolbar::icon(ui, icons::MORE, "Chat actions");
-            publish_button(ui.ctx(), "Chat actions", more.rect);
-            egui::Popup::menu(&more).show(|ui| {
-                ui.horizontal(|ui| self.session_controls(ui, width, false));
-                if ui.button("Agent settings").clicked() {
-                    self.actions.push(
-                        self.current_profile_name()
-                            .map(str::to_owned)
-                            .map_or(Action::OpenSettings, Action::ProfileSettings),
-                    );
-                    ui.close();
-                }
-            });
-            return;
-        }
-        // Reserve each trailing action and its gap before measuring the profile.
-        let reserve = if tab == AgentTab::Chat {
-            let slot = self.agent.acp.clamp_active_slot();
-            let connect = self
-                .agent
-                .acp
-                .slot_mut(slot)
-                .is_some_and(|s| s.client.is_none());
-            let connect_width = if compact || !connect {
-                TARGET
-            } else {
-                toolbar::label_width(ui, "Connect")
-            };
-            let sessions = if compact {
-                TARGET
-            } else {
-                toolbar::label_width(ui, super::sessions_view::SESSIONS_LABEL)
-            };
-            connect_width + sessions + 2.0 * TARGET + 4.0 * GAP
-        } else {
-            2.0 * (TARGET + GAP)
-        };
-        self.profile_picker(ui, (available - reserve).max(TARGET));
-        if tab == AgentTab::Chat {
-            self.session_controls(ui, width, compact);
-        } else if !self.agent.activity.is_empty()
-            && toolbar::icon(ui, icons::DISCARD, "Clear activity").clicked()
-        {
-            self.agent.activity.clear();
-        }
-        let mut open_settings = false;
-        toolbar::remaining(ui, |ui| {
-            let settings = toolbar::icon(ui, file_icons::CONFIG, "Agent settings");
-            publish_button(ui.ctx(), "Agent settings", settings.rect);
-            open_settings = settings.clicked();
-        });
-        if open_settings {
-            self.actions.push(
-                self.current_profile_name()
-                    .map(str::to_owned)
-                    .map_or(Action::OpenSettings, Action::ProfileSettings),
-            );
-        }
-    }
-
     pub(crate) fn agent_activity_body(&mut self, ui: &mut Ui) {
         self.draw_changeset_bar(ui);
         if let Some(review) = self.active_inline_review() {
@@ -224,22 +157,22 @@ impl App {
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(rect.shrink2(Vec2::new(f32::from(design::PAD), 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
             |ui| {
-                ui.label(RichText::new(glyph).size(design::SMALL).color(tint));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&summary)
-                            .size(design::SMALL)
-                            .color(self.theme.text),
-                    )
-                    .truncate(),
+                ui.label(
+                    RichText::new(&ev.time_hms)
+                        .size(design::SMALL)
+                        .color(self.theme.weak_text),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(&ev.time_hms)
-                            .size(design::SMALL)
-                            .color(self.theme.weak_text),
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(glyph).size(design::SMALL).color(tint));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&summary)
+                                .size(design::SMALL)
+                                .color(self.theme.text),
+                        )
+                        .truncate(),
                     );
                 });
             },
@@ -278,80 +211,14 @@ impl App {
     }
 
     fn draw_changeset_bar(&mut self, ui: &mut Ui) {
-        let summaries = self.agent.changesets.summaries();
-        if summaries.is_empty() {
+        let changes = self.changes();
+        if changes.is_empty() {
             return;
         }
-        let active_inline = self.inline_client();
-        let mut toggle_inline: Option<String> = None;
-        let mut revert_client: Option<String> = None;
-        let mut review_client: Option<String> = None;
-        let on_accent = self.theme.on_accent();
-        design::padded(ui, |ui| {
-            // One inline diff card for each agent's changes: what changed, then the primary
-            // review and the quieter hunk and revert actions.
-            for (client, count) in summaries {
-                let inline_on = active_inline.as_deref() == Some(client.as_str());
-                design::card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let files = if count == 1 { "file" } else { "files" };
-                    ui.label(
-                        RichText::new(format!("{count} {files} changed"))
-                            .size(design::TEXT)
-                            .strong()
-                            .color(self.theme.text),
-                    );
-                    ui.label(
-                        RichText::new(client.as_str())
-                            .size(design::SMALL)
-                            .color(self.theme.weak_text),
-                    );
-                    ui.add_space(design::UNIT);
-                    ui.horizontal_wrapped(|ui| {
-                        let review = design::primary_button(ui, "View Changes", on_accent, 0.0)
-                            .on_hover_text(
-                                "Open unified multi-file hunk review (Accept / Reject / Stage)",
-                            );
-                        if review.clicked() {
-                            review_client = Some(client.clone());
-                        }
-                        let hunks_label = if inline_on { "Hide Hunks" } else { "Hunks" };
-                        let hunks_btn = design::button(ui, hunks_label)
-                            .on_hover_text("Toggle inline multi-file hunk review inside the panel");
-                        publish_button(
-                            ui.ctx(),
-                            &format!("inline-review:{client}"),
-                            hunks_btn.rect,
-                        );
-                        if hunks_btn.clicked() {
-                            toggle_inline = Some(client.clone());
-                        }
-                        if design::button(ui, "Revert")
-                            .on_hover_text("Restore pre-edit snapshots for this agent changeset")
-                            .clicked()
-                        {
-                            revert_client = Some(client.clone());
-                        }
-                    });
-                });
-                ui.add_space(design::UNIT);
-            }
-        });
+        let theme = self.theme.clone();
+        let clicks = design::padded(ui, |ui| changes.show(ui, &theme));
         ui.separator();
-        if let Some(client) = toggle_inline {
-            self.toggle_inline_review(&client);
-        }
-        if let Some(client) = review_client {
-            self.open_agent_multi_review(&client);
-        }
-        if let Some(client) = revert_client {
-            let files = self
-                .agent
-                .changesets
-                .peek_client(&client)
-                .map_or(0, |cs| cs.files.len());
-            self.confirm_revert = Some((client, files));
-        }
+        self.apply_change_clicks(clicks);
     }
 }
 
@@ -365,5 +232,53 @@ pub(super) fn outcome_mark(
         Outcome::Running | Outcome::Unconfirmed => (icons::MORE, weak),
         Outcome::Ok(_) => (icons::CHECK, added),
         Outcome::Error(_) => (icons::CLOSE, ui.visuals().error_fg_color),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_title_leaves_room_for_the_time_in_a_narrow_panel() {
+        let home = crate::agent::tests::tmp_dir();
+        let root = crate::agent::tests::tmp_dir();
+        let app = App::for_test(home.path().into(), root.path().into(), true);
+        let mut call = AgentEvent::now(
+            "a",
+            "fixture",
+            "Run shell command to validate changes to the status formatter",
+            Outcome::Ok(String::new()),
+        );
+        call.time_hms = "15:04:05".into();
+        for width in [190.0, 340.0] {
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 80.0));
+            let frame = app.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.draw_activity_row(ui, 0, &call, false);
+                },
+            );
+            let text_bounds = |prefix: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text().starts_with(prefix) => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .expect(prefix)
+            };
+            let title = text_bounds("Run shell");
+            let time = text_bounds(&call.time_hms);
+            assert!(title.right() < time.left(), "{title:?} overlaps {time:?}");
+            assert!(bounds.contains_rect(time));
+            frame.drop_without_applying_deltas();
+        }
     }
 }

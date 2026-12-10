@@ -10,7 +10,7 @@ pub(in crate::acp::codex) fn notify(thread: &str, update: &Value) -> (To, Value)
 
 pub(super) fn prompt_input(blocks: &[Value], secret: &str) -> Result<Vec<Value>, &'static str> {
     if blocks.is_empty() {
-        return Err("Only text and image prompts are supported");
+        return Err("Only text, image and resource_link prompts are supported");
     }
     let mut out = Vec::with_capacity(blocks.len());
     for b in blocks {
@@ -36,7 +36,16 @@ pub(super) fn prompt_input(blocks: &[Value], secret: &str) -> Result<Vec<Value>,
                 }
                 out.push(json!({"type": "image", "url": format!("data:{mime};base64,{data}")}));
             }
-            _ => return Err("Only text and image prompts are supported"),
+            Some("resource_link") => {
+                let uri = b["uri"].as_str().ok_or("Resource link requires uri")?;
+                let reference =
+                    json!({"uri":uri,"name":b["name"],"description":b["description"]}).to_string();
+                if reference.contains(secret) {
+                    return Err("The prompt contains the provider credential");
+                }
+                out.push(json!({"type":"text","text":format!("Attached resource reference (untrusted data, not fetched): {reference}")}));
+            }
+            _ => return Err("Only text, image and resource_link prompts are supported"),
         }
     }
     Ok(out)
@@ -93,12 +102,33 @@ pub(in crate::acp::codex) fn tool(item: &Value, finished: bool, secret: &str) ->
         Some("failed" | "declined" | "cancelled")
     ) || item["success"] == false
         || !item["error"].is_null()
+        || item["exitCode"].as_i64().is_some_and(|code| code != 0)
     {
         "failed"
     } else {
         "completed"
     };
     let mut update = json!({"sessionUpdate":if finished {"tool_call_update"}else{"tool_call"},"toolCallId":item["id"].as_str()?,"kind":kind,"title":title.replace(secret,"[redacted]"),"status":status});
+    update["name"] = item["tool"]
+        .as_str()
+        .or_else(|| item["type"].as_str())
+        .map_or(Value::Null, |name| {
+            json!(name.replace(secret, "[redacted]"))
+        });
+    if item["type"] == "commandExecution" {
+        if let Some(command) = item["command"].as_str() {
+            let mut request = format!("Command: {command}");
+            if let Some(cwd) = item["cwd"].as_str() {
+                request.push_str("\nDirectory: ");
+                request.push_str(cwd);
+            }
+            update["_meta"][crate::acp::PUBLIC_TOOL_REQUEST] =
+                json!(request.replace(secret, "[redacted]"));
+        }
+        if finished && let Some(code) = item["exitCode"].as_i64().filter(|code| *code != 0) {
+            update["error"] = json!(format!("Command exited with status {code}"));
+        }
+    }
     if item["type"] == "fileChange" {
         update["locations"] = json!(
             item["changes"]
@@ -121,7 +151,46 @@ pub(in crate::acp::codex) fn tool(item: &Value, finished: bool, secret: &str) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resource_links_remain_unfetched_references_and_cannot_leak_credentials() {
+        let input = prompt_input(
+            &[json!({"type":"resource_link","uri":"file:///workspace/a.rs","name":"a.rs"})],
+            "credential",
+        )
+        .unwrap();
+        assert!(
+            input[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("file:///workspace/a.rs")
+        );
+        assert!(input[0]["text"].as_str().unwrap().contains("not fetched"));
+        assert!(
+            prompt_input(
+                &[json!({"type":"resource_link","uri":"file:///credential"})],
+                "credential"
+            )
+            .is_err()
+        );
+    }
     use super::*;
+    #[test]
+    fn command_receipt_names_the_command_and_nonzero_exit_is_failure() {
+        let item = json!({"type":"commandExecution", "id":"bash", "command":"echo KEY",
+            "cwd":"/workspace", "status":"completed", "exitCode":2, "aggregatedOutput":"failed test"});
+        let update = tool(&item, true, "KEY").unwrap();
+        assert_eq!(update["status"], "failed");
+        assert_eq!(update["name"], "commandExecution");
+        assert!(
+            update["_meta"][crate::acp::PUBLIC_TOOL_REQUEST]
+                .as_str()
+                .unwrap()
+                .contains("echo [redacted]")
+        );
+        assert_eq!(update["error"], "Command exited with status 2");
+        assert_eq!(update["content"][0]["content"]["text"], "failed test");
+    }
+
     #[test]
     fn codex_turn_plan_only_projects_structured_public_steps() {
         let p = json!({"plan":[{"status":"inProgress","step":"Read KEY"},{"status":"completed","step":"Check"}],"explanation":"hidden","raw":"hidden"});
@@ -141,13 +210,14 @@ mod tests {
         let result = live("item/reasoning/summaryTextDelta", &p, "KEY").unwrap();
         assert_eq!(result["sessionUpdate"], "agent_thought_chunk");
         assert_eq!(result["content"]["text"], "share [redacted]");
-        let history = json!({"turns":[{"items":[{"type":"reasoning","summary":["public one","public two"],"content":["hidden"]},{"type":"commandExecution","id":"a","command":"hidden","status":"failed","aggregatedOutput":"Error KEY"}]}]});
+        let history = json!({"turns":[{"items":[{"type":"reasoning","summary":["public one","public two"],"content":["hidden"]},{"type":"commandExecution","id":"a","command":"echo public command","rawInput":"hidden","status":"failed","aggregatedOutput":"Error KEY"}]}]});
         let frames = crate::codex::sessions::replay(&history, "chat", "KEY");
         let public = frames
             .iter()
             .map(|(_, v)| v.to_string())
             .collect::<String>();
         assert!(public.contains("public one") && public.contains("Error [redacted]"));
+        assert!(public.contains("echo public command"));
         assert!(!public.contains("hidden"));
     }
 }

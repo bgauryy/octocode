@@ -31,6 +31,8 @@ pub(in crate::agent) struct Catalog {
     skills: skills::Registry,
     receipts: receipts::Receipts,
     workspace: workspace::Servers,
+    /// Host-offered built-ins (`ocr`) the editor's `tools/list` named.
+    editor_offered: Vec<String>,
 }
 
 struct Tool {
@@ -235,7 +237,25 @@ impl Catalog {
         Ok(())
     }
 
+    /// Records the host-offered built-ins (`ocr`) the editor listed; restricted turns read only this.
+    pub fn register_editor_offered(&mut self, list: &Value) {
+        self.editor_offered = list["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["name"].as_str())
+            .filter(|name| crate::tools::find(name).is_some_and(|spec| spec.host_offered))
+            .map(str::to_owned)
+            .collect();
+    }
+
+    /// Whether the editor offers the host-dependent built-in `name` on this machine.
+    pub fn editor_offers(&self, name: &str) -> bool {
+        self.editor_offered.iter().any(|offered| offered == name)
+    }
+
     pub fn register_editor(&mut self, list: &Value) -> Result<()> {
+        self.register_editor_offered(list);
         for entry in list["tools"]
             .as_array()
             .context("Invalid editor tool catalog")?

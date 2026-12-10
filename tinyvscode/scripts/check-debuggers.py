@@ -18,26 +18,29 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / '.octocode/tmp/tiny-debugger-live'
 HOME, WS = Path(os.environ.get('TINYEDITOR_TEST_HOME', BASE / 'home')), BASE / 'workspace'
-for directory in (HOME, WS):
-    directory.mkdir(parents=True, exist_ok=True)
-(WS / 'package.json').write_text('{"type":"commonjs"}')
-(WS / 'main.js').write_text('let answer = 41;\nanswer += 1;\nconsole.log(answer);\n')
-(WS / 'main.ts').write_text('let answer: number = 41;\nanswer += 1;\nconsole.log(answer);\n')
-(WS / 'tsconfig.json').write_text(json.dumps({'compilerOptions': {
-    'sourceMap': True, 'outDir': 'out', 'types': [], 'target': 'es2020'}, 'files': ['main.ts']}))
-subprocess.run(['node', str(ROOT / 'node_modules/typescript/bin/tsc'), '-p', str(WS)], check=True)
-(WS / 'main.rs').write_text('fn main() {\n    let mut answer = 41;\n    answer += 1;\n    println!("{}", answer);\n}\n')
-subprocess.run(['node', str(ROOT / 'packages/octocode-native/scripts/build-slot.cjs'), '--',
-                'rustc', '-g', str(WS / 'main.rs'), '-o', str(WS / 'rust-example')],
-               env=dict(os.environ, OCTOCODE_LANE='tiny-debug-rust-fixture'), check=True)
+def prepare_fixtures():
+    for directory in (HOME, WS):
+        directory.mkdir(parents=True, exist_ok=True)
+    (WS / 'package.json').write_text('{"type":"commonjs"}')
+    (WS / 'main.js').write_text('let answer = 41;\nanswer += 1;\nconsole.log(answer);\n')
+    (WS / 'main.ts').write_text('let answer: number = 41;\nanswer += 1;\nconsole.log(answer);\n')
+    (WS / 'tsconfig.json').write_text(json.dumps({'compilerOptions': {
+        'sourceMap': True, 'outDir': 'out', 'types': [], 'target': 'es2020'}, 'files': ['main.ts']}))
+    subprocess.run(['node', str(ROOT / 'node_modules/typescript/bin/tsc'), '-p', str(WS)], check=True)
+    (WS / 'main.rs').write_text('fn main() {\n    let mut answer = 41;\n    answer += 1;\n    println!("{}", answer);\n}\n')
+    subprocess.run(['node', str(ROOT / 'packages/octocode-native/scripts/build-slot.cjs'), '--',
+                    'rustc', '-g', str(WS / 'main.rs'), '-o', str(WS / 'rust-example')],
+                   env=dict(os.environ, OCTOCODE_LANE='tiny-debug-rust-fixture'), check=True)
 
 class Workspace:
-    def __init__(self):
+    def __init__(self, root=WS, home=HOME):
+        started = time.perf_counter()
+        Path(home).mkdir(parents=True, exist_ok=True)
         args = [str(ROOT / 'tinyvscode/start.sh')]
         if '--dev' in sys.argv:
             args += ['--dev']
-        self.process = subprocess.Popen(args + ['--trust', '--headless', str(WS)],
-            env=dict(os.environ, TINYEDITOR_HOME=str(HOME), TINYEDITOR_HEADLESS_READY='1',
+        self.process = subprocess.Popen(args + ['--trust', '--headless', str(root)],
+            env=dict(os.environ, TINYEDITOR_HOME=str(home), TINYEDITOR_HEADLESS_READY='1',
                      TINYEDITOR_HEADLESS_MAX_SECS='180'), stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True)
         self.logs = queue.Queue()
@@ -51,6 +54,7 @@ class Workspace:
             if 'socket=' in line:
                 self.path = line.strip().split('socket=')[1]
                 break
+        self.startup_ms = (time.perf_counter() - started) * 1000
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.connect(self.path)
         self.socket.settimeout(20)
@@ -135,6 +139,7 @@ def exercise(workspace, label, adapter, source, program, line, extra=None):
     print(f'PASS {label}: verified breakpoint, mapped source, locals 41 → 42, step, stop', flush=True)
 
 if __name__ == '__main__':
+    prepare_fixtures()
     workspace = Workspace()
     try:
         js = dict(type='pwa-node', console='internalConsole', sourceMaps=True)

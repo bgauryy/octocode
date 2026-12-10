@@ -36,7 +36,19 @@ impl Server {
         workspace_folders: &[(PathBuf, String)],
         on_diagnostics: OnDiagnostics,
     ) -> Result<Self> {
+        Self::start_roots_with_events(command_line, root, workspace_folders, on_diagnostics, None)
+    }
+
+    /// Starts with a handler installed before initialize, so startup messages are retained.
+    pub fn start_roots_with_events(
+        command_line: &str,
+        root: &Path,
+        workspace_folders: &[(PathBuf, String)],
+        on_diagnostics: OnDiagnostics,
+        events: Option<super::OnServerEvent>,
+    ) -> Result<Self> {
         let words = split_command(command_line)?;
+        let (vars, words) = super::command::split_env_prefix(&words);
         let (program, args) = words
             .split_first()
             .context("the language server command is empty")?;
@@ -44,6 +56,7 @@ impl Server {
         let resolved = resolve_launch_program(program, &search_path);
         let mut command = Command::new(&resolved);
         command
+            .envs(vars)
             .args(args)
             .current_dir(root)
             .env("PATH", &search_path)
@@ -69,9 +82,16 @@ impl Server {
         } else {
             resolved.clone()
         };
-        let (folders_json, init_params) =
+        let (folders_json, mut init_params) =
             build_initialize_params(&hint_program, root, workspace_folders);
-        let pending: Pending = Arc::new(Mutex::new(Some(Live::default())));
+        if events.is_none() {
+            init_params["capabilities"]["window"] =
+                json!({"workDoneProgress": false, "showDocument":{"support":false}});
+        }
+        let pending: Pending = Arc::new(Mutex::new(Some(Live {
+            events,
+            ..Live::default()
+        })));
         let raw_diagnostics: RawDiagnostics = Arc::new(Mutex::new(HashMap::new()));
         let (outbox, queue) = Outbox::new();
         let threads = spawn_threads(

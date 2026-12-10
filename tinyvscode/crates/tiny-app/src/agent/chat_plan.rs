@@ -48,6 +48,9 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, status)| PlanEntry {
+                    description: None,
+                    task_ref: None,
+                    shared_status: None,
                     id: Some(i.to_string()),
                     content: format!("Step {i}"),
                     priority: PlanPriority::Medium,

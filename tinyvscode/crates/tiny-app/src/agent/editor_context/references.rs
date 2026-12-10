@@ -8,7 +8,7 @@ use crate::editor::fileops;
 
 /// The most files one message lists; further references stay as plain text.
 const MAX_REFERENCES: usize = 32;
-const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']'];
+pub(super) const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']'];
 
 /// The labels written after `@` at the start of a word: `@path` or `@"path with spaces"`.
 pub(super) fn labels(text: &str) -> Vec<String> {
@@ -101,16 +101,5 @@ mod tests {
             labels("see @src/main.rs, @\"design notes.md\" and mail@host @"),
             ["src/main.rs,", "design notes.md"]
         );
-    }
-}
-#[cfg(test)]
-mod debug_tests {
-    #[test]
-    fn debug_refs() {
-        let (home, root) = (crate::agent::tests::tmp_dir(), crate::agent::tests::tmp_dir());
-        let app = crate::app::App::for_test(home.path().into(), root.path().into(), true);
-        std::fs::write(root.path().join("notes.md"), "plan").unwrap();
-        let path = app.resolve_workspace_path(std::path::Path::new("notes.md"));
-        eprintln!("root={:?} path={:?} label={:?} ctx={:?} spec_empty={} restricted={}", app.root, path, app.chat_file_label(&path), app.context_path(&path).map_err(|e| e.to_string()), app.workspace_spec.is_empty(), app.restricted);
     }
 }

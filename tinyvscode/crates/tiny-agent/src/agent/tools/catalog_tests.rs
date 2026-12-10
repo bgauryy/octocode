@@ -103,6 +103,15 @@ fn editor_catalog_is_stable_and_dispatches_only_approved_plugin_calls() {
 }
 
 fn stable_prefix(scope: &ToolScope, name: &str) {
+    let plain = Catalog::default();
+    let mut with_ocr = Catalog::default();
+    with_ocr.register_editor_offered(&serde_json::json!({"tools": [{"name": "ocr"}]}));
+    for catalog in [&plain, &with_ocr] {
+        stable_prefix_with(scope, name, catalog);
+    }
+}
+
+fn stable_prefix_with(scope: &ToolScope, name: &str, catalog: &Catalog) {
     for wire in [
         Wire::OpenAiChat,
         Wire::AnthropicMessages {
@@ -127,7 +136,7 @@ fn stable_prefix(scope: &ToolScope, name: &str) {
             req.messages.extend(changes);
             let projected = crate::direct::compact::projection(&req.messages);
             let mut body = wire.body(&req.model, &projected);
-            register_tools(scope, &req, &mut body, true);
+            register_tools(scope, &req, &mut body, true, catalog);
             let entries = if matches!(wire, Wire::GeminiGenerateContent) {
                 &body["tools"][0]["functionDeclarations"]
             } else {
@@ -146,10 +155,18 @@ fn stable_prefix(scope: &ToolScope, name: &str) {
                 names,
                 [
                     "skill", "memory", "a2a", "mcp", "bash", "swarm", "plan", "compact", "ask",
-                    "search", "edit", "debug", "lsp", "codemod"
+                    "search", "edit", "debug", "lsp", "open", "codemod"
                 ]
             );
             assert!(!body["tools"].to_string().contains(name));
+            let search = body["tools"]
+                .to_string()
+                .contains(r#""enum":["read","ocr","search","context"]"#);
+            assert_eq!(
+                search,
+                catalog.editor_offers("ocr"),
+                "ocr only where offered"
+            );
             let signature = json!([
                 body["tools"],
                 body["system"],

@@ -10,7 +10,7 @@ fn entry(view: &KeysView, keymap: &Keymap, title: &str) -> Entry {
 
 #[test]
 fn a_new_shortcut_is_saved_applies_and_resets_to_the_default() {
-    let home = tempfile::tempdir().unwrap();
+    let home = super::super::test_home::personal_home("tiny-app-tests");
     let title = "View: Toggle Terminal";
     let command = crate::shell::commands::find(title).unwrap();
     let (defaults, _) = Keymap::build(&BTreeMap::new());

@@ -8,6 +8,20 @@ use tiny_core::lsp::TextEdit;
 
 impl App {
     pub(crate) fn apply_workspace_edit(&mut self, edit: tiny_core::lsp::WorkspaceEdit) {
+        self.apply_workspace_edit_reply(edit, None);
+    }
+    pub(crate) fn apply_server_workspace_edit(
+        &mut self,
+        edit: tiny_core::lsp::WorkspaceEdit,
+        reply: tiny_core::lsp::ServerReply,
+    ) {
+        self.apply_workspace_edit_reply(edit, Some(reply));
+    }
+    fn apply_workspace_edit_reply(
+        &mut self,
+        edit: tiny_core::lsp::WorkspaceEdit,
+        reply: Option<tiny_core::lsp::ServerReply>,
+    ) {
         if self.restricted {
             self.notify("Trust this folder before applying workspace edits", true);
             return;
@@ -71,9 +85,16 @@ impl App {
                     Err(error) => errors.push(format!("{}: {error:#}", path.display())),
                 }
             }
-            Msg::EditsApplied {
-                files: open + written,
-                errors,
+            match reply {
+                Some(reply) => Msg::LspEditApplied {
+                    reply,
+                    files: open + written,
+                    errors,
+                },
+                None => Msg::EditsApplied {
+                    files: open + written,
+                    errors,
+                },
             }
         });
     }

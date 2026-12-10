@@ -1,22 +1,42 @@
 //! `/` at the start of the draft: the built-in commands and every local skill by name with
-//! its one-line description, filtered as the user types. Reads skill metadata only.
+//! its one-line description and where it comes from, ranked as the user types ([`rank`]).
+//! Reads skill metadata only.
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use egui::{Context, Id, Response};
+use egui::{Context, Id, Response, Ui};
 use tiny_core::agent::direct::{LocalSkill, local_skill_catalog};
+use tiny_ui::file_icons;
 
-use super::picker::{self, Row};
+use super::picker::{self, Look, Row};
+
+mod rank;
 
 /// What the open chat can run besides skills.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Slash<'a> {
+pub(in crate::agent) struct Slash<'a> {
     /// The built-in agent: skills go as `/id`, and `/delegate` and `/subagent` exist.
     pub direct: bool,
     /// The agent compacts and forks sessions (`/compact`, `/fork`).
     pub sessions: bool,
     pub workspace: &'a Path,
     pub personal: &'a Path,
+}
+
+impl<'a> Slash<'a> {
+    pub(in crate::agent) fn new(
+        direct: bool,
+        sessions: bool,
+        workspace: &'a Path,
+        personal: &'a Path,
+    ) -> Self {
+        Self {
+            direct,
+            sessions,
+            workspace,
+            personal,
+        }
+    }
 }
 
 /// A command the chat itself understands: its name, what it does, what the draft becomes,
@@ -55,9 +75,38 @@ const COMMANDS: [Command; 4] = [
     },
 ];
 
+#[derive(Clone, Copy)]
 enum Entry<'a> {
     Command(&'static Command),
     Skill(&'a LocalSkill),
+}
+
+impl Entry<'_> {
+    fn candidate(&self) -> rank::Candidate<'_> {
+        match self {
+            Entry::Command(command) => rank::Candidate {
+                name: &command.name[1..],
+                description: command.detail,
+                origin: "command",
+                icon: file_icons::SHELL,
+                group: 0,
+            },
+            Entry::Skill(skill) => {
+                let origin = skill.id.split_once('/').map_or("", |(origin, _)| origin);
+                rank::Candidate {
+                    name: &skill.name,
+                    description: &skill.description,
+                    origin,
+                    icon: file_icons::PACKAGE,
+                    group: if origin.starts_with("workspace") {
+                        1
+                    } else {
+                        2
+                    },
+                }
+            }
+        }
+    }
 }
 
 /// The query after `/`, while the draft is a single word starting with it.
@@ -66,48 +115,29 @@ fn query(draft: &str) -> Option<&str> {
     (!query.contains(char::is_whitespace)).then_some(query)
 }
 
-fn skill_matches(entries: &[LocalSkill], query: &str) -> Vec<usize> {
-    let query = query.to_lowercase();
-    entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, skill)| {
-            (skill.id.contains(&query) || skill.description.to_lowercase().contains(&query))
-                .then_some(index)
-        })
-        .collect()
-}
-
-fn entries<'a>(skills: &'a [LocalSkill], query: &str, slash: &Slash<'_>) -> Vec<Entry<'a>> {
-    let lower = query.to_lowercase();
+/// The commands the chat has and every skill, ranked for `query`, each with whether its name
+/// matched (else its description did).
+fn entries<'a>(skills: &'a [LocalSkill], query: &str, slash: &Slash<'_>) -> Vec<(Entry<'a>, bool)> {
     let commands = COMMANDS.iter().filter(|command| {
-        (if command.direct_only {
+        if command.direct_only {
             slash.direct
         } else {
             slash.sessions
-        }) && command.name[1..].contains(&lower)
+        }
     });
-    commands
+    let all: Vec<Entry<'a>> = commands
         .map(Entry::Command)
-        .chain(
-            skill_matches(skills, query)
-                .into_iter()
-                .map(|index| Entry::Skill(&skills[index])),
-        )
+        .chain(skills.iter().map(Entry::Skill))
+        .collect();
+    let candidates: Vec<rank::Candidate<'_>> = all.iter().map(Entry::candidate).collect();
+    rank::order(&candidates, query)
+        .into_iter()
+        .map(|(index, named)| (all[index], named))
         .collect()
 }
 
-fn row(entry: &Entry<'_>) -> Row {
-    match entry {
-        Entry::Command(command) => Row {
-            title: command.name.to_owned(),
-            detail: command.detail.to_owned(),
-        },
-        Entry::Skill(skill) => Row {
-            title: format!("/{}", skill.id),
-            detail: skill.description.clone(),
-        },
-    }
+fn row((entry, named): &(Entry<'_>, bool), query: &str) -> Row {
+    rank::row(&entry.candidate(), query, *named)
 }
 
 /// What the draft becomes when `entry` is taken.
@@ -170,15 +200,15 @@ pub(super) fn keys(ctx: &Context, input: Id, draft: &mut String, slash: &Slash<'
     let found = entries(skills, &query, slash);
     let id = list_id(input);
     let unchanged = picker::highlighted(ctx, id, &query, found.len())
-        .is_some_and(|row| insertion(&found[row], slash.direct) == *draft);
+        .is_some_and(|row| insertion(&found[row].0, slash.direct) == *draft);
     if let Some(row) = picker::keys(ctx, id, &query, found.len(), !unchanged) {
-        *draft = insertion(&found[row], slash.direct);
+        *draft = insertion(&found[row].0, slash.direct);
         restore_focus(ctx, input, draft);
     }
     !found.is_empty() && !picker::dismissed(ctx, id, &query)
 }
 
-pub(super) fn show(input: &Response, draft: &mut String, slash: &Slash<'_>) {
+pub(super) fn show(ui: &Ui, input: &Response, look: &Look, draft: &mut String, slash: &Slash<'_>) {
     let ctx = &input.ctx;
     let Some(query) = query(draft).map(str::to_owned) else {
         ctx.data_mut(|data| data.remove::<Arc<OnceLock<Vec<LocalSkill>>>>(catalog_id(input.id)));
@@ -190,16 +220,15 @@ pub(super) fn show(input: &Response, draft: &mut String, slash: &Slash<'_>) {
     let skills = catalog(ctx, input.id, slash);
     let loaded = skills.get();
     let found = entries(loaded.map(Vec::as_slice).unwrap_or_default(), &query, slash);
-    let rows: Vec<Row> = found.iter().map(row).collect();
-    let shown = (loaded.is_some() || !rows.is_empty()).then_some(rows.as_slice());
-    if let Some(index) = picker::show(
-        input,
-        list_id(input.id),
-        &query,
-        shown,
-        "No matching skills or commands",
-    ) {
-        *draft = insertion(&found[index], slash.direct);
+    let rows: Vec<Row> = found.iter().map(|entry| row(entry, &query)).collect();
+    let list = picker::List {
+        id: list_id(input.id),
+        query: &query,
+        rows: (loaded.is_some() || !rows.is_empty()).then_some(rows.as_slice()),
+        empty: "No matching skills or commands",
+    };
+    if let Some(index) = picker::show(ui, input, look, &list) {
+        *draft = insertion(&found[index].0, slash.direct);
         restore_focus(ctx, input.id, draft);
     }
 }

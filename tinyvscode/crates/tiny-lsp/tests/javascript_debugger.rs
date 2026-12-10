@@ -47,10 +47,18 @@ impl Flow {
             (program.clone(), 2)
         };
         std::fs::write(&program, javascript).expect("live adapter test fixture");
+        // Require the mapped module: breakpoints must bind before its first execution.
+        let launch = if typescript {
+            let entry = root.join("entry.cjs");
+            std::fs::write(&entry, "require('./main.js');\n").expect("live adapter test fixture");
+            entry
+        } else {
+            program
+        };
         let mut debugger = Debugger::default();
         debugger.arguments = json!({
             "type":"pwa-node","request":"launch","name":"Live JS/TS test",
-            "program":program,"cwd":root,"console":"internalConsole",
+            "program":launch,"cwd":root,"console":"internalConsole",
             "sourceMaps":true,"outFiles":[root.join("*.js")]
         })
         .to_string();

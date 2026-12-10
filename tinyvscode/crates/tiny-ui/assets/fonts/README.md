@@ -7,7 +7,7 @@
 | `Inter-UI.ttf` | Inter Regular (Latin, punctuation, arrows, macOS key glyphs, GPOS kerning) | [rsms/inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1) | SIL OFL 1.1 ([LICENSE-Inter.txt](LICENSE-Inter.txt)) |
 | `Hack-code.ttf` | Hack Regular v3.003 (Latin-1 and code punctuation) | `epaint_default_fonts` | MIT & Bitstream Vera ([LICENSE-Hack.txt](LICENSE-Hack.txt)) |
 | `codicon-ui.ttf` | Subset of [VS Code Codicons](https://github.com/microsoft/vscode-codicons) used in `src/icons.rs` and `src/file_icons.rs` | `@vscode/codicons` | CC BY 4.0 ([LICENSE-codicons.txt](LICENSE-codicons.txt)) |
-| `providers.ttf` | Monochrome CLI provider marks from [Lobe Icons](https://github.com/lobehub/lobe-icons) | `build-provider-font.py` | MIT ([LICENSE-providers.txt](LICENSE-providers.txt)) |
+| `providers.ttf` | Monochrome provider marks (Claude, Codex, Cursor, Gemini, Google, xAI) from [Lobe Icons](https://github.com/lobehub/lobe-icons) | `build-provider-font.py` | MIT ([LICENSE-providers.txt](LICENSE-providers.txt)) |
 
 Scripts outside these subsets (CJK, Cyrillic, Arabic, Hebrew, color emoji) resolve automatically at runtime from system fonts through `src/fonts/`, streaming only the single requested face. Box-drawing, block, Braille, and Powerline glyphs render procedurally in the terminal view.
 

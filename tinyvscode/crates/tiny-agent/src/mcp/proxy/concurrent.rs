@@ -40,7 +40,7 @@ impl Proxy {
     ) -> io::Result<()> {
         let (tx, rx) = mpsc::channel::<LoopEvent>();
         let mut active_win: Option<LiveWindow> = None;
-        let mut in_flight: Option<(Value, PathBuf)> = None;
+        let mut in_flight: Vec<(Value, PathBuf)> = Vec::new();
         let mut next_gen = 0u64;
 
         std::thread::scope(|scope| {
@@ -75,12 +75,14 @@ impl Proxy {
                         if active_win.as_ref().is_none_or(|w| w.generation != gen_id) {
                             continue;
                         }
-                        in_flight = None;
-                        if let Ok(reply) = serde_json::from_str::<Value>(&reply_line)
-                            && let Err(err) = rpc::write_message(writer, &reply)
-                        {
-                            outcome = Err(err);
-                            break;
+                        if let Ok(reply) = serde_json::from_str::<Value>(&reply_line) {
+                            if let Some(id) = reply.get("id") {
+                                in_flight.retain(|(pending, _)| !request_ids_match(pending, id));
+                            }
+                            if let Err(err) = rpc::write_message(writer, &reply) {
+                                outcome = Err(err);
+                                break;
+                            }
                         }
                     }
                     LoopEvent::WindowClosed(gen_id, err_res) => {
@@ -88,8 +90,8 @@ impl Proxy {
                             continue;
                         }
                         active_win = None;
-                        if let Some((id, path)) = in_flight.take() {
-                            let reason = match err_res {
+                        for (id, path) in in_flight.drain(..) {
+                            let reason = match &err_res {
                                 Ok(()) => "unexpected EOF".to_owned(),
                                 Err(err) => err.to_string(),
                             };
@@ -118,7 +120,7 @@ impl Proxy {
         &mut self,
         line: &str,
         active_win: &mut Option<LiveWindow>,
-        in_flight: &mut Option<(Value, PathBuf)>,
+        in_flight: &mut Vec<(Value, PathBuf)>,
         next_gen: &mut u64,
         tx: &mpsc::Sender<LoopEvent>,
     ) -> Option<Value> {
@@ -130,7 +132,7 @@ impl Proxy {
             self.client = client;
         }
         let dynamic = plugin_tools::load_index(&self.home);
-        match answer_common_with(message, &dynamic) {
+        match answer_common_with(message, &dynamic, &[]) {
             Step::Reply(reply) => Some(reply),
             Step::Silent => None,
             Step::Call { id, mut params } => {
@@ -161,25 +163,46 @@ impl Proxy {
         id: Value,
         line: &str,
         active_win: &mut Option<LiveWindow>,
-        in_flight: &mut Option<(Value, PathBuf)>,
+        in_flight: &mut Vec<(Value, PathBuf)>,
         next_gen: &mut u64,
         tx: &mpsc::Sender<LoopEvent>,
     ) -> Option<Value> {
-        let candidates = match self.targets() {
+        let mut candidates = match self.targets() {
             Ok(c) => c,
             Err(err) => return Some(rpc::response(id, error_result(&format!("{err:#}")))),
         };
+        if !in_flight.is_empty()
+            && let Some(win) = active_win.as_ref()
+            && !candidates.contains(&win.path)
+        {
+            return Some(rpc::response(
+                id,
+                error_result(
+                    "Workspace changed while requests are pending; wait for their results before retrying.",
+                ),
+            ));
+        }
+        if !in_flight.is_empty()
+            && let Some(win) = active_win.as_ref()
+        {
+            candidates.retain(|path| path == &win.path);
+        }
         let mut absent = Vec::new();
         for path in candidates {
             if let Some(win) = active_win.as_mut()
                 && win.path == path
             {
                 if write_raw_line(&mut win.writer, line).is_ok() {
-                    *in_flight = Some((id, path));
+                    in_flight.push((id, path));
                     return None;
                 }
                 let _ = win.writer.shutdown();
-                *active_win = None;
+                return Some(rpc::response(
+                    id,
+                    error_result(
+                        "Workspace connection failed; verify the operation before retrying.",
+                    ),
+                ));
             }
             match open_live_window(&path, next_gen, tx) {
                 Ok(mut win) => match write_raw_line(&mut win.writer, line) {
@@ -187,7 +210,7 @@ impl Proxy {
                         if let Some(old) = active_win.replace(win) {
                             let _ = old.writer.shutdown();
                         }
-                        *in_flight = Some((id, path));
+                        in_flight.push((id, path));
                         return None;
                     }
                     Err(err) => {
@@ -227,15 +250,16 @@ impl Proxy {
 
 fn forward_cancel(
     active_win: &mut Option<LiveWindow>,
-    in_flight: &mut Option<(Value, PathBuf)>,
+    in_flight: &mut Vec<(Value, PathBuf)>,
     target: Option<&Value>,
     raw_line: &str,
 ) {
     let matches_active = in_flight
-        .as_ref()
-        .is_some_and(|(active_id, _)| target.is_none_or(|req| request_ids_match(req, active_id)));
+        .iter()
+        .any(|(active_id, _)| target.is_none_or(|req| request_ids_match(req, active_id)));
     if matches_active {
-        *in_flight = None;
+        in_flight
+            .retain(|(active_id, _)| target.is_some_and(|req| !request_ids_match(req, active_id)));
         if let Some(win) = active_win.as_mut() {
             let _ = write_raw_line(&mut win.writer, raw_line);
         }

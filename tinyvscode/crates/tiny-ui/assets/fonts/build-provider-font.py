@@ -9,7 +9,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.svgLib.path import parse_path
 
 REV = "5034719d101444e1e5931831bdc1a858c9111f8a"
-NAMES = ["claude", "codex", "cursor", "gemini"]
+NAMES = ["claude", "codex", "cursor", "gemini", "google", "xai", "opencode"]
 font = FontBuilder(960, isTTF=True)
 order = [".notdef", *NAMES]
 font.setupGlyphOrder(order)

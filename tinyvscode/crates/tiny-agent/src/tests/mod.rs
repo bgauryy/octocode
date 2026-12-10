@@ -9,6 +9,7 @@ mod dot_paths;
 mod exec_acp;
 mod extended_tools;
 mod local_ipc;
+mod ocr;
 mod plugins;
 mod protocol;
 mod proxy;
@@ -26,8 +27,8 @@ use serde_json::{Map, Value, json};
 use crate::mcp::Session;
 use crate::plugin_tools::DynamicToolSpec;
 use crate::window::{
-    CallContext, DISMISSED, Edit, Notice, ReadResult, SearchMatch, SearchQuery, SearchResult,
-    Window,
+    CallContext, DISMISSED, Edit, Notice, OcrLines, OcrQuery, ReadResult, SearchMatch, SearchQuery,
+    SearchResult, Window,
 };
 
 pub(super) struct FakeWindow {
@@ -40,6 +41,8 @@ pub(super) struct FakeWindow {
     pub unsaved_skipped: Vec<String>,
     pub dynamic_tools: Vec<DynamicToolSpec>,
     pub plugin_calls: Vec<(String, String, Value)>,
+    /// `Some` makes the window offer `ocr`, answering every image with these lines.
+    pub ocr_lines: Option<Vec<Value>>,
 }
 
 impl FakeWindow {
@@ -57,6 +60,7 @@ impl FakeWindow {
             unsaved_skipped: Vec::new(),
             dynamic_tools: Vec::new(),
             plugin_calls: Vec::new(),
+            ocr_lines: None,
         }
     }
 
@@ -69,6 +73,20 @@ impl FakeWindow {
 }
 
 impl Window for FakeWindow {
+    fn offers(&self, tool: &str) -> bool {
+        tool == "ocr" && self.ocr_lines.is_some()
+    }
+
+    fn ocr(&mut self, call: &CallContext, query: &OcrQuery) -> Result<OcrLines> {
+        self.record(call);
+        Ok(OcrLines {
+            snapshot: None,
+            engine: "fake-ocr".to_owned(),
+            languages: query.languages.clone(),
+            lines: self.ocr_lines.clone().unwrap_or_default(),
+        })
+    }
+
     fn read(
         &mut self,
         call: &CallContext,
@@ -197,6 +215,14 @@ impl Window for FakeWindow {
             "args": arguments,
         }))
     }
+}
+
+/// How many built-ins a window that offers no host-dependent tool lists.
+pub(super) fn always_listed() -> usize {
+    crate::tools::TOOLS
+        .iter()
+        .filter(|tool| !tool.host_offered)
+        .count()
 }
 
 pub(super) fn call_tool(session: &mut Session, window: &mut FakeWindow, body: Value) -> Value {

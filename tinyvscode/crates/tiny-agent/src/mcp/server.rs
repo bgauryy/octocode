@@ -23,7 +23,7 @@ pub const SERVER_NAME: &str = "tinyeditor";
 /// Never advertised or reachable via `tools/call`.
 pub const SYSTEM_NOTIFY_METHOD: &str = "_tinyeditor/notify";
 
-const INSTRUCTIONS: &str = "Root-relative paths, 1-based lines. Use `read`/`search`/`edit`/`write` (`expectedRevision` from `read`) for live unsaved tabs, `open` for files/diffs, and `a2a` to coordinate peers/tasks.";
+const INSTRUCTIONS: &str = "Root-relative paths, 1-based lines. Start with `context`; use `lsp` for symbols/navigation/refactoring previews and `diagnostics` before a build. Use `read`/`search`/`edit`/`write` (`expectedRevision` from `read`) for live unsaved tabs, `open` for files/diffs, and `a2a` to coordinate peers/tasks.";
 
 /// The version to answer with: the client's when supported, else the newest supported.
 pub fn negotiate(requested: Option<&str>) -> &'static str {
@@ -50,11 +50,12 @@ pub enum Step {
 
 /// Answers every method except `tools/call` (built-in tools only).
 pub fn answer_common(message: Incoming) -> Step {
-    answer_common_with(message, &[])
+    answer_common_with(message, &[], &[])
 }
 
-/// Answers every method except `tools/call`, merging `extra` dynamic plugin tools into `tools/list`.
-pub fn answer_common_with(message: Incoming, extra: &[DynamicToolSpec]) -> Step {
+/// Answers every method except `tools/call`, merging `extra` dynamic plugin tools and the
+/// `offered` host-dependent built-ins into `tools/list`.
+pub fn answer_common_with(message: Incoming, extra: &[DynamicToolSpec], offered: &[&str]) -> Step {
     let (id, method, params) = match message {
         Incoming::Request { id, method, params } => (id, method, params),
         Incoming::Notification { .. } | Incoming::Response(_) => return Step::Silent,
@@ -80,7 +81,7 @@ pub fn answer_common_with(message: Incoming, extra: &[DynamicToolSpec]) -> Step 
         "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
         "completion/complete" => Ok(json!({ "completion": { "values": [], "hasMore": false } })),
-        "tools/list" => Ok(tools::list_result_with(extra)),
+        "tools/list" => Ok(tools::list_result_with(extra, offered)),
         "tools/call" => return Step::Call { id, params },
         other => Err(RpcError::new(
             METHOD_NOT_FOUND,
@@ -175,7 +176,7 @@ impl Session {
             self.client = client;
         }
         let dynamic = window.plugin_tools();
-        match answer_common_with(message, &dynamic) {
+        match answer_common_with(message, &dynamic, &tools::offered(window)) {
             Step::Reply(reply) => Some(reply),
             Step::Silent => None,
             Step::Call { id, params } => Some(

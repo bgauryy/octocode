@@ -47,6 +47,7 @@ use serde_json::Value;
     reason = "independent LSP server capability booleans advertised in initialize"
 )]
 pub struct Capabilities {
+    pub semantic: Option<crate::SemanticOptions>,
     pub hover: bool,
     pub definition: bool,
     pub workspace_symbol: bool,
@@ -104,6 +105,9 @@ pub(crate) fn capabilities_of(answer: &Value) -> Capabilities {
         return Capabilities::default();
     };
     Capabilities {
+        semantic: capabilities
+            .get("semanticTokensProvider")
+            .and_then(crate::SemanticOptions::parse),
         hover: provided(capabilities.get("hoverProvider")),
         definition: provided(capabilities.get("definitionProvider")),
         workspace_symbol: provided(capabilities.get("workspaceSymbolProvider")),

@@ -1,16 +1,37 @@
 //! Personal configuration is loaded once per edit session. Its writer rejects stale revisions.
+mod catalog_editor;
+#[cfg(test)]
+mod catalog_tests;
+mod cli_account;
+mod cli_chat;
+#[cfg(test)]
+mod cli_chat_tests;
+#[cfg(test)]
+mod cli_tests;
 mod credentials;
+mod detected;
 mod fields;
 mod forms;
+mod hooks;
 mod keys;
 mod layout;
 mod lists;
 mod operations;
 mod pi_import;
+#[cfg(test)]
+mod pi_tests;
+mod presets;
+#[cfg(test)]
+mod presets_tests;
 mod probe;
+mod reasoning;
+#[cfg(test)]
+mod reasoning_tests;
 mod section;
 #[cfg(test)]
 mod spacing_tests;
+#[cfg(test)]
+mod test_home;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +58,7 @@ pub struct SettingsEditor {
     pi_import: Option<pi_import::ImportView>,
     drafts: BTreeMap<Section, (Option<Form>, Option<pi_import::ImportView>)>,
     keys: keys::KeysView,
+    clis: detected::DetectedClis,
     status: String,
     trust_review: bool,
     refresh_config: bool,
@@ -53,6 +75,7 @@ impl App {
             if let Tab::Settings(editor) = &mut self.tabs[index] {
                 editor.target = target;
                 editor.return_focus_to_chat |= return_focus_to_chat;
+                editor.clis.wanted = true;
             }
             return;
         }
@@ -66,6 +89,7 @@ impl App {
             pi_import: None,
             drafts: BTreeMap::new(),
             keys: keys::KeysView::default(),
+            clis: detected::DetectedClis::opened(),
             status: String::new(),
             trust_review: false,
             refresh_config: false,
@@ -75,15 +99,37 @@ impl App {
         self.open_tab(Tab::Settings(Box::new(editor)));
     }
 
+    /// Settings on API Providers & Models, where Tiny Agent gets a provider.
+    pub(in crate::app) fn open_api_settings(&mut self) {
+        self.open_settings(None);
+        if let Some(Tab::Settings(editor)) = self.tabs.get_mut(self.active_tab) {
+            editor.select_section(Section::Api);
+        }
+    }
+
     pub(crate) fn settings_pane(&mut self, ui: &mut Ui, index: usize) {
         let plugin_keys = self.plugin_key_rows();
         let Some(Tab::Settings(editor)) = self.tabs.get_mut(index) else {
             return;
         };
         editor.keys.plugins = plugin_keys;
+        // The lookup runs on its own thread; the page draws the catalog it fills.
+        let cli = &mut self.agent.cli_chat;
+        if std::mem::take(&mut editor.clis.wanted) {
+            cli.discover(ui.ctx());
+        }
+        editor.clis.found.clone_from(&cli.available);
+        editor.clis.searching = cli.discovering();
         let action = editor.show(ui, self.restricted, &self.root);
+        let login = editor.clis.login.take();
         if std::mem::take(&mut editor.refresh_config) {
             self.check_config();
+        }
+        if let Some((provider, program, login)) = login {
+            // The vendor's own sign-in or sign-out, in a terminal tab the person finishes it in.
+            let mut words = vec![program.to_string_lossy().into_owned()];
+            words.extend(login.words(provider).iter().map(|word| (*word).to_owned()));
+            self.run_in_terminal(login.title(provider), tiny_core::lsp::join_command(&words));
         }
         if let Some(action) = action {
             self.actions.push(action);
@@ -115,7 +161,7 @@ impl SettingsEditor {
                         view.apply(outcome);
                     }
                     if !reply.models.is_empty()
-                        && let Some(Form::Profile { models, .. }) = &mut self.form
+                        && let Some(models) = self.form.as_mut().and_then(Form::models_mut)
                     {
                         let existing: std::collections::HashSet<_> = models.lines().collect();
                         let additions = reply
@@ -166,6 +212,7 @@ impl SettingsEditor {
                 if self.form.is_none() && self.pi_import.is_none() {
                     self.form = Some(form);
                 } else if !matches!(&self.form, Some(Form::Profile { id: current, .. } | Form::Linked(current)) if current == &id)
+                    && !matches!(&self.form, Some(Form::Catalog(_)))
                 {
                     self.status = format!("Finish the open form before editing {id}.");
                 }
@@ -203,6 +250,7 @@ impl SettingsEditor {
             {
                 self.pi_import = None;
                 self.drafts.clear();
+                self.clis.args.clear();
                 self.work(ui.ctx(), Change::Reload);
             }
             if design::button(ui, "Open Settings (TOML)").clicked() {
@@ -295,13 +343,16 @@ impl SettingsEditor {
                         self.pi_import = None;
                         self.status.clear();
                     } else if let Some(settings) = &self.settings
-                        && let Some(change) = view.show(
-                            ui,
-                            &settings.config.agent.pi_models,
-                            (!restricted).then_some(root),
-                        )
+                        && let Some(next) = view.show(ui, settings, (!restricted).then_some(root))
                     {
-                        self.work(ui.ctx(), change);
+                        match next {
+                            pi_import::Next::Work(change) => self.work(ui.ctx(), *change),
+                            pi_import::Next::AddProvider => {
+                                self.pi_import = None;
+                                self.status.clear();
+                                self.form = Some(Form::Catalog(Box::default()));
+                            }
+                        }
                     }
                     return;
                 }

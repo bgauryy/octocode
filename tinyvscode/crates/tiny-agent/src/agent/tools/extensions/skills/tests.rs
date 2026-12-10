@@ -139,3 +139,24 @@ fn refuses_symlinked_descriptor_directory_or_origin() {
         assert!(confined::descriptor(dir.path(), Path::new(path)).is_err());
     }
 }
+
+#[test]
+fn feature_lab_skill_requires_a_discovery_root() {
+    let dir = fixture();
+    let descriptor = include_str!(
+        "../../../../../../../examples/plugin-all-features/skills/feature-lab/SKILL.md"
+    );
+    let bundled = dir.path().join("plugins/all-features/skills/feature-lab");
+    std::fs::create_dir_all(&bundled).unwrap();
+    std::fs::write(bundled.join("SKILL.md"), descriptor).unwrap();
+    let roots = || vec![("personal", dir.path().to_owned(), "skills")];
+    assert!(local_entries(roots()).is_empty());
+    let installed = dir.path().join("skills/feature-lab");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::copy(bundled.join("SKILL.md"), installed.join("SKILL.md")).unwrap();
+    let listed = from_roots(roots(), None, false, &json!({})).unwrap();
+    assert_eq!(listed["skills"][0]["id"], "personal/feature-lab");
+    assert!(listed["skills"][0].get("instructions").is_none());
+    let loaded = from_roots(roots(), Some("personal/feature-lab"), true, &json!({})).unwrap();
+    assert_eq!(loaded["instructions"], descriptor);
+}

@@ -63,6 +63,9 @@ impl Theme {
         visuals.weak_text_color = Some(self.weak_text);
         visuals.error_fg_color = self.removed;
         visuals.warn_fg_color = self.modified;
+        // Indented content is told by its indent, not by egui's own line beside it: fewer
+        // lines, and a view that wants a rule draws its own toned one.
+        visuals.indent_has_left_vline = false;
         // The selected row: a tint of the accent that the theme's text still reads on.
         visuals.selection.bg_fill =
             mix(self.panel, self.accent, if self.dark { 0.32 } else { 0.18 });

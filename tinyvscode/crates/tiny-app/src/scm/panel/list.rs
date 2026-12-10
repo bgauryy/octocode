@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, TextFormat, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, TextFormat, Ui, Vec2};
 use tiny_core::git::{Change, DiffKind};
 
 use super::Group;
@@ -209,12 +209,8 @@ impl App {
                 TextFormat::simple(body.clone(), self.theme.link),
             );
         }
-        let mut name_format = TextFormat::simple(body, self.theme.text);
-        if letter == 'D' {
-            // As file lists do: a deleted file is struck through.
-            name_format.strikethrough = Stroke::new(1.0, self.theme.weak_text);
-        }
-        text.append(&name, 0.0, name_format);
+        let name_start = text.text.chars().count();
+        text.append(&name, 0.0, TextFormat::simple(body, self.theme.text));
         if !folder.is_empty() {
             text.append(
                 &folder,
@@ -224,7 +220,17 @@ impl App {
         }
         let left = rect.left() + CHILD_TEXT;
         let galley = design::one_line(ui, text, right - left);
-        design::paint_left(ui, rect, left, galley);
+        design::paint_left(ui, rect, left, galley.clone());
+        if letter == 'D' {
+            design::paint_struck_range(
+                ui,
+                rect,
+                left,
+                &galley,
+                name_start..name_start + name.chars().count(),
+                self.theme.weak_text,
+            );
+        }
     }
 
     /// A recent commit. Clicking copies its hash.

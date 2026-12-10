@@ -121,7 +121,8 @@ fn two_chat_panes_on(dock_profile: &str) {
         app.answer_active_acp_permission(other, "no");
     });
     pump(&mut app, |app| {
-        has_answer(app, "alpha yes") && app.with_dock_chat(|app| has_answer(app, "beta no"))
+        completed_answer(app, "alpha yes")
+            && app.with_dock_chat(|app| completed_answer(app, "beta no"))
     });
     assert!(!has_answer(&app, "beta"));
     app.with_dock_chat(|app| {
@@ -332,4 +333,8 @@ fn unresponsive_stop_reconnects_without_losing_or_cross_sending_the_next_draft()
             );
         }
     }
+}
+
+fn completed_answer(app: &App, answer: &str) -> bool {
+    has_answer(app, answer) && app.agent.acp.phase == AcpPhase::Idle
 }

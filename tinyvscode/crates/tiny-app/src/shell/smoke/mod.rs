@@ -48,8 +48,10 @@ mod picture;
 mod probe;
 
 use input::Input;
+#[cfg(any(test, feature = "scripted"))]
+pub use input::button_rect;
 #[cfg(test)]
-pub use input::{button_rect, set_active_for_test};
+pub use input::set_active_for_test;
 pub use input::{gallery_requested, is_active, publish_button};
 use probe::place;
 pub use probe::{Probe, lsp_probe, lsp_shown};
@@ -99,6 +101,7 @@ pub struct Smoke {
     input: VecDeque<Input>,
     /// Root UI frame to which the most recent batch was delivered.
     last_input_frame: Option<u64>,
+    isolated_input: bool,
     /// A hover or suggestion request (`TINYEDITOR_SMOKE_HOVER`, `_COMPLETE`) and where.
     probe: Option<(Probe, u32, u32)>,
     probe_nonce: u64,
@@ -128,6 +131,11 @@ pub enum SmokeStep {
 }
 
 impl Smoke {
+    /// Retry a condition-driven scripted action; the supervising run still owns its deadline.
+    pub fn repeat_action(&mut self, action: &str) {
+        self.actions.push(action.to_owned());
+    }
+
     pub fn from_env() -> Option<Self> {
         let var =
             |name: &str| tiny_core::app_env(name).map(|value| value.to_string_lossy().into_owned());
@@ -155,21 +163,24 @@ impl Smoke {
             Some((kind, line, column))
         });
         let burst = var("SMOKE_MOTION").is_some() || var("SMOKE_FRAMES").is_some();
-        let give_up_after = if probe.is_some() {
+        let default_deadline = if probe.is_some() {
             PROBE_GIVE_UP_AFTER
         } else if burst {
             BURST_GIVE_UP_AFTER
         } else {
             GIVE_UP_AFTER
         };
+        // A supervising runner owns its deadline, including long multi-workspace flows.
+        let give_up_after = var("SMOKE_TIMEOUT_SECS")
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|seconds| *seconds > 0)
+            .map_or(default_deadline, Duration::from_secs);
         let saved = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&saved);
         std::thread::spawn(move || {
             std::thread::sleep(give_up_after);
-            if !done.load(Ordering::Relaxed) {
-                report(
-                    "tinyeditor: the scripted run got no frames to finish in; is its window hidden?",
-                );
+            if !done.load(Ordering::Acquire) {
+                report("tinyeditor: scripted run failed to finish before its deadline");
                 std::process::exit(3);
             }
         });
@@ -207,6 +218,7 @@ impl Smoke {
             pictures: burst::Pictures::from_env(&var),
             input: VecDeque::new(),
             last_input_frame: None,
+            isolated_input: var("BUDGET_INPUT").as_deref() == Some("isolated"),
             probe,
             probe_nonce: 0,
             probe_sent: None,
@@ -216,7 +228,7 @@ impl Smoke {
 
     /// The picture is saved: the window closing now is the run's own doing.
     pub fn finished(&self) -> bool {
-        self.saved.load(Ordering::Relaxed)
+        self.saved.load(Ordering::Acquire)
     }
 
     /// Advances the run. Keeps frames coming, asks for the screenshot and closes the window
@@ -231,7 +243,7 @@ impl Smoke {
         } else {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        if self.saved.load(Ordering::Relaxed) {
+        if self.saved.load(Ordering::Acquire) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return SmokeStep::Wait;
         }
@@ -276,16 +288,16 @@ impl Smoke {
                     return SmokeStep::Wait;
                 }
                 self.step = Step::Shooting;
-                self.pictures.shoot(ctx, &self.out);
+                self.pictures.shoot(ctx, &self.out, Arc::clone(&self.saved));
                 SmokeStep::Picture
             }
             Step::Watching if self.pictures.watched(ctx) => {
                 self.step = Step::Shooting;
-                self.pictures.shoot(ctx, &self.out);
+                self.pictures.shoot(ctx, &self.out, Arc::clone(&self.saved));
                 SmokeStep::Picture
             }
             Step::Shooting => {
-                if self.pictures.next(ctx, &self.out) {
+                if self.pictures.next(ctx, &self.out, &self.saved) {
                     self.saved.store(true, Ordering::Relaxed);
                     ctx.request_repaint();
                 }

@@ -35,6 +35,10 @@ struct Entry {
     content: String,
     priority: Priority,
     status: Status,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, rename = "taskRef")]
+    task_ref: Option<crate::acp::TaskRef>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +53,7 @@ pub(in crate::agent) fn event(args: &Value) -> Result<Value> {
     let mut ids = Vec::with_capacity(plan.entries.len());
     let mut entries = Vec::with_capacity(plan.entries.len());
     let mut seen = BTreeSet::new();
+    let mut details = Vec::new();
     for entry in plan.entries {
         ensure!(
             !entry.id.trim().is_empty(),
@@ -62,11 +67,20 @@ pub(in crate::agent) fn event(args: &Value) -> Result<Value> {
             !entry.content.trim().is_empty(),
             "Plan entry content cannot be empty"
         );
+        if let Some(reference) = &entry.task_ref {
+            ensure!(
+                reference.scope == "repository" && !reference.id.trim().is_empty(),
+                "Task reference requires repository scope and task ID"
+            );
+        }
+        details.push(json!({"description":entry.description,"taskRef":entry.task_ref}));
         ids.push(entry.id);
         entries
             .push(json!({"content":entry.content,"priority":entry.priority,"status":entry.status}));
     }
-    Ok(json!({"sessionUpdate":UPDATE,"entries":entries,"_meta":{(IDS):ids}}))
+    Ok(
+        json!({"sessionUpdate":UPDATE,"entries":entries,"_meta":{(IDS):ids,"tinyeditor/planDetails":details}}),
+    )
 }
 
 pub(in crate::agent) fn is_update(event: &Value) -> bool {
@@ -108,6 +122,18 @@ pub(in crate::agent) fn receipt(event: Value) -> Message {
         rows: vec![],
         display: vec![event].into(),
     }
+}
+
+pub(in crate::agent) fn progress(history: &[Message]) -> Option<String> {
+    let entries = latest(history)?["entries"].as_array()?;
+    if entries.is_empty() {
+        return None;
+    }
+    let done = entries
+        .iter()
+        .filter(|entry| entry["status"] == "completed")
+        .count();
+    Some(format!("Plan {done}/{}", entries.len()))
 }
 
 /// Formats active (`pending` or `in_progress`) steps from the latest plan so compaction preserves them.

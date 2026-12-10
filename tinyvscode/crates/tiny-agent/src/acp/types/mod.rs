@@ -1,35 +1,23 @@
 //! Wire types and parsers for the Agent Client Protocol (`ACP` v1).
 
+mod capabilities;
 mod session_update;
+pub use capabilities::AcpCapabilities;
+pub(super) use capabilities::parse_capabilities;
 mod tool;
+mod tool_detail;
 pub(super) use session_update::parse_session_update;
 use std::path::Path;
+pub use tool_detail::{LiveUsage, SwarmWorker, ToolDiff, WorkerBrief, WorkerStep};
 
 use anyhow::Result;
 use serde_json::Value;
 
 use crate::event::Outcome;
 
-/// Capabilities reported by the child agent during `initialize`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent ACP v1 capability flags advertised by the agent"
-)]
-pub struct AcpCapabilities {
-    pub agent_name: String,
-    pub agent_version: Option<String>,
-    pub can_load_session: bool,
-    pub can_list_sessions: bool,
-    pub can_compact_session: bool,
-    pub can_manage_permissions: bool,
-    /// Provider-owned authentication methods (wire ID and display name).
-    pub auth_methods: Vec<(String, String)>,
-}
-
-/// Summary of an earlier session returned by `session/list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
+    pub plan_progress: Option<String>,
     pub id: String,
     pub title: String,
     pub updated_at: Option<String>,
@@ -63,6 +51,10 @@ pub struct ToolUpdate {
     pub has_diff: bool,
     pub request: Option<std::sync::Arc<str>>,
     pub output: Option<std::sync::Arc<str>>,
+    /// ACP `diff` content of an applied edit or write.
+    pub diffs: Vec<ToolDiff>,
+    /// A running `swarm` call's subagents, newest snapshot.
+    pub workers: Option<std::sync::Arc<[SwarmWorker]>>,
 }
 
 /// Optional provider metadata survives sparse updates without guessing an executable name.
@@ -94,7 +86,10 @@ impl ToolUpdate {
             self.metadata.kind.clone_from(&previous.metadata.kind);
         }
         if self.metadata.status.is_none()
-            || matches!(previous.metadata.status, Some(ToolStatus::Completed | ToolStatus::Failed))
+            || matches!(
+                previous.metadata.status,
+                Some(ToolStatus::Completed | ToolStatus::Failed)
+            )
         {
             self.metadata.status = previous.metadata.status;
         }
@@ -109,6 +104,12 @@ impl ToolUpdate {
         }
         if self.output.is_none() {
             self.output.clone_from(&previous.output);
+        }
+        if self.diffs.is_empty() {
+            self.diffs.clone_from(&previous.diffs);
+        }
+        if self.workers.is_none() {
+            self.workers.clone_from(&previous.workers);
         }
         self.has_diff |= previous.has_diff;
     }
@@ -155,11 +156,45 @@ pub enum AcpEvent {
         session_id: String,
         bytes: Option<(u64, u64)>,
     },
+    /// Cumulative usage of the running turn, subagents included (`_tinyeditor/turn_usage`).
+    TurnUsage {
+        session_id: String,
+        usage: LiveUsage,
+    },
+    /// The agent retries a provider request (`_tinyeditor/retry`), `retry_in_ms` from now.
+    Retry {
+        session_id: String,
+        attempt: u32,
+        max_attempts: u32,
+        retry_in_ms: u64,
+        /// `rate_limited`, `overloaded`, `server_error` or `network`.
+        reason: String,
+    },
+    /// Chats of the workspace that match a search (`_tinyeditor/session/search`), newest
+    /// first; `unsearched` counts chats past the result limit or byte budget.
+    SessionsSearched {
+        query: String,
+        results: Result<Vec<crate::acp::SessionHit>, String>,
+        unsearched: u64,
+    },
+    /// A chat was renamed (`Ok(title)`), or the rename failed.
+    SessionRenamed {
+        session_id: String,
+        result: Result<String, String>,
+    },
+    /// The agent took (`Ok`) or refused a steer message; a refused `text` can be sent again.
+    Steered {
+        session_id: String,
+        text: String,
+        result: Result<(), String>,
+    },
     /// The agent is compacting its context mid-turn (`active`), or has finished doing so.
     /// The committed result, if any, arrives separately as [`AcpEvent::Checkpoint`].
     Compaction {
         session_id: String,
         active: bool,
+        /// The compaction ended without shrinking the context (`status: "failed"`).
+        failed: bool,
     },
     ModelError {
         session_id: String,
@@ -221,6 +256,9 @@ impl AcpEvent {
             | Self::ContextCompacted { session_id, .. }
             | Self::Checkpoint { session_id, .. }
             | Self::Compaction { session_id, .. }
+            | Self::TurnUsage { session_id, .. }
+            | Self::Retry { session_id, .. }
+            | Self::Steered { session_id, .. }
             | Self::ModelError { session_id, .. }
             | Self::Usage { session_id, .. }
             | Self::UserChunk { session_id, .. }
@@ -246,52 +284,6 @@ pub trait FsAccess: Send + 'static {
     ) -> Result<String>;
 
     fn write_text_file(&mut self, relative_path: &str, content: &str) -> Result<()>;
-}
-
-pub(super) fn parse_capabilities(result: &Value) -> AcpCapabilities {
-    let info = result.get("agentInfo");
-    let agent_name = info
-        .and_then(|v| v.get("name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("acp-agent")
-        .to_owned();
-    let agent_version = info
-        .and_then(|v| v.get("version"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let caps = result.get("agentCapabilities");
-    let can_load_session = caps
-        .and_then(|c| c.get("loadSession"))
-        .or_else(|| result.get("loadSession"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let can_list_sessions = caps
-        .and_then(|c| c.get("sessionCapabilities"))
-        .or_else(|| result.get("sessionCapabilities"))
-        .and_then(|s| s.get("list"))
-        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
-    AcpCapabilities {
-        agent_name,
-        agent_version,
-        can_load_session,
-        can_list_sessions,
-        can_compact_session: caps.is_some_and(|c| c["_meta"]["tinyeditor/sessionCompact"] == true),
-        can_manage_permissions: caps
-            .is_some_and(|c| c["_meta"]["tinyeditor/sessionPermissions"] == true),
-        auth_methods: result["authMethods"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|method| {
-                let id = method["id"].as_str().filter(|id| !id.is_empty())?;
-                Some((
-                    id.to_owned(),
-                    method["name"].as_str().unwrap_or(id).to_owned(),
-                ))
-            })
-            .collect(),
-    }
 }
 
 pub(super) fn parse_permission_request(

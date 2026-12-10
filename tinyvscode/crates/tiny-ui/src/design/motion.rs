@@ -134,6 +134,14 @@ pub fn ease(ui: &Ui, id: Id, on: bool, motion: Motion) -> f32 {
     }
 }
 
+/// The value under `id` gliding to `target` over `motion`'s time (a box growing to its new
+/// height); it jumps under reduced motion. egui asks for the frames until it lands.
+pub fn glide(ui: &Ui, id: Id, target: f32, motion: Motion) -> f32 {
+    let instant = reduce_motion_enabled() || ui.style().animation_time <= 0.0;
+    let secs = if instant { 0.0 } else { motion.secs };
+    ui.ctx().animate_value_with_time(id, target, secs)
+}
+
 /// Whether a scripted run drives the window: its pictures must not catch a moving frame.
 static SCRIPTED: AtomicBool = AtomicBool::new(false);
 
@@ -263,16 +271,14 @@ impl Spring {
 
 /// Called inside a vertical `ScrollArea`'s content: scrolls it so `target` (screen points)
 /// shows with `context` points around it. A target already in view with its context does not
-/// move; any other is centered. The scroll eases over [`super::REVEAL_SECS`] (egui's own
+/// move; any other moves only far enough to reveal its context. The scroll eases over [`super::REVEAL_SECS`] (egui's own
 /// scroll animation, which stops repainting when it lands) and snaps when `instant` or under
 /// reduced motion.
 pub fn reveal(ui: &Ui, target: Rect, context: f32, instant: bool) {
-    let clip = ui.clip_rect();
-    let wanted = target.expand2(Vec2::new(0.0, context));
-    if wanted.top() >= clip.top() && wanted.bottom() <= clip.bottom() {
+    let delta = reveal_delta(ui.clip_rect(), target, context);
+    if delta.abs() <= f32::EPSILON {
         return;
     }
-    let delta = target.center().y - clip.center().y;
     let animation = if instant || reduce_motion_enabled() {
         ScrollAnimation::none()
     } else {
@@ -280,6 +286,21 @@ pub fn reveal(ui: &Ui, target: Rect, context: f32, instant: bool) {
     };
     // egui's scroll delta moves the content: a positive offset change is a negative delta.
     ui.scroll_with_delta_animation(Vec2::new(0.0, -delta), animation);
+}
+
+fn reveal_delta(clip: Rect, target: Rect, context: f32) -> f32 {
+    if target.height() > clip.height() {
+        return target.top() - clip.top();
+    }
+    let context = context.min(((clip.height() - target.height()) / 2.0).max(0.0));
+    let wanted = target.expand2(Vec2::new(0.0, context));
+    if wanted.top() < clip.top() {
+        wanted.top() - clip.top()
+    } else if wanted.bottom() > clip.bottom() {
+        wanted.bottom() - clip.bottom()
+    } else {
+        0.0
+    }
 }
 
 /// [`reveal`] for row `row` of a `ScrollArea::show_rows` list of `row_h`-point rows, called
@@ -296,6 +317,20 @@ pub fn reveal_row(ui: &Ui, first: usize, row: usize, row_h: f32, instant: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_moves_to_nearest_edge_and_keeps_oversized_rows_stable() {
+        let clip = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200., 200.));
+        let row = |top, height| Rect::from_min_size(egui::pos2(0., top), Vec2::new(100., height));
+        for (top, height, expected) in [
+            (150., 20., 0.),
+            (180., 20., 20.),
+            (-10., 20., -30.),
+            (0., 300., 0.),
+        ] {
+            assert!((reveal_delta(clip, row(top, height), 20.) - expected).abs() <= f32::EPSILON);
+        }
+    }
 
     #[test]
     fn critically_damped_spring_converges_without_overshoot_and_stops_repainting() {

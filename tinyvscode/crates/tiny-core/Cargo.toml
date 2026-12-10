@@ -28,6 +28,8 @@ tiny-lsp = { path = "../tiny-lsp" }
 tiny-plugin = { path = "../tiny-plugin" }
 tiny-terminal = { path = "../tiny-terminal" }
 tiny-agent = { path = "../tiny-agent" }
+# The OS text recognizer behind the `ocr` tool; it runs in a worker process (bridge/ocr.rs).
+tiny-ocr = { path = "../tiny-ocr" }
 
 [features]
 test-support = []

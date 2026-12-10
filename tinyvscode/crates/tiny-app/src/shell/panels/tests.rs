@@ -58,7 +58,7 @@ fn escape_answers_with_the_last_button() {
 }
 
 #[test]
-fn toast_steps_aside_for_open_right_panel() {
+fn toast_stays_at_window_bottom_right_after_resize() {
     let ctx = tiny_ui::typeface::test_context();
     let theme = tiny_ui::theme::Theme::dark();
     let mut notifications = crate::shell::notify_view::Notifications::new();
@@ -66,26 +66,38 @@ fn toast_steps_aside_for_open_right_panel() {
         tiny_core::notify::Notification::from_notice("Build succeeded", false),
         &crate::shell::notify_view::NeverChoices(None),
     );
-    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
-    let right_panel_width = 300.0;
-    let right_panel_rect = egui::Rect::from_min_max(
-        egui::pos2(1280.0 - right_panel_width, 0.0),
-        egui::pos2(1280.0, 800.0),
-    );
-    for _ in 0..2 {
-        let input = RawInput {
-            screen_rect: Some(viewport),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            notifications.toasts(ui.ctx(), &theme, right_panel_width, false);
-        });
-        out.textures_delta.clear();
+    for size in [
+        egui::vec2(1280., 800.),
+        egui::vec2(640., 480.),
+        egui::vec2(320., 480.),
+        egui::vec2(1600., 900.),
+    ] {
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ui| {
+                    notifications.toasts(ui.ctx(), &theme, false);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let pad = f32::from(tiny_ui::design::PAD);
+        let edge = egui::Rect::from_min_size(
+            egui::pos2(
+                size.x - pad - 2.,
+                size.y - tiny_ui::design::STATUS_HEIGHT - pad - 2.,
+            ),
+            egui::vec2(1., 1.),
+        );
+        assert!(
+            notifications.covers_rect(Some(edge)),
+            "toast must follow resized window edge"
+        );
     }
-    assert!(
-        !notifications.covers_rect(Some(right_panel_rect)),
-        "toast must sit to the left of the open Right Panel"
-    );
 }
 
 #[test]
@@ -155,7 +167,7 @@ fn palette_temporarily_suppresses_toasts_and_keeps_their_contents() {
                 ..Default::default()
             },
             |ui| {
-                notifications.toasts(ui.ctx(), &tiny_ui::theme::Theme::dark(), 0., !shown);
+                notifications.toasts(ui.ctx(), &tiny_ui::theme::Theme::dark(), !shown);
             },
         );
         output.textures_delta.clear();
@@ -280,7 +292,7 @@ fn compact_windows_defer_the_setup_offer_but_show_errors() {
                 ..Default::default()
             },
             |ui| {
-                notices.toasts(ui.ctx(), &theme, 0., false);
+                notices.toasts(ui.ctx(), &theme, false);
             },
         );
         output.textures_delta.clear();
@@ -297,9 +309,64 @@ fn compact_windows_defer_the_setup_offer_but_show_errors() {
             ..Default::default()
         },
         |ui| {
-            notices.toasts(ui.ctx(), &theme, 0., false);
+            notices.toasts(ui.ctx(), &theme, false);
         },
     );
     output.textures_delta.clear();
     assert!(notices.covers_rect(Some(rect)));
+}
+
+#[test]
+fn status_labels_keep_descenders_inside_their_hit_targets() {
+    for scale in [1.0, 1.5, 2.0] {
+        let ctx = tiny_ui::typeface::test_context();
+        ctx.set_pixels_per_point(scale);
+        let mut target = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            target = super::status_item(ui, "Agent", ui.visuals().text_color(), "Open agent").rect;
+        });
+        output.textures_delta.clear();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                assert!(
+                    ink.top() >= target.top() + 2.0 && ink.bottom() <= target.bottom() - 2.0,
+                    "{scale}: status ink {ink:?} needs breathing room in {target:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn status_bar_ink_stays_inside_the_window() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.octocode/tmp/ux-components/tests");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let mut app = crate::app::App::for_test(dir.path().join("home"), dir.path().into(), true);
+    app.config.agent.mcp = false;
+    let ctx = tiny_ui::typeface::test_context();
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| app.panels(ui),
+        );
+        output.textures_delta.clear();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape
+                && text.galley.text() == "Agent"
+            {
+                let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                assert!(
+                    ink.bottom() <= bounds.bottom() - tiny_ui::design::UNIT,
+                    "Agent descender is at the window edge: {ink:?}"
+                );
+            }
+        }
+    }
 }

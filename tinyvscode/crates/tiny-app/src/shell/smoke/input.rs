@@ -194,6 +194,19 @@ impl Smoke {
 
     /// Gives this frame's queued input to the window, before egui reads it.
     pub fn inject(&mut self, ctx: &Context, raw_input: &mut RawInput) {
+        // A pointer-isolated audit deliberately never activates the native window.
+        // Retain synthetic focus between steps; ordinary background windows still wait.
+        if self.isolated_input
+            && raw_input.viewport_id == ViewportId::ROOT
+            && raw_input.viewport().visible() != Some(false)
+        {
+            raw_input.focused = true;
+            raw_input
+                .viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .focused = Some(true);
+        }
         let Some(next) = self.input.front() else {
             return;
         };
@@ -204,7 +217,8 @@ impl Smoke {
             return;
         }
         if !matches!(next, Input::CloseRequest)
-            && (!raw_input.focused || raw_input.viewport().visible() == Some(false))
+            && ((!raw_input.focused && !self.isolated_input)
+                || raw_input.viewport().visible() == Some(false))
         {
             return;
         }

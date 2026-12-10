@@ -31,6 +31,12 @@ fn sessions_survive_reopening_the_store() {
     let dir = tempfile::TempDir::new().unwrap();
     let folder = Path::new("/work/repo");
     let session = Session {
+        editors: std::collections::BTreeMap::default(),
+        cli_chats: Vec::new(),
+        active_cli: 0,
+        split_tab: None,
+        split_ratio: 0.0,
+        focused_pane: 0,
         tabs: vec![
             SessionTab::Editor("src/lib.rs".into()),
             SessionTab::Diff {

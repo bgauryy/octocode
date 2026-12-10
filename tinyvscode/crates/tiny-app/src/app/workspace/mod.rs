@@ -1,10 +1,13 @@
 //! In-window `WorkspacePool`, warm `ParkedWorkspace` slots, multi-root helpers,
 //! cross-workspace `JumpHistory`, and `--reuse-window` IPC handoff.
 
+mod close;
 pub(crate) mod handoff;
 mod multi_root;
 mod parked_agent;
+pub(in crate::app) mod persistence;
 mod pool;
+pub(crate) use close::CloseJob;
 mod search;
 mod switch;
 #[cfg(test)]
@@ -146,7 +149,14 @@ pub(in crate::app) struct ParkedWorkspace {
     pub(in crate::app) focused: Arc<AtomicBool>,
     pub(in crate::app) tx: Sender<Msg>,
     pub(in crate::app) rx: Receiver<Msg>,
+    pub(in crate::app) pending_opened: Vec<Msg>,
+    pub(in crate::app) restore_split: Option<tiny_core::config::SessionTab>,
+    pub(in crate::app) opening_paths: BTreeMap<PathBuf, (Option<u32>, bool)>,
+    pub(in crate::app) restore_order: Vec<Option<PathBuf>>,
+    pub(in crate::app) restore_active: Option<tiny_core::config::SessionTab>,
+    pub(in crate::app) view_session: Session,
     pub(in crate::app) saved_session: Session,
+    pub(in crate::app) restore_editors: BTreeMap<PathBuf, tiny_core::config::EditorCheckpoint>,
     pub(in crate::app) saved_folder_terminals: FolderTerminals,
     pub(in crate::app) session_terminals: (Vec<String>, bool),
     pub(in crate::app) commit_message: String,
@@ -176,6 +186,7 @@ pub(in crate::app) struct ParkedWorkspace {
     pub(in crate::app) closed_histories: Vec<(PathBuf, crate::editor::history::History)>,
     pub(in crate::app) file_journal: VecDeque<crate::editor::undo::Op>,
     pub(in crate::app) agent: Agent,
+    pub(in crate::app) debugger: super::debugger::Debugger,
     pub(in crate::app) lsp_planned: bool,
     pub(in crate::app) highlight_offered: HashSet<String>,
     pub(in crate::app) parked_at: Instant,
@@ -191,12 +202,14 @@ impl ParkedWorkspace {
     }
 
     pub(crate) fn agent_busy(&self) -> bool {
-        self.agent.acp.client.is_some() && self.agent.acp.phase != crate::agent::AcpPhase::Idle
+        self.agent.connections.busy(&self.agent.acp) || self.agent.cli_chat.running()
     }
 
     pub(crate) fn is_pinned_warm(&self) -> bool {
-        self.dirty_tab_count() > 0
+        !self.opening_paths.is_empty()
+            || self.dirty_tab_count() > 0
             || self.agent_busy()
+            || self.debugger.is_active()
             || self.attention == WorkspaceAttention::PermissionNeeded
     }
 
@@ -233,34 +246,6 @@ impl ParkedWorkspace {
 
     pub(crate) fn current_folder_terminals(&self) -> FolderTerminals {
         super::terminals::build_folder_terminals(&self.terminals, self.active_terminal)
-    }
-
-    /// Saves `FolderTerminals` (with any `daemon_id`s assigned after parking and live `cwd`s)
-    /// plus cold scrollback snapshots so warm->cold eviction and window exit never orphan shells.
-    pub(crate) fn persist_terminals(&self, store: &tiny_core::config::Store) {
-        if self.restricted || self.root.as_os_str().is_empty() {
-            return;
-        }
-        let ft = self.current_folder_terminals();
-        let _ = store.save_folder_terminals(&self.root, &ft);
-        super::terminals::persist_terminal_snapshots(&self.terminals, store);
-    }
-
-    /// As [`Self::persist_terminals`], for a workspace evicted while the window is in use.
-    /// The scrollback is taken here; compressing it and the store's commits (one per
-    /// terminal, each waiting for the disk) run on a thread of their own, so an eviction
-    /// does not hold up a frame.
-    pub(crate) fn persist_terminals_off_thread(&self, store: &Arc<tiny_core::config::Store>) {
-        if self.restricted || self.root.as_os_str().is_empty() {
-            return;
-        }
-        let ft = self.current_folder_terminals();
-        let texts = super::terminals::scrollback_texts(&self.terminals);
-        let (store, root) = (Arc::clone(store), self.root.clone());
-        std::thread::spawn(move || {
-            let _ = store.save_folder_terminals(&root, &ft);
-            super::terminals::save_scrollback_texts(texts, &store);
-        });
     }
 
     pub(crate) fn summary(&self) -> ParkedSummary {
@@ -343,4 +328,13 @@ pub(crate) fn trusted_in(
     folder: &std::path::Path,
 ) -> bool {
     store.is_some_and(|store| store.is_trusted(folder).unwrap_or(false))
+}
+
+impl super::App {
+    pub(crate) fn update_viewport_title(&self) {
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Title(window_title(
+                &self.workspace_spec,
+            )));
+    }
 }

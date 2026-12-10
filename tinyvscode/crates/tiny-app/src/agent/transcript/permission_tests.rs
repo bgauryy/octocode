@@ -58,3 +58,55 @@ fn approval_clicks_preserve_request_and_option_identity_at_both_widths() {
         }
     }
 }
+
+#[test]
+fn approval_keyboard_navigation_never_decides_until_explicit_activation() {
+    let options = [
+        PermissionOption {
+            kind: "allow_once".into(),
+            name: "Allow once".into(),
+            option_id: "once".into(),
+        },
+        PermissionOption {
+            kind: "reject_once".into(),
+            name: "Deny".into(),
+            option_id: "deny".into(),
+        },
+    ];
+    for width in [220.0, 720.0] {
+        for activation in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = tiny_ui::typeface::test_context();
+            let render = |event: Option<(egui::Key, Modifiers)>| {
+                let mut choice = None;
+                let events = event
+                    .map(|(key, modifiers)| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .into_iter()
+                    .collect();
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| permission::choices(ui, 77, &options, &mut choice),
+                )
+                .drop_without_applying_deltas();
+                choice
+            };
+            render(None);
+            for modifiers in [Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT] {
+                assert!(render(Some((egui::Key::Tab, modifiers))).is_none());
+                assert!(render(None).is_none());
+                assert!(ctx.memory(|memory| memory.focused().is_some()));
+            }
+            let reply = render(Some((activation, Modifiers::NONE)));
+            assert!(matches!(reply, Some(PromptReply::Select(77, id)) if id == "once"));
+        }
+    }
+}

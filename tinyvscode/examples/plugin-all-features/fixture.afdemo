@@ -1,0 +1,2 @@
+# Open this fixture before running the host probe
+feature image { enabled = true }

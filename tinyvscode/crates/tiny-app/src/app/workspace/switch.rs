@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Instant;
 
-use eframe::egui;
-use tiny_core::config::WorkspaceSpec;
+use tiny_core::config::{FolderTerminals, WorkspaceSpec};
 use tiny_core::git::{Repo, Status};
 
 use crate::agent::Agent;
@@ -36,7 +35,6 @@ impl App {
         }
         self.overlay = None;
         self.menu = None;
-        self.ui_state.debugger = super::super::debugger::Debugger::default();
         self.ui_state.excerpts = None;
         self.ui_state.replacement = None;
         self.park_current_workspace();
@@ -71,7 +69,9 @@ impl App {
 
     /// Closes the current folder/workspace and returns the window to `Tab::Welcome`.
     pub(crate) fn close_workspace_to_welcome(&mut self) {
-        self.switch_workspace(WorkspaceSpec::NoWorkspace);
+        if !self.workspace_spec.is_empty() {
+            self.ui_state.workspace_close = Some(self.workspace_spec.storage_key());
+        }
     }
 
     /// Parks the active workspace into `self.parked_workspaces` if non-empty.
@@ -89,6 +89,7 @@ impl App {
         if self.autosave_on() {
             self.save_all();
         }
+        let view_session = self.session();
         self.save_session(false);
         for tab in &mut self.tabs {
             match tab {
@@ -118,6 +119,12 @@ impl App {
             .retain(|existing| existing.spec.storage_key() != key);
 
         let parked = ParkedWorkspace {
+            pending_opened: Vec::new(),
+            restore_split: self.ui_state.restore_split.take(),
+            opening_paths: std::mem::take(&mut self.opening_paths),
+            restore_order: std::mem::take(&mut self.restore_order),
+            restore_active: self.restore_active.take(),
+            view_session,
             spec,
             root: std::mem::take(&mut self.root),
             extra_roots: std::mem::take(&mut self.extra_roots),
@@ -136,6 +143,7 @@ impl App {
             tx: old_tx,
             rx: old_rx,
             saved_session: std::mem::take(&mut self.saved_session),
+            restore_editors: std::mem::take(&mut self.restore_editors),
             saved_folder_terminals: std::mem::take(&mut self.saved_folder_terminals),
             session_terminals: std::mem::take(&mut self.session_terminals),
             commit_message: std::mem::take(&mut self.commit_message),
@@ -164,6 +172,7 @@ impl App {
             closed_histories: std::mem::take(&mut self.closed_histories),
             file_journal: std::mem::take(&mut self.file_journal),
             agent: std::mem::take(&mut self.agent),
+            debugger: std::mem::take(&mut self.ui_state.debugger),
             lsp_planned: self.lsp_planned,
             highlight_offered: std::mem::take(&mut self.highlight_offered),
             parked_at: Instant::now(),
@@ -178,6 +187,10 @@ impl App {
         if let Some(poller) = &parked.poller {
             let _ = poller.send(Poke::Now);
         }
+        self.ui_state.restore_split = parked.restore_split;
+        self.ui_state.split_tab = parked.view_session.split_tab;
+        self.ui_state.split_ratio = parked.view_session.split_ratio;
+        self.ui_state.focused_pane = parked.view_session.focused_pane;
         self.workspace_spec = parked.spec;
         self.root = parked.root;
         self.extra_roots = parked.extra_roots;
@@ -196,6 +209,7 @@ impl App {
         self.tx = parked.tx;
         self.rx = parked.rx;
         self.saved_session = parked.saved_session;
+        self.restore_editors = parked.restore_editors;
         self.saved_folder_terminals = parked.saved_folder_terminals;
         self.session_terminals = parked.session_terminals;
         self.commit_message = parked.commit_message;
@@ -229,14 +243,18 @@ impl App {
         self.closed_histories = parked.closed_histories;
         self.file_journal = parked.file_journal;
         self.agent = parked.agent;
+        self.ui_state.debugger = parked.debugger;
         self.agent.build_semaphore = Some(Arc::clone(&self.build_semaphore));
         self.lsp_planned = parked.lsp_planned;
         self.highlight_offered = parked.highlight_offered;
-        self.opening = 0;
-        self.opening_paths.clear();
-        self.restore_order.clear();
+        self.opening_paths = parked.opening_paths;
+        self.opening = self.opening_paths.len();
+        self.restore_order = parked.restore_order;
+        self.restore_active = parked.restore_active;
         self.restore_diff = None;
-        self.restore_active = None;
+        for msg in parked.pending_opened {
+            self.take(msg);
+        }
         self.reconcile_lsp();
     }
 
@@ -359,27 +377,14 @@ impl App {
         self.opening = 0;
         self.opening_paths.clear();
         self.restore_order.clear();
+        self.saved_folder_terminals = FolderTerminals::default();
         self.restore_diff = None;
         self.restore_active = None;
 
         self.rebuild_extra_roots();
         self.apply_agent();
-        let saved = self
-            .store
-            .as_ref()
-            .and_then(|s| s.workspace_session(&normalized_spec).ok().flatten());
-        if let Some(session) = saved {
-            self.restore_session(session);
-        }
-        self.saved_session = self.session();
-        self.saved_folder_terminals = self.current_folder_terminals();
-        self.plan_lsp_offers();
-    }
+        self.restore_cold_checkpoint();
 
-    pub(crate) fn update_viewport_title(&self) {
-        self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Title(super::window_title(
-                &self.workspace_spec,
-            )));
+        self.plan_lsp_offers();
     }
 }

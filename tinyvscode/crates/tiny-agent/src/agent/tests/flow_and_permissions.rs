@@ -22,7 +22,8 @@ fn unprojected_checkpoint_never_emits_invalid_exchange_role_on_any_wire() {
     assert_eq!(messages[2].level(), MessageLevel::Untrusted);
     assert!(messages[2].context_bytes() > "verified summary".len());
 
-    // Disabling `adaptive_thinking` strips historical `thinking` blocks so Anthropic never 400s on replay.
+    // Without `adaptive_thinking` the request omits `thinking`, yet models that think by default
+    // bound their earlier blocks to this history: every block goes back byte for byte.
     let with_thinking = vec![
         Message::User("q".into()),
         Message::ToolExchange {
@@ -37,20 +38,14 @@ fn unprojected_checkpoint_never_emits_invalid_exchange_role_on_any_wire() {
         },
         Message::User("follow-up".into()),
     ];
-    let non_thinking = Wire::AnthropicMessages {
-        adaptive_thinking: false,
+    let Message::ToolExchange { rows: recorded, .. } = &with_thinking[1] else {
+        unreachable!()
+    };
+    for adaptive_thinking in [false, true] {
+        let replayed = Wire::AnthropicMessages { adaptive_thinking }.body("claude", &with_thinking);
+        assert_eq!(replayed["messages"][1], recorded[0]);
+        assert_eq!(replayed["messages"][2], recorded[1]);
     }
-    .body("claude", &with_thinking);
-    assert!(
-        !non_thinking["messages"]
-            .to_string()
-            .contains("\"thinking\"")
-    );
-    assert!(
-        non_thinking["messages"]
-            .to_string()
-            .contains("\"tool_use\"")
-    );
 
     for wire in [
         Wire::OpenAiChat,

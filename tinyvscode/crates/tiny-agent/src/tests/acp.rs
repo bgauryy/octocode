@@ -168,6 +168,15 @@ fn acp_client_drives_prompt_fs_permission_sessions_and_cancel() {
     .expect("spawn acp");
 
     authenticate_fixture(&client, &rx);
+    assert!(
+        client
+            .prompt_blocks(
+                "sess-1",
+                &[serde_json::json!({"type":"image","mimeType":"image/png","data":"AA=="})]
+            )
+            .is_err(),
+        "unadvertised images must not reach the agent"
+    );
     client.new_session().expect("new session");
     recv_until(
         &rx,

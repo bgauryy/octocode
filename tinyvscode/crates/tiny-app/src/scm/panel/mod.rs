@@ -3,7 +3,7 @@
 mod commit_box;
 mod list;
 
-use eframe::egui::{Id, Key, Modifiers, RichText, Ui};
+use eframe::egui::{Id, Key, Modifiers, Ui};
 use tiny_core::git::{Change, DiffKind, Status};
 
 use crate::app::App;
@@ -85,14 +85,11 @@ impl App {
         if self.repo.is_none() {
             design::padded(ui, |ui| {
                 ui.add_space(design::UNIT);
-                ui.label(RichText::new("No source control").color(self.theme.text));
-                ui.label(
-                    RichText::new(
-                        "This folder is not inside a git repository. Files, search and the \
+                ui.label("No source control");
+                design::panel::note(
+                    ui,
+                    "This folder is not inside a git repository. Files, search and the \
                          terminal still work.",
-                    )
-                    .size(design::SMALL)
-                    .color(self.theme.weak_text),
                 );
             });
             return;
@@ -101,13 +98,7 @@ impl App {
         design::padded(ui, |ui| self.commit_box(ui));
         ui.add_space(design::UNIT);
         if self.status.changes.is_empty() {
-            design::padded(ui, |ui| {
-                ui.label(
-                    RichText::new("No changes: the working tree is clean.")
-                        .size(design::SMALL)
-                        .color(self.theme.weak_text),
-                );
-            });
+            design::panel::empty(ui, "No changes: the working tree is clean.");
         }
 
         // Only the rows in view are laid out, so a repository with tens of thousands of

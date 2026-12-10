@@ -1,7 +1,13 @@
 use super::{MAX_CONTEXT_BYTES, Message, Request, State, Wire};
+use crate::agent::context::thinking;
+use crate::agent::providers::responses::input::Sent;
 use anyhow::{Result, anyhow, ensure};
 mod http;
-use http::HttpStatus;
+mod media;
+pub(in crate::agent) mod reasoning;
+mod retry;
+pub(in crate::agent::providers) use http::HttpStatus;
+use retry::{MAX_ATTEMPTS, announce_retry, retry_reason, wait_for_retry};
 use std::sync::Mutex;
 use url::{Host, Url};
 
@@ -41,6 +47,9 @@ fn endpoint(request: &Request, streaming: bool) -> Result<Url> {
         Wire::OpenAiChat => {
             path.extend(["chat", "completions"]);
         }
+        Wire::OpenAiResponses => {
+            path.push("responses");
+        }
         Wire::AnthropicMessages { .. } => {
             path.push("messages");
         }
@@ -75,7 +84,7 @@ fn option(config: &mut String, name: &str, value: &str) {
 #[derive(serde::Serialize)]
 struct StreamBody<'a> {
     #[serde(flatten)]
-    payload: &'a serde_json::Value,
+    payload: Sent<'a>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
@@ -92,6 +101,10 @@ fn body_config(request: &Request, payload: &serde_json::Value, streaming: bool) 
         &endpoint(request, streaming)?,
         request.secret.as_deref(),
     )?;
+    let payload = Sent {
+        wire: request.wire,
+        body: payload,
+    };
     let data = if streaming && !matches!(request.wire, Wire::GeminiGenerateContent) {
         serde_json::to_string(&StreamBody {
             payload,
@@ -101,7 +114,7 @@ fn body_config(request: &Request, payload: &serde_json::Value, streaming: bool) 
             }),
         })?
     } else {
-        payload.to_string()
+        serde_json::to_string(&payload)?
     };
     ensure!(
         data.len() <= MAX_CONTEXT_BYTES,
@@ -119,12 +132,22 @@ pub(in crate::agent) fn send_tool_step(
     inference(request, body, shared, true)
 }
 
-pub(in crate::agent) fn send_prewarm_step(
+/// Sends `body`; when the API refuses a replayed thinking block, sends it once more without that
+/// block and the thinking after it, and says so. A second refusal is the caller's error. For
+/// requests whose body is not kept afterwards (a tool turn journals its cut in `tools::replay`).
+pub(in crate::agent) fn send_dropping_refused_thinking(
     request: &Request,
     body: &mut serde_json::Value,
     shared: &Mutex<State>,
+    allow_stream: bool,
 ) -> Result<serde_json::Value> {
-    inference(request, body, shared, false)
+    match inference(request, body, shared, allow_stream) {
+        Err(err) if thinking::drop_refused(request.wire, body, &err) => {
+            thinking::announce_dropped(shared);
+            inference(request, body, shared, allow_stream)
+        }
+        other => other,
+    }
 }
 
 pub(in crate::agent) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> Result<String> {
@@ -143,7 +166,7 @@ pub(in crate::agent) fn headers(wire: Wire, url: &Url, secret: Option<&str>) -> 
             "Invalid credential"
         );
         let prefix = match wire {
-            Wire::OpenAiChat => "Authorization: Bearer ",
+            Wire::OpenAiChat | Wire::OpenAiResponses => "Authorization: Bearer ",
             Wire::AnthropicMessages { .. } => "x-api-key: ",
             Wire::GeminiGenerateContent => "x-goog-api-key: ",
         };
@@ -171,7 +194,7 @@ pub(in crate::agent) fn send(request: &Request, shared: &Mutex<State>) -> Result
         request
             .wire
             .body_with_instructions(&request.model, &request.messages, instructions);
-    let data = inference(request, &mut body, shared, true)?;
+    let data = send_dropping_refused_thinking(request, &mut body, shared, true)?;
     ensure!(
         request.wire.batch(&data, 0)?.is_none(),
         "A text-only request returned an unexpected tool call"
@@ -212,6 +235,9 @@ fn inference(
         (None, None)
     };
     let streaming = sink.is_some() || thought_sink.is_some();
+    let refused = shared.lock().expect("turn state mutex").reasoning_refused;
+    reasoning::apply(request, body, streaming, refused);
+    media::fit(request, body);
     let attempt = |payload: &serde_json::Value,
                    streaming|
      -> Result<(serde_json::Value, u64, crate::usage::ProviderRateLimit)> {
@@ -234,34 +260,26 @@ fn inference(
         )
     };
     let mut response = attempt(body, streaming);
-    for _ in 0..2 {
-        if let Err(err) = &response
-            && err
-                .downcast_ref::<HttpStatus>()
-                .is_some_and(|s| s.cache_param_unsupported)
-            && strip_cache_extension(body)
-        {
-            response = attempt(body, streaming);
-        } else {
+    // Two cache downgrades (one-hour TTL, then markers) and one reasoning strip at most.
+    for _ in 0..3 {
+        let refusal = response.as_ref().err().and_then(|e| e.downcast_ref());
+        if !refusal.is_some_and(|status| strip_refused(status, body, shared)) {
             break;
         }
+        response = attempt(body, streaming);
     }
-    for delay_ms in [300_u64, 900] {
+    for next_attempt in 2..=MAX_ATTEMPTS {
         let retry_wait = response.as_ref().err().and_then(|err| {
             let st = err.downcast_ref::<HttpStatus>()?;
-            matches!(st.status, 0 | 429 | 502 | 503 | 504 | 529).then(|| {
-                st.retry_after_ms
-                    .map_or(delay_ms, |ms| ms.clamp(delay_ms, 5_000))
-            })
+            retry::wait_ms(st, next_attempt).map(|wait| (wait, retry_reason(st.status)))
         });
-        let Some(wait_ms) = retry_wait else {
+        let Some((wait_ms, reason)) = retry_wait else {
             break;
         };
-        if shared.lock().expect("turn state mutex").cancelled {
+        if !announce_retry(shared, next_attempt, wait_ms, reason) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
-        if shared.lock().expect("turn state mutex").cancelled {
+        if !wait_for_retry(shared, wait_ms) {
             break;
         }
         response = attempt(body, streaming);
@@ -275,6 +293,8 @@ fn inference(
                             && matches!(s.status, 404 | 405))
                 }) =>
         {
+            let refused = shared.lock().expect("turn state mutex").reasoning_refused;
+            reasoning::apply(request, body, false, refused);
             attempt(body, false)
         }
         other => other,
@@ -293,6 +313,19 @@ fn inference(
         st.cache.observe_transport(latency_ms, rate_limit);
     }
     Ok(response)
+}
+
+/// Removes what the provider refused: cache extensions first, then reasoning fields, which
+/// later requests of the turn leave out. `false` when nothing refused was left to remove.
+fn strip_refused(status: &HttpStatus, body: &mut serde_json::Value, shared: &Mutex<State>) -> bool {
+    if status.cache_param_unsupported && strip_cache_extension(body) {
+        return true;
+    }
+    let stripped = status.reasoning_param_unsupported && reasoning::strip(body);
+    if stripped {
+        shared.lock().expect("turn state mutex").reasoning_refused = true;
+    }
+    stripped
 }
 
 /// Whether a failed request was refused because the conversation exceeds the model's context.
@@ -358,3 +391,5 @@ fn visit_anthropic_cache_targets(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thinking_retry_tests;

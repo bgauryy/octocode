@@ -6,7 +6,8 @@ use serde_json::json;
 pub(super) struct Chunks {
     text: String,
     refusal: String,
-    calls: Vec<Call>,
+    /// Calls by the index the stream gives them, which may skip ahead.
+    calls: std::collections::BTreeMap<usize, Call>,
     stop: Option<String>,
     usage: Value,
 }
@@ -54,7 +55,7 @@ impl Chunks {
             return Ok((String::new(), String::new()));
         };
         let delta = &c["delta"];
-        let text = crate::direct::openai_text(delta.get("content"));
+        let text = crate::agent::providers::body::openai_text(delta.get("content"));
         let thought = reasoning_text(delta);
         if let Some(ref_part) = delta["refusal"].as_str() {
             self.refusal.push_str(ref_part);
@@ -70,17 +71,19 @@ impl Chunks {
         self.text.push_str(&text);
         if let Some(calls) = calls {
             for fragment in calls {
-                let i = index(fragment)?;
-                ensure!(i <= self.calls.len(), "Invalid tool call index");
-                if i == self.calls.len() {
-                    self.calls.push(Call::default());
+                let i = self.slot(fragment)?;
+                let call = self.calls.entry(i).or_default();
+                // As `OpenAI`'s own SDK does: a call's id and name are set, not built up, so a
+                // server that repeats them in every chunk does not double them; only the
+                // arguments arrive in pieces.
+                if let Some(id) = fragment["id"].as_str().filter(|id| !id.is_empty()) {
+                    id.clone_into(&mut call.id);
                 }
-                let call = &mut self.calls[i];
-                if let Some(id) = fragment["id"].as_str() {
-                    call.id.push_str(id);
-                }
-                if let Some(name) = fragment["function"]["name"].as_str() {
-                    call.name.push_str(name);
+                if let Some(name) = fragment["function"]["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                {
+                    name.clone_into(&mut call.name);
                 }
                 if let Some(args) = fragment["function"]["arguments"].as_str() {
                     call.arguments.push_str(args);
@@ -93,7 +96,28 @@ impl Chunks {
         Ok((text, thought))
     }
 
-    pub(super) fn finish(self) -> Result<Value> {
+    /// Which call a streamed fragment belongs to: its `index`, which may skip ahead; without
+    /// one (a server that sends each call whole), the call with its id, else a new call.
+    fn slot(&self, fragment: &Value) -> Result<usize> {
+        if fragment.get("index").is_some() {
+            return index(fragment);
+        }
+        let next = self.calls.last_key_value().map_or(0, |(at, _)| at + 1);
+        Ok(match fragment["id"].as_str() {
+            Some(id) => self
+                .calls
+                .iter()
+                .find(|(_, call)| call.id == id)
+                .map_or(next, |(at, _)| *at),
+            None => next.saturating_sub(1),
+        })
+    }
+
+    pub(super) fn finish(mut self) -> Result<Value> {
+        // A fragment that carried nothing (an index alone) is no call.
+        self.calls.retain(|_, call| {
+            !(call.id.is_empty() && call.name.is_empty() && call.arguments.is_empty())
+        });
         let content = if self.text.is_empty() && !self.calls.is_empty() {
             Value::Null
         } else {
@@ -106,7 +130,7 @@ impl Chunks {
         if !self.calls.is_empty() {
             message["tool_calls"] = Value::Array(
                 self.calls
-                    .into_iter()
+                    .into_values()
                     .map(|call| {
                         json!({
                             "id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}

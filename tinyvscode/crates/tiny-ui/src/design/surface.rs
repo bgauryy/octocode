@@ -63,6 +63,16 @@ pub fn card(ui: &Ui) -> Frame {
         .inner_margin(Margin::same(PAD))
 }
 
+/// A well: one subtle fill, no border, the control radius, a little padding (a tool's
+/// request or result inside the conversation). Leaner than a [`card`]: it parts its text by
+/// tone, not by a line.
+pub fn well(ui: &Ui) -> Frame {
+    Frame::NONE
+        .fill(raised_fill(ui))
+        .corner_radius(RADIUS)
+        .inner_margin(Margin::symmetric(PAD, PAD / 2))
+}
+
 /// The frame of a pop-up list or prompt: the window's fill, border and shadow with the panel
 /// padding inside.
 pub fn overlay_frame(style: &Style) -> Frame {
@@ -109,4 +119,10 @@ pub fn rail_item(
     } else {
         weak
     }
+}
+
+/// A vertical rule in `tone` at `x` along `ys`: the left edge of disclosed content that
+/// belongs to someone (the agent's reasoning hangs from a violet one).
+pub fn tone_rule(ui: &Ui, x: f32, ys: egui::Rangef, tone: Color32) {
+    ui.painter().vline(x, ys, Stroke::new(HAIRLINE, tone));
 }

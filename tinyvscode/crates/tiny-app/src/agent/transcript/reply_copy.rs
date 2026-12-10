@@ -3,7 +3,10 @@ use crate::agent::acp::{ChatEntry, chat_text::ReplyState};
 use egui::Ui;
 use tiny_ui::{design, icons};
 
-pub(super) fn footer(ui: &mut Ui, id: usize, segments: &[ChatEntry], show_cue: bool) {
+/// `top` is where the reply began: a complete reply's Copy floats at its top right while the
+/// pointer is on it or the action has the keyboard focus, taking no room. A partial or
+/// retained reply keeps its labelled Copy on show under it: it says the text is cut.
+pub(super) fn footer(ui: &mut Ui, id: usize, segments: &[ChatEntry], show_cue: bool, top: f32) {
     let Some(first) = segments.first() else {
         return;
     };
@@ -33,18 +36,23 @@ pub(super) fn footer(ui: &mut Ui, id: usize, segments: &[ChatEntry], show_cue: b
     ui.push_id(("reply-copy", id), |ui| {
         let feedback = ui.make_persistent_id("copy-confirmation");
         let copied = design::motion::flashing(ui, feedback);
-        let (glyph, label) = if copied {
-            (icons::CHECK, "Copied")
+        let copy = if partial || retained {
+            // A cut reply keeps its labelled Copy on show: the label says the text is cut.
+            let (glyph, label) = if copied {
+                (icons::CHECK, "Copied")
+            } else {
+                (icons::FILES, label)
+            };
+            let ink = ui.visuals().text_color();
+            super::action(ui, &format!("{glyph}  {label}"), ink).on_hover_text(hint)
         } else {
-            (icons::FILES, label)
+            overlay(ui, top, copied, hint)
         };
-        let ink = ui.visuals().text_color();
-        let copy = super::action(ui, &format!("{glyph}  {label}"), ink).on_hover_text(hint);
         copy.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Button,
                 ui.is_enabled(),
-                if copied { label } else { hint },
+                if copied { "Copied" } else { hint },
             )
         });
         crate::shell::smoke::publish_button(ui.ctx(), &format!("copy-reply:{id}"), copy.rect);
@@ -58,6 +66,36 @@ pub(super) fn footer(ui: &mut Ui, id: usize, segments: &[ChatEntry], show_cue: b
             );
         }
     });
+}
+
+/// A complete reply's Copy: an icon at the reply's top right, over it, shown while the
+/// pointer is on the reply or the icon has the keyboard focus. It takes no room, so the
+/// reply's last line is followed by what comes next, not by an empty band.
+fn overlay(ui: &mut Ui, top: f32, copied: bool, hint: &str) -> egui::Response {
+    let bounds = ui.max_rect();
+    let reply = egui::Rect::from_min_max(
+        egui::pos2(bounds.left(), top),
+        egui::pos2(bounds.right(), ui.cursor().top()),
+    );
+    let side = design::ICON_BUTTON;
+    let place = egui::Rect::from_min_size(
+        egui::pos2(bounds.right() - side, top),
+        egui::vec2(side, side),
+    );
+    let focus_key = ui.make_persistent_id("copy-focused");
+    let focused = ui.data(|d| d.get_temp::<bool>(focus_key)).unwrap_or(false);
+    let shown = copied || focused || ui.rect_contains_pointer(reply.union(place));
+    let fade = design::motion::ease(ui, focus_key.with("fade"), shown, design::motion::SNAP);
+    let glyph = if copied { icons::CHECK } else { icons::FILES };
+    let copy = ui
+        .scope(|ui| {
+            ui.set_opacity(fade);
+            ui.put(place, design::IconButton::new(glyph, hint))
+        })
+        .inner;
+    let has_focus = copy.has_focus();
+    ui.data_mut(|d| d.insert_temp(focus_key, has_focus));
+    copy
 }
 
 #[cfg(test)]
@@ -84,7 +122,7 @@ mod tests {
                     ..RawInput::default()
                 },
                 |ui| {
-                    footer(ui, 12, entries, show_cue);
+                    footer(ui, 12, entries, show_cue, 0.0);
                     next = ui.cursor().top();
                 },
             );
@@ -126,7 +164,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| footer(ui, 12, entries, true),
+                |ui| footer(ui, 12, entries, true, 0.0),
             );
             let copied = output
                 .platform_output

@@ -117,7 +117,7 @@ impl Proxy {
             self.client = client;
         }
         let dynamic = plugin_tools::load_index(&self.home);
-        match answer_common_with(message, &dynamic) {
+        match answer_common_with(message, &dynamic, &[]) {
             Step::Reply(reply) => Some(reply),
             Step::Silent => None,
             Step::Call { id, mut params } => Some(

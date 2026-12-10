@@ -15,6 +15,15 @@ pub struct Stamp {
     len: u64,
 }
 
+impl Stamp {
+    pub fn from_identity((modified, len): (Option<SystemTime>, u64)) -> Self {
+        Self { modified, len }
+    }
+    pub fn identity(self) -> (Option<SystemTime>, u64) {
+        (self.modified, self.len)
+    }
+}
+
 /// The file is not there (a link to nothing counts): not one that cannot be read.
 pub fn gone(path: &Path) -> bool {
     matches!(std::fs::metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound)

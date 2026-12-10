@@ -28,15 +28,14 @@ pub(crate) fn show(
     toolbar(ui, state, kind, split, theme, &mut actions);
 
     if state.diff.binary {
-        note(
+        design::panel::empty(
             ui,
-            theme,
             "Binary file: stage or unstage it whole from the Source Control list.",
         );
         return actions;
     }
     if state.diff.is_empty() {
-        note(ui, theme, "No differences.");
+        design::panel::empty(ui, "No differences.");
         return actions;
     }
 
@@ -308,14 +307,4 @@ fn line_target(
         text: shown.text.clone(),
         selected: state.selected.len(),
     }
-}
-
-/// A line of secondary text in place of the diff.
-fn note(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.add_space(2.0 * design::UNIT);
-    ui.label(
-        egui::RichText::new(text)
-            .size(design::SMALL)
-            .color(theme.weak_text),
-    );
 }

@@ -31,38 +31,40 @@ impl App {
 
     pub(super) fn open_file_reference_menu(&mut self, anchor: &Response, input: egui::Id) {
         let mut selected = None;
-        Popup::menu(anchor).align(RectAlign::TOP_START).show(|ui| {
-            ui.set_max_width(340.0);
-            ui.weak("Reference an open file");
-            tiny_ui::scroll::vertical()
-                .max_height(210.0)
-                .show(ui, |ui| {
-                    let mut any = false;
-                    for label in self
-                        .tabs
-                        .iter()
-                        .filter_map(Tab::path)
-                        .filter_map(|p| self.chat_file_label(p))
-                    {
-                        any = true;
-                        let response = ui
-                            .add(egui::Button::new(&label).frame(false).truncate())
-                            .on_hover_text(&label);
-                        publish_button(
-                            ui.ctx(),
-                            &format!("Reference file: {label}"),
-                            response.rect,
-                        );
-                        if response.clicked() {
-                            selected = Some(label);
-                            ui.close();
+        Popup::context_menu(anchor)
+            .align(RectAlign::TOP_START)
+            .show(|ui| {
+                ui.set_max_width(340.0);
+                ui.weak("Reference an open file");
+                tiny_ui::scroll::vertical()
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        let mut any = false;
+                        for label in self
+                            .tabs
+                            .iter()
+                            .filter_map(Tab::path)
+                            .filter_map(|p| self.chat_file_label(p))
+                        {
+                            any = true;
+                            let response = ui
+                                .add(egui::Button::new(&label).frame(false).truncate())
+                                .on_hover_text(&label);
+                            publish_button(
+                                ui.ctx(),
+                                &format!("Reference file: {label}"),
+                                response.rect,
+                            );
+                            if response.clicked() {
+                                selected = Some(label);
+                                ui.close();
+                            }
                         }
-                    }
-                    if !any {
-                        ui.label("Open a workspace file to reference it here.");
-                    }
-                });
-        });
+                        if !any {
+                            ui.label("Open a workspace file to reference it here.");
+                        }
+                    });
+            });
         if let Some(label) = selected {
             let draft = &mut self.agent.acp.draft;
             if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {

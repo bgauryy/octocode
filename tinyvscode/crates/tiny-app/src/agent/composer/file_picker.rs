@@ -1,9 +1,15 @@
 //! `@` at the start of a word: workspace files ranked by the Quick Open matcher, opened or
-//! not. Taking one writes `@path` into the draft; sending resolves it as a file reference.
-use egui::{Context, Id, Response};
+//! not, each with its kind's icon and the typed letters marked. Taking one writes `@path`
+//! into the draft; sending resolves it as a file reference.
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
 
-use super::picker::{self, Row};
-use crate::editor::files::best_matches;
+use egui::{Context, Id, Response, Ui};
+
+use super::picker::{self, Look, Row};
+use crate::editor::files::ranked_matches;
+use crate::shell::overlay::marks;
 
 /// How many ranked files the virtualized list holds.
 const RANKED: usize = 200;
@@ -59,8 +65,52 @@ pub(super) fn set_caret(ctx: &Context, input: Id, index: usize) {
     ctx.memory_mut(|memory| memory.request_focus(input));
 }
 
-fn ranked<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
-    best_matches(query, files.iter().map(String::as_str), RANKED)
+/// The best files for one query: where each is in the file list, and its row.
+#[derive(Debug, Default)]
+struct Ranked {
+    found: Vec<usize>,
+    rows: Vec<Row>,
+}
+
+/// Ranks `files` for `query` once; the same query over the same list is not ranked again.
+/// The list is known by its buffer and length: a new list from the walker is a new buffer.
+fn ranked(ctx: &Context, input: Id, files: &[String], query: &str) -> Arc<Ranked> {
+    let key = (query, files.as_ptr().addr(), files.len());
+    picker::cached(ctx, list_id(input), key, || {
+        let matches = ranked_matches(query, files.iter().map(String::as_str), RANKED);
+        let rows = matches
+            .iter()
+            .map(|(_, path)| file_row(query, path))
+            .collect();
+        Ranked {
+            found: matches.into_iter().map(|(index, _)| index).collect(),
+            rows,
+        }
+    })
+}
+
+/// A file's row: its name, its folder dimmed after it, the typed letters marked in each.
+fn file_row(query: &str, path: &str) -> Row {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let name_at = path.len() - name.len();
+    let mut row = Row {
+        icon: Some(tiny_ui::file_icons::file_icon(Path::new(path))),
+        title: name.to_owned(),
+        detail: folder.to_owned(),
+        ..Row::default()
+    };
+    for mark in marks(query, path) {
+        let in_folder = mark.start..mark.end.min(folder.len());
+        if !in_folder.is_empty() {
+            row.detail_marks.push(in_folder);
+        }
+        let in_name: Range<usize> = mark.start.max(name_at)..mark.end;
+        if !in_name.is_empty() {
+            row.marks
+                .push(in_name.start - name_at..in_name.end - name_at);
+        }
+    }
+    row
 }
 
 fn list_id(input: Id) -> Id {
@@ -78,10 +128,13 @@ pub(super) fn keys(ctx: &Context, input: Id, draft: &mut String, files: &[String
     let Some((start, query)) = token(draft, at) else {
         return false;
     };
-    let found = ranked(files, &query);
+    let ranked = ranked(ctx, input, files, &query);
+    let found = &ranked.found;
     let id = list_id(input);
-    if let Some(row) = picker::keys(ctx, id, &query, found.len(), true) {
-        let label = found[row].to_owned();
+    if let Some(label) = picker::keys(ctx, id, &query, found.len(), true)
+        .and_then(|row| files.get(found[row]))
+        .cloned()
+    {
         let caret = insert(draft, start, at, &label);
         set_caret(ctx, input, caret);
     }
@@ -89,7 +142,13 @@ pub(super) fn keys(ctx: &Context, input: Id, draft: &mut String, files: &[String
 }
 
 /// Draws the `@` list. `files` is `None` until the workspace's file list has arrived.
-pub(super) fn show(input: &Response, draft: &mut String, files: Option<&[String]>) {
+pub(super) fn show(
+    ui: &Ui,
+    input: &Response,
+    look: &Look,
+    draft: &mut String,
+    files: Option<&[String]>,
+) {
     let ctx = &input.ctx;
     let at = caret(ctx, input.id, draft);
     let Some((start, query)) = token(draft, at) else {
@@ -98,26 +157,18 @@ pub(super) fn show(input: &Response, draft: &mut String, files: Option<&[String]
     if !input.has_focus() {
         return;
     }
-    let found = files.map(|files| ranked(files, &query)).unwrap_or_default();
-    let rows: Vec<Row> = found
-        .iter()
-        .map(|path| {
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            Row {
-                title: name.to_owned(),
-                detail: dir.to_owned(),
-            }
-        })
-        .collect();
-    let shown = files.is_some().then_some(rows.as_slice());
-    if let Some(row) = picker::show(
-        input,
-        list_id(input.id),
-        &query,
-        shown,
-        "No matching workspace files",
-    ) {
-        let label = found[row].to_owned();
+    let ranked = files.map(|files| ranked(ctx, input.id, files, &query));
+    let list = picker::List {
+        id: list_id(input.id),
+        query: &query,
+        rows: ranked.as_deref().map(|ranked| ranked.rows.as_slice()),
+        empty: "No matching workspace files",
+    };
+    let picked = picker::show(ui, input, look, &list).and_then(|row| {
+        let index = *ranked.as_deref()?.found.get(row)?;
+        files?.get(index).cloned()
+    });
+    if let Some(label) = picked {
         let caret = insert(draft, start, at, &label);
         set_caret(ctx, input.id, caret);
     }
@@ -125,7 +176,7 @@ pub(super) fn show(input: &Response, draft: &mut String, files: Option<&[String]
 
 #[cfg(test)]
 mod tests {
-    use super::{insert, keys, reference, set_caret, token};
+    use super::{file_row, insert, keys, reference, set_caret, token};
     use egui::{Context, Event, Id, Key, Modifiers};
 
     fn press(ctx: &Context, input: Id, draft: &mut String, files: &[String], key: Key) -> bool {
@@ -147,7 +198,13 @@ mod tests {
                 workspace: std::path::Path::new("/fixture"),
                 personal: std::path::Path::new("/fixture-home"),
             };
-            sent = super::super::keys::submit(ui.ctx(), input, draft, Some((&lists, files)));
+            sent = super::super::keys::submit(
+                ui.ctx(),
+                input,
+                draft,
+                Some((&lists, files)),
+                (true, false),
+            ) == super::super::keys::Asked::Send;
         })
         .textures_delta
         .clear();
@@ -191,5 +248,23 @@ mod tests {
         assert_eq!(draft, "see @src/main.rs and more");
         assert_eq!(caret, 17);
         assert_eq!(reference("design notes.md"), "@\"design notes.md\"");
+    }
+
+    #[test]
+    fn a_file_row_marks_the_typed_letters_in_its_name_and_its_folder() {
+        let row = file_row("app", "src/app.rs");
+        assert_eq!((row.title.as_str(), row.detail.as_str()), ("app.rs", "src"));
+        assert_eq!(row.marks, [std::ops::Range { start: 0, end: 3 }]);
+        assert!(row.detail_marks.is_empty(), "the name holds the match");
+        assert_eq!(
+            row.icon,
+            Some(tiny_ui::file_icons::file_icon("a.rs".as_ref()))
+        );
+        // A match across the slash is split between the folder and the name.
+        let row = file_row("c/ma", "src/main.rs");
+        assert_eq!(row.detail_marks, [std::ops::Range { start: 2, end: 3 }]);
+        assert_eq!(row.marks, [std::ops::Range { start: 0, end: 2 }]);
+        let row = file_row("", "README.md");
+        assert!(row.marks.is_empty() && row.detail.is_empty());
     }
 }

@@ -119,6 +119,48 @@ impl WorkspaceRoots {
         confine_in_entry(primary, rel_path, self.is_multi(), raw)
     }
 
+    /// The tool form of an absolute `raw` path inside one of the roots (its path or its real
+    /// path, the deepest match winning): root-relative, `<root name>/…` in a multi-root window.
+    /// `..` components and paths outside every root are refused.
+    pub fn relative_of(&self, raw: &str) -> Result<String> {
+        let path = Path::new(raw);
+        if path.components().any(|c| c == Component::ParentDir) {
+            bail!("{raw} leaves the folder");
+        }
+        let mut best: Option<(&RootEntry, &Path, usize)> = None;
+        for entry in &self.entries {
+            for root in [&entry.path, &entry.real_path] {
+                if let Ok(rest) = path.strip_prefix(root)
+                    && best.is_none_or(|(.., depth)| root.as_os_str().len() > depth)
+                {
+                    best = Some((entry, rest, root.as_os_str().len()));
+                }
+            }
+        }
+        let canonical;
+        if best.is_none() {
+            // `/var/…` for `/private/var/…`: compare the real path of the deepest existing part.
+            canonical = real_form(path);
+            if let Some(real) = canonical.as_deref() {
+                best = self.entries.iter().find_map(|entry| {
+                    let rest = real.strip_prefix(&entry.real_path).ok()?;
+                    Some((entry, rest, entry.real_path.as_os_str().len()))
+                });
+            }
+        }
+        let Some((entry, rest, _)) = best else {
+            bail!("{raw} is outside the open folder; give a path inside it");
+        };
+        let rest = rest.to_string_lossy().replace('\\', "/");
+        Ok(if self.is_multi() {
+            format!("{}/{rest}", entry.name)
+                .trim_end_matches('/')
+                .to_owned()
+        } else {
+            rest
+        })
+    }
+
     /// Formats an absolute `full` path back into its workspace-relative display form.
     pub fn relative_shown(&self, full: &Path) -> Option<String> {
         let multi = self.is_multi();
@@ -151,6 +193,21 @@ impl WorkspaceRoots {
     }
 }
 
+/// `path` with its deepest existing ancestor replaced by that ancestor's real path.
+fn real_form(path: &Path) -> Option<PathBuf> {
+    let mut existing = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            let mut out = real;
+            out.extend(tail.iter().rev());
+            return Some(out);
+        }
+        tail.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
 fn confine_in_entry(
     entry: &RootEntry,
     root_rel: &Path,
@@ -174,4 +231,49 @@ fn confine_in_entry(
         root_rel: root_rel.to_path_buf(),
         full,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_paths_map_to_the_deepest_root_and_name_it_in_a_multi_root_window() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let single = WorkspaceRoots::single(a.path(), Vec::new());
+        let inside = a.path().join("src/lib.rs");
+        assert_eq!(
+            single.relative_of(&inside.to_string_lossy()).unwrap(),
+            "src/lib.rs"
+        );
+        assert_eq!(single.relative_of(&a.path().to_string_lossy()).unwrap(), "");
+        let escape = format!("{}/../x", a.path().display());
+        assert!(
+            single
+                .relative_of(&escape)
+                .unwrap_err()
+                .to_string()
+                .contains("leaves")
+        );
+        let outside = b.path().join("x").to_string_lossy().into_owned();
+        assert!(
+            single
+                .relative_of(&outside)
+                .unwrap_err()
+                .to_string()
+                .contains("outside")
+        );
+        let multi = WorkspaceRoots {
+            entries: vec![
+                RootEntry::new(a.path().to_owned(), "app".into(), false).unwrap(),
+                RootEntry::new(b.path().to_owned(), "lib".into(), false).unwrap(),
+            ],
+            exclude_globs: Vec::new(),
+        };
+        assert_eq!(multi.relative_of(&outside).unwrap(), "lib/x");
+        let resolved = multi
+            .resolve(&multi.relative_of(&outside).unwrap())
+            .unwrap();
+        assert_eq!(resolved.root, b.path());
+    }
 }

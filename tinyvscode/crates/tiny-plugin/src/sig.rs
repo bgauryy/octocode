@@ -75,6 +75,21 @@ pub struct PluginSig {
     pub signature: String,
 }
 
+/// Whether a relative asset is included in the package signature's file set.
+pub(crate) fn covers_asset(path: &Path) -> bool {
+    let mut parts = path.components();
+    let Some(std::path::Component::Normal(first)) = parts.next() else {
+        return false;
+    };
+    let Some(first) = first.to_str() else {
+        return false;
+    };
+    !SKIP_TOP_DIRS.contains(&first)
+        && !SKIP_TOP_FILES.contains(&first)
+        && parts
+            .all(|part| matches!(part, std::path::Component::Normal(name) if name != ".DS_Store"))
+}
+
 /// Computes the deterministic `PACKAGE_SIG_V1` `SHA-256` tree digest over shipped files in `dir`.
 /// Rejects symlinks anywhere inside the package tree.
 pub fn compute_package_digest(dir: &Path) -> Result<([u8; 32], String)> {

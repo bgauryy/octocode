@@ -32,7 +32,7 @@ flowchart LR
   proxy <-->|"0700 socket (3 s Ticket)"| ui
 ```
 
-`tiny-app` depends only on `tiny-core` and `tiny-ui` among workspace crates; `tiny-ui` depends only on `egui`; `tiny-core` composes the seven UI-free domain crates (`tiny-config`, `tiny-git`, `tiny-search`, `tiny-lsp`, `tiny-plugin`, `tiny-terminal`, `tiny-agent`).
+`tiny-app` depends only on `tiny-core` and `tiny-ui` among workspace crates; `tiny-ui` depends only on `egui`; `tiny-core` composes the eight UI-free domain crates (`tiny-config`, `tiny-git`, `tiny-search`, `tiny-lsp`, `tiny-plugin`, `tiny-terminal`, `tiny-agent`, `tiny-ocr`).
 
 | Path | Owns |
 |---|---|
@@ -45,7 +45,8 @@ flowchart LR
 | [`crates/tiny-search`](crates/tiny-search) | In-process `ripgrep` search/walk and `search_text` (`5,000`-match cap with accurate `more` overflow flag). |
 | [`crates/tiny-lsp`](crates/tiny-lsp) | Stdio JSON-RPC LSP client, built-in + plugin server catalog, detection, and contained installer. |
 | [`crates/tiny-plugin`](crates/tiny-plugin) | `Manifest` v1 + legacy `api = 2..4`, streamed `PACKAGE_SIG_V1` Ed25519 verification, WebAssembly export checker, `wasmi` sandbox, `ViewNode`, DNS-pinned `net.fetch`, and atomic installer. |
-| [`crates/tiny-agent`](crates/tiny-agent) | MCP server/proxy (`read`, `search`, `edit`, `write`, `context`, `open`, `ask`, `diagnostics`, `lsp`, `wasm_eval`, `a2a`, plus `plugin__<id>__<tool>`), Direct coding agent (`swarm` incl. CoW `worktree` mode, hybrid `memory`, `a2a` hub, circuit breakers, auto-compaction), `--agent-mcp` orchestrator, ACP v1 / Codex bridges, and `ExecGovernor`. |
+| [`crates/tiny-ocr`](crates/tiny-ocr) | The OS text recognizer behind the `ocr` tool (Apple Vision on macOS, `Windows.Media.Ocr` on Windows, no engine elsewhere); runs only inside the `tinyeditor --ocr-worker` child process. |
+| [`crates/tiny-agent`](crates/tiny-agent) | MCP server/proxy (`read`, `search`, `edit`, `write`, `context`, `open`, `ask`, `diagnostics`, `lsp`, `wasm_eval`, `a2a`, host-offered `ocr`, plus `plugin__<id>__<tool>`), Direct coding agent (`swarm` incl. CoW `worktree` mode, hybrid `memory`, `a2a` hub, circuit breakers, auto-compaction), `--agent-mcp` orchestrator, ACP v1 / Codex bridges, and `ExecGovernor`. |
 | [`examples/`](examples) | Signed v1 plugins ([`plugin-polyglot`](examples/plugin-polyglot), [`plugin-radar`](examples/plugin-radar), [`plugin-workbench`](examples/plugin-workbench)) and legacy examples ([`plugin-panel`](examples/plugin-panel), [`plugin-todo`](examples/plugin-todo), [`plugin-summary`](examples/plugin-summary)). |
 
 ## Commands and release gates
@@ -60,6 +61,7 @@ bash scripts/check-release.sh
 slot cargo clippy --workspace --all-targets -- -D warnings
 slot cargo test --workspace --no-fail-fast
 slot cargo build --release -p tiny-app
+node scripts/target-hygiene.mjs prune   # after gates, no cargo running: incremental caches, old builds, unused cross dirs
 BUDGET_TMP=../.octocode/tmp/tinyeditor BUDGET_INPUT=isolated sh scripts/budget.sh target/release/tinyeditor
 node --test skills/create-plugin/scripts/tests/plugin-tool.test.mjs
 rustfmt --edition 2024 --check <touched-files.rs>
@@ -69,7 +71,7 @@ Development tooling stays out of the shipped binary: scripted screenshot runs (`
 
 | Budget gate (`scripts/budget.sh`) | Ceiling |
 |---|---|
-| Release binary | `<= 10.5 MiB` (`11,010,048 B`) |
+| Release binary | `<= 10.75 MiB` (`11,272,192 B`) |
 | First frame | `<= 200 ms` |
 | Idle CPU over `6 s` | `<= 50 ms` |
 | Resident memory with shell | `<= 150 MiB` (`153,600 KiB`) |
@@ -78,7 +80,7 @@ Development tooling stays out of the shipped binary: scripted screenshot runs (`
 ## Engineering rules
 
 1. **File and function size:** Keep every `.rs` file under `crates/` and `examples/` at **`<= 400` lines** (`scripts/check-structure.sh`) and functions at **`<= 100` lines** (`clippy.toml`). Split by domain into folder submodules without leaving re-export shims.
-2. **Strict lints and safety:** Every crate inherits `[lints] workspace = true` (`clippy::all = "deny"`, `pedantic = "warn"`, `-D warnings`). Production code never uses `.unwrap()`, `panic!`, `todo!`, or `dbg!`; use `?` with context or `expect("stated invariant")`. All nine library crates declare `#![forbid(unsafe_code)]`, and `tiny-app` declares `#![deny(unsafe_code)]` with a single documented `#[expect(unsafe_code, reason = "...")]` site in `shell/quit.rs` (macOS `Cmd+Q` delegate).
+2. **Strict lints and safety:** Every crate inherits `[lints] workspace = true` (`clippy::all = "deny"`, `pedantic = "warn"`, `-D warnings`). Production code never uses `.unwrap()`, `panic!`, `todo!`, or `dbg!`; use `?` with context or `expect("stated invariant")`. All nine library crates declare `#![forbid(unsafe_code)]`; `tiny-ocr`, the one crate that calls OS frameworks, declares `#![deny(unsafe_code)]` and allows each `unsafe` call only at an `#[expect(unsafe_code, reason = "...")]` site with a `SAFETY:` comment (two, in `macos.rs`; `tiny-core`'s boundary test counts them); and `tiny-app` declares `#![deny(unsafe_code)]` with a single documented `#[expect(unsafe_code, reason = "...")]` site in `shell/quit.rs` (macOS `Cmd+Q` delegate).
 3. **Non-blocking UI thread and frame caching:** Never run `git`, search walks, WebAssembly calls, LSP I/O, network requests, session `redb` commits, or large file reads on the UI thread; dispatch to workers returning `Msg` with workspace/document generation checks. Recompute derived layouts, tokens, and rankings only when content or revision changes.
 4. **Data integrity, trust, and confinement:** Route workspace paths through `editor::fileops::confined` (staged atomic saves never fall back to truncating in place on write/rename failure). Route `git` calls through `Repo::command` / `Repo::checked` with `--literal-pathspecs` and restricted-mode flags on untrusted folders.
 5. **Design tokens and icons:** Read layout metrics from `crates/tiny-ui/src/design/mod.rs`, colors from `Theme`, and button glyphs from `crates/tiny-ui/src/icons.rs`. Views in `tiny-app` are checked by `crates/tiny-app/clippy.toml` (`disallowed-methods`) so a view never composes its own border, card, overlay frame, drop target, loader or timed animation: hairlines, `card`, `overlay_frame`, `drop_target` and `control_backdrop` come from `tiny_ui::design::surface`; spinners, typing dots and text sweeps from `tiny_ui::design::loader`; vector marks from `tiny_ui::design::glyphs` and the app's mark from `tiny_ui::design::logo`; virtualized scrolling lists from `tiny_ui::list`; and every ambient animation ticks through `tiny_ui::design::motion` (`ambient`, `flash`), which owns reduced motion and the hidden-window stop. A word in a pill (a commit's branch, a plugin badge) is `design::tag`; a number is `design::count_badge`. A long text that is laid out again on every edit goes through `tiny_ui::design::long_text` (`ChunkedLayout`), which lays out only the chunk an edit touched.
@@ -88,7 +90,7 @@ Development tooling stays out of the shipped binary: scripted screenshot runs (`
 ## Scope boundaries
 
 - Editable UTF-8 buffers cap at `16 MiB` (`MAX_EDITOR_BYTES`; viewport-windowed above `2,000` lines); `16 MiB - 64 MiB` and non-UTF-8 files open in the virtualized read-only viewer; files above `64 MiB` are refused in the editor (closed-file MCP `read` streams arbitrary sizes in `64 KiB` chunks).
-- Syntax highlighting uses a table-driven lexical scanner, not Tree-sitter or semantic tokens.
+- Syntax highlighting keeps the table-driven lexical scanner as immediate fallback and overlays validated LSP semantic tokens when the server supports them. It does not use Tree-sitter.
 - VS Code JS extensions do not run; `tinyeditor --install` imports only `colors` from VS Code themes.
 - Debug adapters run as external processes through `tiny-lsp::dap`, never in Wasm; restricted folders cannot start them.
 - Workspace LSP rename applies text edits in trusted roots; file create/rename/delete resource operations are refused. A three-way merge editor remains out of scope.

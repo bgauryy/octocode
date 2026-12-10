@@ -146,6 +146,10 @@ impl Listing {
             };
             if self.ids.insert(id.to_owned()) {
                 self.rows.push(SessionSummary {
+                    plan_progress: item["_meta"]["tinyeditor/planProgress"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                     id: id.into(),
                     title: item["title"]
                         .as_str()
@@ -233,6 +237,7 @@ mod tests {
         let mut shared = Shared {
             stdin: None,
             next_id: 1,
+            prompt_capabilities: super::super::negotiation::PromptCapabilities::default(),
             pending: std::collections::HashMap::new(),
             permissions: std::collections::HashMap::new(),
             next_perm: 0,

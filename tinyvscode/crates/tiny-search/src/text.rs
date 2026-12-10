@@ -19,7 +19,7 @@ pub fn search_text(path: &Path, text: &str, query: &Query) -> Result<Vec<Match>>
 /// Searches text held in memory and reports `(matches_up_to_MAX_MATCHES, truncated_beyond_cap)`
 /// so callers never claim completeness when matches exceed [`MAX_MATCHES`].
 pub fn search_text_bounded(path: &Path, text: &str, query: &Query) -> Result<(Vec<Match>, bool)> {
-    if query.text.is_empty() {
+    if query.text.is_empty() || !crate::walk::path_matches(path, &query.exclude_globs)? {
         return Ok((Vec::new(), false));
     }
     let matcher = matcher(query)?;

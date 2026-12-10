@@ -32,8 +32,14 @@ pub(crate) fn build_folder_terminals(tabs: &[TermTab], active: usize) -> FolderT
     }
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "report shutdown persistence failures when the UI is gone"
+)]
 pub(crate) fn persist_terminal_snapshots(tabs: &[TermTab], store: &Store) {
-    save_scrollback_texts(scrollback_texts(tabs), store);
+    if let Err(error) = save_scrollback_texts(scrollback_texts(tabs), store) {
+        eprintln!("terminal snapshot: {error:#}");
+    }
 }
 
 /// Each terminal's cold scrollback as text, by the id its snapshot is stored under. This is
@@ -51,14 +57,18 @@ pub(crate) fn scrollback_texts(tabs: &[TermTab]) -> Vec<(u64, String)> {
 }
 
 /// Compresses and commits what [`scrollback_texts`] took: one store write per terminal.
-pub(crate) fn save_scrollback_texts(texts: Vec<(u64, String)>, store: &Store) {
+pub(crate) fn save_scrollback_texts(
+    texts: Vec<(u64, String)>,
+    store: &Store,
+) -> anyhow::Result<()> {
     for (id, text) in texts {
         if let Some(bytes) =
             crate::terminal::daemon::encode_cold_snapshot(&text, TERMINAL_SNAPSHOT_BYTES)
         {
-            let _ = store.save_terminal_snapshot(id, &bytes);
+            store.save_terminal_snapshot(id, &bytes)?;
         }
     }
+    Ok(())
 }
 
 /// One shell of the terminal panel.
@@ -91,6 +101,32 @@ pub enum TerminalDo {
 }
 
 impl App {
+    pub(crate) fn restart_terminal(&mut self, index: usize) {
+        if self.restricted {
+            return;
+        }
+        let Some(tab) = self.terminals.get(index) else {
+            return;
+        };
+        if !tab.terminal.disconnected() {
+            return;
+        }
+        let cwd = tab.terminal.cwd().to_owned();
+        let title = tab.custom_title.clone();
+        let group = tab.group_id;
+        let history = tab.terminal.export_scrollback_text(COLD_SCROLLBACK_LINES);
+        self.terminals.remove(index);
+        self.new_terminal_persistent(
+            &cwd,
+            title,
+            None,
+            None,
+            Some(group),
+            Some(index),
+            Some(&history),
+        );
+    }
+
     pub(super) fn current_folder_terminals(&self) -> FolderTerminals {
         build_folder_terminals(&self.terminals, self.active_terminal)
     }

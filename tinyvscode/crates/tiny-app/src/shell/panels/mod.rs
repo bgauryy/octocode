@@ -6,7 +6,7 @@
 //! Problems), `terminal` and `terminal_list` (the terminal panel), `tabs` and `editor_area`
 //! (the editor area), `dialogs`, and `glyphs` (painted icons).
 
-use eframe::egui::{self, Frame, RichText, Sense, Ui, Vec2};
+use eframe::egui::{self, Frame, Sense, Ui, Vec2};
 
 use crate::app::{Action, App};
 use tiny_ui::design;
@@ -59,14 +59,8 @@ fn with_shortcut(ctx: &egui::Context, text: &str, command: &str) -> String {
     }
 }
 
-/// A small heading in capitals, as the side bar sections use.
-pub(crate) fn heading(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(design::SMALL)
-            .color(ui.visuals().weak_text_color()),
-    );
-}
+pub(crate) use tiny_ui::design::panel::heading;
+use tiny_ui::design::panel::note;
 
 /// Interactive section header row for a multi-root folder inside the Files view.
 pub(super) fn heading_row(ui: &mut Ui, text: &str) -> egui::Response {
@@ -119,18 +113,6 @@ fn status_item(ui: &mut Ui, text: &str, color: egui::Color32, tooltip: &str) -> 
     }
 }
 
-/// A line of secondary text that wraps, for empty views and explanations.
-fn note(ui: &mut Ui, text: &str) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(text)
-                .size(design::SMALL)
-                .color(ui.visuals().weak_text_color()),
-        )
-        .wrap(),
-    );
-}
-
 impl App {
     pub(crate) fn panels(&mut self, ui: &mut Ui) {
         crate::shell::dnd::begin_frame(ui.ctx());
@@ -146,7 +128,7 @@ impl App {
         // this frame's caret and text without asking for a second frame.
         let status_rect = egui::Panel::bottom("status-bar")
             .resizable(false)
-            .exact_size(design::ROW)
+            .exact_size(design::STATUS_HEIGHT)
             .frame(Frame::NONE.fill(panel))
             .show(ui, |ui| ui.max_rect())
             .inner;
@@ -162,13 +144,16 @@ impl App {
             .show(ui, |ui| {
                 // The design gallery is a development page: the shipped build leaves it out.
                 #[cfg(any(test, feature = "scripted"))]
-                if crate::shell::smoke::gallery_requested() {
-                    return design::gallery::show(ui, &self.theme);
+                if crate::agent::design_lab::is_open(ui.ctx()) {
+                    return self.draw_chat_design_lab(ui);
                 }
                 self.central(ui);
             });
         self.finish_dnd_frame(ui);
-        let mut status = ui.new_child(egui::UiBuilder::new().max_rect(status_rect));
+        let mut status = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(status_rect.shrink2(egui::vec2(f32::from(design::PAD), design::UNIT))),
+        );
         self.status_bar(&mut status);
         if self.breadcrumb_key() != breadcrumb_before {
             ui.ctx().request_repaint();

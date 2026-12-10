@@ -22,10 +22,10 @@ struct SlotKey {
 }
 
 #[derive(Clone)]
-pub(super) struct SavePayload {
+pub(in crate::app) struct SavePayload {
     pub spec: WorkspaceSpec,
     pub root: PathBuf,
-    pub session: Session,
+    pub session: Option<Session>,
     pub terms: Option<FolderTerminals>,
 }
 
@@ -34,11 +34,11 @@ struct SlotState {
     committed_session: Session,
     committed_terms: FolderTerminals,
     in_flight: bool,
-    in_flight_target: Option<(Session, Option<FolderTerminals>)>,
+    in_flight_target: Option<(Option<Session>, Option<FolderTerminals>)>,
     pending: Option<SavePayload>,
 }
 
-pub(super) struct WorkspaceSlot {
+pub(in crate::app) struct WorkspaceSlot {
     state: Mutex<SlotState>,
     idle: Condvar,
 }
@@ -52,9 +52,11 @@ static SLOTS: OnceLock<Mutex<Vec<SlotEntry>>> = OnceLock::new();
 fn prune_idle_slots(entries: &mut Vec<SlotEntry>) {
     while entries.len() >= MAX_WORKSPACE_SLOTS {
         let Some(victim) = entries.iter().position(|(_, slot)| {
-            slot.state
-                .try_lock()
-                .is_ok_and(|st| !st.in_flight && st.pending.is_none())
+            Arc::strong_count(slot) == 1
+                && slot
+                    .state
+                    .try_lock()
+                    .is_ok_and(|st| !st.in_flight && st.pending.is_none())
         }) else {
             break;
         };
@@ -62,7 +64,7 @@ fn prune_idle_slots(entries: &mut Vec<SlotEntry>) {
     }
 }
 
-pub(super) fn slot_for(
+pub(in crate::app) fn slot_for(
     home: &Path,
     spec: &WorkspaceSpec,
     seed_session: &Session,
@@ -114,13 +116,34 @@ pub(super) fn slot_for(
 }
 
 impl WorkspaceSlot {
+    pub(in crate::app) fn wait_idle(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while state.in_flight {
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
     /// Queues `payload` if it differs from the last committed (or already queued) snapshot.
     /// Returns `true` when the caller should spawn the single background drain loop for this slot.
-    pub(super) fn enqueue(&self, payload: SavePayload) -> bool {
+    pub(in crate::app) fn enqueue(&self, mut payload: SavePayload) -> bool {
         let mut st = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pending) = &st.pending {
+            if payload.session.is_none() {
+                payload.session.clone_from(&pending.session);
+            }
+            if payload.terms.is_none() {
+                payload.terms.clone_from(&pending.terms);
+            }
+        }
         if let Some(pending) = &st.pending
             && pending.session == payload.session
             && pending.terms == payload.terms
@@ -134,7 +157,10 @@ impl WorkspaceSlot {
         {
             return false;
         }
-        let sess_same = payload.session == st.committed_session;
+        let sess_same = payload
+            .session
+            .as_ref()
+            .is_none_or(|s| *s == st.committed_session);
         let terms_same = payload
             .terms
             .as_ref()
@@ -153,7 +179,7 @@ impl WorkspaceSlot {
 
     /// Drains queued snapshots in strict order using `commit_fn`, advancing `committed_*` only
     /// when `commit_fn` succeeds.
-    pub(super) fn drain_with<F>(&self, mut commit_fn: F) -> Result<()>
+    pub(in crate::app) fn drain_with<F>(&self, mut commit_fn: F) -> Result<()>
     where
         F: FnMut(&SavePayload, bool, bool) -> Result<()>,
     {
@@ -170,7 +196,10 @@ impl WorkspaceSlot {
                     self.idle.notify_all();
                     return last_res;
                 };
-                let write_sess = job.session != st.committed_session;
+                let write_sess = job
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| *s != st.committed_session);
                 let write_terms = job
                     .terms
                     .as_ref()
@@ -189,8 +218,10 @@ impl WorkspaceSlot {
             st.in_flight_target = None;
             match res {
                 Ok(()) => {
-                    if write_sess {
-                        st.committed_session = job.session;
+                    if let Some(session) = job.session
+                        && write_sess
+                    {
+                        st.committed_session = session;
                     }
                     if let Some(ft) = job.terms
                         && write_terms
@@ -206,60 +237,116 @@ impl WorkspaceSlot {
         }
     }
 
-    /// Waits for any in-flight background commit to finish, discards superseded pending work,
-    /// and commits `final_payload` synchronously.
-    pub(super) fn flush_sync_with<F>(&self, final_payload: SavePayload, commit_fn: F) -> Result<()>
+    /// Waits for prior queued writes, commits the supplied fields, then drains work
+    /// queued during that commit. A terminal-only flush never replaces editor state.
+    pub(in crate::app) fn flush_sync_with<F>(
+        &self,
+        final_payload: SavePayload,
+        mut commit_fn: F,
+    ) -> Result<()>
     where
-        F: FnOnce(&SavePayload, bool) -> Result<()>,
+        F: FnMut(&SavePayload, bool, bool) -> Result<()>,
     {
         let write_sess = {
             let mut st = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.pending = None;
             while st.in_flight {
                 st = self
                     .idle
                     .wait(st)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
-            st.pending = None;
             st.in_flight = true;
-            final_payload.session != st.committed_session
+            final_payload
+                .session
+                .as_ref()
+                .is_some_and(|s| *s != st.committed_session)
         };
-        let res = commit_fn(&final_payload, write_sess);
-        let mut st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.in_flight = false;
-        if res.is_ok() {
-            st.committed_session = final_payload.session;
-            if let Some(ft) = final_payload.terms {
-                st.committed_terms = ft;
+        let res = commit_fn(&final_payload, write_sess, final_payload.terms.is_some());
+        let more = {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if res.is_ok() {
+                if let Some(session) = final_payload.session {
+                    st.committed_session = session;
+                }
+                if let Some(ft) = final_payload.terms {
+                    st.committed_terms = ft;
+                }
             }
+            let more = st.pending.is_some();
+            if !more {
+                st.in_flight = false;
+                self.idle.notify_all();
+            }
+            more
+        };
+        if more {
+            self.drain_with(commit_fn)?;
         }
-        self.idle.notify_all();
         res
     }
 }
 
-pub(super) fn persist_to_store(
+/// A closed workspace no longer needs the coordinator's committed draft allocations.
+/// Queued writes keep their slot until they have acknowledged completion.
+pub(in crate::app) fn release_closed(home: &Path, spec: &WorkspaceSpec) {
+    let Some(slots) = SLOTS.get() else {
+        return;
+    };
+    let mut slots = slots
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    slots.retain(|(key, slot)| {
+        if key.home != home || key.spec != *spec {
+            return true;
+        }
+        let state = slot
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.in_flight || state.pending.is_some()
+    });
+}
+
+pub(in crate::app) fn persist_to_store(
+    slot: &WorkspaceSlot,
     store: &Store,
     job: &SavePayload,
     write_sess: bool,
     write_terms: bool,
 ) -> Result<()> {
-    if write_sess {
-        store.save_workspace_session(&job.spec, &job.session)?;
-    }
-    if write_terms && let Some(ft) = &job.terms {
-        store.save_folder_terminals(&job.root, ft)?;
-    }
-    Ok(())
+    anyhow::ensure!(
+        job.spec.primary_root() == Some(job.root.as_path()),
+        "workspace checkpoint root changed"
+    );
+    let (expected_session, expected_terms) = {
+        let state = slot
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            state.committed_session.clone(),
+            state.committed_terms.clone(),
+        )
+    };
+    store.compare_workspace_state(
+        &job.spec,
+        write_sess.then_some(&expected_session),
+        write_terms.then_some(&expected_terms),
+        job.session.as_ref().filter(|_| write_sess),
+        job.terms.as_ref().filter(|_| write_terms),
+    )
 }
 
 #[cfg(test)]
 #[path = "writer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "writer_partial_tests.rs"]
+mod partial_tests;

@@ -25,7 +25,7 @@ fn public_fields(call: &ToolCall<'_>) -> Vec<(String, Value)> {
     let args = &call.args;
     let mut out = Vec::new();
     let fields: &[&str] = match call.name {
-        "read" | "edit" | "write" | "open" | "search" | "diagnostics" | "lsp" => {
+        "read" | "edit" | "write" | "open" | "search" | "ocr" | "diagnostics" | "lsp" => {
             &["path", "action", "severity"]
         }
         "activate_skill" | "read_skill_file" => &["id", "path"],
@@ -40,6 +40,26 @@ fn public_fields(call: &ToolCall<'_>) -> Vec<(String, Value)> {
     for key in fields {
         if let Some(text) = label(&args[key]) {
             out.push(((*key).to_owned(), json!(text)));
+        }
+    }
+    if call.name == "bash"
+        && let Some(command) = label(&args["command"])
+    {
+        out.push(("command".to_owned(), json!(super::redact::command(command))));
+    }
+    if (call.name == "mcp" && args["type"] == "call")
+        && let Some(arguments) = args.get("arguments")
+    {
+        out.push(("arguments".to_owned(), super::redact::arguments(arguments)));
+    }
+    if call.name.starts_with("mcp__") || call.name.starts_with("plugin__") {
+        for (key, value) in args.as_object().into_iter().flatten() {
+            let shown = if super::redact::secret_name(key) {
+                json!("[redacted]")
+            } else {
+                super::redact::arguments(value)
+            };
+            out.push((key.clone(), shown));
         }
     }
     if call.name == "swarm"
@@ -64,7 +84,6 @@ fn public_fields(call: &ToolCall<'_>) -> Vec<(String, Value)> {
     let sizes: &[&str] = match call.name {
         "edit" => &["oldText", "newText"],
         "write" => &["content"],
-        "bash" => &["command"],
         "search" => &["text"],
         "codemod" => &["source", "wasmBase64"],
         "compact" => &["summary"],
@@ -158,6 +177,30 @@ pub(super) fn skill(call: &ToolCall<'_>, value: &Value) -> Option<Value> {
 
 pub(super) fn structured(call: &ToolCall<'_>, value: &Value) -> Option<Value> {
     match call.name {
+        "ocr" => {
+            let rows = value["content"].as_array()?;
+            let head: Value = serde_json::from_str(rows.first()?["text"].as_str()?).ok()?;
+            let wrapped = rows.get(1)?["text"].as_str()?;
+            let start = wrapped.find('\n')? + 1;
+            let end = wrapped.find("</untrusted_content>")?;
+            let recognized: Value = serde_json::from_str(wrapped[start..end].trim()).ok()?;
+            let mut text = format!(
+                "Engine: {} · languages: {}\nLines {}–{} of {}\n",
+                head["engine"].as_str()?,
+                head["languages"],
+                head["offset"].as_u64()? + 1,
+                head["offset"].as_u64()? + head["lines"].as_u64()?,
+                head["totalLines"]
+            );
+            for line in recognized["lines"].as_array()? {
+                text.push_str(line["text"].as_str()?);
+                text.push('\n');
+            }
+            if head.get("nextOffset").is_some() {
+                text.push_str("More lines available; continue with the returned snapshot.\n");
+            }
+            Some(content(&text))
+        }
         "bash" => {
             let output = value["output"].as_str()?;
             let mut sections = Vec::new();
@@ -212,128 +255,5 @@ pub(super) fn structured(call: &ToolCall<'_>, value: &Value) -> Option<Value> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::{ToolCall, finished, tool};
-    use serde_json::json;
-
-    #[test]
-    fn public_receipts_exclude_private_arguments_and_skill_bytes() {
-        for (name, args) in [
-            ("write", json!({"path":"a.rs","content":"secret"})),
-            (
-                "edit",
-                json!({"path":"b.rs","oldText":"secret","newText":"new secret"}),
-            ),
-            ("bash", json!({"command":"export TOKEN=secret"})),
-            ("codemod", json!({"runtime":"python","source":"secret"})),
-            ("mcp__some_tool", json!({"apiKey":"secret"})),
-        ] {
-            let call = ToolCall {
-                id: "c",
-                name,
-                args,
-            };
-            let receipt = tool(&call, "pending");
-            assert!(receipt["_meta"][crate::acp::PUBLIC_TOOL_REQUEST].is_string());
-            assert!(receipt["rawInput"].is_object());
-            assert!(!receipt.to_string().contains("secret"));
-            let denied = finished(
-                &call,
-                &Err(anyhow::anyhow!("The user denied this tool call")),
-                true,
-                None,
-            );
-            assert_eq!(denied["status"], "failed");
-            assert!(!denied.to_string().contains("secret"));
-        }
-        let digest = "a".repeat(64);
-        let call = ToolCall {
-            id: "c",
-            name: "activate_skill",
-            args: json!({"id":"workspace/qa"}),
-        };
-        let result = Ok(
-            json!({"content":[{"type":"text","text":json!({"id":"workspace/qa","path":"skills/qa/SKILL.md","sha256":digest,"instructions":"secret body"}).to_string()}]}),
-        );
-        let got = finished(&call, &result, false, None).to_string();
-        assert!(got.contains(&digest) && got.contains("skills/qa/SKILL.md"));
-        assert!(!got.contains("secret"));
-        let remote = ToolCall {
-            id: "c",
-            name: "skl__sample",
-            args: json!({"uri":"https://user:pass@example.test/skills/a/SKILL.md?token=secret#private"}),
-        };
-        let public=finished(&remote,&Ok(json!({"uri":remote.args["uri"],"untrustedContent":"private body","revision":format!("sha256:{digest}")})),false,None).to_string();
-        assert!(public.contains("example.test/skills/a/SKILL.md") && public.contains(&digest));
-        for private in ["secret", "user:pass", "private"] {
-            assert!(!public.contains(private));
-        }
-    }
-
-    #[test]
-    fn failed_terminal_retains_display_output_and_exit_status() {
-        let call = ToolCall {
-            id: "c",
-            name: "bash",
-            args: json!({"command":"false"}),
-        };
-        let event = finished(
-            &call,
-            &Ok(
-                json!({"isError":true,"exitStatus":{"exitCode":3},"output":"fixture error","truncated":true}),
-            ),
-            true,
-            None,
-        );
-        assert_eq!(event["status"], "failed");
-        let public = event["content"][0]["content"]["text"].as_str().unwrap();
-        assert!(
-            public.contains("Exit code 3")
-                && public.contains("truncated")
-                && public.contains("fixture error")
-        );
-    }
-
-    #[test]
-    fn async_bash_receipts_report_running_and_stopped_without_unavailable_status() {
-        let poll_call = ToolCall {
-            id: "p1",
-            name: "bash",
-            args: json!({"action":"poll","terminalId":"term-7","waitMs":2500}),
-        };
-        let pending = tool(&poll_call, "pending");
-        let req_text = pending["_meta"][crate::acp::PUBLIC_TOOL_REQUEST]
-            .as_str()
-            .unwrap();
-        assert!(req_text.contains("action  poll"));
-        assert!(req_text.contains("terminalId  term-7"));
-        assert!(req_text.contains("waitMs  2500"));
-
-        let running_ev = finished(
-            &poll_call,
-            &Ok(json!({"terminalId":"term-7","status":"running","output":"building..."})),
-            true,
-            None,
-        );
-        let running_txt = running_ev["content"][0]["content"]["text"]
-            .as_str()
-            .unwrap();
-        assert!(running_txt.contains("Running (term-7)"));
-        assert!(running_txt.contains("building..."));
-        assert!(!running_txt.contains("unavailable"));
-
-        let kill_call = ToolCall {
-            id: "k1",
-            name: "bash",
-            args: json!({"action":"kill","terminalId":"term-7"}),
-        };
-        let killed_ev = finished(
-            &kill_call,
-            &Ok(json!({"terminalId":"term-7","status":"killed","output":""})),
-            true,
-            None,
-        );
-        let killed_txt = killed_ev["content"][0]["content"]["text"].as_str().unwrap();
-        assert_eq!(killed_txt, "Stopped (term-7)");
-    }
-}
+#[path = "receipts_tests.rs"]
+mod tests;

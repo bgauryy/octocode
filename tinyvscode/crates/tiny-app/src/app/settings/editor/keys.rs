@@ -54,6 +54,15 @@ impl App {
         }
     }
 
+    /// The title of the page Settings shows, for tests that open it.
+    #[cfg(test)]
+    pub(crate) fn settings_section(&self) -> Option<&'static str> {
+        match self.tabs.get(self.active_tab) {
+            Some(Tab::Settings(editor)) => Some(editor.section.name()),
+            _ => None,
+        }
+    }
+
     /// The shortcuts the enabled plugins declare, for the page.
     pub(super) fn plugin_key_rows(&self) -> Vec<PluginKey> {
         let mut rows = Vec::new();
@@ -153,6 +162,14 @@ impl KeysView {
             }
         });
         builtin.chain(plugins).collect()
+    }
+
+    /// Starts changing the command `id`, with the list narrowed to it, as a click on its
+    /// row after a search does.
+    #[cfg(test)]
+    pub(super) fn record(&mut self, id: &str) {
+        id.clone_into(&mut self.filter);
+        self.recording = Some(id.to_owned());
     }
 
     fn stop(&mut self) {
@@ -262,29 +279,30 @@ impl KeysView {
         // What the keys pressed would do, on its own line so it is never cut off.
         design::padded(ui, |ui| layout::note(ui, &text));
         ui.add_space(design::UNIT);
-        ui.horizontal(|ui| {
+        // Wrapped, so a narrow pane keeps every choice inside it.
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(f32::from(design::PAD));
             let title = &entry.title;
-            if ui.add_enabled(allowed, egui::Button::new("Save")).clicked() {
-                change = self.save(keymap, entry);
-            }
+            let on_accent = tiny_ui::theme::readable_on(ui.visuals().hyperlink_color);
             if ui
-                .add_enabled(entry.changed, egui::Button::new("Reset to Default"))
+                .add_enabled(allowed, |ui: &mut Ui| {
+                    design::primary_button(ui, "Save", on_accent, 0.0)
+                })
                 .clicked()
             {
+                change = self.save(keymap, entry);
+            }
+            if layout::button_if(ui, entry.changed, "Reset to Default").clicked() {
                 let saved = format!("{title} has its default shortcut again");
                 change = Some(Change::Shortcut(entry.id.clone(), None, saved));
             }
-            if ui
-                .add_enabled(!label.is_empty(), egui::Button::new("Remove Shortcut"))
-                .clicked()
-            {
+            if layout::button_if(ui, !label.is_empty(), "Remove Shortcut").clicked() {
                 // A command with no default needs no entry to have no shortcut.
                 let chord = entry.has_default.then(|| "none".to_owned());
                 let saved = format!("{title} has no shortcut");
                 change = Some(Change::Shortcut(entry.id.clone(), chord, saved));
             }
-            if ui.button("Cancel").clicked() || change.is_some() {
+            if design::button(ui, "Cancel").clicked() || change.is_some() {
                 self.stop();
             }
         });

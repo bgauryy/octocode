@@ -14,6 +14,7 @@ fn a_partial_round_survives_restart_and_finishes_in_place_after_other_events() {
         external: vec![],
         permissions: std::sync::Arc::default(),
         cache_policy: crate::direct::CachePolicy::Short,
+        last_request: None,
         history: vec![Message::User("Apply changes".into())],
         pending: Some(super::super::Pending {
             id: json!(1),
@@ -75,6 +76,7 @@ fn failed_commit_preserves_history_and_other_chats_can_finish() {
         external: vec![],
         permissions: std::sync::Arc::default(),
         cache_policy: crate::direct::CachePolicy::Short,
+        last_request: None,
     };
     assert!(
         session
@@ -140,6 +142,7 @@ fn a_failed_turn_is_closed_in_the_journal_with_a_visible_reason() {
         external: vec![],
         permissions: std::sync::Arc::default(),
         cache_policy: crate::direct::CachePolicy::Short,
+        last_request: None,
     };
     journal
         .write(key, &session.cwd, &session.history, true, &session.model)
@@ -170,6 +173,7 @@ fn a_silent_final_reply_after_tools_keeps_no_empty_reply_row() {
         external: vec![],
         permissions: std::sync::Arc::default(),
         cache_policy: crate::direct::CachePolicy::Short,
+        last_request: None,
     };
     journal
         .write(key, &session.cwd, &session.history, true, &session.model)

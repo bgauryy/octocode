@@ -16,6 +16,11 @@ pub struct PersonalSettings {
     pub(super) home: PathBuf,
     revision: Option<String>,
     pub pi_source_error: Option<String>,
+    /// What the linked Pi file added, refreshed with every load and write.
+    pub pi_source: super::PiSourceStatus,
+    /// What tinyeditor's own `models.json` added, and why it could not.
+    pub catalog: super::PiSourceStatus,
+    pub catalog_error: Option<String>,
 }
 
 impl PersonalSettings {
@@ -26,9 +31,11 @@ impl PersonalSettings {
 
     pub(super) fn load_with_key(home: &Path, id: Option<&str>) -> Result<(Self, Option<String>)> {
         let mut settings = Self::load_native(home)?;
-        let linked = super::pi_source::Projection::apply(&mut settings.config, id);
-        settings.pi_source_error = linked.error;
-        Ok((settings, linked.key))
+        let mut linked =
+            super::pi_source::Projection::apply(&mut settings.config, &settings.home, id);
+        let key = linked.key.take();
+        settings.take_links(linked);
+        Ok((settings, key))
     }
 
     pub(super) fn load_native(home: &Path) -> Result<Self> {
@@ -41,6 +48,9 @@ impl PersonalSettings {
         let config = Config::parse(revision.as_deref().unwrap_or_default())?.0;
         Ok(Self {
             pi_source_error: None,
+            pi_source: super::PiSourceStatus::default(),
+            catalog: super::PiSourceStatus::default(),
+            catalog_error: None,
             config,
             home,
             revision,
@@ -188,14 +198,32 @@ impl PersonalSettings {
         change(&mut doc)?;
         let next = doc.to_string();
         let mut config = Config::parse(&next)?.0;
-        let linked = super::pi_source::Projection::apply(&mut config, None);
+        let linked = super::pi_source::Projection::apply(&mut config, &self.home, None);
         self.check_revision()?;
         persist(&self.home, "config.toml", next.as_bytes())?;
-        self.pi_source_error = linked.error;
+        self.take_links(linked);
         self.config = config;
         self.revision = Some(next);
         self.reclaim_credentials();
         Ok(())
+    }
+
+    /// Links the catalogs again over the saved `config.toml`, after a catalog file changed.
+    /// Caller holds the writer lock.
+    pub(super) fn relink(&mut self) -> Result<()> {
+        let mut config = Config::parse(self.revision.as_deref().unwrap_or_default())?.0;
+        let linked = super::pi_source::Projection::apply(&mut config, &self.home, None);
+        self.take_links(linked);
+        self.config = config;
+        self.reclaim_credentials();
+        Ok(())
+    }
+
+    fn take_links(&mut self, linked: super::pi_source::Projection) {
+        self.pi_source_error = linked.error;
+        self.pi_source = linked.status;
+        self.catalog_error = linked.own_error;
+        self.catalog = linked.own;
     }
 }
 
@@ -275,6 +303,9 @@ pub(super) fn set_entry(
             "anthropic_cache_one_hour",
             "max_turn_input_tokens",
             "max_turn_requests",
+            "reasoning",
+            "max_output_tokens",
+            "hooks",
             "mcp_servers",
             "approved_executable",
         ][..],

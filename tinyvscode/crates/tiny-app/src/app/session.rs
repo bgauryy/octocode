@@ -1,6 +1,10 @@
 //! The session: what the window had open, saved and restored.
 
-mod writer;
+mod exit;
+#[cfg(test)]
+mod recovery_tests;
+pub(super) mod writer;
+pub(crate) use exit::ExitCheckpoint;
 
 use std::time::Instant;
 
@@ -38,9 +42,38 @@ impl App {
             | Tab::Settings(_)
             | Tab::Welcome => None,
         };
-        let tabs: Vec<SessionTab> = self.tabs.iter().filter_map(tab).collect();
+        let mut tabs: Vec<SessionTab> = self.tabs.iter().filter_map(tab).collect();
+        for path in self.opening_paths.keys() {
+            let pending =
+                SessionTab::Editor(path.strip_prefix(&self.root).unwrap_or(path).to_owned());
+            if !tabs.contains(&pending) {
+                tabs.push(pending);
+            }
+        }
+
         let active = self.tabs.get(self.active_tab).and_then(tab);
         Session {
+            cli_chats: self.agent.cli_chat.checkpoint(),
+            active_cli: self.agent.cli_chat.active,
+            split_tab: self.ui_state.split_tab,
+            split_ratio: self.ui_state.split_ratio,
+            focused_pane: self.ui_state.focused_pane,
+            editors: self
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    if let Tab::Editor(editor) = tab {
+                        Some((editor.path.clone(), editor.checkpoint(&self.ctx)))
+                    } else {
+                        None
+                    }
+                })
+                .chain(
+                    self.restore_editors
+                        .iter()
+                        .map(|(path, state)| (path.clone(), state.clone())),
+                )
+                .collect(),
             active_tab: active
                 .and_then(|active| tabs.iter().position(|tab| *tab == active))
                 .unwrap_or(0),
@@ -65,6 +98,21 @@ impl App {
 
     /// Brings back what a saved session had open. Shells start only in a trusted folder.
     pub(super) fn restore_session(&mut self, session: Session) {
+        self.ui_state.restore_split = session.split_tab.and_then(|i| session.tabs.get(i).cloned());
+        self.ui_state.split_tab = None;
+        self.ui_state.split_ratio = if session.split_ratio > 0.0 {
+            session.split_ratio.clamp(0.1, 0.9)
+        } else {
+            0.5
+        };
+        self.ui_state.focused_pane = session.focused_pane.min(1);
+        if session.cli_chats.iter().any(|chat| chat.interrupted) {
+            self.notify("A previous CLI turn was interrupted. Its conversation is available; send a message to continue.", true);
+        }
+        self.agent
+            .cli_chat
+            .restore(session.cli_chats, session.active_cli);
+        self.restore_editors = session.editors;
         self.show_sidebar = session.show_sidebar;
         self.split = session.split;
         self.side_view = SideView::from_id(&session.side_view).unwrap_or(self.side_view);
@@ -90,10 +138,11 @@ impl App {
             let saved_terms = self
                 .store
                 .as_ref()
-                .and_then(|s| s.folder_terminals(&self.root).ok().flatten());
+                .and_then(|s| s.workspace_terminals(&self.workspace_spec).ok().flatten());
             if let Some(ft) = saved_terms
                 && !ft.tabs.is_empty()
             {
+                self.saved_folder_terminals = ft.clone();
                 let active_idx = ft.active;
                 for saved in ft.tabs {
                     let cold = self
@@ -133,6 +182,18 @@ impl App {
 
     /// Selects the tab that was active in the saved session, once it exists.
     pub(super) fn activate_restored(&mut self) {
+        if self.opening == 0
+            && let Some(split) = self.ui_state.restore_split.take()
+        {
+            self.ui_state.split_tab = self.tabs.iter().position(|tab| match &split {
+                SessionTab::Editor(path) => {
+                    tab.path().is_some_and(|open| open == self.root.join(path))
+                }
+                SessionTab::Web(url) => matches!(tab, Tab::Web(web) if web.url() == url),
+                SessionTab::Diff { .. } => matches!(tab, Tab::Diff),
+            });
+        }
+
         let found = match &self.restore_active {
             None => return,
             Some(SessionTab::Editor(path)) => {
@@ -170,6 +231,9 @@ impl App {
     )]
     pub(super) fn save_session(&mut self, wait: bool) {
         self.session_checked = Instant::now();
+        if self.opening > 0 && !wait {
+            return;
+        }
         if self.workspace_spec.is_empty() {
             return;
         }
@@ -191,13 +255,12 @@ impl App {
         let payload = writer::SavePayload {
             spec: self.workspace_spec.clone(),
             root: self.root.clone(),
-            session: session.clone(),
+            session: Some(session.clone()),
             terms: (!self.restricted).then(|| ft.clone()),
         };
         if wait {
-            let restricted = self.restricted;
-            let res = slot.flush_sync_with(payload, |job, write_sess| {
-                writer::persist_to_store(&store, job, write_sess, !restricted)
+            let res = slot.flush_sync_with(payload, |job, write_sess, write_terms| {
+                writer::persist_to_store(&slot, &store, job, write_sess, write_terms)
             });
             if let Err(err) = res {
                 eprintln!("tinyeditor: {err:#}");
@@ -212,8 +275,8 @@ impl App {
             let tx = self.tx.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                if let Err(err) =
-                    slot.drain_with(|job, ws, wt| writer::persist_to_store(&store, job, ws, wt))
+                if let Err(err) = slot
+                    .drain_with(|job, ws, wt| writer::persist_to_store(&slot, &store, job, ws, wt))
                 {
                     let _ = tx.send(Msg::Quiet(Err(err)));
                     ctx.request_repaint();

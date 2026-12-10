@@ -159,14 +159,12 @@ impl Overlay {
             if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Escape) {
                 open = false;
             }
-            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowDown) && len > 0 {
-                self.cursor = (self.cursor + 1) % len;
-                self.follow = true;
-            }
-            if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::ArrowUp) && len > 0 {
-                self.cursor = (self.cursor + len - 1) % len;
-                self.follow = true;
-            }
+            self.follow |= tiny_ui::list::navigate(
+                input,
+                len,
+                &mut self.cursor,
+                tiny_ui::list::KeyScope::Arrows,
+            );
             if tiny_ui::input::take_key(input, egui::Modifiers::NONE, Key::Tab) {
                 tab_complete = true;
             }

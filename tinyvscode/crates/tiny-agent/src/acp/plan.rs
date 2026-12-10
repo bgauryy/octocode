@@ -21,12 +21,25 @@ pub enum PlanPriority {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRef {
+    pub scope: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PlanEntry {
     pub content: String,
     pub priority: PlanPriority,
     pub status: PlanStatus,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_ref: Option<TaskRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_status: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -47,6 +60,13 @@ pub(super) fn parse(session_id: String, update: &Value) -> Option<AcpEvent> {
     {
         for (entry, id) in entries.iter_mut().zip(ids) {
             entry.id = id.as_str().map(str::to_owned);
+        }
+    }
+    if let Some(details) = update["_meta"]["tinyeditor/planDetails"].as_array() {
+        for (entry, detail) in entries.iter_mut().zip(details) {
+            entry.description = detail["description"].as_str().map(str::to_owned);
+            entry.task_ref = serde_json::from_value(detail["taskRef"].clone()).ok();
+            entry.shared_status = detail["sharedStatus"].as_str().map(str::to_owned);
         }
     }
     let outcome =

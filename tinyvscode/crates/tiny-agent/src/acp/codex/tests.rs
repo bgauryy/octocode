@@ -212,6 +212,9 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*) echo '{"id":5,"result":{"thread":{"id":"local-fixture"}}}';;
     *'"method":"turn/start"'*) echo '{"id":6,"result":{"turn":{"id":"turn"}}}'
       echo '{"method":"item/agentMessage/delta","params":{"threadId":"local-fixture","turnId":"turn","delta":"Offline answer"}}'
+      echo '{"method":"item/started","params":{"threadId":"local-fixture","turnId":"turn","item":{"id":"shell","type":"commandExecution","command":"echo output"}}}'
+      echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"local-fixture","turnId":"turn","itemId":"shell","delta":"streamed output"}}'
+      echo '{"method":"item/completed","params":{"threadId":"local-fixture","turnId":"turn","item":{"id":"shell","type":"commandExecution","exitCode":0}}}'
       echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"local-fixture","turnId":"turn","tokenUsage":{"total":{"inputTokens":80,"cachedInputTokens":20,"outputTokens":11,"reasoningOutputTokens":8,"totalTokens":91},"last":{"inputTokens":80,"cachedInputTokens":20,"outputTokens":11,"reasoningOutputTokens":8,"totalTokens":91}}}}'
       echo '{"method":"turn/completed","params":{"threadId":"local-fixture","turn":{"id":"turn","status":"completed"}}}';;
     *) exit 3;;
@@ -264,6 +267,7 @@ done
         answer["params"]["update"]["content"]["text"],
         "Offline answer"
     );
+    assert_shell_stream(&mut input);
     let end: Value = serde_json::from_str(&rpc::read_line(&mut input).unwrap().unwrap()).unwrap();
     assert_eq!(end["result"]["stopReason"], "end_turn");
     let report = crate::usage::TurnUsage::from_metadata(&end["result"]).unwrap();
@@ -359,4 +363,18 @@ fn advertised_model_switch_is_thread_local_and_lasts_across_resume() {
         ack.last().unwrap().1["result"]["configOptions"][0]["currentValue"],
         "second"
     );
+}
+
+#[cfg(unix)]
+fn assert_shell_stream(input: &mut impl BufRead) {
+    let mut rows = Vec::new();
+    for _ in 0..3 {
+        let event: Value = serde_json::from_str(&rpc::read_line(input).unwrap().unwrap()).unwrap();
+        assert_eq!(event["params"]["update"]["toolCallId"], "shell");
+        rows.push(event["params"]["update"].clone());
+    }
+    assert_eq!(rows[0]["status"], "in_progress");
+    assert_eq!(rows[1]["content"][0]["content"]["text"], "streamed output");
+    assert_eq!(rows[2]["status"], "completed");
+    assert_eq!(rows[2]["content"], rows[1]["content"]);
 }

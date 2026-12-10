@@ -190,7 +190,9 @@ impl Store {
         let table = read.open_table(SESSION).map_err(failed)?;
         let k = spec.storage_key();
         let found = table.get(k.as_str()).map_err(failed)?;
-        Ok(found.and_then(|value| serde_json::from_slice(value.value()).ok()))
+        found
+            .map(|value| super::checkpoint::decode(&table, value.value()))
+            .transpose()
     }
 
     /// Saves the `Session` for any `WorkspaceSpec` (`NoWorkspace` is ignored).
@@ -198,14 +200,6 @@ impl Store {
         if spec.is_empty() {
             return Ok(());
         }
-        let json = serde_json::to_vec(session).map_err(failed)?;
-        let write = self.db.begin_write().map_err(failed)?;
-        let k = spec.storage_key();
-        write
-            .open_table(SESSION)
-            .map_err(failed)?
-            .insert(k.as_str(), json.as_slice())
-            .map_err(failed)?;
-        write.commit().map_err(failed)
+        self.save_workspace_state(spec, Some(session), None)
     }
 }

@@ -1,4 +1,8 @@
 //! Servers that misbehave: garbage on the wire, a full input, floods, a missing program.
+#![cfg_attr(
+    not(unix),
+    allow(unused_imports, reason = "most robustness tests need Unix processes")
+)]
 
 use std::sync::mpsc::channel;
 use std::time::Instant;

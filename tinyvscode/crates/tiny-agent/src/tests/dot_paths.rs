@@ -78,6 +78,13 @@ fn dot_prefixed_paths_reach_the_same_file_for_every_path_tool() {
             "{escape}"
         );
     }
+    // A window that has no folder on disk cannot map an absolute path, so it refuses it.
+    let absolute = call_tool(
+        &mut session,
+        &mut win,
+        json!({"name":"read","arguments":{"path":"/ws/src/a.rs"}}),
+    );
+    assert!(absolute.to_string().contains("is absolute"), "{absolute}");
     let folder = call_tool(
         &mut session,
         &mut win,

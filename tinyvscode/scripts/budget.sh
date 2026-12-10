@@ -9,15 +9,19 @@
 # With BUDGET_INPUT=isolated the native window stays visible, passes mouse events through and
 # doesn't take keyboard focus on launch. Use this on a desktop that someone is actively using.
 #
+# BUDGET_WORKSPACE=/path/to/source measures an existing tree without changing its files.
 # It opens the app for about 12 seconds on a small scratch repository, with its own home
 # folder, so it neither reads nor changes your settings. BUDGET_TMP names the folder for
 # that scratch data (default: the system temporary folder).
 set -eu
 
 BIN=${1:-target/release/tinyeditor}
-# 10.5 MiB, raised from 9 MiB when ripgrep's engine was linked in (measured +1.59 MB, the size
-# of ripgrep's own release build) so that search needs nothing installed. A ceiling, not a target.
-MAX_BINARY_BYTES=11010048
+# 10.75 MiB. Raised from 9 MiB when ripgrep's engine was linked in (measured +1.59 MB, the size
+# of ripgrep's own release build) so that search needs nothing installed; then from 10.5 MiB on
+# 2026-12-10, measured on aarch64-apple-darwin: the build had grown to 11,113,872 B (+103,824 B
+# over 10.5 MiB) from editor work, and the OS text recognizer behind `ocr` (tiny-ocr) added at most
+# 49,952 B more (11,163,824 B). A ceiling, not a target.
+MAX_BINARY_BYTES=11272192
 MAX_FIRST_FRAME_MS=200
 MAX_IDLE_CPU_MS=50         # CPU the process may use in 6 idle seconds
 MAX_RSS_KB=153600          # 150 MiB with one shell
@@ -49,6 +53,10 @@ fi
 work=$(mktemp -d "${BUDGET_TMP:-${TMPDIR:-/tmp}}/tinyeditor-budget.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo" "$work/home"
+if [ -n "${BUDGET_WORKSPACE:-}" ]; then
+    repo=$(CDPATH= cd -- "$BUDGET_WORKSPACE" && pwd)
+else
+    repo="$work/repo"
 (
     cd "$work/repo"
     git init -q -b main .
@@ -57,6 +65,7 @@ mkdir -p "$work/repo" "$work/home"
     echo one > file.txt && git add . && git commit -qm base
     echo two >> file.txt
 )
+fi
 
 # CPU time of a process in milliseconds, from ps's [[hh:]mm:]ss.cc.
 cpu_ms() {
@@ -64,7 +73,7 @@ cpu_ms() {
 }
 
 echo "Window input: $input"
-TINYEDITOR_HOME="$work/home" TINYEDITOR_BUDGET_INPUT="$input" TINYEDITOR_TIMING=1 "$BIN" --trust "$work/repo" 2>"$work/log" &
+TINYEDITOR_HOME="$work/home" TINYEDITOR_BUDGET_INPUT="$input" TINYEDITOR_TIMING=1 "$BIN" --trust "$repo" 2>"$work/log" &
 pid=$!
 sleep 6
 before=$(cpu_ms "$pid")

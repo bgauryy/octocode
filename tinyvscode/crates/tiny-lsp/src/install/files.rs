@@ -40,6 +40,13 @@ pub(super) fn sha256_of(path: &Path) -> std::io::Result<String> {
         }))
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only Unix can fail to set the mode"
+    )
+)]
 pub(super) fn make_executable(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

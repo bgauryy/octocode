@@ -8,7 +8,7 @@
 pub mod codex;
 mod compact;
 pub use compact::checkpoint_label;
-pub(crate) use compact::{CHECKPOINT_UPDATE, COMPACTION_UPDATE};
+pub(crate) use compact::{CHECKPOINT_UPDATE, COMPACTION_UPDATE, RETRY_UPDATE, TURN_USAGE_UPDATE};
 mod fs;
 mod image;
 mod listing;
@@ -17,11 +17,14 @@ pub(crate) use listing::updated_at;
 pub(crate) use mcp_catalog::build_mcp_servers;
 pub use mcp_catalog::{editor_servers, reserved_editor_server};
 mod models;
+mod negotiation;
 mod outbox;
 pub use models::{ModeOptions, ModelOptions};
 mod permissions;
 mod plan;
-pub use plan::{PlanEntry, PlanOutcome, PlanPriority, PlanStatus};
+mod sessions;
+pub use plan::{PlanEntry, PlanOutcome, PlanPriority, PlanStatus, TaskRef};
+pub use sessions::SessionHit;
 mod terminals;
 mod types;
 mod usage;
@@ -39,10 +42,13 @@ use serde_json::{Value, json};
 use crate::exec::{BuildSemaphore, ExecGovernor};
 /// Explicitly displayable text describing a tool request. Opaque vendor inputs stay private.
 pub const PUBLIC_TOOL_REQUEST: &str = "tinyeditor/publicToolRequest";
+/// `_meta` key of a running `swarm` call's live worker rows on its `tool_call_update`.
+pub const SWARM_PROGRESS: &str = "tinyeditor/swarm";
 
 use fs::split_command;
 pub use types::{
-    AcpCapabilities, AcpEvent, FsAccess, PermissionOption, PromptKind, SessionSummary, ToolMetadata, ToolStatus, ToolUpdate,
+    AcpCapabilities, AcpEvent, FsAccess, LiveUsage, PermissionOption, PromptKind, SessionSummary,
+    SwarmWorker, ToolDiff, ToolMetadata, ToolStatus, ToolUpdate, WorkerBrief, WorkerStep,
 };
 use worker::{PendingKind, Shared, read_stderr, read_stdout};
 
@@ -164,6 +170,7 @@ impl AcpClient {
         let shared = Arc::new(Mutex::new(Shared {
             stdin: Some(outbox::Outbox::start(stdin)),
             next_id: 1,
+            prompt_capabilities: negotiation::PromptCapabilities::default(),
             pending: HashMap::new(),
             permissions: HashMap::new(),
             next_perm: 0,
@@ -300,6 +307,11 @@ impl AcpClient {
 
     /// Sends structured content blocks (`text`, `image`, `document`, `resource`) on `session_id`.
     pub fn prompt_blocks(&self, session_id: &str, blocks: &[Value]) -> Result<()> {
+        self.shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ACP state unavailable"))?
+            .prompt_capabilities
+            .validate(blocks)?;
         let params = json!({
             "sessionId": session_id,
             "prompt": blocks,

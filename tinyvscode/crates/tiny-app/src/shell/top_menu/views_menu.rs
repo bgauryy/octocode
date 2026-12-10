@@ -231,6 +231,8 @@ impl App {
     pub(super) fn menu_help(ui: &mut Ui, out: &mut Vec<Action>) {
         cmd_item(ui, "Help: Welcome", "Welcome", true, out);
         cmd_item(ui, "Show All Commands", "Show All Commands", true, out);
+        #[cfg(any(test, feature = "scripted"))]
+        crate::agent::design_lab::menu_item(ui);
         design::menu_separator(ui);
         cmd_item(
             ui,

@@ -17,30 +17,7 @@ pub(super) fn specimens(ui: &mut Ui, theme: &Theme) {
         design::status_pill(ui, icons::ERROR, "Failed", theme.removed);
         design::status_pill(ui, "", "Agent", theme.ai);
     });
-    ui.horizontal(|ui| {
-        let tones = (theme.accent, theme.added);
-        design::morph_pill(
-            ui,
-            ui.make_persistent_id("apply"),
-            false,
-            ("Apply Diff", "Applied"),
-            tones,
-        );
-        design::morph_pill(
-            ui,
-            ui.make_persistent_id("applied"),
-            true,
-            ("Apply Diff", "Applied"),
-            tones,
-        );
-    });
-    design::banner(
-        ui,
-        (icons::WARNING, theme.modified),
-        "Request interrupted — outcome unknown",
-        "The agent stopped before it said how the last call ended.",
-        Some("Retry Action"),
-    );
+    actions(ui, theme);
     ui.add_space(design::UNIT);
     design::banner(
         ui,
@@ -50,12 +27,7 @@ pub(super) fn specimens(ui: &mut Ui, theme: &Theme) {
         None,
     );
     super::section(ui, "Disclosure and choices");
-    design::disclosure_row(ui, icons::SEARCH, ("LSP/AST lookup", "3 results"), true);
-    design::disclosure_row(ui, icons::MORE, ("bash hook check", ""), false);
-    ui.horizontal(|ui| {
-        design::segmented(ui, &["Chat", "Activity"], 0);
-        ui.add_enabled_ui(false, |ui| design::segmented(ui, &["Unified", "Split"], 1));
-    });
+    choices(ui);
     design::meta_line(
         ui,
         &[
@@ -65,6 +37,23 @@ pub(super) fn specimens(ui: &mut Ui, theme: &Theme) {
             ("1/42", "cache"),
         ],
     );
+    ui.horizontal(|ui| {
+        let tones = (theme.weak_text, theme.modified, theme.removed);
+        for (share, label) in [(0.09, "18k"), (0.8, "160k"), (0.95, "190k")] {
+            design::context_meter(ui, share, label, tones, "Context");
+        }
+    });
+    super::state(ui, "status-tabs", 0_usize, |ui, selected| {
+        ui.horizontal_wrapped(|ui| {
+            for (index, (label, count)) in
+                [("Activity", 4), ("Problems", 0)].into_iter().enumerate()
+            {
+                if design::counted_tab(ui, label, count, index == *selected, label).clicked() {
+                    *selected = index;
+                }
+            }
+        });
+    });
     super::section(ui, "Rail");
     ui.horizontal(|ui| {
         let inks = (theme.link, theme.text, theme.weak_text);
@@ -89,4 +78,76 @@ pub(super) fn specimens(ui: &mut Ui, theme: &Theme) {
     loader::stream_bar(ui, theme.shimmer(), Some(0.62));
     ui.add_space(design::UNIT);
     loader::stream_bar(ui, theme.shimmer(), None);
+}
+
+fn actions(ui: &mut Ui, theme: &Theme) {
+    super::state(ui, "status-apply", false, |ui, applied| {
+        ui.horizontal_wrapped(|ui| {
+            let tones = (theme.accent, theme.added);
+            if design::morph_pill(
+                ui,
+                ui.make_persistent_id("apply"),
+                *applied,
+                ("Apply Diff", "Applied"),
+                tones,
+            )
+            .clicked()
+                || (*applied && design::button(ui, "Reset diff").clicked())
+            {
+                *applied = !*applied;
+            }
+        });
+    });
+    super::state(ui, "status-retry", false, |ui, resolved| {
+        if *resolved {
+            design::status_pill(ui, icons::CHECK, "Request completed", theme.added);
+        } else if design::banner(
+            ui,
+            (icons::WARNING, theme.modified),
+            "Request interrupted",
+            "The agent stopped before it said how the last call ended.",
+            Some("Retry Action"),
+        )
+        .is_some_and(|response| response.clicked())
+        {
+            *resolved = true;
+        }
+    });
+}
+
+fn choices(ui: &mut Ui) {
+    super::state(ui, "status-disclosure", [true, false], |ui, open| {
+        for (index, (glyph, title, detail, body)) in [
+            (
+                icons::SEARCH,
+                "LSP/AST lookup",
+                "3 results",
+                "src/status.rs · src/main.rs · README.md",
+            ),
+            (
+                icons::MORE,
+                "bash hook check",
+                "",
+                "The workspace hook checked the command.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if design::disclosure_row(ui, glyph, (title, detail), open[index]).clicked() {
+                open[index] = !open[index];
+            }
+            if open[index] {
+                design::panel::empty(ui, body);
+            }
+        }
+    });
+    super::state(ui, "status-segment", 0_usize, |ui, selected| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(choice) = design::segmented(ui, &["Chat", "Activity"], *selected) {
+                *selected = choice;
+            }
+            ui.add_enabled_ui(false, |ui| design::segmented(ui, &["Unified", "Split"], 1));
+        });
+    });
 }

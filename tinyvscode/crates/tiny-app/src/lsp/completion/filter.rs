@@ -96,19 +96,17 @@ impl List {
         self.docs = None;
     }
 
-    /// Moves the selection one item down (else up), round the ends.
-    pub(crate) fn select(&mut self, down: bool) {
-        let count = self.shown.len();
-        if count == 0 {
-            return;
+    /// Shared ordered arrow navigation; keep caret Home/End available to the editor.
+    pub(crate) fn navigate(&mut self, input: &mut egui::InputState) {
+        if tiny_ui::list::navigate(
+            input,
+            self.shown.len(),
+            &mut self.selected,
+            tiny_ui::list::KeyScope::Arrows,
+        ) {
+            self.reveal = true;
+            self.docs = None;
         }
-        self.selected = if down {
-            (self.selected + 1) % count
-        } else {
-            (self.selected + count - 1) % count
-        };
-        self.reveal = true;
-        self.docs = None;
     }
 
     /// The selected item, as an index into `items`.

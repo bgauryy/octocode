@@ -2,12 +2,14 @@
 
 mod debug_schema;
 mod dispatch;
+mod ocr;
 mod schemas;
 mod validate;
 
 use serde_json::{Map, Value, json};
 
 pub(crate) use dispatch::parse_ask_prompt;
+pub use ocr::OCR_SOURCE;
 pub use schemas::{TOOLS, ToolSpec};
 pub use validate::validate;
 
@@ -28,10 +30,25 @@ pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// `tools/list` result merging built-in [`TOOLS`] and dynamic `plugin__<id>__<tool>` entries.
-pub fn list_result_with(extra: &[DynamicToolSpec]) -> Value {
+/// The `host_offered` built-ins `window` offers, in [`TOOLS`] order.
+pub fn offered(window: &impl Window) -> Vec<&'static str> {
+    TOOLS
+        .iter()
+        .filter(|tool| tool.host_offered && window.offers(tool.name))
+        .map(|tool| tool.name)
+        .collect()
+}
+
+fn listed(tool: &ToolSpec, offered: &[&str]) -> bool {
+    !tool.host_offered || offered.contains(&tool.name)
+}
+
+/// `tools/list` result merging built-in [`TOOLS`] (a `host_offered` one only when in `offered`)
+/// and dynamic `plugin__<id>__<tool>` entries.
+pub fn list_result_with(extra: &[DynamicToolSpec], offered: &[&str]) -> Value {
     let mut tools: Vec<Value> = TOOLS
         .iter()
+        .filter(|tool| listed(tool, offered))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -76,6 +93,12 @@ pub fn call_cancellable(
 ) -> Result<Value, RpcError> {
     let dynamic = window.plugin_tools();
     let (target, args) = check_call_any(params, &dynamic)?;
+    if let CheckedTarget::Builtin(spec) = &target
+        && spec.host_offered
+        && !window.offers(spec.name)
+    {
+        return Err(unknown_tool(spec.name, &dynamic, &offered(window)));
+    }
     let client = match params.get("_meta") {
         Some(meta)
             if meta
@@ -155,14 +178,22 @@ pub fn check_call_any(
         return Ok((CheckedTarget::Plugin(dyn_spec.clone()), map));
     }
 
-    let mut known: Vec<String> = TOOLS.iter().map(|tool| tool.name.to_owned()).collect();
+    Err(unknown_tool(name, extra, &[]))
+}
+
+fn unknown_tool(name: &str, extra: &[DynamicToolSpec], offered: &[&str]) -> RpcError {
+    let mut known: Vec<String> = TOOLS
+        .iter()
+        .filter(|tool| listed(tool, offered))
+        .map(|tool| tool.name.to_owned())
+        .collect();
     for d in extra {
         known.push(d.mcp_name());
     }
-    Err(RpcError::invalid_params(format!(
+    RpcError::invalid_params(format!(
         "unknown tool `{name}`; tools: {}",
         known.join(", ")
-    )))
+    ))
 }
 
 /// Runs an internal system-only `_tinyeditor/notify` modal prompt on the editor window socket.

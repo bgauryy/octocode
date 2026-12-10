@@ -49,6 +49,10 @@ pub(crate) enum LspJob {
         saved: bool,
     },
     Close(PathBuf),
+    Revision {
+        path: PathBuf,
+        revision: u64,
+    },
     /// An editor's hover, preview, suggestion, signature or definition question; answered
     /// through a callback, so the worker does not wait for it.
     Ask {
@@ -59,11 +63,7 @@ pub(crate) enum LspJob {
     Headless {
         path: PathBuf,
         text: Option<String>,
-        action: tiny_core::agent::window::LspAction,
-        query: Option<String>,
-        line: u32,
-        column: u32,
-        limit: usize,
+        query: tiny_core::agent::window::LspQuery,
         reply: HeadlessReply,
     },
 }
@@ -73,6 +73,7 @@ impl LspJob {
         match self {
             Self::Sync { path, .. }
             | Self::SyncDelta { path, .. }
+            | Self::Revision { path, .. }
             | Self::Close(path)
             | Self::Ask { path, .. }
             | Self::Headless { path, .. } => path,
@@ -94,7 +95,7 @@ impl LspJob {
             }
             Self::Ask { request, .. } => request.text.len(),
             Self::Headless { text, .. } => text.as_ref().map_or(0, String::len),
-            Self::Close(_) => 0,
+            Self::Close(_) | Self::Revision { .. } => 0,
         }
     }
 }
@@ -104,6 +105,7 @@ impl LspJob {
 /// language.
 pub(super) fn spawn_lsp_worker(
     server: tiny_core::lsp::Server,
+    generation: u64,
     jobs: Jobs,
     catalog: Arc<Catalog>,
     tx: Sender<Msg>,
@@ -141,7 +143,28 @@ pub(super) fn spawn_lsp_worker(
                             Ok(())
                         }
                     }),
+                LspJob::Revision { path, revision } => {
+                    if !worker.server.needs_full_text(&path)
+                        && worker.server.capabilities().text_sync.change
+                            != tiny_core::lsp::ChangeKind::None
+                        && let Some(version) = worker.server.version(&path)
+                    {
+                        let _ = worker.tx.send(Msg::LspSynced {
+                            generation,
+                            path,
+                            revision,
+                            version,
+                        });
+                        worker.ctx.request_repaint();
+                    }
+                    Ok(())
+                }
                 LspJob::Close(path) => {
+                    if let Some(id) = outstanding
+                        .remove(&tiny_core::lsp_offer::serve::Kind::Semantic(path.clone()))
+                    {
+                        let _ = worker.server.cancel(id);
+                    }
                     if worker.server.is_open(&path) {
                         worker.server.close(&path)
                     } else {
@@ -162,23 +185,10 @@ pub(super) fn spawn_lsp_worker(
                 LspJob::Headless {
                     path,
                     text,
-                    action,
                     query,
-                    line,
-                    column,
-                    limit,
                     reply,
                 } => {
-                    worker.serve_headless(
-                        &path,
-                        text.as_deref(),
-                        action,
-                        query.as_deref(),
-                        line,
-                        column,
-                        limit,
-                        &reply,
-                    );
+                    worker.serve_headless(&path, text.as_deref(), &query, &reply);
                     Ok(())
                 }
             };
@@ -288,21 +298,16 @@ impl Worker {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "unpacked Headless job fields")]
     fn serve_headless(
         &mut self,
         path: &Path,
         text: Option<&str>,
-        action: tiny_core::agent::window::LspAction,
-        query: Option<&str>,
-        line: u32,
-        column: u32,
-        limit: usize,
+        query: &tiny_core::agent::window::LspQuery,
         reply: &HeadlessReply,
     ) {
         use tiny_core::agent::window::LspAction;
-        if action == LspAction::Symbols {
-            self.serve_headless_symbols(query.unwrap_or(""), limit, reply);
+        if query.action == LspAction::Symbols {
+            self.serve_headless_symbols(query.query.as_deref().unwrap_or(""), query.limit, reply);
             return;
         }
         let sync_res = if let Some(t) = text {
@@ -319,15 +324,7 @@ impl Worker {
             let _ = reply.0.send(Err(err));
             return;
         }
-        let req = tiny_core::agent::window::LspQuery {
-            action,
-            query: query.map(str::to_owned),
-            path: None,
-            line: Some(line as usize),
-            column: Some(column as usize),
-            limit,
-        };
-        tiny_core::bridge::send_lsp_request(&mut self.server, path, &req, &reply.0);
+        tiny_core::bridge::send_lsp_request(&mut self.server, path, query, &reply.0);
     }
 }
 

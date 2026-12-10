@@ -158,7 +158,12 @@ impl App {
             Action::ToggleMaximizeTerminal => self.toggle_maximize_terminal(),
             Action::ToggleTerminalList => self.show_terminal_list = !self.show_terminal_list,
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
-            Action::OpenAgent => self.open_agent(),
+            Action::OpenCliChat => self.open_cli_chat(),
+            Action::OpenApiSettings => self.open_api_settings(),
+            Action::OpenAgent => {
+                self.agent.cli_chat.open = false;
+                self.open_agent();
+            }
             Action::AttachEditorContext => self.attach_editor_context(),
             Action::OpenChatEditor => self.place_chat_in_editor(),
             Action::MoveChatToPanel => self.place_chat_in_panel(),

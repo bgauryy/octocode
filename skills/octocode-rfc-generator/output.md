@@ -13,15 +13,19 @@ Required, under these names: `## Summary`, `## Features`, `## Proposed design`, 
 | Problem and context | Current behavior, affected users, deciding evidence, cost of inaction |
 | Goals and scope | Checkable outcomes, constraints, exclusions |
 | Prerequisites | `P` · what must hold before the first task (access, tools, data, an owner decision, other work) · check that shows it holds · owner |
-| Entities and flows | Entity · what it is · lives in (path, store, schema) · relations and states · `new`, `changed`, `removed` or `read`; then the current and proposed flow of each behavior that moves ([diagrams](references/diagrams.md)) |
+| Entities and flows | Entity · what it is · lives in (path, store, schema) · relations and states · `new`, `changed`, `removed` or `read` |
 | Features | `F` · consumer (user, agent, caller, operator) · before → after, observable · example call or input and its new result · accepted by (`V`). A proposal of options adds priority (Must, Should, Could, Won't) with evidence of need. A refactor's feature is what callers observe, "nothing changes" included |
-| Proposed design | Behavior per feature with examples; boundaries, interfaces, failures, compatibility, security, observability; agent-facing text changed (instruction sections, role files, tool descriptions, promptGuidelines), with its owning file and the test that pins it. UI prototypes are labelled mockups |
+| Proposed design | Use the critical flows and module guidance below. Cover compatibility, security and observability where they affect the decision. Describe any agent-facing text changed (instruction sections, role files, tool descriptions, promptGuidelines), with its owning file and the test that pins it. UI prototypes are labelled mockups |
 | Decisions and reasoning | When a choice had viable alternatives, one block each: **D1: choice.** Evidence · Reasoning (why the evidence selects it) · Rejected (option and the evidence against it) · Reverses if |
 | Risks and mitigations | Drawbacks, failure conditions, prevention or detection |
 | Tasks and rollout | `T` · what to make (module, function, field, doc, test, config, script) · where (exact paths) · serves (`F`, `P`) · depends on (`T`, `P`) · done when (a check someone else can run), in dependency order; the [task graph](references/diagrams.md#choose-by-the-readers-question) when dependencies branch; migration, rollout signals, rollback. A revision of accepted work adds a State column: `todo`, `doing`, `blocked` with its `Q`, `done` with its evidence |
 | Validation and success | `V` as Given–When–Then (given <state>, when <action>, then <observable result>), naming the `F` it accepts: a table row whose first cell is `V1` with `F1` in the row, or a labelled item `**V1 (F1):** given …`; baselines, targets, rollback thresholds; measurements apart from estimates |
 | Open questions | Each starts `Blocking (Q1):` (an objection and its consequence) or `Non-blocking (Q2):` (a concern), the ID inside the label so tasks can cite it: what is unresolved, impact, what settles it, owner; `None.` when nothing is open |
 | Sources | Every cited source as a link: code `path:line` at a commit, issues and PRs, prior RFCs, docs and specs, measurements with their command |
+
+Under **Proposed design**, use the same feature and check IDs as the plan:
+- **Critical user flows.** For each scenario that drives the decision, name the actor and trigger, show today’s outcome → proposed outcome, and cite its `F` and `V`. Include failure and recovery when they change what the actor sees. For an internal change, show a real caller and the behavior it relies on.
+- **Modules and layers.** Map the flow once. Name actual modules and the data or decision each passes to the next. When several responsibilities share a file, name the functions that own them. Identify the layer that changes. Link existing paths and label proposed modules. A single-module change can fit in one sentence.
 
 ## Language
 

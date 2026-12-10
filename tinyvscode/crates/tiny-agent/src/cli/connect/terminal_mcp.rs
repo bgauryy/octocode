@@ -7,13 +7,13 @@ use serde_json::{Map, json};
 use crate::acp::{ExternalMcpServer, editor_servers};
 
 #[derive(Clone, Copy)]
-pub(super) enum Vendor {
+pub(crate) enum Vendor {
     Claude,
     Codex,
 }
 
 impl Vendor {
-    pub(super) fn detect(program: &str, args: &[String]) -> Option<Self> {
+    pub(crate) fn detect(program: &str, args: &[String]) -> Option<Self> {
         if args.iter().any(|arg| arg == "--") {
             return None;
         }
@@ -31,7 +31,7 @@ impl Vendor {
         }
     }
 
-    pub(super) fn launch_args(
+    pub(crate) fn launch_args(
         self,
         user_args: &[String],
         launcher: &Path,

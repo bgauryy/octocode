@@ -31,12 +31,35 @@ const DIGITS: [Key; 9] = [
     Key::Num9,
 ];
 
+/// Actions on the editor's own text, which another focused text box or the terminal keeps for
+/// itself.
+fn edits_editor_text(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Undo
+            | Action::Redo
+            | Action::AddNextOccurrence
+            | Action::Edit(_)
+            | Action::Format { .. }
+            | Action::Fold(_)
+    )
+}
+
 impl App {
     pub(super) fn shortcuts(&mut self, ui: &Ui) {
         // A question takes no shortcuts: Cmd+W would put another question in its place, and
         // the command palette would open over it.
         // Nor does the Keyboard Shortcuts page while it waits for the new keys of a command.
         if self.question_open() || Keymap::recording(ui.ctx()) {
+            return;
+        }
+        // The open context menu owns Escape before the editor or terminal takes keyboard input.
+        if self.menu.is_some()
+            && self.overlay.is_none()
+            && ui.input_mut(|input| tiny_ui::input::take_key(input, Modifiers::NONE, Key::Escape))
+        {
+            self.menu = None;
+            crate::shell::menu::publish(ui.ctx(), None);
             return;
         }
         // Some shortcuts are shell keys while a terminal has focus: outside macOS the ones
@@ -86,17 +109,7 @@ impl App {
                 continue;
             }
             let action = (command.action)();
-            if undo_elsewhere
-                && matches!(
-                    action,
-                    Action::Undo
-                        | Action::Redo
-                        | Action::AddNextOccurrence
-                        | Action::Edit(_)
-                        | Action::Format { .. }
-                        | Action::Fold(_)
-                )
-            {
+            if undo_elsewhere && edits_editor_text(&action) {
                 continue;
             }
             let first = (keys.modifiers, keys.key);

@@ -184,6 +184,9 @@ fn proxy_propagates_notifications_cancelled_and_stdin_disconnect_to_window() {
 
     let (mut agent_in, proxy_stdin) = UnixStream::pair().unwrap();
     let (proxy_stdout, agent_out) = UnixStream::pair().unwrap();
+    agent_out
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let home_p = home.path().to_path_buf();
     let cwd_p = cwd.path().to_path_buf();
     let proxy_thread = std::thread::spawn(move || {
@@ -209,8 +212,8 @@ fn proxy_propagates_notifications_cancelled_and_stdin_disconnect_to_window() {
         agent_in,
         "{}",
         json!({
-            "jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": { "requestId": 11 }
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "read", "arguments": { "path": "a.rs" } }
         })
     )
     .unwrap();
@@ -218,8 +221,8 @@ fn proxy_propagates_notifications_cancelled_and_stdin_disconnect_to_window() {
         agent_in,
         "{}",
         json!({
-            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
-            "params": { "name": "read", "arguments": { "path": "a.rs" } }
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": { "requestId": 11 }
         })
     )
     .unwrap();

@@ -1,7 +1,8 @@
 //! `tiny-core`: the UI-free workspace, text buffer, grammar/tokenizer, symbol index, timeline,
 //! notification center, codec, plugin host, `MCP` bridge, and `--headless` server core of `tinyeditor`.
 //!
-//! Contains zero GUI (`eframe` / `egui` / `winit` / `wry` / `objc2`) dependencies.
+//! Contains zero GUI (`eframe` / `egui` / `winit` / `wry`) dependencies; `objc2` reaches it only through
+//! `tiny-ocr`'s Apple Vision bindings, which run in the `--ocr-worker` child process.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
@@ -194,6 +195,23 @@ mod tests {
             assert!(
                 root_src.contains("#![forbid(unsafe_code)]"),
                 "{crate_name}/src/lib.rs must declare #![forbid(unsafe_code)]"
+            );
+        }
+        // The one crate that calls OS frameworks denies `unsafe` and allows it only at
+        // `#[expect(unsafe_code, reason = "...")]` sites with a SAFETY comment.
+        let ocr = std::fs::read_to_string(crates_dir.join("tiny-ocr/src/lib.rs")).unwrap();
+        assert!(ocr.contains("#![deny(unsafe_code)]"));
+        for file in ["tiny-ocr/src/macos.rs", "tiny-ocr/src/winrt.rs"] {
+            let src = std::fs::read_to_string(crates_dir.join(file)).unwrap();
+            assert_eq!(
+                src.matches("unsafe {").count(),
+                src.matches("unsafe_code,").count(),
+                "{file}: every `unsafe` block needs its own #[expect(unsafe_code, reason)]"
+            );
+            assert_eq!(
+                src.matches("unsafe {").count(),
+                src.matches("// SAFETY:").count(),
+                "{file}: every `unsafe` block needs a SAFETY comment"
             );
         }
         let app_main = std::fs::read_to_string(crates_dir.join("tiny-app/src/main.rs")).unwrap();

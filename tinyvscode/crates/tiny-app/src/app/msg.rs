@@ -128,6 +128,18 @@ pub enum Msg {
     LspRss(Vec<(u64, String, u64)>),
     /// A language server missed an edit to this file: send it the whole text again.
     LspResync(PathBuf),
+    LspSynced {
+        generation: u64,
+        path: PathBuf,
+        revision: u64,
+        version: i32,
+    },
+    LspEvents(u64, tiny_core::lsp::EventInbox),
+    LspEditApplied {
+        reply: tiny_core::lsp::ServerReply,
+        files: usize,
+        errors: Vec<String>,
+    },
     /// A language server requested `workspace/inlayHint/refresh`.
     LspInlayRefresh(super::servers::ServerId),
     /// An editor's question for its file's language server, or the server's answer.
@@ -203,10 +215,12 @@ pub enum Msg {
         key: String,
         offer: Option<Box<Plan>>,
     },
-    /// A file's key had a server chosen in an earlier offer: start it like an `[lsp]` entry.
+    /// A file's key has a server: chosen in an earlier offer, or found installed (`found` says
+    /// where, for the status bar). Start it like an `[lsp]` entry.
     LspChosen {
         key: String,
         command: String,
+        found: Option<&'static str>,
     },
     /// Path chosen from an off-thread native OS file/folder dialog.
     PickedPath {

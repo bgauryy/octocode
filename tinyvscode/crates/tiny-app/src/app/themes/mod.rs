@@ -5,6 +5,8 @@ mod catalog;
 pub(crate) mod install;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod example_tests;
 mod toml_file;
 mod vscode;
 

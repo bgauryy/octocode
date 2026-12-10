@@ -35,12 +35,7 @@ impl State {
             if let Some(list) = list
                 && (focused || none_focused)
             {
-                while tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowDown) {
-                    list.select(true);
-                }
-                while tiny_ui::input::take_key(input, Modifiers::NONE, Key::ArrowUp) {
-                    list.select(false);
-                }
+                list.navigate(input);
                 if tiny_ui::input::take_key(input, Modifiers::NONE, Key::Enter)
                     || tiny_ui::input::take_key(input, Modifiers::NONE, Key::Tab)
                 {

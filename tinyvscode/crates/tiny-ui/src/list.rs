@@ -4,6 +4,9 @@
 //! All heavy layout logic lives in a single non-generic function so adopting this primitive
 //! across views adds no monomorphization overhead.
 
+mod navigation;
+pub use navigation::{KeyScope, navigate};
+
 use std::ops::Range;
 
 use egui::scroll_area::ScrollAreaOutput;

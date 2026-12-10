@@ -146,6 +146,7 @@ pub(in crate::agent) fn classify_tool(
             "compact" => (MessageLevel::System, "harness:compact".to_owned()),
             "plan" => (MessageLevel::System, "harness:plan".to_owned()),
             "edit" | "write" => (MessageLevel::System, format!("editor:{name}")),
+            "ocr" => (MessageLevel::Untrusted, crate::tools::OCR_SOURCE.to_owned()),
             "memory" => (MessageLevel::Untrusted, "memory:repo".to_owned()),
             "a2a" => (MessageLevel::Untrusted, "a2a:peer".to_owned()),
             "swarm" => (MessageLevel::Untrusted, "subagent:swarm".to_owned()),

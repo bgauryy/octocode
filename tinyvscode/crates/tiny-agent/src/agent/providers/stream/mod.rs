@@ -1,11 +1,17 @@
 //! Bounded SSE decoding. Only complete, validated native messages may request tools.
 mod anthropic;
 mod gemini;
+pub(in crate::agent) use gemini::blocked_prompt as gemini_blocked_prompt;
 mod openai;
+mod responses;
+#[cfg(test)]
+mod responses_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod thinking_tests;
+#[cfg(test)]
+mod vendor_tests;
 
 use super::Wire;
 use anyhow::{Context, Result, bail, ensure};
@@ -53,6 +59,7 @@ pub(in crate::agent) fn decode_with_thoughts(
 ) -> Result<Value> {
     let mut response = match wire {
         Wire::OpenAiChat => Response::OpenAi(openai::Chunks::default()),
+        Wire::OpenAiResponses => Response::Responses(responses::Events::default()),
         Wire::AnthropicMessages { .. } => Response::Anthropic(anthropic::Blocks::default()),
         Wire::GeminiGenerateContent => Response::Gemini(gemini::Candidates::default()),
     };
@@ -62,6 +69,9 @@ pub(in crate::agent) fn decode_with_thoughts(
     let mut line = String::new();
     let mut data = String::new();
     let mut terminated = false;
+    // Whether any text or reasoning reached the person: until then a failed stream can be
+    // sent again without showing anything twice.
+    let mut shown = false;
     loop {
         line.clear();
         let eof = reader
@@ -82,14 +92,29 @@ pub(in crate::agent) fn decode_with_thoughts(
                 } else {
                     let chunk: Value = serde_json::from_str(payload)
                         .map_err(|_| anyhow::anyhow!("Invalid provider stream event"))?;
-                    if let Some(error) = chunk.get("error") {
-                        bail!("{}", stream_error(error, secret));
+                    let error = match &response {
+                        Response::Responses(_) => responses::error(&chunk),
+                        _ => chunk.get("error"),
+                    };
+                    if let Some(error) = error {
+                        let message = stream_error(error, secret);
+                        if let Some(status) = (!shown).then(|| retryable_status(error)).flatten() {
+                            return Err(super::transport::HttpStatus {
+                                status,
+                                detail: Some(message),
+                                ..Default::default()
+                            }
+                            .into());
+                        }
+                        bail!("{message}");
                     }
                     let (text, thought) = match &mut response {
                         Response::OpenAi(state) => state.push(&chunk)?,
+                        Response::Responses(state) => state.push(&chunk)?,
                         Response::Anthropic(state) => state.push(&chunk)?,
                         Response::Gemini(state) => state.push(&chunk)?,
                     };
+                    shown |= !text.is_empty() || !thought.is_empty();
                     visible.push(&text, emit)?;
                     thoughts.push(&thought, emit_thought)?;
                 }
@@ -105,12 +130,17 @@ pub(in crate::agent) fn decode_with_thoughts(
     }
     let native = match response {
         Response::OpenAi(state) => state.finish()?,
+        Response::Responses(state) => state.finish()?,
         Response::Anthropic(state) => state.finish()?,
         Response::Gemini(state) => state.finish()?,
     };
     wire.check_stop(&native)?;
     if visible.matched > 0 {
         emit(visible.key[..visible.matched].to_owned())?;
+    }
+    if let Some(notice) = wire.cut_notice(&native) {
+        // The turn's final text ends with the same line ([`Wire::final_text`]).
+        emit(notice)?;
     }
     if thoughts.matched > 0 {
         emit_thought(thoughts.key[..thoughts.matched].to_owned())?;
@@ -120,6 +150,7 @@ pub(in crate::agent) fn decode_with_thoughts(
 
 enum Response {
     OpenAi(openai::Chunks),
+    Responses(responses::Events),
     Anthropic(anthropic::Blocks),
     Gemini(gemini::Candidates),
 }
@@ -180,6 +211,24 @@ impl<'a> Redaction<'a> {
             emit(String::from_utf8(safe).context("Invalid public text")?)?;
         }
         Ok(())
+    }
+}
+
+/// The HTTP status a mid-stream error stands for, when it is one worth retrying: an
+/// overloaded or failing server (Anthropic `overloaded_error` / `api_error`, `OpenAI`
+/// `server_error`, Gemini `503`/`500`) or a rate limit. `OpenAI` Responses names it in `code`.
+fn retryable_status(error: &Value) -> Option<u16> {
+    let kind = error["type"].as_str().unwrap_or_default();
+    let code = error["code"].as_str().unwrap_or_default();
+    let named = |names: &[&str]| names.contains(&kind) || names.contains(&code);
+    match error["code"].as_u64() {
+        _ if named(&["overloaded_error"]) => Some(529),
+        Some(429) => Some(429),
+        _ if named(&["rate_limit_error", "rate_limit_exceeded"]) => Some(429),
+        Some(500) => Some(500),
+        _ if named(&["api_error", "server_error"]) => Some(500),
+        Some(503) => Some(503),
+        _ => None,
     }
 }
 

@@ -71,6 +71,7 @@ impl SlotMut<'_> {
         self.compaction(false);
         *self.phase = super::AcpPhase::Idle;
         if let Some(usage) = usage {
+            self.turn.report(usage);
             self.push_entry(ChatEntry::note(NoteKind::Usage, usage.label()));
         }
     }
@@ -174,6 +175,7 @@ impl SlotMut<'_> {
             context.switch(self.session_id.as_deref(), next);
         }
         self.queue.park(self.session_id.as_deref(), next);
+        self.turn.reset();
         let draft = std::mem::take(self.draft);
         if let Some(old) = self.session_id.as_ref() {
             if draft.is_empty() {

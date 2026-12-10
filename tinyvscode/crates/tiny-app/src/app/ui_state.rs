@@ -19,8 +19,17 @@ pub(crate) enum RightPanelFocus {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent window interaction flags, not states of one workflow"
+)]
 pub(crate) struct UiState {
     pub(crate) replacement: Option<super::dispatch::replace::Run>,
+    pub(crate) exit_question: bool,
+    pub(crate) restore_split: Option<tiny_core::config::SessionTab>,
+    pub(crate) exit_checkpoint: Option<super::session::ExitCheckpoint>,
+    pub(crate) workspace_close: Option<String>,
+    pub(crate) workspace_closing: Option<super::workspace::CloseJob>,
     pub(crate) debugger: super::debugger::Debugger,
     pub(crate) excerpts: Option<super::excerpts::Excerpts>,
     pub(crate) picked_code_size: PickedChoice<f32>,
@@ -55,6 +64,11 @@ impl Default for UiState {
         Self {
             excerpts: None,
             replacement: None,
+            exit_question: false,
+            restore_split: None,
+            exit_checkpoint: None,
+            workspace_close: None,
+            workspace_closing: None,
             debugger: super::debugger::Debugger::default(),
             picked_code_size: PickedChoice::Unloaded,
             picked_theme: PickedChoice::Unloaded,

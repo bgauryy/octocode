@@ -107,6 +107,7 @@ impl App {
         let pane_w = rect.width() / design::points(pane_count);
         let mut any_focused = false;
         let mut newly_focused_idx = None;
+        let mut restart = None;
 
         for (slot, &term_idx) in pane_indices.iter().enumerate() {
             let left = rect.left() + design::points(slot) * pane_w;
@@ -128,6 +129,11 @@ impl App {
                         .id_salt(("term-pane", pane_id))
                         .max_rect(pane_rect),
                     |ui| {
+                        if tab.terminal.disconnected()
+                            && design::button(ui, "Start shell").clicked()
+                        {
+                            restart = Some(term_idx);
+                        }
                         pane_focused = tab.view.show(
                             ui,
                             &mut tab.terminal,
@@ -152,6 +158,9 @@ impl App {
         }
         if let Some(idx) = newly_focused_idx {
             self.active_terminal = idx;
+        }
+        if let Some(index) = restart {
+            self.restart_terminal(index);
         }
         self.terminal_focused = any_focused;
     }

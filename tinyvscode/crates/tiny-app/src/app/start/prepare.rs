@@ -62,6 +62,7 @@ pub(super) struct Workspace {
     pub(super) repo: Option<Repo>,
     pub(super) trusted: bool,
     pub(super) session: Option<Session>,
+    pub(super) recovery_error: Option<String>,
 }
 
 impl Workspace {
@@ -73,6 +74,7 @@ impl Workspace {
                 repo: None,
                 trusted: false,
                 session: None,
+                recovery_error: None,
             };
         }
         let first = spec.primary_root().map(PathBuf::from).unwrap_or_default();
@@ -85,13 +87,25 @@ impl Workspace {
         } else {
             (spec, first)
         };
-        let session = store.and_then(|store| store.workspace_session(&spec).ok().flatten());
+        let (session, recovery_error) = match store
+            .map(|store| store.workspace_session(&spec))
+            .transpose()
+        {
+            Ok(session) => (session.flatten(), None),
+            Err(error) => (
+                None,
+                Some(format!(
+                    "Workspace recovery failed; saved state was retained: {error:#}"
+                )),
+            ),
+        };
         Self {
             spec,
             root,
             repo,
             trusted,
             session,
+            recovery_error,
         }
     }
 }

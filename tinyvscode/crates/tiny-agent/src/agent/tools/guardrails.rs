@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-use super::{Catalog, MAX_CONTEXT_BYTES, State, ToolCall, ToolScope, facade};
+use super::{Catalog, State, ToolCall, ToolScope, facade};
 use crate::direct::{Wire, envelope};
 use crate::tools;
 
@@ -72,11 +72,6 @@ pub(super) fn spill_if_oversized(
     trusted: bool,
 ) -> Value {
     let encoded_len = value.to_string().len();
-    if encoded_len > MAX_CONTEXT_BYTES / 2 {
-        return tools::error_result(
-            "Tool output exceeds this turn's context allowance. Narrow the request or use `line`/`limit` or `offset`/`limit` to retrieve pages.",
-        );
-    }
     if encoded_len <= MAX_INLINE_TOOL_BYTES || !trusted {
         return value;
     }

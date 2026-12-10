@@ -79,7 +79,7 @@ fn the_defaults_that_differ_by_platform_follow_vs_code() {
             .unwrap_or_default()
     };
     for (title, mac, other) in [
-        ("Agent: Add Editor Context to Chat", "Cmd+L", "Ctrl+L"),
+        ("AI Chat: Open CLI Panel", "Cmd+L", "Ctrl+L"),
         ("Edit: Replace", "Cmd+Alt+F", "Ctrl+H"),
         ("Edit: Redo", "Cmd+Shift+Z", "Ctrl+Y"),
         ("Go: Back", "Ctrl+−", "Alt+⏴"),
@@ -106,7 +106,7 @@ fn labels_follow_the_platform() {
 }
 
 /// Whether the README names `text` as a command or key: quoted, bold or in code.
-fn readme_names(readme: &str, text: &str) -> bool {
+fn guide_names(readme: &str, text: &str) -> bool {
     [
         format!("“{text}”"),
         format!("**{text}**"),
@@ -118,21 +118,21 @@ fn readme_names(readme: &str, text: &str) -> bool {
 }
 
 #[test]
-fn the_readme_lists_every_file_command() {
-    let readme = include_str!("../../../../../README.md");
+fn the_keyboard_guide_lists_every_file_command() {
+    let readme = include_str!("../../../../../Keys.md");
     // Commands with a shortcut are in the key table.
     let missing: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| c.title.starts_with("File: ") || c.title.contains("Tabs"))
-        .filter(|c| c.keys.is_none() && !readme_names(readme, c.title))
+        .filter(|c| c.keys.is_none() && !guide_names(readme, c.title))
         .map(|c| c.title)
         .collect();
-    assert!(missing.is_empty(), "README.md does not name: {missing:?}");
+    assert!(missing.is_empty(), "Keys.md does not name: {missing:?}");
 }
 
 #[test]
-fn the_readme_lists_every_shortcut() {
-    let readme = include_str!("../../../../../README.md");
+fn the_keyboard_guide_lists_every_shortcut() {
+    let readme = include_str!("../../../../../Keys.md");
     // Both platforms' defaults, whichever this build is for.
     let missing: Vec<String> = [true, false]
         .into_iter()
@@ -141,11 +141,28 @@ fn the_readme_lists_every_shortcut() {
                 Some((command.title, command.keys_on(mac)?.label_for(mac)))
             })
         })
-        .filter(|(_, label)| !readme_names(readme, label))
+        .filter(|(_, label)| !guide_names(readme, label))
         .map(|(title, label)| format!("{label} ({title})"))
         .collect();
     assert!(
         missing.is_empty(),
-        "README.md has no key entry for: {missing:?}"
+        "Keys.md has no key entry for: {missing:?}"
+    );
+}
+
+#[test]
+fn command_l_opens_the_separate_cli_panel() {
+    let command = find("AI Chat: Open CLI Panel").unwrap();
+    assert!(matches!((command.action)(), Action::OpenCliChat));
+    for mac in [true, false] {
+        let keys = command.keys_on(mac).unwrap();
+        assert_eq!(keys.key, Key::L);
+        assert!(!keys.shell_first);
+    }
+    assert!(
+        find("Agent: Add Editor Context to Chat")
+            .unwrap()
+            .keys_on(true)
+            .is_none()
     );
 }

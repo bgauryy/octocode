@@ -6,11 +6,17 @@ pub(super) struct Candidates {
     parts: Vec<Value>,
     stop: Option<String>,
     usage: Value,
+    /// Why Gemini refused the prompt itself (`promptFeedback.blockReason`): then no
+    /// candidate comes at all.
+    blocked: Option<String>,
 }
 impl Candidates {
     pub(super) fn push(&mut self, v: &Value) -> Result<(String, String)> {
         if !v["usageMetadata"].is_null() {
             self.usage = v["usageMetadata"].clone();
+        }
+        if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
+            self.blocked = Some(reason.to_owned());
         }
         let Some(c) = v["candidates"]
             .as_array()
@@ -51,8 +57,19 @@ impl Candidates {
         Ok((text, thought))
     }
     pub(super) fn finish(self) -> Result<Value> {
+        if let (Some(reason), None) = (&self.blocked, &self.stop) {
+            anyhow::bail!(blocked_prompt(reason));
+        }
         Ok(
             json!({"candidates":[{"content":{"role":"model","parts":self.parts},"finishReason":self.stop.context("Incomplete provider stream")?}],"usageMetadata":self.usage}),
         )
     }
+}
+
+/// What a prompt Gemini refused to answer tells the person (`promptFeedback.blockReason`).
+pub(in crate::agent) fn blocked_prompt(reason: &str) -> String {
+    format!(
+        "Gemini blocked this prompt ({reason}) and gave no answer. Rephrase it, or remove the \
+         content it objects to."
+    )
 }

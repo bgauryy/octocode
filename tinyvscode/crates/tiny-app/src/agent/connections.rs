@@ -11,7 +11,11 @@ pub(crate) use tiny_core::agent::launch::{
 use tiny_core::config::AgentProfile;
 use tiny_core::config::{AgentKind, AgentProtocol, Config};
 
+mod background;
 mod chats;
+mod live;
+pub(in crate::agent) use live::LiveChat;
+mod picker;
 mod session_ops;
 mod split;
 
@@ -23,12 +27,29 @@ pub(crate) struct Connections {
     inactive: HashMap<String, (AcpSession, Option<u64>)>,
     docked: HashMap<String, AcpSession>,
     parked_chats: HashMap<(String, u64), AcpSession>,
+    processing_parked_chat: bool,
     generation: u64,
     dock: Option<split::DockBinding>,
     drawing_dock: bool,
+    /// A profile that is not on show is applying its events; the selection stays put.
+    background: Option<background::Background>,
 }
 
 impl Connections {
+    pub(crate) fn busy(&self, current: &AcpSession) -> bool {
+        std::iter::once(current)
+            .chain(self.inactive.values().map(|(session, _)| session))
+            .chain(self.docked.values())
+            .chain(self.parked_chats.values())
+            .any(|session| {
+                session.phase != super::AcpPhase::Idle
+                    || session
+                        .worktree_slots
+                        .iter()
+                        .any(|slot| slot.phase != super::AcpPhase::Idle)
+            })
+    }
+
     pub(super) fn remove_reviews(&mut self, client: &str) {
         for acp in self
             .inactive
@@ -66,6 +87,15 @@ impl Connections {
     }
 }
 
+/// The store namespace of the chats bound to profile `key` in folder `root`.
+fn history_key(key: Option<&str>, root: &std::path::Path) -> String {
+    format!(
+        "agent.session.v2:{}:{}",
+        key.unwrap_or("unbound"),
+        root.display()
+    )
+}
+
 fn profile_key(config: &Config, name: Option<&str>) -> Option<String> {
     let digest = match name {
         Some(id) => {
@@ -89,7 +119,7 @@ fn profile_key(config: &Config, name: Option<&str>) -> Option<String> {
 impl super::Agent {
     /// Switch profiles without starting a process or sending the text in the composer.
     pub(crate) fn sync_profile(&mut self, config: &Config) {
-        if self.connections.drawing_dock {
+        if self.connections.drawing_dock || self.connections.background.is_some() {
             return;
         }
         if self.connections.configured_default != config.agent.default_profile {
@@ -141,16 +171,25 @@ impl super::Agent {
         if *active == wanted {
             return;
         }
-        let old = std::mem::take(&mut self.acp);
+        let mut old = std::mem::take(&mut self.acp);
         let terminal = self.terminal_id.take();
-        if let Some(key) = active.take().filter(|k| valid.contains(k)) {
-            self.connections.inactive.insert(key, (old, terminal));
-        }
+        // A session whose profile was edited or removed is not kept, but what the user was
+        // writing in it is: the draft, its chips and its queue move to the next session.
+        let carried = match active.take() {
+            Some(key) if valid.contains(&key) => {
+                self.connections.inactive.insert(key, (old, terminal));
+                None
+            }
+            _ => Some(old.take_composer()),
+        };
         if let Some(previous) = wanted
             .as_ref()
             .and_then(|k| self.connections.inactive.remove(k))
         {
             (self.acp, self.terminal_id) = previous;
+        }
+        if let Some(composer) = carried {
+            self.acp.adopt_composer(composer);
         }
         *active = wanted;
     }
@@ -165,12 +204,14 @@ impl App {
     pub(crate) fn poll_chat_events(&mut self) {
         self.drain_worktree_acp_events();
         self.poll_parked_chats();
+        self.poll_inactive_profiles();
         if self.agent.connections.dock.is_some() {
             self.with_dock_chat(|app| {
                 app.drain_worktree_acp_events();
                 app.poll_parked_chats();
             });
         }
+        self.poll_docked_profiles();
     }
 
     pub(crate) fn route_acp_event(&mut self, generation: u64, event: AcpEvent) {
@@ -209,18 +250,14 @@ impl App {
     }
 
     pub(super) fn agent_history_key(&self) -> String {
-        format!(
-            "agent.session.v2:{}:{}",
-            self.agent
-                .connections
-                .active
-                .as_deref()
-                .unwrap_or("unbound"),
-            self.root.display()
-        )
+        history_key(self.agent.connections.active.as_deref(), &self.root)
     }
 
     pub(crate) fn current_profile_name(&self) -> Option<&str> {
+        // A chat started with no profile stays bound to the configured agent.
+        if self.agent.connections.background == Some(background::Background::Unbound) {
+            return None;
+        }
         self.agent
             .connections
             .selection

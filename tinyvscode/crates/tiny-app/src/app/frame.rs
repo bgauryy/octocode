@@ -47,6 +47,11 @@ impl eframe::App for App {
         self.keep_drafts(&ctx);
         if self.session_checked.elapsed() >= SESSION_CHECK_EVERY {
             self.save_session(false);
+            if let Some(store) = &self.store {
+                for parked in &self.parked_workspaces {
+                    parked.checkpoint_background(store, &self.home, &self.ctx);
+                }
+            }
             self.enforce_warm_budgets();
             self.check_lsp_rss_budget();
         }
@@ -112,6 +117,7 @@ impl eframe::App for App {
         // A scripted run closes its window once the picture is saved, without asking.
         if self.smoke.as_ref().is_some_and(Smoke::finished) {
             self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Cmd+Q and the like: close the window, which asks about unsaved edits first. It may
         // be minimized or behind others; the question needs it on show.
@@ -150,6 +156,13 @@ impl eframe::App for App {
                 self.switch_workspace(spec);
             }
             self.unsaved = Some(Unsaved::Quit);
+        } else if closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.running_workspace_work() {
+                self.ui_state.exit_question = true;
+            } else {
+                self.begin_exit_checkpoint();
+            }
         }
     }
 
@@ -183,6 +196,7 @@ impl eframe::App for App {
         }
         self.save_session(true);
         self.persist_parked_workspaces();
+        super::workspace::persistence::wait(&self.home);
         self.restore_abandoned_bisect_on_exit();
         self.agent.stop_socket();
         for parked in &mut self.parked_workspaces {

@@ -23,6 +23,64 @@ impl AcpClient {
         Ok(())
     }
 
+    /// Adds `text` to the running turn as a user message at its next round boundary
+    /// (agents advertising `tinyeditor/sessionSteer`); answered with [`AcpEvent::Steered`].
+    pub fn steer(&self, session: &str, text: &str) -> Result<()> {
+        ensure!(!text.trim().is_empty(), "Type a message to steer with");
+        let params = json!({"sessionId":session,"text":text});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut shared| shared.send_request(
+                    "_tinyeditor/steer",
+                    &params,
+                    PendingKind::Steer {
+                        session_id: session.to_owned(),
+                        text: text.to_owned(),
+                    }
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
+
+    /// Stops one worker of the running `swarm` call `tool_call` (agents advertising
+    /// `tinyeditor/swarmStop`); its row then settles as `stopped`, the others keep running.
+    pub fn stop_swarm_worker(&self, session: &str, tool_call: &str, worker: &str) -> Result<()> {
+        let params = json!({"sessionId":session,"toolCallId":tool_call,"workerId":worker});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut shared| shared.send_request(
+                    "_tinyeditor/swarm/stop",
+                    &params,
+                    PendingKind::Quiet
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
+
+    /// Ends the running turn's pending retry wait now (agents advertising
+    /// `tinyeditor/retryNow`); the next `AcpEvent::Retry` or the turn's output follows.
+    pub fn retry_now(&self, session: &str) -> Result<()> {
+        let params = json!({"sessionId":session});
+        ensure!(
+            self.shared
+                .lock()
+                .ok()
+                .is_some_and(|mut shared| shared.send_request(
+                    "_tinyeditor/retry/now",
+                    &params,
+                    PendingKind::Quiet
+                )),
+            "ACP agent connection is closed"
+        );
+        Ok(())
+    }
+
     /// Forks a loaded session into a new durable `sessionId` sharing its warm KV prefix.
     pub fn fork_session(&self, session: &str) -> Result<()> {
         ensure!(!session.trim().is_empty(), "Provide a sessionId to fork");
@@ -67,5 +125,9 @@ pub fn checkpoint_label(bytes: Option<(u64, u64)>) -> String {
 }
 
 pub(crate) const CHECKPOINT_UPDATE: &str = "_tinyeditor/context_checkpoint";
+/// A provider request is being retried (`attempt` of `maxAttempts`, after `retryInMs`).
+pub(crate) const RETRY_UPDATE: &str = "_tinyeditor/retry";
+/// Cumulative live usage of the running turn, subagents included.
+pub(crate) const TURN_USAGE_UPDATE: &str = "_tinyeditor/turn_usage";
 /// Live in-turn compaction state (`status`: `in_progress` → `completed` / `failed`).
 pub(crate) const COMPACTION_UPDATE: &str = "_tinyeditor/compaction";

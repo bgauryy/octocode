@@ -2,6 +2,7 @@
 //! `--agent-login`, `--agent-terminal`, `--mcp-server`, `--workspace-mcp-server`).
 
 pub mod connect;
+pub mod headless;
 pub mod launch;
 pub mod login;
 pub mod manage;

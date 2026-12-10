@@ -1,0 +1,6 @@
+manifest_version = 1
+id = "agent-hook-example"
+name = "Tiny Agent Hook Example"
+version = "1.0.0"
+description = "Pure write-denial hook; enable explicitly in a Tiny Agent profile."
+permissions = []

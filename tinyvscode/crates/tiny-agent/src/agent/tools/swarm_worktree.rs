@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use tiny_git::AgentSandbox;
 
+use super::super::worker_capabilities::WorkerCapabilities;
 use super::super::{
     LoopGuard, Request, State, ToolCall, ToolScope, a2a_tool, facade, memory_tool, prepare_calls,
     redact, round_history, safe_tool_output,
@@ -27,6 +28,7 @@ pub(super) struct WorktreeOutcome {
     pub finding: super::worker::Finding,
     pub changed_files: Vec<String>,
     pub patch: String,
+    pub artifact: Value,
 }
 
 struct SandboxGuard {
@@ -35,6 +37,7 @@ struct SandboxGuard {
     id: String,
     tree: PathBuf,
     cow_cloned: Vec<String>,
+    preserve: bool,
 }
 
 impl SandboxGuard {
@@ -55,12 +58,16 @@ impl SandboxGuard {
             id: sb.id,
             tree: sb.worktree_path,
             cow_cloned: sb.cow_cloned,
+            preserve: false,
         })
     }
 }
 
 impl Drop for SandboxGuard {
     fn drop(&mut self) {
+        if self.preserve {
+            return;
+        }
         let _ = AgentSandbox::remove(&self.home, &self.repo_root, &self.id);
     }
 }
@@ -71,7 +78,7 @@ pub(super) fn run_worktree_worker(
     scope: &mut ToolScope,
     (parent_perms, trusted): (&Mutex<permissions::SessionPermissions>, bool),
     state: &Mutex<State>,
-    report: &dyn Fn(usize, &str),
+    progress: &super::worker::Progress<'_>,
 ) -> Result<WorktreeOutcome> {
     ensure!(trusted, "Swarm worktree mode requires a trusted workspace");
     let home = scope
@@ -79,7 +86,7 @@ pub(super) fn run_worktree_worker(
         .as_ref()
         .map(|h| h.personal_home.clone())
         .context("Swarm worktree mode requires an API agent profile")?;
-    let guard = SandboxGuard::create(&home, Path::new(&scope.cwd), worker_id)?;
+    let mut guard = SandboxGuard::create(&home, Path::new(&scope.cwd), worker_id)?;
 
     let mut conn = None;
     if scope.socket.is_none() {
@@ -91,16 +98,37 @@ pub(super) fn run_worktree_worker(
         (parent_perms, trusted),
         state,
         (&guard.tree, &mut conn),
-        report,
+        progress,
     );
     // The sandbox is removed on return: capture the edits even when the worker stopped early, so
     // finished work is never lost with it.
-    let (changed_files, patch) = fs_ops::capture_worktree_diff(&guard.tree, &guard.cow_cloned)?;
+    let (changed_files, patch) = match fs_ops::capture_worktree_diff(&guard.tree, &guard.cow_cloned)
+    {
+        Ok(diff) => diff,
+        Err(error) => {
+            guard.preserve = true;
+            anyhow::bail!(
+                "Could not capture patch; sandbox preserved at {}: {error}",
+                guard.tree.display()
+            );
+        }
+    };
+    let artifact = match fs_ops::persist_patch(Path::new(&scope.cwd), &patch, &changed_files) {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            guard.preserve = true;
+            return Err(error.context(format!(
+                "Patch could not be saved; sandbox retained at {}",
+                guard.tree.display()
+            )));
+        }
+    };
     match finding {
         Ok(finding) => Ok(WorktreeOutcome {
             finding,
             changed_files,
             patch,
+            artifact,
         }),
         Err(error) if !changed_files.is_empty() => Ok(WorktreeOutcome {
             finding: super::worker::Finding {
@@ -110,9 +138,11 @@ pub(super) fn run_worktree_worker(
                 ),
                 rounds: 0,
                 incomplete: true,
+                tool_errors: 1,
             },
             changed_files,
             patch,
+            artifact,
         }),
         Err(error) => Err(error),
     }
@@ -124,11 +154,12 @@ fn edit_rounds(
     (parent_perms, trusted): (&Mutex<permissions::SessionPermissions>, bool),
     state: &Mutex<State>,
     (tree, conn): (&Path, &mut Option<std::io::BufReader<crate::LocalStream>>),
-    report: &dyn Fn(usize, &str),
+    progress: &super::worker::Progress<'_>,
 ) -> Result<super::worker::Finding> {
-    let external = scope.catalog(trusted, conn, state)?;
+    let external = super::super::Catalog::default();
     let mut body = build_worktree_body(request, scope, trusted, &external)?;
     let mut used = BTreeSet::new();
+    let mut tool_errors = 0;
     let mut loop_guard = LoopGuard::default();
 
     for round in 0..MAX_WORKTREE_ROUNDS {
@@ -143,33 +174,43 @@ fn edit_rounds(
                 text: super::worker::closing_text(request, &reply, batch.is_some())?,
                 rounds: round + 1,
                 incomplete: batch.is_some(),
+                tool_errors,
             });
         }
         let batch = batch.expect("checked tool batch");
         let secret = request.secret.as_deref();
         let prepared = prepare_calls(&batch.calls, secret, &mut used)?;
-        report(round + 1, &super::worker::action_label(&prepared));
+        progress.note(request, &reply);
         let results: Vec<_> = prepared
             .into_iter()
             .zip(batch.calls.iter())
             .map(|(call, raw)| {
-                let out = exec_worktree_call(
-                    tree,
-                    scope,
-                    parent_perms,
-                    conn,
-                    &external,
-                    &mut loop_guard,
-                    &call,
-                    request,
-                    state,
-                )
-                .unwrap_or_else(|e| {
-                    safe_tool_output(tools::error_result(&redact(&e.to_string(), secret)), secret)
+                let out = progress.timed(round + 1, &call, || {
+                    exec_worktree_call(
+                        tree,
+                        scope,
+                        parent_perms,
+                        conn,
+                        &external,
+                        &mut loop_guard,
+                        &call,
+                        request,
+                        state,
+                    )
+                    .unwrap_or_else(|e| {
+                        safe_tool_output(
+                            tools::error_result(&redact(&e.to_string(), secret)),
+                            secret,
+                        )
+                    })
                 });
                 (raw.clone(), out)
             })
             .collect();
+        tool_errors += results
+            .iter()
+            .filter(|(_, result)| result["isError"] == true)
+            .count();
         round_history::finish(
             request.wire,
             &mut body,
@@ -190,11 +231,31 @@ fn build_worktree_body(
 ) -> Result<Value> {
     let _ = warm_follow::SUBAGENT_DIRECTIVE;
     let (mut body, _) = super::super::prefix::body(request, scope, trusted, external)?;
-    let defs = facade::definitions(scope, trusted);
+    let defs = WorkerCapabilities::Worktree.definitions(scope, trusted, external);
     let core_count = defs.len();
     request.wire.register(&mut body, defs);
     crate::direct::instructions::cache_core_tools(&mut body, request, core_count);
     Ok(body)
+}
+
+/// An absolute `path` inside the sandbox, or inside the main checkout the sandbox copies, names
+/// the same relative path in the sandbox; any other absolute path is refused.
+fn sandbox_path(args: &mut Value, wt_root: &Path, main_root: &Path) -> Result<()> {
+    let Some(raw) = args["path"].as_str() else {
+        return Ok(());
+    };
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Ok(());
+    }
+    let rest = path
+        .strip_prefix(wt_root)
+        .or_else(|_| path.strip_prefix(main_root))
+        .map_err(|_| {
+            anyhow::anyhow!("{raw} is outside this worker's sandbox; give a path relative to it")
+        })?;
+    args["path"] = json!(rest.to_string_lossy());
+    Ok(())
 }
 
 #[expect(
@@ -212,29 +273,68 @@ fn exec_worktree_call(
     request: &Request,
     state: &Mutex<State>,
 ) -> Result<Value> {
-    let routed = facade::route(call, scope, true)?;
+    let mut routed = facade::route(call, scope, true)?;
+    WorkerCapabilities::Worktree.authorize(&routed)?;
+    sandbox_path(&mut routed.args, wt_root, Path::new(&scope.cwd))?;
     if let Some(dup) = loop_guard.check_before(&routed, external) {
         return Ok(dup);
     }
-    let val = match routed.name {
-        "read" => fs_ops::wt_read(wt_root, &routed.args)?,
-        "search" => fs_ops::wt_search(wt_root, &routed.args)?,
-        "context" => {
-            json!({"content": [{"type": "text", "text": json!({"roots": [wt_root], "mode": "worktree", "trusted": true}).to_string()}]})
-        }
-        "edit" => fs_ops::wt_edit(wt_root, parent_perms, &routed.args)?,
-        "write" => fs_ops::wt_write(wt_root, parent_perms, &routed.args)?,
-        memory_tool::NAME if memory_tool::is_read_only(&routed.args) => {
-            memory_tool::execute(scope, conn, &routed.args, request.secret.as_deref(), state)?
-        }
-        a2a_tool::NAME if a2a_tool::is_read_only(&routed.args) => {
-            a2a_tool::execute(scope, conn, &routed.args, request, state)?
-        }
-        other => bail!(
-            "Tool `{other}` is disallowed in swarm worktree workers; use search(read/search/context), edit(replace/write), or read-only memory/a2a"
-        ),
-    };
+    super::super::hooks::before(scope, conn, &routed, request.secret.as_deref(), state)?;
+    let outcome = (|| {
+        Ok(match routed.name {
+            "read" => fs_ops::wt_read(wt_root, &routed.args)?,
+            "search" => fs_ops::wt_search(wt_root, &routed.args, &|| {
+                state.lock().expect("worker state").cancelled
+            })?,
+            "context" => {
+                json!({"content": [{"type": "text", "text": json!({"roots": [wt_root], "mode": "worktree", "trusted": true}).to_string()}]})
+            }
+            "edit" => fs_ops::wt_edit(wt_root, parent_perms, &routed.args)?,
+            "write" => fs_ops::wt_write(wt_root, parent_perms, &routed.args)?,
+            memory_tool::NAME if memory_tool::is_read_only(&routed.args) => {
+                memory_tool::execute(scope, conn, &routed.args, request.secret.as_deref(), state)?
+            }
+            a2a_tool::NAME if a2a_tool::is_read_only(&routed.args) => {
+                a2a_tool::execute(scope, conn, &routed.args, request, state)?
+            }
+            other => bail!(
+                "Tool `{other}` is disallowed in swarm worktree workers; use search(read/search/context), edit(replace/write), or read-only memory/a2a"
+            ),
+        })
+    })();
+    let val = super::super::hooks::after(
+        scope,
+        conn,
+        &routed,
+        outcome,
+        request.secret.as_deref(),
+        state,
+    )?;
     let out = safe_tool_output(val, request.secret.as_deref());
     loop_guard.record_outcome(&routed, external, &out);
     Ok(out)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn absolute_paths_map_into_the_sandbox_or_are_refused() {
+        let (wt, main) = (Path::new("/sb/w1"), Path::new("/repo"));
+        for (raw, rel) in [
+            ("/sb/w1/src/a.rs", "src/a.rs"),
+            ("/repo/src/a.rs", "src/a.rs"),
+            ("src/a.rs", "src/a.rs"),
+        ] {
+            let mut args = json!({"path": raw});
+            sandbox_path(&mut args, wt, main).unwrap();
+            assert_eq!(args["path"], rel, "{raw}");
+        }
+        let mut outside = json!({"path": "/etc/passwd"});
+        assert!(sandbox_path(&mut outside, wt, main).is_err());
+        let mut escape = json!({"path": "/repo/../etc/passwd"});
+        sandbox_path(&mut escape, wt, main).unwrap();
+        assert!(crate::paths::normalize_relative(escape["path"].as_str().unwrap()).is_err());
+    }
 }

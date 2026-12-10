@@ -144,3 +144,31 @@ fn a_compact_command_sent_during_a_turn_runs_alone_after_it() {
     );
     assert!(app.agent.acp.queue.is_empty());
 }
+
+#[test]
+fn a_failed_compaction_pauses_the_queue_for_later_messages_too_until_resume() {
+    let (home, _root, mut app) = chat_with(AGENT);
+    app.send_acp_prompt("auto fail");
+    pump(&mut app, "turn starts", |app| phase(app) == AcpPhase::Busy);
+    open(&home, "a");
+    pump(&mut app, "compaction starts", |app| {
+        phase(app) == AcpPhase::Compacting
+    });
+    app.send_acp_prompt("x");
+    open(&home, "b");
+    pump(&mut app, "turn resumes", |app| phase(app) == AcpPhase::Busy);
+    assert!(
+        app.agent.acp.queue.is_held(),
+        "the failure paused the queue"
+    );
+    app.send_acp_prompt("y");
+    open(&home, "c");
+    pump(&mut app, "turn ends", idle);
+    let queue = &app.agent.acp.queue;
+    assert!(queue.is_held() && queue.compaction_failed() && queue.len() == 2);
+    assert!(!answers(&app).iter().any(|a| a.starts_with("got:x")));
+    app.apply_queue_action(0, crate::agent::composer::queue_rows::QueueAction::Resume);
+    pump(&mut app, "resumed", |app| {
+        idle(app) && answers(app).last().is_some_and(|a| a == "got:x\n\ny")
+    });
+}

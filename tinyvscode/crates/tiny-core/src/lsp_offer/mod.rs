@@ -1,10 +1,13 @@
 //! Language-server offers and installs (RFC F11): the app side of `tiny_lsp::detect` and
 //! `tiny_lsp::install`, as notifications.
 //!
+//! - A file whose language has an installed server starts that server without asking
+//!   ([`auto_command_for_file`], on a worker): out of the box, in a trusted folder.
 //! - When a trusted folder opens, a background pass ([`plan_project`]) ranks its languages and
-//!   plans one grouped offer: "This project uses Rust and TypeScript", with Use / Install /
-//!   Choose… / Not now. A file of another language opened later gets its own offer
-//!   ([`plan_file`]), with "Don't ask again" for its extension. A restricted folder gets none.
+//!   plans one grouped offer for the servers that are not installed: "This project uses Rust
+//!   and TypeScript", with Install / Choose… / Not now. A file of another language opened later
+//!   gets its own offer ([`plan_file`]), with "Don't ask again" for its extension. A restricted
+//!   folder gets none.
 //! - A click ([`LspOffers::clicked`]) becomes [`Effect`]s the app carries out: record a
 //!   server and start it, show a picker, open the install output.
 //! - An install runs on `tiny_lsp`'s background thread; [`LspOffers::poll`], called each
@@ -23,6 +26,7 @@
 //! touches `App`: it returns [`Effect`]s, which `App::apply_lsp` carries out.
 
 mod clicks;
+pub mod health;
 mod installs;
 pub mod message;
 pub mod notices;
@@ -172,7 +176,33 @@ pub fn find_context(root: &Path, home: &Path, trusted: bool) -> FindContext {
     let mut ctx = FindContext::new(servers_dir(home), path);
     ctx.project = Some(root.to_path_buf());
     ctx.trusted = trusted;
+    // A trusted folder's lookups run on a worker, so the last resort, the login shell's
+    // `PATH` (read once, cached on disk), costs no frame.
+    ctx.login_shell = trusted;
+    ctx.rustup_home = detect::rustup_home();
     ctx
+}
+
+/// What the catalog says a server needs, for the message when `command` failed to start: the
+/// notes of the catalog server it runs (matched by program name, past an `env NAME=value`
+/// prefix and a Windows `.cmd`/`.exe` suffix). `None` for a program the catalog does not know.
+pub fn start_failure_note(catalog: &Catalog, command: &str) -> Option<String> {
+    let words = tiny_lsp::split_command(command).ok()?;
+    let program = words
+        .iter()
+        .find(|word| *word != "env" && !word.contains('='))?;
+    // Either separator: a command line may hold a Windows or a Unix path whatever the host.
+    let name = program.rsplit(['/', '\\']).next()?;
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat"))
+        .map_or(name, |(stem, _)| stem);
+    catalog
+        .servers
+        .iter()
+        .find(|server| server.program() == stem)
+        .map(|server| server.notes.clone())
+        .filter(|notes| !notes.is_empty())
 }
 
 /// Background work: the grouped offer for a project's listed files (paths relative to the
@@ -189,9 +219,12 @@ pub fn plan_project(
             .into_iter()
             .filter(|share| share.qualifies(MIN_SHARE))
             .collect();
+    // A server that is already installed needs no offer: opening one of its files starts it
+    // ([`auto_command_for_file`]). Only installs and missing tools are offered.
     detect::plan_offer(&languages, catalog, &SystemFinder { ctx }, is_configured)
         .into_iter()
         .map(Plan::from)
+        .filter(|plan| !matches!(plan.action, PlanAction::Use { .. }))
         .collect()
 }
 

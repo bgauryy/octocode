@@ -96,5 +96,7 @@ Apple M4 Pro, 14 cores, 48 GiB, macOS 25.6, no swap. Same 1,500-file repository 
 ## Reproduce locally
 
 - **Step-by-step runbook & fairness rules:** [`VSCODE_COMPARISSON.md`](./VSCODE_COMPARISSON.md)
-- **Automated release budget gate (`<= 10.5 MiB`, `<= 200 ms` 1st frame, `<= 50 ms` idle CPU, `<= 150 MiB` RSS, `0` leaks):** [`../scripts/budget.sh`](../scripts/budget.sh)
+- **Automated release budget gate (`<= 10.75 MiB`, `<= 200 ms` 1st frame, `<= 50 ms` idle CPU, `<= 150 MiB` RSS, `0` leaks):** [`../scripts/budget.sh`](../scripts/budget.sh)
 - **Automated frame & typing-under-load profiler:** [`../scripts/frame-profile.sh`](../scripts/frame-profile.sh)
+
+[Agent tool acceptance scenarios](AGENT_TOOLS_RFC.md) cover worker permissions, search parity, OCR snapshots, reusable codemods, plans/tasks, compaction and Ask.

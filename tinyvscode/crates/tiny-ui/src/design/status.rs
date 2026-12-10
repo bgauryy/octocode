@@ -8,8 +8,8 @@
 //! so a green word on a pale green pill reads on every theme.
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Pos2, Rect, Response, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2, epaint::Shadow,
+    Color32, CornerRadius, Frame, Id, Margin, Pos2, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, epaint::Shadow,
 };
 
 use super::{
@@ -253,7 +253,7 @@ pub fn disclosure_row(
         let chevron = Pos2::new(rect.right() - UNIT - ICON / 2.0, rect.center().y);
         super::chevron(ui, chevron, open, weak);
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+    super::disclosure_info(ui, &response, title, open);
     super::focus_ring(ui, &response);
     response
 }
@@ -337,8 +337,6 @@ pub fn meta_line(ui: &mut Ui, parts: &[(&str, &str)]) -> Response {
             job.append(label, UNIT, egui::TextFormat::simple(font.clone(), weak));
         }
     }
-    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        ui.add(egui::Label::new(job).truncate())
-    })
-    .inner
+    // Wrapped, not cut: every figure of the line stays readable in a narrow panel.
+    ui.add(egui::Label::new(job).wrap())
 }

@@ -55,14 +55,16 @@ struct WalkCacheEntry {
     /// Code candidates occupy `[..code_len]`, Markdown candidates occupy `[code_len..]`.
     combined: Arc<[(PathBuf, String)]>,
     code_len: usize,
-    last_gen: u64,
+    last_gen: std::sync::atomic::AtomicU64,
 }
 
 impl WalkCacheEntry {
     fn is_valid(&self) -> bool {
-        self.dir_stamps
-            .iter()
-            .all(|(dir, mtime)| file_stamp(dir).map(|s| s.mtime_ns) == Some(*mtime))
+        super::map_bounded_parallel(&self.dir_stamps, |(dir, mtime)| {
+            file_stamp(dir).map(|s| s.mtime_ns) == Some(*mtime)
+        })
+        .into_iter()
+        .all(|valid| valid)
             && self
                 .ignore_stamps
                 .iter()
@@ -104,7 +106,7 @@ impl SymbolCacheInner {
             && let Some(key) = self
                 .walks
                 .iter()
-                .min_by_key(|(_, e)| e.last_gen)
+                .min_by_key(|(_, e)| e.last_gen.load(std::sync::atomic::Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
         {
             self.walks.remove(&key);
@@ -221,11 +223,16 @@ impl SymbolIndexCache {
         if let Some(entry) = cached
             && entry.is_valid()
         {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            entry.last_gen.store(
+                inner.next_generation(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             return Some(entry);
         }
         let mut built = build_walk_entry(root, exclude_globs)?;
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        built.last_gen = inner.next_generation();
+        built.last_gen = inner.next_generation().into();
         inner.evict_walks_if_full();
         let stamped = Arc::new(built);
         inner.walks.insert(key, Arc::clone(&stamped));
@@ -296,7 +303,7 @@ fn build_walk_entry(root: &Path, exclude_globs: &[String]) -> Option<WalkCacheEn
         ignore_stamps,
         combined: Arc::from(code),
         code_len,
-        last_gen: 0,
+        last_gen: 0.into(),
     })
 }
 
@@ -377,3 +384,7 @@ mod tests {
         assert_eq!(inc[0].name, "sym_0500_updated_v2");
     }
 }
+
+#[cfg(test)]
+#[path = "cache_recency_tests.rs"]
+mod recency_tests;

@@ -38,6 +38,7 @@ impl HeadlessPlugin {
     fn same_install(&self, other: &DiscoveredPlugin) -> bool {
         self.disc.dir == other.dir
             && self.disc.manifest_sha256 == other.manifest_sha256
+            && self.disc.package_sha256 == other.package_sha256
             && self.disc.trust == other.trust
             && self.disc.has_wasm == other.has_wasm
             && self.disc.initial_state == other.initial_state
@@ -273,5 +274,33 @@ impl HeadlessPluginHost {
 impl Drop for HeadlessPluginHost {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_only_update_retires_headless_worker() {
+        let scratch =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/plugin-reload");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let temp = tempfile::tempdir_in(scratch).unwrap();
+        let package = temp.path().join("demo");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("plugin.toml"),
+            "manifest_version = 1\nid = \"demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\ndescription = \"Reload test\"\n").unwrap();
+        std::fs::write(package.join("plugin.wasm"), b"old guest").unwrap();
+        let (mut before, errors) = discover_plugins(temp.path(), &[], None);
+        assert!(errors.is_empty(), "{errors:?}");
+        let running = HeadlessPlugin::from_discovered(before.remove(0));
+        let (unchanged, _) = discover_plugins(temp.path(), &[], None);
+        assert!(running.same_install(&unchanged[0]));
+        std::fs::write(package.join("plugin.wasm"), b"new guest").unwrap();
+        let (after, errors) = discover_plugins(temp.path(), &[], None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(running.disc.manifest_sha256, after[0].manifest_sha256);
+        assert!(!running.same_install(&after[0]));
     }
 }

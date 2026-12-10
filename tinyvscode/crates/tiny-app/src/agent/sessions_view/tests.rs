@@ -1,5 +1,5 @@
 use super::*;
-use tiny_core::agent::acp::{AcpEvent, PermissionOption};
+use tiny_core::agent::acp::{AcpCapabilities, AcpEvent, PermissionOption, SessionSummary};
 
 #[test]
 fn history_keeps_running_controls_inside_narrow_and_wide_panes() {
@@ -44,12 +44,15 @@ fn search_filters_row_actions_and_empty_results_have_separate_targets() {
     use crate::shell::smoke::button_rect;
     use tiny_core::agent::acp::{AcpCapabilities, SessionSummary};
     let rows = ["First", "Second", "Archive test"].map(|title| SessionSummary {
+        plan_progress: None,
         id: title.into(),
         title: title.into(),
         updated_at: None,
         updated_at_unix: None,
     });
     let source = Source {
+        parked: &[],
+        others: &[],
         caps: &AcpCapabilities {
             can_list_sessions: true,
             can_load_session: true,
@@ -63,6 +66,7 @@ fn search_filters_row_actions_and_empty_results_have_separate_targets() {
         path: std::path::Path::new("."),
         namespace: "test",
         store: None,
+        badges: &HashMap::new(),
     };
     for width in [180.0, 224.0, 300.0] {
         for (query, archived, visible) in [
@@ -162,12 +166,15 @@ fn archive_restore_and_busy_current_session_work_in_both_layouts() {
     let title = "Investigate the slow release build and validate the resulting package";
     let rows =
         [("other", "Another session"), ("current", title)].map(|(id, title)| SessionSummary {
+            plan_progress: None,
             id: id.into(),
             title: title.into(),
             updated_at: Some("today".into()),
             updated_at_unix: Some(1),
         });
     let source = Source {
+        parked: &[],
+        others: &[],
         caps: &AcpCapabilities {
             can_load_session: true,
             ..Default::default()
@@ -180,6 +187,7 @@ fn archive_restore_and_busy_current_session_work_in_both_layouts() {
         path: home.path(),
         namespace: "account",
         store: Some(&store),
+        badges: &HashMap::new(),
     };
     for (narrow, width) in [(true, 180.0), (false, 248.0)] {
         let mut browser = SessionBrowser {
@@ -261,16 +269,10 @@ fn compact_history_preserves_a_disconnect_action_while_stopping() {
 
 #[test]
 fn a_long_history_lays_out_the_rows_on_show_and_filters_without_allocating() {
-    use tiny_core::agent::acp::{AcpCapabilities, SessionSummary};
-    let rows: Vec<_> = (0..2_000)
-        .map(|n| SessionSummary {
-            id: format!("id-{n}"),
-            title: format!("Session Number {n}"),
-            updated_at: None,
-            updated_at_unix: None,
-        })
-        .collect();
+    let rows = long_history_rows();
     let source = Source {
+        parked: &[],
+        others: &[],
         caps: &AcpCapabilities {
             can_list_sessions: true,
             can_load_session: true,
@@ -284,6 +286,7 @@ fn a_long_history_lays_out_the_rows_on_show_and_filters_without_allocating() {
         path: std::path::Path::new("."),
         namespace: "test",
         store: None,
+        badges: &HashMap::new(),
     };
     let ctx = tiny_ui::typeface::test_context();
     let mut browser = SessionBrowser::default();
@@ -364,4 +367,16 @@ fn a_long_history_lays_out_the_rows_on_show_and_filters_without_allocating() {
         );
         assert_eq!(filters::contains_lowercased(title, needle), found);
     }
+}
+
+fn long_history_rows() -> Vec<SessionSummary> {
+    (0..2_000)
+        .map(|n| SessionSummary {
+            plan_progress: None,
+            id: format!("id-{n}"),
+            title: format!("Session Number {n}"),
+            updated_at: None,
+            updated_at_unix: None,
+        })
+        .collect()
 }

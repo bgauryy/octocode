@@ -12,8 +12,12 @@ use crate::markdown::view::MdView;
 
 #[path = "acp_slots.rs"]
 pub(crate) mod acp_slots;
+#[path = "attention.rs"]
+pub(crate) mod attention;
 #[path = "queue.rs"]
 pub(crate) mod queue;
+#[path = "acp_turn.rs"]
+pub(crate) mod turn;
 
 pub(crate) const DEFAULT_AGENT_COMMAND: &str = "claude";
 
@@ -51,7 +55,6 @@ pub(crate) enum ChatEntry {
     },
     Tool(ToolUpdate),
     Note {
-        #[allow(dead_code, reason = "the transcript styles notes by kind next (ui)")]
         kind: NoteKind,
         text: String,
     },
@@ -97,6 +100,7 @@ pub(crate) struct AcpSession {
     pub(super) context: super::editor_context::DraftContext,
     pub(crate) draft: String,
     pub(in crate::agent) queue: queue::PromptQueue,
+    pub(in crate::agent) turn: turn::TurnState,
     pub(super) drafts: std::collections::HashMap<String, String>,
     pub(crate) pending_events: std::collections::VecDeque<AcpEvent>,
     pub(crate) connection_id: u64,
@@ -124,6 +128,7 @@ pub(super) struct SlotMut<'a> {
     pub entries: &'a mut Vec<ChatEntry>,
     pub omitted_entries: &'a mut usize,
     pub queue: &'a mut queue::PromptQueue,
+    pub turn: &'a mut turn::TurnState,
     pub context: Option<&'a mut super::editor_context::DraftContext>,
     pub draft: &'a mut String,
     pub drafts: &'a mut std::collections::HashMap<String, String>,
@@ -157,6 +162,7 @@ impl AcpSession {
                 entries: &mut self.entries,
                 omitted_entries: &mut self.omitted_entries,
                 queue: &mut self.queue,
+                turn: &mut self.turn,
                 context: Some(&mut self.context),
                 draft: &mut self.draft,
                 drafts: &mut self.drafts,
@@ -177,6 +183,7 @@ impl AcpSession {
             entries: &mut wt.entries,
             omitted_entries: &mut wt.omitted_entries,
             queue: &mut wt.queue,
+            turn: &mut wt.turn,
             context: None,
             draft: &mut wt.draft,
             drafts: &mut wt.drafts,
@@ -329,7 +336,6 @@ impl App {
             self.fail(err);
         }
     }
-
 
     pub(crate) fn on_acp_event(&mut self, event: AcpEvent) {
         self.drain_worktree_acp_events();

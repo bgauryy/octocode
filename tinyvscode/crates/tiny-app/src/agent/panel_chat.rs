@@ -42,6 +42,8 @@ impl App {
         let languages = Arc::clone(&self.languages);
         let language_of = |tag: &str| languages.shared(&fence_path(tag));
         let theme = self.theme.clone();
+        let (changes, extras) = self.turn_tail(active_slot);
+        let (mut change_clicks, mut retry_now) = (super::changes::Clicks::default(), false);
 
         let mut clicked_target: Option<(String, Option<u32>, bool)> = None;
 
@@ -56,7 +58,7 @@ impl App {
         set_chat_type(&mut reader, bounds.width());
         reader.visuals_mut().hyperlink_color = self.theme.link;
         reader.shrink_clip_rect(transcript);
-        super::transcript::scroll::show(&mut reader, scroll_id, |ui| {
+        super::transcript::scroll::show(&mut reader, scroll_id, !show_starters, |ui| {
             let (entries, phase, omitted, awaiting_approval) = if active_slot == 0 {
                 (
                     &mut self.agent.acp.entries,
@@ -90,8 +92,17 @@ impl App {
                 &mut content,
                 &mut clicked_target,
             );
+            if let Some(extras) = &extras {
+                retry_now = super::transcript::footer::show(ui, extras, &theme);
+            }
+            // At the end of a settled turn: what the agent changed, to review or undo.
+            if phase == AcpPhase::Idle && !changes.is_empty() {
+                change_clicks = changes.show(ui, &theme);
+            }
         });
 
+        self.apply_change_clicks(change_clicks);
+        self.apply_turn_requests(active_slot, retry_now);
         if let Some(url) = content.clicked.as_deref() {
             match content.folder.action(url) {
                 Ok(action) => self.actions.push(action),
@@ -111,6 +122,7 @@ impl App {
         let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(composer));
         footer.shrink_clip_rect(composer);
         self.draw_acp_composer(&mut footer, scroll_id);
+        note_chat_focus(ui, bounds);
         ui.advance_cursor_after_rect(bounds);
     }
 
@@ -281,6 +293,29 @@ impl App {
             self.close_worktree_acp_slot(slot_idx);
         }
     }
+}
+
+/// Where the chat keeps, each frame, whether a widget inside it has the keyboard focus.
+fn chat_focus_id() -> egui::Id {
+    egui::Id::NULL.with("chat-has-focus")
+}
+
+/// Records whether the focused widget lies inside the chat (`bounds`: transcript and
+/// composer), for the keys that act on the chat wherever in it the focus is.
+fn note_chat_focus(ui: &Ui, bounds: egui::Rect) {
+    let ctx = ui.ctx();
+    let inside = ctx
+        .memory(egui::Memory::focused)
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|response| bounds.contains_rect(response.rect));
+    ctx.data_mut(|data| data.insert_temp(chat_focus_id(), inside));
+}
+
+/// Whether a widget of the chat (its transcript, a card, the draft) had the keyboard focus
+/// when the chat was last drawn: Esc stops the turn from anywhere in it.
+pub(crate) fn chat_has_focus(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(chat_focus_id()))
+        .unwrap_or(false)
 }
 
 /// Keep conversation text comfortable at editor width and leave the workbench chrome compact.

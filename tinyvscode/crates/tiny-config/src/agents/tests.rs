@@ -24,6 +24,38 @@ fn api(url: &str, auth: AuthKind) -> AgentProfile {
 }
 
 #[test]
+fn wasm_hooks_survive_personal_profile_save_and_removal() {
+    let mut value = serde_json::to_value(api("http://127.0.0.1:8080", AuthKind::None)).unwrap();
+    value["hooks"] = serde_json::json!([{
+        "event": "before-tool", "wasm_path": ".tinyeditor/hooks/check.wasm", "tools": ["write"]
+    }]);
+    let profile: AgentProfile = serde_json::from_value(value.clone()).unwrap();
+    profile.validate().unwrap();
+    let dir = scratch();
+    let mut settings = PersonalSettings::load(dir.path()).unwrap();
+    settings.save_profile("hooked", &profile, true).unwrap();
+    let loaded = PersonalSettings::load(dir.path()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded.config.agent.profiles["hooked"]).unwrap()["hooks"],
+        value["hooks"]
+    );
+    settings
+        .save_profile(
+            "hooked",
+            &api("http://127.0.0.1:8080", AuthKind::None),
+            true,
+        )
+        .unwrap();
+    let loaded = PersonalSettings::load(dir.path()).unwrap();
+    assert!(
+        serde_json::to_value(&loaded.config.agent.profiles["hooked"])
+            .unwrap()
+            .get("hooks")
+            .is_none()
+    );
+}
+
+#[test]
 fn one_hour_anthropic_cache_is_opt_in_and_profile_scoped() {
     let mut profile = api("https://api.anthropic.com/v1", AuthKind::Env);
     profile.api_key_env = Some("FIXTURE_API_KEY".into());
@@ -113,9 +145,13 @@ fn config_requires_secure_endpoints_and_consistent_references() {
         enabled = false
     "#;
     assert!(Config::parse(valid).is_ok());
+    // A default no file links is dropped when the catalogs are linked; a non-name is refused.
     assert!(
-        Config::parse(&valid.replace("default_profile = \"local\"", "default_profile = \"other\""))
-            .is_err()
+        Config::parse(&valid.replace(
+            "default_profile = \"local\"",
+            "default_profile = \"two words\""
+        ))
+        .is_err()
     );
     assert!(
         Config::parse(&valid.replace("default_model = \"code\"", "default_model = \"other\""))
@@ -314,4 +350,31 @@ fn parse_errors_and_debug_dont_report_mcp_legacy_values() {
     );
     let config = Config::parse(&typed).unwrap().0;
     assert!(!format!("{config:?}").contains(secret));
+}
+
+#[test]
+fn manual_api_profiles_name_the_missing_field() {
+    let mut profile = api("https://example.invalid/v1", AuthKind::Env);
+    let err = profile.validate().unwrap_err().to_string();
+    assert!(err.contains("environment variable"), "{err}");
+    profile.api_key_env = Some("1BAD".into());
+    let err = profile.validate().unwrap_err().to_string();
+    assert!(err.contains("environment variable"), "{err}");
+    profile.api_key_env = Some("FIXTURE_KEY".into());
+    profile.validate().unwrap();
+    profile.base_url = None;
+    let err = profile.validate().unwrap_err().to_string();
+    assert!(err.contains("base URL"), "{err}");
+    for wire in ApiWire::ALL {
+        let mut keyed = api("https://example.invalid/v1", AuthKind::Keychain);
+        keyed.wire = Some(wire);
+        keyed.validate().unwrap();
+        // Every dialect keeps the remote rules: HTTPS with a key, plain HTTP only unauthenticated
+        // on a loopback IP.
+        keyed.base_url = Some("http://example.invalid/v1".into());
+        assert!(keyed.validate().is_err());
+        let mut local = api("http://127.0.0.1:8080/v1", AuthKind::None);
+        local.wire = Some(wire);
+        local.validate().unwrap();
+    }
 }

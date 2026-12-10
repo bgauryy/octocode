@@ -1,6 +1,8 @@
 //! Local `redb` state store shared across windows (`ConcurrencyMode::MultiWriter`).
 
+mod checkpoint;
 mod plugins;
+pub use checkpoint::{CliCheckpoint, EditorCheckpoint};
 mod recent;
 mod terminals;
 #[cfg(test)]
@@ -44,6 +46,12 @@ pub const COMPACT_THRESHOLD_BYTES: u64 = 8 << 20;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    pub cli_chats: Vec<CliCheckpoint>,
+    pub active_cli: usize,
+    pub split_tab: Option<usize>,
+    pub split_ratio: f32,
+    pub focused_pane: u8,
+    pub editors: std::collections::BTreeMap<PathBuf, EditorCheckpoint>,
     pub tabs: Vec<SessionTab>,
     pub active_tab: usize,
     pub terminals: Vec<String>,
@@ -250,21 +258,15 @@ impl Store {
     }
 
     pub fn session(&self, folder: &Path) -> Result<Option<Session>> {
-        let read = self.db.begin_read().map_err(failed)?;
-        let table = read.open_table(SESSION).map_err(failed)?;
-        let found = table.get(key(folder).as_str()).map_err(failed)?;
-        Ok(found.and_then(|value| serde_json::from_slice(value.value()).ok()))
+        self.workspace_session(&crate::WorkspaceSpec::SingleFolder(folder.to_owned()))
     }
 
     pub fn save_session(&self, folder: &Path, session: &Session) -> Result<()> {
-        let json = serde_json::to_vec(session).map_err(failed)?;
-        let write = self.db.begin_write().map_err(failed)?;
-        write
-            .open_table(SESSION)
-            .map_err(failed)?
-            .insert(key(folder).as_str(), json.as_slice())
-            .map_err(failed)?;
-        write.commit().map_err(failed)
+        self.save_workspace_state(
+            &crate::WorkspaceSpec::SingleFolder(folder.to_owned()),
+            Some(session),
+            None,
+        )
     }
 
     pub fn choice(&self, name: &str) -> Result<Option<String>> {

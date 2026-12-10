@@ -14,6 +14,8 @@ mod fence;
 mod layout;
 mod paint;
 mod parse;
+#[cfg(test)]
+mod streaming_tests;
 mod table;
 #[cfg(test)]
 mod tests;

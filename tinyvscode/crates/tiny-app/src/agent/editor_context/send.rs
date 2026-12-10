@@ -1,5 +1,5 @@
 //! Submit the current draft to its ACP session, or queue it until the session is ready.
-use crate::agent::acp::queue::{self, MAX_QUEUED};
+use crate::agent::acp::queue::{MAX_QUEUED, Queued};
 use crate::agent::acp::{AcpPhase, ChatEntry, NoteKind};
 use crate::app::App;
 
@@ -21,14 +21,46 @@ impl App {
             return;
         }
         let slot = self.agent.acp.clamp_active_slot();
-        let Some(s) = self.agent.acp.slot_mut(slot) else {
+        let Some(mut s) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        // The draft's chips go with the message, now or when the queue sends it.
+        let attachments = s.context.as_mut().map(|c| c.take_all()).unwrap_or_default();
+        let message = Queued {
+            text: trimmed.to_owned(),
+            attachments,
+        };
+        self.submit_message(slot, message);
+    }
+
+    /// **Retry** on an error: sends the last message the agent received again, with its
+    /// attachments, the way a new message goes (now, or queued).
+    pub(crate) fn retry_last_prompt(&mut self, slot: usize) {
+        if self.restricted {
+            return;
+        }
+        let Some(message) = self
+            .agent
+            .acp
+            .slot_mut(slot)
+            .and_then(|s| s.queue.take_last_sent())
+        else {
+            return self.notify("There is no message to send again", false);
+        };
+        self.submit_message(slot, message);
+    }
+
+    /// Sends `message` now when slot `slot` is idle with nothing queued before it, otherwise
+    /// queues it and starts what the slot needs to take it.
+    fn submit_message(&mut self, slot: usize, message: Queued) {
+        let Some(mut s) = self.agent.acp.slot_mut(slot) else {
             return;
         };
         if s.is_ready() && (s.queue.is_empty() || s.queue.is_held()) {
-            return self.deliver(slot, trimmed.to_owned(), true);
+            return self.deliver(slot, message, true);
         }
-        if s.queue.push(trimmed).is_err() {
-            queue::prepend(s.draft, trimmed);
+        if let Err(message) = s.queue.push(message) {
+            s.give_back(message);
             return self.notify(
                 format!("{MAX_QUEUED} messages are waiting. Send or remove one first."),
                 true,
@@ -51,6 +83,41 @@ impl App {
         self.pump_queue(slot);
     }
 
+    /// Hands `text` to slot `slot`'s running turn (`_tinyeditor/steer`), when the agent takes
+    /// steer messages. Returns whether it went; the agent's answer arrives as
+    /// [`tiny_core::agent::acp::AcpEvent::Steered`].
+    pub(in crate::agent) fn steer_slot(&mut self, slot: usize, text: &str) -> bool {
+        let Some(s) = self.agent.acp.slot_mut(slot) else {
+            return false;
+        };
+        if self.restricted || *s.phase != AcpPhase::Busy || !s.capabilities.can_steer {
+            return false;
+        }
+        let (Some(client), Some(sid)) = (s.client.as_ref(), s.session_id.as_deref()) else {
+            return false;
+        };
+        match client.steer(sid, text) {
+            Ok(()) => true,
+            Err(error) => {
+                self.fail(error);
+                false
+            }
+        }
+    }
+
+    /// Alt/Option+Enter: the draft joins the running turn when the agent takes steer messages
+    /// and it carries no attachments (a steer is text); otherwise it is queued as usual.
+    pub(in crate::agent) fn steer_draft(&mut self, slot: usize) {
+        let Some(s) = self.agent.acp.slot_mut(slot) else {
+            return;
+        };
+        let text = std::mem::take(s.draft);
+        let chips = s.context.as_ref().is_some_and(|c| !c.is_empty());
+        if chips || !self.steer_slot(slot, text.trim()) {
+            self.send_acp_prompt(&text);
+        }
+    }
+
     /// Sends what waits in slot `slot` when it is ready and its queue is not held.
     pub(in crate::agent) fn pump_queue(&mut self, slot: usize) {
         if self.restricted {
@@ -69,20 +136,25 @@ impl App {
 
     /// Hands `text` to the agent. A prompt that is not ready waits first in line; a failed one
     /// returns to the draft it came from, or holds the queue it came from.
-    fn deliver(&mut self, slot: usize, text: String, from_draft: bool) {
-        let error = match self.dispatch_prompt(slot, &text) {
-            Ok(()) => return,
+    fn deliver(&mut self, slot: usize, message: Queued, from_draft: bool) {
+        let error = match self.dispatch_prompt(slot, &message) {
+            Ok(()) => {
+                if let Some(s) = self.agent.acp.slot_mut(slot) {
+                    s.queue.sent(message);
+                }
+                return;
+            }
             Err(Unsent::NotReady) => None,
             Err(Unsent::Failed(error)) => Some(error),
         };
-        if let Some(s) = self.agent.acp.slot_mut(slot) {
+        if let Some(mut s) = self.agent.acp.slot_mut(slot) {
             match (&error, from_draft) {
-                (Some(_), true) => queue::prepend(s.draft, &text),
+                (Some(_), true) => s.give_back(message),
                 (Some(_), false) => {
-                    s.queue.requeue_front(text);
+                    s.queue.requeue_front(message);
                     s.queue.hold();
                 }
-                (None, _) => s.queue.requeue_front(text),
+                (None, _) => s.queue.requeue_front(message),
             }
         }
         if let Some(error) = error {
@@ -109,13 +181,14 @@ impl App {
         }
     }
 
-    fn dispatch_prompt(&mut self, slot: usize, trimmed: &str) -> Result<(), Unsent> {
+    fn dispatch_prompt(&mut self, slot: usize, message: &Queued) -> Result<(), Unsent> {
+        let (trimmed, attachments) = (message.text.as_str(), message.attachments.as_slice());
         let referenced = self.with_file_references(slot, trimmed);
         let text = referenced.as_deref().unwrap_or(trimmed);
         let (prompt, media_blocks) = if slot == 0 {
             match (
-                self.contextual_prompt(text),
-                self.contextual_media_blocks(text),
+                self.contextual_prompt(text, attachments),
+                self.contextual_media_blocks(text, attachments),
             ) {
                 (Ok(p), Ok(m)) => (p, m),
                 (Err(error), _) | (_, Err(error)) => return Err(Unsent::Failed(error)),
@@ -155,13 +228,14 @@ impl App {
             client.prompt(&sid, prompt.as_deref().unwrap_or(text))
         }
         .map_err(Unsent::Failed)?;
-        if let Some(context) = s.context.as_mut() {
-            context.current = None;
-        }
-        if let Some((_, Some(img_bytes))) = media_blocks {
-            s.append_image(Some(img_bytes.into()));
+        for preview in media_blocks
+            .map(|(_, previews)| previews)
+            .unwrap_or_default()
+        {
+            s.append_image(Some(preview.into()));
         }
         s.start_user(prompt.as_deref().unwrap_or(text));
+        s.turn.turn_started();
         *s.phase = AcpPhase::Busy;
         Ok(())
     }

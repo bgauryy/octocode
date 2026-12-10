@@ -223,13 +223,9 @@ mod tests {
                 design::toolbar::row(ui, |ui| {
                     app.agent_panel_toolbar_buttons(ui, AgentTab::Chat, width);
                 });
-                let boxes = [
-                    "Chat profile",
-                    "Connect chat",
-                    "ACP sessions",
-                    "Agent settings",
-                ]
-                .map(|name| crate::shell::smoke::button_rect(ui.ctx(), name).unwrap());
+                // Profile at the left, then the three persistent navigation controls.
+                let boxes = ["Chat profile", "New Chat", "Chat history", "Chat actions"]
+                    .map(|name| crate::shell::smoke::button_rect(ui.ctx(), name).expect(name));
                 assert!(boxes[0].left() >= left + f32::from(design::PAD));
                 for pair in boxes.windows(2) {
                     assert!(
@@ -276,24 +272,28 @@ mod tests {
     fn title_prefers_the_selected_session_and_only_falls_back_to_sent_prompts() {
         let sessions = [
             SessionSummary {
+                plan_progress: None,
                 id: "one".into(),
                 title: "Another conversation".into(),
                 updated_at: None,
                 updated_at_unix: None,
             },
             SessionSummary {
+                plan_progress: None,
                 id: "two".into(),
                 title: "Finished design review".into(),
                 updated_at: None,
                 updated_at_unix: None,
             },
             SessionSummary {
+                plan_progress: None,
                 id: "opaque-id".into(),
                 title: "opaque-id".into(),
                 updated_at: None,
                 updated_at_unix: None,
             },
             SessionSummary {
+                plan_progress: None,
                 id: "new".into(),
                 title: "New chat".into(),
                 updated_at: None,

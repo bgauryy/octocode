@@ -238,15 +238,8 @@ impl Notifications {
         }
     }
 
-    /// The toasts, oldest at the top, above the status bar at the right of the central editor
-    /// area (inset by `right_inset` when the Right Panel is open so toasts never cover it).
-    pub(crate) fn toasts(
-        &mut self,
-        ctx: &Context,
-        theme: &Theme,
-        right_inset: f32,
-        overlay_open: bool,
-    ) {
+    /// Toasts follow the window bottom-right, above the padded status bar.
+    pub(crate) fn toasts(&mut self, ctx: &Context, theme: &Theme, overlay_open: bool) {
         if overlay_open
             || ctx.memory(|m| m.top_modal_layer().is_some())
             || self.history_open
@@ -262,12 +255,11 @@ impl Notifications {
             ..
         } = self;
         let pad = f32::from(design::PAD);
-        let x_offset = -(pad + right_inset.max(0.0));
         let shown = egui::Area::new(Id::unique("toasts"))
             .order(Order::Foreground)
             .anchor(
                 Align2::RIGHT_BOTTOM,
-                Vec2::new(x_offset, -(design::ROW + pad)),
+                Vec2::new(-pad, -(design::STATUS_HEIGHT + pad)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0 * design::UNIT;

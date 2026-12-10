@@ -96,12 +96,8 @@ pub(super) fn api(
 ) {
     super::layout::caption(ui, "API dialect");
     ui.horizontal_wrapped(|ui| {
-        for (value, label) in [
-            (ApiWire::OpenAiChat, "OpenAI Chat"),
-            (ApiWire::AnthropicMessages, "Anthropic Messages"),
-            (ApiWire::GeminiGenerateContent, "Gemini GenerateContent"),
-        ] {
-            ui.selectable_value(&mut spec.wire, Some(value), label);
+        for value in ApiWire::ALL {
+            ui.selectable_value(&mut spec.wire, Some(value), value.label());
         }
     });
     super::layout::caption(ui, "API host / base URL");
@@ -129,6 +125,7 @@ pub(super) fn api(
     } else {
         spec.anthropic_cache_one_hour = false;
     }
+    super::reasoning::controls(ui, spec);
     auth_source(
         ui,
         &mut spec.auth,

@@ -197,20 +197,35 @@ pub(super) fn run_plugin_tool(
 }
 
 pub(super) fn run_wasm_eval(bridge: &Bridge, query: &WasmEvalQuery) -> Result<Value> {
-    let wasm_bytes = match (&query.wasm_base64, &query.wasm_path) {
-        (Some(b64), None) => decode_base64(b64)?,
-        (None, Some(rel)) => {
-            let resolved = bridge.resolve(rel)?;
-            let f = std::fs::File::open(&resolved.full)
-                .with_context(|| format!("opening {}", resolved.shown))?;
-            let max = u64::try_from(tiny_plugin::MAX_EVAL_WASM_BYTES).unwrap_or(2 << 20);
-            let mut buf = Vec::new();
-            f.take(max + 1)
-                .read_to_end(&mut buf)
-                .with_context(|| format!("reading {}", resolved.shown))?;
-            buf
+    let wasm_bytes = if let Some(id) = &query.plugin_id {
+        anyhow::ensure!(
+            query.wasm_base64.is_none(),
+            "pluginId requires wasmPath, not wasmBase64"
+        );
+        tiny_plugin::hook_module::load(
+            &bridge.home.join("plugins"),
+            id,
+            query
+                .wasm_path
+                .as_deref()
+                .context("pluginId requires wasmPath")?,
+        )?
+    } else {
+        match (&query.wasm_base64, &query.wasm_path) {
+            (Some(b64), None) => decode_base64(b64)?,
+            (None, Some(rel)) => {
+                let resolved = bridge.resolve(rel)?;
+                let f = std::fs::File::open(&resolved.full)
+                    .with_context(|| format!("opening {}", resolved.shown))?;
+                let max = u64::try_from(tiny_plugin::MAX_EVAL_WASM_BYTES).unwrap_or(2 << 20);
+                let mut buf = Vec::new();
+                f.take(max + 1)
+                    .read_to_end(&mut buf)
+                    .with_context(|| format!("reading {}", resolved.shown))?;
+                buf
+            }
+            _ => bail!("provide exactly one of `wasmBase64` or `wasmPath`"),
         }
-        _ => bail!("provide exactly one of `wasmBase64` or `wasmPath`"),
     };
     let out = tiny_plugin::eval_pure(&wasm_bytes, &query.input_json)?;
     let parsed = serde_json::from_str(&out).unwrap_or(Value::String(out));

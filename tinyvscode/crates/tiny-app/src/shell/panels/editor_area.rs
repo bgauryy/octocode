@@ -124,7 +124,7 @@ impl App {
     fn diff_content(&mut self, ui: &mut Ui) {
         let (Some(_), Some(selected)) = (&self.diff, &self.selected) else {
             ui.add_space(6.0 * design::UNIT);
-            ui.vertical_centered(|ui| note(ui, "Loading diff…"));
+            design::panel::loading(ui, "Loading diff…");
             return;
         };
         let path = selected.change.path.clone();

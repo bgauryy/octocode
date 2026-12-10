@@ -106,7 +106,16 @@ pub(in crate::agent) fn applied(
     cwd: &str,
     texts: &mut Texts,
 ) -> Option<Vec<Value>> {
-    let path = args["path"].as_str()?;
+    let raw = args["path"].as_str()?;
+    // Reads report root-relative paths; an absolute edit path inside the root is the same file.
+    let path = Path::new(raw)
+        .strip_prefix(cwd)
+        .ok()
+        .and_then(|rest| crate::paths::normalize_relative(&rest.to_string_lossy()).ok())
+        .unwrap_or_else(|| {
+            crate::paths::normalize_relative(raw).unwrap_or_else(|_| raw.to_owned())
+        });
+    let path = path.as_str();
     let expected = args["expectedRevision"].as_str();
     let revision = new_revision(result);
     // `whole`: `new` is the complete file text after the call, so it seeds the next diff.

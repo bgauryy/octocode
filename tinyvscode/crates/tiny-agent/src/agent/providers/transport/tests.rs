@@ -44,3 +44,42 @@ fn transient_eof_before_headers_retries_and_recovers() {
     );
     srv.join().unwrap();
 }
+
+/// Retries follow the provider: its `x-should-retry` first, its `Retry-After` kept whole, and
+/// a spent balance never repeated; otherwise network failures, timeouts, conflicts, rate
+/// limits and server errors back off 1, 2, 4 and 8 seconds.
+#[test]
+fn retries_follow_the_providers_answer_and_back_off_without_a_cap() {
+    let status = |code, should_retry, out_of_credit, retry_after_ms| HttpStatus {
+        status: code,
+        should_retry,
+        out_of_credit,
+        retry_after_ms,
+        ..Default::default()
+    };
+    for code in [0, 408, 409, 429, 500, 502, 503, 504, 529] {
+        assert_eq!(
+            retry::wait_ms(&status(code, None, false, None), 2),
+            Some(1_000),
+            "{code}"
+        );
+    }
+    let backoff: Vec<_> = (2..=MAX_ATTEMPTS)
+        .map(|attempt| retry::wait_ms(&status(503, None, false, None), attempt).unwrap())
+        .collect();
+    assert_eq!(backoff, [1_000, 2_000, 4_000, 8_000]);
+    assert_eq!(
+        retry::wait_ms(&status(429, None, false, Some(30_000)), 2),
+        Some(30_000)
+    );
+    assert_eq!(retry::wait_ms(&status(429, None, true, None), 2), None);
+    assert_eq!(
+        retry::wait_ms(&status(500, Some(false), false, None), 2),
+        None
+    );
+    assert_eq!(
+        retry::wait_ms(&status(400, Some(true), false, None), 2),
+        Some(1_000)
+    );
+    assert_eq!(retry::wait_ms(&status(400, None, false, None), 2), None);
+}

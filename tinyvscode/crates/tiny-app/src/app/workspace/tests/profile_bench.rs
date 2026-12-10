@@ -246,17 +246,16 @@ fn bench_workspace_retention_cycles(base: &Path) -> (usize, Vec<(usize, u64)>) {
 #[ignore = "manual release profiling harness (--release -- --ignored --nocapture)"]
 fn profile_all_fixed_hotpaths_and_workspace_retention() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/profile-suite");
-    let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
+    let fixture = tempfile::TempDir::new_in(&base).unwrap();
+    let base = fixture.path();
 
     let (qo_us, pb_ns, ascii_ns, arc_ns, sixteen_mib) = bench_quick_open_and_positions();
     let (tree_us, shapes, snap_ms, redb_bytes, trust_us, tok_ms, term_us) =
-        bench_ui_store_and_highlight(&base, &sixteen_mib);
-    let (surviving, cycle_rss) = bench_workspace_retention_cycles(&base);
+        bench_ui_store_and_highlight(base, &sixteen_mib);
+    let (surviving, cycle_rss) = bench_workspace_retention_cycles(base);
 
     eprintln!(
         "PROFILE_JSON={{\"quickOpen200kUs\":{qo_us},\"pieceBufPos16MiBNs\":{pb_ns},\"asciiPos16MiBNs\":{ascii_ns},\"snapshotArcCloneNs\":{arc_ns},\"showInline3kFilesUs\":{tree_us},\"showInline3kShapes\":{shapes},\"save64TermSnaps8MiBRawMs\":{snap_ms:.2},\"redbBytesAfter8MiBRaw\":{redb_bytes},\"isTrusted12DeepUs\":{trust_us},\"tokenize100kLinesMs\":{tok_ms:.2},\"term200RunsCachedUs\":{term_us},\"survivingTextStatesOf30\":{surviving},\"cycleRssKib\":{cycle_rss:?}}}"
     );
-
-    let _ = std::fs::remove_dir_all(&base);
 }

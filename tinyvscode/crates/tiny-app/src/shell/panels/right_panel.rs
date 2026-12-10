@@ -2,9 +2,7 @@
 //! plugin views (`Workspace Radar`, etc.) into one resizable `300px` right-hand container so
 //! panels never double-stack or squeeze the central editor area.
 
-use eframe::egui::{
-    Align, Layout, Popup, Sense, Ui, UiBuilder, Vec2, scroll_area::ScrollBarVisibility,
-};
+use eframe::egui::{Popup, Ui};
 
 use tiny_core::plugin::Placement;
 
@@ -137,6 +135,10 @@ impl App {
 
     /// Draws the unified Right Panel (`Agent` | `Activity` | `Placement::Right` plugin views).
     pub(crate) fn right_panel(&mut self, ui: &mut Ui) {
+        if self.agent.cli_chat.open {
+            self.cli_chat_panel(ui);
+            return;
+        }
         self.with_dock_chat(|app| app.draw_right_panel(ui));
     }
 
@@ -165,6 +167,9 @@ impl App {
         let mut actions = Vec::new();
         let space = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
+        if showing_agent {
+            self.chat_mode_row(ui, |_, _| {});
+        }
         self.draw_right_panel_header(
             ui,
             acp_mode,
@@ -177,6 +182,9 @@ impl App {
         ui.painter()
             .hline(rect.x_range(), ui.cursor().top(), design::line(ui));
 
+        if showing_agent && self.tiny_agent_needs_setup() {
+            self.tiny_agent_setup(ui);
+        }
         if showing_agent || plugin_tabs.is_empty() {
             match self.agent.tab {
                 AgentTab::Activity => self.agent_activity_body(ui),
@@ -229,100 +237,64 @@ impl App {
         active_plugin_idx: usize,
         actions: &mut Vec<Action>,
     ) {
-        let bar_rect = ui
-            .allocate_exact_size(Vec2::new(ui.available_width(), design::TAB), Sense::hover())
-            .0;
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(bar_rect.shrink2(Vec2::new(design::UNIT * 1.5, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                // The tabs scroll sideways in the room left of the buttons: more tabs than fit
-                // must not widen the panel, which would slide it under the editor.
-                let buttons = 2.0 * (design::ICON_BUTTON + design::UNIT);
-                let room = (ui.available_width() - buttons).max(0.0);
-                tiny_ui::scroll::horizontal()
-                    .id_salt("right-panel-tabs")
-                    .max_width(room)
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        ui.set_min_height(design::TAB);
-                        ui.horizontal_centered(|ui| {
-                            if acp_mode
-                                && (self.chat_editor_index().is_none() || self.in_split_dock())
-                            {
-                                let sel = showing_agent && self.agent.tab == AgentTab::Chat;
-                                let resp = design::tab(
-                                    ui,
-                                    design::TabKind::View,
-                                    "Chat",
-                                    sel,
-                                    false,
-                                    "Chat with the coding agent",
-                                )
-                                .response;
-                                publish_button(ui.ctx(), "Agent tab", resp.rect);
-                                if resp.clicked() {
-                                    self.show_agent_panel = true;
-                                    self.ui_state.right_panel_focus = RightPanelFocus::Agent;
-                                    self.agent.tab = AgentTab::Chat;
-                                }
-                            }
-                            let act_sel = showing_agent && self.agent.tab == AgentTab::Activity;
-                            let act_label = if self.agent.activity.is_empty() {
-                                "Activity".to_owned()
-                            } else {
-                                format!("Activity ({})", self.agent.activity.len())
-                            };
-                            let act_resp = design::tab(
-                                ui,
-                                design::TabKind::View,
-                                &act_label,
-                                act_sel,
-                                false,
-                                "Tool calls of every connected agent",
-                            )
-                            .response;
-                            publish_button(ui.ctx(), "Activity tab", act_resp.rect);
-                            if act_resp.clicked() {
-                                self.show_agent_panel = true;
-                                self.ui_state.right_panel_focus = RightPanelFocus::Agent;
-                                self.agent.tab = AgentTab::Activity;
-                            }
-                            self.plugin_tab_buttons(
-                                ui,
-                                plugin_tabs,
-                                active_plugin_idx,
-                                showing_agent,
-                            );
-                        });
-                    });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let close = ui.add(IconButton::new(icons::CLOSE, "Hide right panel"));
-                    publish_button(ui.ctx(), "Hide agent panel", close.rect);
-                    if close.clicked() {
-                        self.show_agent_panel = false;
-                        self.show_plugin_right = false;
+        let mut bar = design::toolbar::tab_row(ui, |ui| {
+            let close = ui.add(IconButton::new(icons::CLOSE, "Hide right panel"));
+            publish_button(ui.ctx(), "Hide agent panel", close.rect);
+            if close.clicked() {
+                self.show_agent_panel = false;
+                self.show_plugin_right = false;
+            }
+            if showing_agent || plugin_tabs.is_empty() {
+                if acp_mode && self.agent.tab == AgentTab::Chat && !self.in_split_dock() {
+                    let open = ui.add(IconButton::new(icons::OPEN, "Open Chat as Editor"));
+                    publish_button(ui.ctx(), "Open Chat as Editor", open.rect);
+                    if open.clicked() {
+                        actions.push(Action::OpenChatEditor);
                     }
-                    if showing_agent || plugin_tabs.is_empty() {
-                        if acp_mode && self.agent.tab == AgentTab::Chat && !self.in_split_dock() {
-                            let open = ui.add(IconButton::new(icons::OPEN, "Open Chat as Editor"));
-                            publish_button(ui.ctx(), "Open Chat as Editor", open.rect);
-                            if open.clicked() {
-                                actions.push(Action::OpenChatEditor);
-                            }
-                        }
-                    } else if let Some((c_idx, c_plugin, c_view, _)) =
-                        plugin_tabs.get(active_plugin_idx)
-                    {
-                        let more = ui.add(IconButton::new(icons::MORE, "Panel actions"));
-                        Popup::menu(&more).show(|ui| {
-                            self.draw_panel_more_menu(ui, *c_idx, c_plugin, c_view, actions);
-                        });
-                    }
+                }
+            } else if let Some((c_idx, c_plugin, c_view, _)) = plugin_tabs.get(active_plugin_idx) {
+                let more = ui.add(IconButton::new(icons::MORE, "Panel actions"));
+                Popup::menu(&more).show(|ui| {
+                    self.draw_panel_more_menu(ui, *c_idx, c_plugin, c_view, actions);
                 });
-            },
-        );
+            }
+        });
+        design::toolbar::tabs(&mut bar, "right-panel-tabs", |ui| {
+            if acp_mode && (self.chat_editor_index().is_none() || self.in_split_dock()) {
+                let sel = showing_agent && self.agent.tab == AgentTab::Chat;
+                let resp = design::tab(
+                    ui,
+                    design::TabKind::View,
+                    "Chat",
+                    sel,
+                    false,
+                    "Chat with the coding agent",
+                )
+                .response;
+                publish_button(ui.ctx(), "Agent tab", resp.rect);
+                if resp.clicked() {
+                    self.show_agent_panel = true;
+                    self.ui_state.right_panel_focus = RightPanelFocus::Agent;
+                    self.agent.tab = AgentTab::Chat;
+                }
+            }
+            let act_sel = showing_agent && self.agent.tab == AgentTab::Activity;
+            // The count in a badge, as every count in the window is drawn.
+            let act_resp = design::counted_tab(
+                ui,
+                "Activity",
+                self.agent.activity.len(),
+                act_sel,
+                "Tool calls of every connected agent",
+            );
+            publish_button(ui.ctx(), "Activity tab", act_resp.rect);
+            if act_resp.clicked() {
+                self.show_agent_panel = true;
+                self.ui_state.right_panel_focus = RightPanelFocus::Agent;
+                self.agent.tab = AgentTab::Activity;
+            }
+            self.plugin_tab_buttons(ui, plugin_tabs, active_plugin_idx, showing_agent);
+        });
         if showing_agent || plugin_tabs.is_empty() {
             let width = ui.available_width();
             design::toolbar::row(ui, |ui| {

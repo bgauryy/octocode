@@ -35,12 +35,21 @@ impl Node {
             .as_ref()
             .and_then(|sel| rows.iter().position(|(_, n)| &n.path == sel));
 
+        let mut cursor = idx.unwrap_or(0);
+        if ctx.input_mut(|input| {
+            tiny_ui::list::navigate(
+                input,
+                rows.len(),
+                &mut cursor,
+                tiny_ui::list::KeyScope::List,
+            )
+        }) {
+            select_row(ctx, &rows[cursor].1.path);
+            return None;
+        }
+
         let action = ctx.input_mut(|i| {
-            if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowDown) {
-                Some(NavKey::Down)
-            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowUp) {
-                Some(NavKey::Up)
-            } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowRight) {
+            if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowRight) {
                 Some(NavKey::Right)
             } else if tiny_ui::input::take_key(i, egui::Modifiers::NONE, Key::ArrowLeft) {
                 Some(NavKey::Left)
@@ -52,16 +61,6 @@ impl Node {
         })?;
 
         match action {
-            NavKey::Down => {
-                let next = idx.map_or(0, |i| (i + 1).min(rows.len() - 1));
-                select_row(ctx, &rows[next].1.path);
-                None
-            }
-            NavKey::Up => {
-                let prev = idx.map_or(rows.len() - 1, |i| i.saturating_sub(1));
-                select_row(ctx, &rows[prev].1.path);
-                None
-            }
             NavKey::Right => {
                 let (_, node) = rows.get(idx?)?;
                 if !node.is_dir {
@@ -106,8 +105,6 @@ impl Node {
 
 #[derive(Clone, Copy)]
 enum NavKey {
-    Up,
-    Down,
     Left,
     Right,
     Enter,

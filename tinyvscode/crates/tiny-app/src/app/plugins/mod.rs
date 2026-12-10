@@ -54,6 +54,7 @@ pub struct LoadedPlugin {
     pub(crate) dir: PathBuf,
     pub(crate) manifest: PluginManifest,
     pub(crate) manifest_sha256: String,
+    package_sha256: String,
     pub(crate) trust: TrustTier,
     pub(crate) has_wasm: bool,
     pub(crate) state: PluginRuntimeState,
@@ -116,6 +117,7 @@ impl LoadedPlugin {
             menus: disc.manifest.menus.clone(),
             manifest: disc.manifest,
             manifest_sha256: disc.manifest_sha256,
+            package_sha256: disc.package_sha256,
             trust: disc.trust,
             has_wasm: disc.has_wasm,
             state: disc.initial_state,
@@ -141,9 +143,7 @@ impl LoadedPlugin {
         &self.name
     }
 
-    /// Ends the current runtime instance: stops its worker, forgets an activation in flight and
-    /// moves to a new generation. Returns the work that was waiting, for the caller to carry
-    /// over or drop.
+    /// Stops the worker, forgets activation, advances the generation and returns pending work.
     pub(crate) fn retire(&mut self) -> PendingWork {
         self.generation = next_generation();
         self.activating = false;
@@ -155,12 +155,12 @@ impl LoadedPlugin {
         std::mem::take(&mut self.pending)
     }
 
-    /// Whether a rediscovered `disc` is this same install in the same standing, so its running
-    /// instance can stay.
+    /// Whether this install has unchanged package contents and standing, so its instance can stay.
     pub(crate) fn same_install(&self, disc: &DiscoveredPlugin) -> bool {
         !self.reload_requested
             && self.dir == disc.dir
             && self.manifest_sha256 == disc.manifest_sha256
+            && self.package_sha256 == disc.package_sha256
             && self.trust == disc.trust
             && self.has_wasm == disc.has_wasm
             && same_standing(&self.state, &disc.initial_state)

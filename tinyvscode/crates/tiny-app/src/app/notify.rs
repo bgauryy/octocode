@@ -12,13 +12,10 @@ use super::{ADD_HIGHLIGHTING, App, HIGHLIGHT_OFFER};
 
 impl App {
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
-        let overlay_open = self.overlay.is_some() || self.menu.is_some();
-        self.notifications.toasts(
-            ctx,
-            &self.theme,
-            self.ui_state.right_panel_width,
-            overlay_open,
-        );
+        let overlay_open = self.overlay.is_some()
+            || self.menu.is_some()
+            || matches!(self.tabs.get(self.focused_tab_index()), Some(Tab::Chat));
+        self.notifications.toasts(ctx, &self.theme, overlay_open);
     }
 
     /// Shows a notification a plugin or worker sent, honoring "Don't ask again".
@@ -80,6 +77,11 @@ impl App {
             .notifications
             .apply(&mut AsyncNeverChoices(self.store.clone()));
         for answer in answers {
+            if answer.source == Source::Lsp
+                && self.answer_server_action(&answer.key, answer.button.as_deref())
+            {
+                continue;
+            }
             match (answer.source, answer.button) {
                 (Source::Agent(_), button) => self.agent.answered(&answer.key, button),
                 (Source::Lsp, Some(button)) => {
@@ -102,7 +104,10 @@ impl App {
     }
 
     pub(crate) fn question_open(&self) -> bool {
-        self.choosing_context_destination()
+        self.ui_state.exit_question
+            || self.ui_state.exit_checkpoint.is_some()
+            || self.ui_state.workspace_close.is_some()
+            || self.choosing_context_destination()
             || self.confirm_delete.is_some()
             || self.confirm_patch.is_some()
             || self.confirm_discard.is_some()
@@ -136,5 +141,28 @@ impl App {
             }
             Err(err) => self.notify(format!("Could not add {title} highlighting: {err}"), true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chat_editor_defers_toasts_without_losing_notifications() {
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/chat-toast-tests");
+        std::fs::create_dir_all(&base).unwrap();
+        let fixture = tempfile::TempDir::new_in(base).unwrap();
+        let mut app = App::for_test(fixture.path().join("home"), fixture.path().to_owned(), true);
+        app.tabs = vec![Tab::Chat];
+        app.active_tab = 0;
+        app.notify("Build finished", false);
+        let count = app.notifications.center.visible().count();
+        let ctx = app.ctx.clone();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.show_toasts(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(!app.notifications.covers_rect(None));
+        assert_eq!(app.notifications.center.visible().count(), count);
+        assert!(count > 0);
     }
 }

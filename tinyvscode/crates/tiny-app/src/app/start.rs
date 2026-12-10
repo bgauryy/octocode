@@ -2,6 +2,8 @@
 //! the repository watcher, then the saved session and the plugins.
 
 mod prepare;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ use crate::shell::watch::watch_repo;
 use super::actions::BottomView;
 use super::frame_stats::FrameStats;
 #[cfg(test)]
-use super::settings::{open_store, read_config};
+use super::settings::{open_store, read_config_from};
 use super::tabs::{SideView, Tab};
 use super::workspace::JumpHistory;
 use super::{App, Timing};
@@ -83,7 +85,9 @@ impl App {
     pub(crate) fn for_test(home: PathBuf, folder: PathBuf, trust: bool) -> Self {
         let _ = tiny_core::config::ensure_home(&home);
         let mut problems = Vec::new();
-        let (config, config_file) = read_config(&home, &mut problems);
+        // A test stands for a machine without Pi: the developer's models.json stays out.
+        let file = ConfigFile::with_pi_folders(&home, tiny_core::config::PiFolders::none());
+        let (config, config_file) = read_config_from(file, &mut problems);
         let store = open_store(&home, &mut problems);
         // Test fixtures inside a checkout must never expand to the enclosing repository.
         // Keep a fixture's own repository, but do not read or mutate the developer's tree.
@@ -126,6 +130,7 @@ impl App {
         let session = start.workspace.session.take();
         let welcome = start.workspace.spec.is_empty();
         let mut problems = std::mem::take(&mut start.problems);
+        problems.extend(start.workspace.recovery_error.take());
         let mut app = Self::fresh(ctx, start);
         app.update_viewport_title();
         if welcome {
@@ -144,14 +149,15 @@ impl App {
 
         app.rebuild_extra_roots();
         problems.extend(app.apply_config());
+        let saved = session.clone();
         if let Some(session) = session {
             app.restore_session(session);
         }
         if let Some(file) = initial_file {
             app.open_file_at(&file, None, true);
         }
-        app.saved_session = app.session();
-        app.saved_folder_terminals = app.current_folder_terminals();
+        app.saved_session = saved.unwrap_or_else(|| app.session());
+
         if !problems.is_empty() {
             app.notify(problems.join("\n"), true);
         }
@@ -276,6 +282,7 @@ impl App {
             opening: 0,
             opening_paths: BTreeMap::new(),
             restore_order: Vec::new(),
+            restore_editors: BTreeMap::default(),
             lsp: super::servers::Servers::default(),
             diagnostics: BTreeMap::new(),
             lsp_diagnostics: BTreeMap::new(),

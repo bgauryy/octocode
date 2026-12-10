@@ -63,6 +63,40 @@ pub fn decompress_zlib_bounded(data: &[u8], max_bytes: usize) -> Option<Vec<u8>>
     (out.len() <= max_bytes).then_some(out)
 }
 
+/// RGBA8 pixels (`width` × `height`, row by row) as a PNG: unfiltered rows in one zlib
+/// stream. It reuses the deflate the window already carries, so a pasted image needs no
+/// second image encoder.
+pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write as _;
+    let row = usize::try_from(width)? * 4;
+    ensure!(
+        width > 0 && height > 0 && rgba.len() == row * usize::try_from(height)?,
+        "the image's pixels do not match its size"
+    );
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    for line in rgba.chunks_exact(row) {
+        zlib.write_all(&[0])?;
+        zlib.write_all(line)?;
+    }
+    let data = zlib.finish()?;
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    // Eight bits a channel, RGBA, deflate, no filter method beyond the default, no interlace.
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, body) in [(b"IHDR", header.as_slice()), (b"IDAT", &data), (b"IEND", &[])] {
+        png.extend_from_slice(&u32::try_from(body.len())?.to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(body);
+        png.extend_from_slice(kind);
+        png.extend_from_slice(body);
+        png.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+    Ok(png)
+}
+
 /// Encodes `bytes` as standard padded Base64.
 #[must_use]
 pub fn encode_base64(bytes: &[u8]) -> String {

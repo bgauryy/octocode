@@ -46,6 +46,28 @@ pub fn tab(
     dirty: bool,
     tooltip: &str,
 ) -> TabOutput {
+    tab_with(ui, kind, (title, 0), (active, dirty), tooltip)
+}
+
+/// A view tab with a count after its title in a [`super::count_badge`] (`Activity  4`); no
+/// badge while the count is `0`.
+pub fn counted_tab(
+    ui: &mut Ui,
+    title: &str,
+    count: usize,
+    active: bool,
+    tooltip: &str,
+) -> Response {
+    tab_with(ui, TabKind::View, (title, count), (active, false), tooltip).response
+}
+
+fn tab_with(
+    ui: &mut Ui,
+    kind: TabKind,
+    (title, count): (&str, usize),
+    (active, dirty): (bool, bool),
+    tooltip: &str,
+) -> TabOutput {
     let visuals = ui.visuals().clone();
     let pad = 2.5 * UNIT;
     let closable = !matches!(kind, TabKind::View);
@@ -71,7 +93,18 @@ pub fn tab(
     } else {
         label_galley(ui, title, TEXT, color, max_text)
     };
-    let width = (galley.size().x + 2.0 * pad + close_w).clamp(TAB_MIN, TAB_MAX);
+    let count_text = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let badge_w = if count > 0 {
+        let digits = label_galley(ui, &count_text, super::BADGE, color, f32::INFINITY);
+        (digits.size().x + 2.0 * UNIT).max(super::BADGE_HEIGHT) + 1.5 * UNIT
+    } else {
+        0.0
+    };
+    let width = (galley.size().x + 2.0 * pad + close_w + badge_w).clamp(TAB_MIN, TAB_MAX);
     let height = TAB;
     let sense = match kind {
         TabKind::Editor { .. } => Sense::click_and_drag(),
@@ -89,7 +122,19 @@ pub fn tab(
         Pos2::new(rect.left() + pad + galley.size().x / 2.0, rect.center().y),
         galley.size(),
     );
+    let title_right = rect.left() + pad + galley.size().x;
     paint_left(ui, rect, rect.left() + pad, galley);
+    if count > 0 {
+        let fill = crate::theme::mix(visuals.panel_fill, visuals.text_color(), 0.12);
+        super::count_badge(
+            ui,
+            title_right + badge_w,
+            rect.center().y,
+            (&count_text, super::BADGE),
+            (fill, color),
+            None,
+        );
+    }
     if deleted {
         ui.painter()
             .hline(text.x_range(), text.center().y, Stroke::new(1.0, color));

@@ -109,7 +109,10 @@ pub(super) fn enqueue(jobs: &mut VecDeque<LspJob>, job: LspJob) {
                         | LspJob::Headless { .. }
                 )
         }),
-        LspJob::Sync { .. } | LspJob::SyncDelta { .. } | LspJob::Headless { .. } => {}
+        LspJob::Revision { .. } | LspJob::Sync { .. } | LspJob::SyncDelta { .. } => {
+            jobs.retain(|queued| !matches!(queued, LspJob::Revision { path: p, .. } if *p == path));
+        }
+        LspJob::Headless { .. } => {}
     }
     jobs.push_back(job);
     merge_syncs(jobs, &path);

@@ -12,6 +12,7 @@ fn silent_close(wire: Wire) -> Value {
         Wire::GeminiGenerateContent => {
             json!({"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}]})
         }
+        Wire::OpenAiResponses => json!({"status":"completed","output":[]}),
     }
 }
 
@@ -20,6 +21,7 @@ fn a_model_that_ends_silently_after_its_tools_still_completes_the_turn() {
     use crate::{LocalListener, mcp::serve_local, tests::FakeWindow};
     for wire in [
         Wire::OpenAiChat,
+        Wire::OpenAiResponses,
         Wire::AnthropicMessages {
             adaptive_thinking: false,
         },

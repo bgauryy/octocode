@@ -56,6 +56,16 @@ fn events(wire: Wire) -> (Vec<Value>, Vec<Value>) {
                 json!({"choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":12}}}),
             ],
         ),
+        Wire::OpenAiResponses => (
+            vec![
+                json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","content":[]}}),
+                json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"First fixture-"}),
+            ],
+            vec![
+                json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"secret last"}),
+                json!({"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens_details":{"cached_tokens":12}}}}),
+            ],
+        ),
         Wire::AnthropicMessages { .. } => (
             vec![
                 json!({"type":"message_start","message":{"usage":{"cache_read_input_tokens":12}}}),
@@ -84,6 +94,7 @@ fn events(wire: Wire) -> (Vec<Value>, Vec<Value>) {
 fn every_wire_delivers_public_text_before_eof_and_accounts_usage_once() {
     for wire in [
         Wire::OpenAiChat,
+        Wire::OpenAiResponses,
         Wire::AnthropicMessages {
             adaptive_thinking: true,
         },

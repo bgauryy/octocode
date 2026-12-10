@@ -85,11 +85,7 @@ impl WorkspaceDiagView<'_> {
                 running.jobs.push(LspJob::Headless {
                     path: PathBuf::new(),
                     text: None,
-                    action: LspAction::Symbols,
-                    query: query.query.clone(),
-                    line: 1,
-                    column: 1,
-                    limit: query.limit,
+                    query: query.clone(),
                     reply: HeadlessReply(tx),
                 });
                 return LspPlan::Dispatched {
@@ -180,11 +176,7 @@ fn build_headless_job(
     LspJob::Headless {
         path,
         text,
-        action: query.action,
-        query: query.query.clone(),
-        line: u32::try_from(query.line.unwrap_or(1)).unwrap_or(u32::MAX),
-        column: u32::try_from(query.column.unwrap_or(1)).unwrap_or(u32::MAX),
-        limit: query.limit,
+        query: query.clone(),
         reply: HeadlessReply(tx),
     }
 }

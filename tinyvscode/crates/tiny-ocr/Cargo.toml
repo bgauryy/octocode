@@ -1,0 +1,28 @@
+[package]
+name = "tiny-ocr"
+description = "The operating system's own text recognizer (Apple Vision, Windows.Media.Ocr) behind one small API. No UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSString"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+
+# Already in the tree through wry (WebView2); these features add the WinRT OCR, imaging and stream
+# bindings. Unpackaged use is not in Microsoft's support statement, so `engine()` gates it at runtime.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

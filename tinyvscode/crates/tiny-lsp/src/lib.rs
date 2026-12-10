@@ -32,12 +32,14 @@ pub mod detect;
 pub mod features;
 pub mod install;
 mod process;
+pub use process::which;
 #[cfg(test)]
 mod test_dir;
 
 pub use client::{
-    Diagnostic, EditDelta, FormatOptions, Location, OnDiagnostics, OnExit, OnRefresh,
-    REQUEST_TIMEOUT, RequestId, START_TIMEOUT, Server, Severity, join_command, path_of, quote_word,
+    Diagnostic, EditDelta, EventInbox, FormatOptions, Location, OnDiagnostics, OnExit, OnRefresh,
+    OnServerEvent, ProgressCancel, REQUEST_TIMEOUT, RequestId, START_TIMEOUT, SemanticOptions,
+    SemanticToken, Server, ServerEvent, ServerReply, Severity, join_command, path_of, quote_word,
     split_command, uri,
 };
 pub use features::{

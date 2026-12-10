@@ -76,7 +76,14 @@ pub(super) fn execute_batch(
             ledger.settle(scope, live, request, state, (raw, result));
         }
         if let Some(writer) = turn.writer {
-            round_history::persist(writer, request.wire, batch, &ledger.results, turn.external)?;
+            round_history::persist(
+                writer,
+                request.wire,
+                batch,
+                &ledger.results,
+                turn.external,
+                live.prefix.journal_stale(),
+            )?;
         }
     }
     Ok(ledger.results)
