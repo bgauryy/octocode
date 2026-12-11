@@ -186,7 +186,8 @@ impl App {
             };
             rows.push(row(target, chat.title, chat.status));
         }
-        if self.structured_profile_selected() && self.agent.acp.client.is_some() {
+        // Shown before connecting too: opening it connects, then lists the saved chats.
+        if self.structured_profile_selected() {
             let mut link = row(Target::AgentHistory, format!("{source} chat history"), "");
             link.status = Status::Saved;
             link.detail = "Saved by the agent".into();
@@ -248,7 +249,10 @@ impl App {
                 self.agent.all_sessions.open = false;
                 self.open_cli_chat();
             }
-            Action::NewAgent(profile) => self.new_agent_session(&profile),
+            Action::NewAgent(profile) => {
+                self.new_agent_session(&profile);
+                self.agent.all_sessions.open = false;
+            }
             Action::Stop(_) | Action::Archive(..) => {}
         }
     }
@@ -283,10 +287,12 @@ impl App {
     fn open_session_target(&mut self, target: Target) {
         match target {
             Target::Cli(id) => {
-                let state = &mut self.agent.cli_chat;
-                if let Some(at) = state.sessions.iter().position(|s| s.id == id) {
-                    state.active = at;
-                }
+                let found = self.agent.cli_chat.sessions.iter().position(|s| s.id == id);
+                let Some(at) = found else {
+                    self.notify("This CLI session is no longer open.", false);
+                    return;
+                };
+                self.agent.cli_chat.active = at;
                 self.open_cli_chat();
             }
             Target::Saved(id) => {
@@ -312,39 +318,33 @@ impl App {
                 profile,
                 generation,
             } => {
-                if let Some(profile) = profile {
-                    self.open_profile_chat(&profile, generation);
-                } else if let Some(generation) = generation {
-                    self.restore_parallel_chat(generation);
+                // A refused switch has said why; the list stays open on the same rows.
+                let shown = match (profile, generation) {
+                    (Some(profile), generation) => self.open_profile_chat(&profile, generation),
+                    (None, Some(generation)) => {
+                        self.restore_parallel_chat(generation);
+                        self.agent.acp.connection_id == generation
+                    }
+                    (None, None) => true,
+                };
+                if !shown {
+                    return;
                 }
                 self.show_tiny_agent();
             }
             Target::AgentHistory => {
                 self.show_tiny_agent();
+                if self.agent.acp.client.is_none() {
+                    self.open_agent();
+                }
                 self.agent.acp.browser.open = Some(true);
             }
         }
         self.agent.all_sessions.open = false;
     }
 
-    fn show_tiny_agent(&mut self) {
+    pub(in crate::agent) fn show_tiny_agent(&mut self) {
         self.set_chat_mode(ChatMode::TinyAgent);
         self.agent.tab = super::AgentTab::Chat;
-    }
-
-    /// A new chat on `profile`: the profile on show starts another chat beside its others;
-    /// another profile is brought up with its chats as they are.
-    fn new_agent_session(&mut self, profile: &str) {
-        let same = self.current_profile_name() == Some(profile);
-        if !same {
-            self.open_profile_chat(profile, None);
-        }
-        self.show_tiny_agent();
-        if self.agent.acp.client.is_none() && self.structured_profile_selected() {
-            self.open_agent();
-        } else if same && self.new_chat_enabled() {
-            self.start_new_acp_session();
-        }
-        self.agent.all_sessions.open = false;
     }
 }

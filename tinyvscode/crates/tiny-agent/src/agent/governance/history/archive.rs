@@ -120,7 +120,7 @@ impl History {
     }
 
     pub fn start_archiving(&self, cwd: &str) -> bool {
-        let history = Self(self.0.clone());
+        let history = Self(self.0.clone(), self.1);
         let cwd = cwd.to_owned();
         std::thread::Builder::new()
             .name("direct-history-compression".into())
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn cold_roundtrip_preserves_bytes_order_permissions_and_the_active_writer() {
         let dir = scratch();
-        let h = History(dir.path().into());
+        let h = History(dir.path().into(), None);
         let mut archived = Vec::new();
         let now = SystemTime::now();
         for (id, age, pending, workspace) in [
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn small_legacy_journal_stays_plain_if_gzip_would_cost_more() {
         let dir = scratch();
-        let h = History(dir.path().into());
+        let h = History(dir.path().into(), None);
         let path = h.path("direct-small").unwrap();
         // Legacy records default missing pending to false.
         let raw = br#"{"version":1,"cwd":"w","messages":[]}"#;
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn truncated_crc_and_oversized_gzip_fail_without_altering_either_file() {
         let dir = scratch();
-        let h = History(dir.path().into());
+        let h = History(dir.path().into(), None);
         let hot = h.path("direct-bad").unwrap();
         let cold = hot.with_extension("json.gz");
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());

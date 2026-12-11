@@ -19,6 +19,28 @@ fn row(target: Target, title: &str, status: Status, updated: u64, archived: bool
     }
 }
 
+/// A click the owner refuses keeps the list open instead of showing another chat.
+#[test]
+fn refused_opens_keep_the_list_open() {
+    let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    app.agent.all_sessions.open = true;
+    app.apply_session_action(Action::Open(Target::Cli(u64::MAX)));
+    assert!(
+        app.agent.all_sessions.open,
+        "a closed CLI tab opens nothing"
+    );
+    app.agent.acp.active_slot = 1;
+    app.apply_session_action(Action::Open(Target::Agent {
+        profile: None,
+        generation: Some(u64::MAX),
+    }));
+    assert!(
+        app.agent.all_sessions.open,
+        "a refused chat switch shows nothing"
+    );
+}
+
 fn titles(rows: &[Row]) -> Vec<&str> {
     rows.iter().map(|r| r.title.as_str()).collect()
 }

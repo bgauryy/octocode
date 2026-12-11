@@ -43,6 +43,9 @@ impl eframe::App for App {
             }
         }
         self.follow_focus(&ctx);
+        super::editing::remember_text_focus(&ctx);
+        super::editing::restore_text_field(&ctx);
+        super::editing::keep_text_selection(&ctx);
         self.autosave(&ctx);
         self.keep_drafts(&ctx);
         if self.session_checked.elapsed() >= SESSION_CHECK_EVERY {

@@ -187,7 +187,7 @@ mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let (journal, binding) =
-            Binding::prepare(&History(dir.path().to_owned()), None, || Ok(None)).unwrap();
+            Binding::prepare(&History(dir.path().to_owned(), None), None, || Ok(None)).unwrap();
         journal.write("direct-1", "/ws", &[], false, "m1").unwrap();
         let (tx, _rx) = std::sync::mpsc::sync_channel(1);
         let mut host = Host {

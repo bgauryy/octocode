@@ -6,6 +6,7 @@ mod composer;
 mod discovery;
 mod history;
 mod mcp;
+mod queue;
 pub(crate) mod session;
 pub(crate) mod strip;
 mod view;

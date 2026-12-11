@@ -255,6 +255,10 @@ impl App {
                         .push(super::acp::queue::Queued::text(text));
                 }
             }
+            "tabs" => {
+                self.park_demo_chat("Update the guide", AcpPhase::Idle);
+                self.park_demo_chat("Review the parser", AcpPhase::Busy);
+            }
             _ => {}
         }
     }

@@ -105,7 +105,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-direct-tests");
         std::fs::create_dir_all(&scratch).unwrap();
         let root = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(root.path().into());
+        let journal = History(root.path().into(), None);
         let id = "direct-plan";
         let mut session = Session {
             model: "fixture".into(),

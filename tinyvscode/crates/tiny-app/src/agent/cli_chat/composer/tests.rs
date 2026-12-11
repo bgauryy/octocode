@@ -218,3 +218,34 @@ fn enter_in_an_open_at_list_takes_the_file_and_the_next_enter_sends() {
     assert_eq!(draft, "fix @src/main.rs ");
     assert!(press(&mut draft), "no list: Enter sends");
 }
+
+#[test]
+fn append_reference_quotes_a_label_with_spaces_and_spaces_existing_text() {
+    let mut draft = "fix".to_owned();
+    append_reference(&mut draft, "src/main.rs");
+    assert_eq!(draft, "fix @src/main.rs ");
+    let mut empty = String::new();
+    append_reference(&mut empty, "notes with spaces.md");
+    assert_eq!(empty, "@\"notes with spaces.md\" ");
+}
+
+#[test]
+fn dropping_a_workspace_file_inserts_an_at_reference_and_a_foreign_file_is_refused() {
+    let home = crate::agent::tests::tmp_dir();
+    let root = crate::agent::tests::tmp_dir();
+    let mut app = App::for_test(home.path().into(), root.path().into(), true);
+    let file = app.root.join("chart.png");
+    std::fs::write(&file, b"png").unwrap();
+    app.insert_cli_file_reference(&file);
+    assert_eq!(app.agent.cli_chat.active().draft, "@chart.png ");
+
+    let before = app.agent.cli_chat.active().draft.clone();
+    let outside = home.path().join("private.md");
+    std::fs::write(&outside, "secret").unwrap();
+    app.insert_cli_file_reference(&outside);
+    assert_eq!(
+        app.agent.cli_chat.active().draft,
+        before,
+        "a file outside the trusted workspace is refused"
+    );
+}

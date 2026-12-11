@@ -30,7 +30,7 @@ impl Host {
             .as_u64()
             .unwrap_or(DEFAULT_LIMIT)
             .clamp(1, MAX_LIMIT);
-        let journal = History(self.journal.0.clone());
+        let journal = History(self.journal.0.clone(), self.journal.1);
         let (events, id) = (self.events.clone(), id.clone());
         std::thread::Builder::new()
             .name("direct-session-search".into())
@@ -69,6 +69,8 @@ impl Host {
                 return Err(error.context("Could not save the chat title"));
             }
         } else {
+            self.journal
+                .adopt(sid, &cwd, self.wire, &self.harness.default_model)?;
             let (mut rows, pending, model) = self.journal.load(sid, &cwd)?;
             rows.push(history::title_receipt(&title));
             let model = model.unwrap_or_else(|| self.harness.default_model.clone());

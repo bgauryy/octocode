@@ -19,6 +19,7 @@ impl App {
         if self.restricted && ui.button("Review workspace trust in Settings").clicked() {
             self.actions.push(crate::app::Action::OpenSettings);
         }
+        self.chat_tab_strip(ui);
         // A wide chat keeps its history beside the conversation: that panel takes its side
         // first, so the cards stand in the column of the turns they ask about. A narrow one
         // shows the history in place of the conversation, with the cards still above it.

@@ -1,4 +1,5 @@
-//! One private journal per chat, scoped by the caller to the profile and workspace.
+//! One private journal per chat, scoped by the caller to the workspace and account. Chats of
+//! the same workspace in other scopes are listed too and copied here when opened (`scopes`).
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -10,12 +11,13 @@ use super::{MAX_CONTEXT_BYTES, Message};
 mod archive;
 mod listing;
 mod recovery;
+mod scopes;
 mod search;
 pub(in crate::agent) use search::{clean_title, title_receipt};
 
 const LIST_PREFIX: &[u8] = b"{\"listing\":";
 
-pub(in crate::agent) struct History(pub PathBuf);
+pub(in crate::agent) struct History(pub PathBuf, pub Option<&'static str>);
 
 fn journal_limit() -> u64 {
     (MAX_CONTEXT_BYTES as u64 + super::MAX_RESPONSE_BYTES as u64) * 8
@@ -84,6 +86,9 @@ impl History {
             .tempfile_in(&self.0)?;
         let mut listing =
             json!({"cwd":cwd, "model":model, "messages":rows.len(), "pending":pending});
+        if let Some(wire) = self.1 {
+            listing["wire"] = json!(wire);
+        }
         if pending && rows.last().is_some_and(Message::is_user) {
             listing["generation"] = json!(
                 temp.path()
@@ -305,30 +310,40 @@ impl History {
     }
 
     pub fn list(&self, cwd: &str) -> Result<Value> {
-        let mut rows = Vec::new();
+        let mut chats = std::collections::BTreeMap::new();
         let mut unreadable = 0_u64;
         for id in self.journal_ids()? {
-            let result = (|| -> Result<()> {
-                let (listing, modified) = self.cached_listing(&id)?;
-                let root = listing["cwd"].as_str().context("Invalid chat workspace")?;
-                if root == cwd {
-                    let title = listing["title"].as_str().context("Invalid chat summary")?;
-                    let mut row = json!({"sessionId":id,"cwd":cwd,"title":title,"_meta":{"tinyeditor/planProgress":listing["planProgress"]}});
-                    if let Some(stamp) = modified
-                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                        .ok()
-                        .and_then(|d| crate::acp::updated_at(d.as_secs()))
-                    {
-                        row["updatedAt"] = json!(stamp);
+            match self.cached_listing(&id) {
+                Ok((listing, modified)) => match listing["cwd"].as_str() {
+                    Some(root) if root != cwd => {}
+                    Some(_) if listing["title"].is_string() => {
+                        chats.insert(id, (listing, modified));
                     }
-                    rows.push((modified, id.clone(), row));
-                }
-                Ok(())
-            })();
-            if result.is_err() {
-                unreadable += 1;
+                    _ => unreadable += 1,
+                },
+                Err(_) => unreadable += 1,
             }
         }
+        // The same chat may sit in several scopes once it moved; its newest copy is listed.
+        for (id, (listing, modified)) in self.foreign_listings(cwd) {
+            if chats.get(&id).is_none_or(|(_, own)| *own < modified) {
+                chats.insert(id, (listing, modified));
+            }
+        }
+        let mut rows: Vec<_> = chats
+            .into_iter()
+            .map(|(id, (listing, modified))| {
+                let mut row = json!({"sessionId":id,"cwd":cwd,"title":listing["title"],"_meta":{"tinyeditor/planProgress":listing["planProgress"]}});
+                if let Some(stamp) = modified
+                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| crate::acp::updated_at(d.as_secs()))
+                {
+                    row["updatedAt"] = json!(stamp);
+                }
+                (modified, id, row)
+            })
+            .collect();
         rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         let mut result =
             json!({"sessions":rows.into_iter().map(|(_, _, row)|row).collect::<Vec<_>>()});

@@ -46,7 +46,27 @@ pub fn tab(
     dirty: bool,
     tooltip: &str,
 ) -> TabOutput {
-    tab_with(ui, kind, (title, 0), (active, dirty), tooltip)
+    tab_with(ui, kind, (title, 0), (active, dirty), tooltip, TAB_MAX)
+}
+
+/// A panel tab no wider than `max` (kept within [`TAB_MIN`]..[`TAB_MAX`]), so a row of them
+/// shares its width as a browser's tabs do; the title is cut to fit, whole in `tooltip`.
+pub fn fitted_tab(
+    ui: &mut Ui,
+    title: &str,
+    (active, dirty): (bool, bool),
+    tooltip: &str,
+    max: f32,
+) -> TabOutput {
+    let max = max.clamp(TAB_MIN, max);
+    tab_with(
+        ui,
+        TabKind::Panel,
+        (title, 0),
+        (active, dirty),
+        tooltip,
+        max,
+    )
 }
 
 /// A view tab with a count after its title in a [`super::count_badge`] (`Activity  4`); no
@@ -58,7 +78,15 @@ pub fn counted_tab(
     active: bool,
     tooltip: &str,
 ) -> Response {
-    tab_with(ui, TabKind::View, (title, count), (active, false), tooltip).response
+    tab_with(
+        ui,
+        TabKind::View,
+        (title, count),
+        (active, false),
+        tooltip,
+        TAB_MAX,
+    )
+    .response
 }
 
 fn tab_with(
@@ -67,6 +95,7 @@ fn tab_with(
     (title, count): (&str, usize),
     (active, dirty): (bool, bool),
     tooltip: &str,
+    max: f32,
 ) -> TabOutput {
     let visuals = ui.visuals().clone();
     let pad = 2.5 * UNIT;
@@ -79,7 +108,7 @@ fn tab_with(
     } else {
         visuals.weak_text_color()
     };
-    let max_text = TAB_MAX - 2.0 * pad - close_w;
+    let max_text = max - 2.0 * pad - close_w;
     let galley = if preview {
         let mut job = LayoutJob::default();
         let fmt = TextFormat {

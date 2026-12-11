@@ -61,7 +61,7 @@ fn successful_receipts_survive_checkpoint_and_restart_but_revised_and_removed_to
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().into());
+    let journal = History(dir.path().into(), None);
     let sid = "direct-mcp-receipt";
     let c = catalog("binding", "account");
     let alias = function_name("records", "lookup_00");

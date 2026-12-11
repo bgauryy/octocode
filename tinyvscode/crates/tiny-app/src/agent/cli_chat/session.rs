@@ -74,6 +74,10 @@ pub(crate) struct Session {
     pub history: Option<String>,
     /// When its last turn started or its conversation was saved, in Unix seconds.
     pub updated: u64,
+    /// Messages sent while a turn runs, in order ([`super::queue`]).
+    pub queue: std::collections::VecDeque<String>,
+    /// A stopped or failed turn pauses the queue until the person resumes it.
+    pub queue_held: bool,
 }
 
 impl Session {
@@ -89,6 +93,8 @@ impl Session {
             started: None,
             history: None,
             updated: 0,
+            queue: std::collections::VecDeque::new(),
+            queue_held: false,
         }
     }
 
@@ -198,6 +204,11 @@ impl Session {
         self.run = None;
         self.phase = Phase::Idle;
         self.started = None;
+        let done = self
+            .turns
+            .last()
+            .is_none_or(|turn| turn.outcome == Outcome::Done);
+        self.queue_held = !done && !self.queue.is_empty();
     }
 
     /// The whole conversation as text, for Copy.

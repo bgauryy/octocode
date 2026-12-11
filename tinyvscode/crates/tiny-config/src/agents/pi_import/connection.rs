@@ -62,14 +62,7 @@ pub(in crate::agents) fn model_profile(
     {
         return Err("Endpoint contains credential material");
     }
-    let mut to = endpoint(raw_url)?;
-    // Pi's Anthropic SDK posts to /v1/messages while TinyEditor appends /messages.
-    if wire == ApiWire::AnthropicMessages && !to.path().trim_end_matches('/').ends_with("/v1") {
-        to.path_segments_mut()
-            .map_err(|()| "Invalid Anthropic connection URL")?
-            .pop_if_empty()
-            .push("v1");
-    }
+    let to = sdk_base(endpoint(raw_url)?, wire)?;
     let can_omit_key = loopback(&to) && (raw_key.is_none() || documented_dummy);
     let (auth, env, note) = if can_omit_key {
         (
@@ -184,6 +177,35 @@ fn endpoint(raw: &str) -> Result<Url, &'static str> {
         raw
     };
     canonical_endpoint(raw, true).map_err(|_| "Invalid or unsupported connection URL")
+}
+
+/// The URL the editor appends its paths to, from Pi's `baseUrl`: Pi's SDKs add an API
+/// version first. Anthropic posts to `/v1/messages` while the editor appends `/messages`;
+/// Google's SDK posts to `{baseUrl}/v1beta/models/…` while the editor appends `/models/…`.
+fn sdk_base(mut to: Url, wire: ApiWire) -> Result<Url, &'static str> {
+    if wire == ApiWire::AnthropicMessages && !to.path().trim_end_matches('/').ends_with("/v1") {
+        to.path_segments_mut()
+            .map_err(|()| "Invalid Anthropic connection URL")?
+            .pop_if_empty()
+            .push("v1");
+    }
+    if wire == ApiWire::GeminiGenerateContent && !ends_with_api_version(&to) {
+        to.path_segments_mut()
+            .map_err(|()| "Invalid Gemini connection URL")?
+            .pop_if_empty()
+            .push("v1beta");
+    }
+    Ok(to)
+}
+
+/// Whether the URL's last path segment names an API version (`v1`, `v1beta`, `v1alpha`, `v2`…).
+fn ends_with_api_version(url: &Url) -> bool {
+    url.path()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.strip_prefix('v'))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn environment_name(value: &str) -> Option<&str> {

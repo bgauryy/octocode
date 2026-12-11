@@ -178,7 +178,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-direct-tests");
         fs::create_dir_all(&scratch).unwrap();
         let temp = tempfile::tempdir_in(scratch).unwrap();
-        let journal = History(temp.path().into());
+        let journal = History(temp.path().into(), None);
         let id = "direct-one";
         let other = "direct-two";
         let mut rows = vec![Message::User("one".into())];

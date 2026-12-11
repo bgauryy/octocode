@@ -83,3 +83,14 @@ fn retries_follow_the_providers_answer_and_back_off_without_a_cap() {
     );
     assert_eq!(retry::wait_ms(&status(400, None, false, None), 2), None);
 }
+
+/// A request that got no answer at all (refused, unreachable, timed out) says so: it is not a
+/// bad status line, and the turn's error tells the person where to look.
+#[test]
+fn no_response_says_the_provider_was_not_reached() {
+    let message = HttpStatus::default().to_string();
+    assert!(
+        message.starts_with("No response from the provider"),
+        "{message}"
+    );
+}

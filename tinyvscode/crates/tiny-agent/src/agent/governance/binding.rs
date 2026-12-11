@@ -28,7 +28,7 @@ impl Binding {
         root.prepare()?;
         let salt = private_salt(&root.0)?;
         let expected = fingerprint(&salt, credential);
-        let scope = History(root.0.join(hex::encode(expected)));
+        let scope = History(root.0.join(hex::encode(expected)), root.1);
         scope.prepare()?;
         Ok((
             scope,
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn journal_scope_is_stable_for_the_same_key_and_changes_with_the_account() {
         let dir = scratch();
-        let root = || History(dir.path().to_path_buf());
+        let root = || History(dir.path().to_path_buf(), None);
         let account = |key| {
             let (history, _) = Binding::prepare(&root(), key, || Ok(None)).unwrap();
             history.0
@@ -153,7 +153,7 @@ mod tests {
         let dir = scratch();
         let route = |key: &'static str, cwd, advisory| {
             let (_, scope) =
-                Binding::prepare(&History(dir.path().to_owned()), Some(key), || Ok(None)).unwrap();
+                Binding::prepare(&History(dir.path().to_owned(), None), Some(key), || Ok(None)).unwrap();
             scope.routing_key(cwd, advisory)
         };
         let expected = route("secret-one", "/my-repo", false);
@@ -170,7 +170,7 @@ mod tests {
         let active = Arc::new(AtomicBool::new(true));
         let worker = active.clone();
         let (_, binding) = Binding::prepare(
-            &History(dir.path().to_path_buf()),
+            &History(dir.path().to_path_buf(), None),
             Some("bound-fixture-key"),
             move || {
                 if worker.load(Ordering::Acquire) {
@@ -200,7 +200,7 @@ mod tests {
         let scratch = scratch();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (_, binding) = Binding::prepare(
-            &History(scratch.path().to_path_buf()),
+            &History(scratch.path().to_path_buf(), None),
             Some("bound-fixture-key"),
             || Ok(Some("replacement-fixture-key".into())),
         )

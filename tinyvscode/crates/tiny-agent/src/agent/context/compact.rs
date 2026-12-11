@@ -198,7 +198,9 @@ pub(in crate::agent) fn status(
 }
 
 /// Deterministic checkpoint summary used when the harness compacts without a model-written one:
-/// the first goal, the current request, the latest findings and any unfinished plan steps.
+/// the first goal, every request between it and the latest one (a constraint stated mid-conversation
+/// must survive compaction even if it was never promoted to a `plan` entry), the latest findings and
+/// any unfinished plan steps.
 pub(in crate::agent) fn auto_summary(messages: &[Message], secret: Option<&str>) -> String {
     let user_text = |m: &Message| match m {
         Message::User(t) | Message::UserMedia { text: t, .. } if !t.trim().is_empty() => {
@@ -206,14 +208,19 @@ pub(in crate::agent) fn auto_summary(messages: &[Message], secret: Option<&str>)
         }
         _ => None,
     };
+    let user_turns: Vec<String> = messages.iter().filter_map(user_text).collect();
     let mut parts = Vec::new();
-    if let Some(first) = messages.iter().find_map(user_text) {
+    if let Some(first) = user_turns.first() {
         parts.push(format!("Initial goal: {first}"));
     }
-    if let Some(latest) = messages.iter().rev().find_map(user_text)
-        && parts.first().is_none_or(|p| !p.ends_with(&latest))
+    if let Some(latest) = user_turns.last()
+        && user_turns.len() > 1
     {
         parts.push(format!("Current request: {latest}"));
+    }
+    if user_turns.len() > 2 {
+        let middle = user_turns[1..user_turns.len() - 1].join(" | ");
+        parts.push(format!("Other requests in this conversation: {middle}"));
     }
     let notes: Vec<String> = messages
         .iter()
@@ -244,4 +251,58 @@ fn snippet(text: &str, max_bytes: usize) -> String {
     }
     let end = trimmed.floor_char_boundary(max_bytes);
     format!("{}...", &trimmed[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_summary_keeps_every_user_turn_not_only_the_first_and_latest() {
+        let messages = vec![
+            Message::User("Build the login flow".to_owned()),
+            Message::Assistant("Working on it".to_owned()),
+            Message::User("Constraint: never log the raw password".to_owned()),
+            Message::Assistant("Noted".to_owned()),
+            Message::User("Also add rate limiting".to_owned()),
+        ];
+        let summary = auto_summary(&messages, None);
+        assert!(
+            summary.contains("Build the login flow"),
+            "keeps the initial goal: {summary}"
+        );
+        assert!(
+            summary.contains("Also add rate limiting"),
+            "keeps the latest request: {summary}"
+        );
+        assert!(
+            summary.contains("never log the raw password"),
+            "a mid-conversation constraint must survive automatic compaction: {summary}"
+        );
+    }
+
+    #[test]
+    fn auto_summary_does_not_duplicate_a_single_user_turn() {
+        let messages = vec![Message::User("Only one ask".to_owned())];
+        let summary = auto_summary(&messages, None);
+        assert_eq!(
+            summary.matches("Only one ask").count(),
+            1,
+            "a single turn must not repeat: {summary}"
+        );
+    }
+
+    #[test]
+    fn auto_summary_redacts_the_secret_from_a_middle_turn() {
+        let messages = vec![
+            Message::User("goal".to_owned()),
+            Message::User("token sk-secret-value".to_owned()),
+            Message::User("latest ask".to_owned()),
+        ];
+        let summary = auto_summary(&messages, Some("sk-secret-value"));
+        assert!(
+            !summary.contains("sk-secret-value"),
+            "secret must be redacted from every turn, not only first/latest: {summary}"
+        );
+    }
 }

@@ -46,6 +46,7 @@ pub(super) fn draft_input(
     ui.ctx().accesskit_node_builder(input.id, |node| {
         node.set_label("Message the agent");
     });
+    clipboard_menu(&input);
     let measured = input.rect.height();
     let changed = ui.data_mut(|d| {
         let key = chat.with("draft-height");
@@ -100,4 +101,24 @@ fn composer_margin(ui: &Ui, chat: egui::Id) -> egui::Margin {
         INNER_Y
     };
     egui::Margin::symmetric(inset, margin_y)
+}
+
+/// Cut, Copy, Paste and Select All on a right click, through the same path as the Edit menu.
+pub(in crate::agent) fn clipboard_menu(input: &egui::Response) {
+    use crate::app::{Clip, text_field_clipboard};
+    input.context_menu(|ui| {
+        for (label, clip) in [
+            ("Cut", Clip::Cut),
+            ("Copy", Clip::Copy),
+            ("Paste", Clip::Paste),
+            ("Select All", Clip::SelectAll),
+        ] {
+            let entry = ui.button(label);
+            publish_button(ui.ctx(), &format!("clip:{label}"), entry.rect);
+            if entry.clicked() {
+                text_field_clipboard(ui.ctx(), input.id, clip);
+                ui.close();
+            }
+        }
+    });
 }

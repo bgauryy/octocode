@@ -8,6 +8,9 @@ use crate::app::ui_state::RightPanelFocus;
 use crate::shell::smoke::publish_button;
 use tiny_ui::design::{self, toolbar};
 
+const CHAT_MODE: &str = "chat.mode.v1";
+const TINY_AGENT: &str = "tiny-agent";
+
 /// Which side of the switch a chat runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChatMode {
@@ -78,14 +81,41 @@ impl App {
         }
         match mode {
             ChatMode::Cli => self.open_cli_chat(),
-            ChatMode::TinyAgent => {
-                self.agent.cli_chat.open = false;
-                self.show_agent_panel = true;
-                self.ui_state.right_panel_focus = RightPanelFocus::Agent;
-                if self.structured_profile_selected() && !self.restricted {
-                    self.open_agent();
-                }
-            }
+            ChatMode::TinyAgent => self.open_tiny_agent_chat(),
+        }
+    }
+
+    /// The top-bar chat button reopens the side the user last chatted on, across restarts.
+    pub(crate) fn open_last_chat(&mut self) {
+        let saved = self
+            .store
+            .as_ref()
+            .and_then(|store| store.choice(CHAT_MODE).ok().flatten());
+        if saved.as_deref() == Some(TINY_AGENT) {
+            self.open_tiny_agent_chat();
+        } else {
+            self.open_cli_chat();
+        }
+    }
+
+    fn open_tiny_agent_chat(&mut self) {
+        self.agent.cli_chat.open = false;
+        self.show_agent_panel = true;
+        self.ui_state.right_panel_focus = RightPanelFocus::Agent;
+        self.remember_chat_mode(ChatMode::TinyAgent);
+        if self.structured_profile_selected() && !self.restricted {
+            self.open_agent();
+        }
+    }
+
+    pub(crate) fn remember_chat_mode(&self, mode: ChatMode) {
+        let value = match mode {
+            ChatMode::TinyAgent => TINY_AGENT,
+            ChatMode::Cli => "cli",
+        };
+        if let Some(store) = &self.store {
+            // Losing this only reopens the default side next time.
+            let _ = store.set_choice(CHAT_MODE, Some(value));
         }
     }
 }

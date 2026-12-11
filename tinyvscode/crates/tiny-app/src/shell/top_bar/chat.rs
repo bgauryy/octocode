@@ -52,7 +52,7 @@ impl App {
         );
         publish_button(ui.ctx(), "Open agent chat", chat.rect);
         if chat.clicked() {
-            self.open_cli_chat();
+            self.open_last_chat();
         }
         if menu.clicked() {
             self.agent.cli_chat.discover(ui.ctx());
@@ -115,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_speech_bubble_opens_cli_chat_without_starting_acp() {
+    fn clicking_the_speech_bubble_reopens_the_last_chat_side_without_starting_acp() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let mut app = App::for_test(home.path().into(), root.path().into(), true);
@@ -134,24 +134,34 @@ mod tests {
             )
             .drop_without_applying_deltas();
         };
-        frame(&mut app, vec![]);
-        let pos = button_rect(&ctx, "Open agent chat").unwrap().center();
-        for pressed in [true, false] {
-            frame(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        let click = |app: &mut App| {
+            frame(app, vec![]);
+            let pos = button_rect(&ctx, "Open agent chat").unwrap().center();
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut app);
         assert!(app.agent.cli_chat.open && app.show_agent_panel);
         assert!(app.agent.acp.client.is_none());
         assert!(app.agent.cli_chat.sessions.iter().all(|s| !s.running()));
+
+        // After a restart it reopens the side the user last chatted on.
+        app.set_chat_mode(crate::agent::mode_switch::ChatMode::TinyAgent);
+        let mut app = App::for_test(home.path().into(), root.path().into(), true);
+        click(&mut app);
+        assert!(!app.agent.cli_chat.open && app.show_agent_panel);
+        assert!(app.agent.acp.client.is_none());
     }
 }

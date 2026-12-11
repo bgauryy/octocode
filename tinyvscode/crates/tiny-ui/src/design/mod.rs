@@ -55,7 +55,7 @@ pub use surface::{
     card, control_backdrop, drop_target, focus_stroke, line, overlay_frame, rail_item, raised_fill,
     soft_line, tone_rule, well,
 };
-pub use tab::{TabKind, TabOutput, counted_tab, tab};
+pub use tab::{TabKind, TabOutput, counted_tab, fitted_tab, tab};
 
 use egui::{Context, FontFamily, FontId, TextStyle, Ui, Vec2};
 

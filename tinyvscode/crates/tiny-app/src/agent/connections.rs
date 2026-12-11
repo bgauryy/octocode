@@ -266,9 +266,47 @@ impl App {
     }
 
     pub(crate) fn select_agent_profile(&mut self, id: String) {
+        let carried = self.chat_to_continue_on(&id);
+        self.show_agent_profile(id);
+        if let Some(session_id) = carried {
+            self.continue_chat_here(&session_id);
+        }
+    }
+
+    /// Brings `id` on show with its chats as they are: the chat on show stays with its own
+    /// profile, where its tab finds it again.
+    pub(super) fn show_agent_profile(&mut self, id: String) {
         self.agent.connections.selection = Some(id);
         self.sync_agent_profile();
         self.drain_worktree_acp_events();
+    }
+
+    /// API profiles share one history per workspace, so an idle open chat moves with the
+    /// user to another API profile instead of staying behind.
+    fn chat_to_continue_on(&self, next: &str) -> Option<String> {
+        let api = |id: Option<&str>| {
+            id.and_then(|id| self.config.agent.profiles.get(id))
+                .is_some_and(|profile| profile.kind == AgentKind::Api)
+        };
+        (api(self.current_profile_name())
+            && api(Some(next))
+            && self.current_profile_name() != Some(next)
+            && self.agent.acp.phase == super::AcpPhase::Idle)
+            .then(|| self.agent.acp.session_id.clone())
+            .flatten()
+    }
+
+    fn continue_chat_here(&mut self, session_id: &str) {
+        if self.agent.acp.session_id.as_deref() == Some(session_id) {
+            return;
+        }
+        if self.agent.acp.client.is_some() && self.agent.acp.phase == super::AcpPhase::Idle {
+            self.switch_acp_session(session_id);
+            return;
+        }
+        // Not connected yet: connecting resumes the remembered chat.
+        self.agent.acp.session_id = None;
+        self.remember_chat(session_id);
     }
 
     pub(crate) fn structured_profile_selected(&self) -> bool {

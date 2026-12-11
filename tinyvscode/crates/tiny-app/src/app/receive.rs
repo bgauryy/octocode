@@ -118,6 +118,7 @@ impl App {
         self.poll_exit_checkpoint();
         self.dispatch_tree_loads();
         self.poll_chat_events();
+        self.pump_cli_queues();
         self.pump_parked_terminals();
         if capped {
             ctx.request_repaint();

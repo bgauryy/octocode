@@ -6,7 +6,7 @@ fn summary_cannot_replace_saved_unfinished_plan() {
         .join("../../../.octocode/tmp/tiny-plan-checkpoint-tests");
     std::fs::create_dir_all(&base).unwrap();
     let dir = tempfile::tempdir_in(base).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     let event = crate::direct::plan::event(&json!({"entries":[{"id":"review","content":"Owner review remains pending","priority":"high","status":"pending","taskRef":{"scope":"repository","id":"review"}}]})).unwrap();
     let mut session = Session {
         model: "fixture".into(),

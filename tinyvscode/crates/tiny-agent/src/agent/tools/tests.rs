@@ -64,7 +64,7 @@ fn a_key_revoked_while_waiting_for_approval_blocks_the_mutation() {
     let active = Arc::new(AtomicBool::new(true));
     let probe = active.clone();
     let (_, binding) = Binding::prepare(
-        &History(dir.path().to_path_buf()),
+        &History(dir.path().to_path_buf(), None),
         Some("initial-key"),
         move || {
             Ok(probe

@@ -7,13 +7,14 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{Margin, RichText, TextEdit, Ui};
+use egui::{Margin, Rect, RichText, TextEdit, Ui};
 use tiny_core::agent::cli::headless::Provider;
 use tiny_ui::design::{self, loader, toolbar};
 use tiny_ui::{icons, providers};
 
 use crate::agent::composer::{self, Look, NEW_LINE, SEND, Slash};
 use crate::app::App;
+use crate::shell::dnd;
 use crate::shell::smoke::publish_button;
 
 /// The room the composer takes below the conversation: three lines and its button row.
@@ -77,6 +78,7 @@ impl App {
         let discovering = self.agent.cli_chat.discovering();
         let session = self.agent.cli_chat.active_mut();
         let running = session.running();
+        super::queue::rows(ui, session);
         let id = ui.make_persistent_id(("cli-draft", session.id));
         let focused = ui.memory(|m| m.has_focus(id));
         let lists = (enabled && installed && trusted).then_some((&slash, files));
@@ -88,9 +90,9 @@ impl App {
         let frame = design::well(ui).inner_margin(Margin::same(design::PAD));
         let mut send = false;
         let mut stopped = false;
-        frame.show(ui, |ui| {
+        let frame_resp = frame.show(ui, |ui| {
             let hint = if running {
-                "The CLI is working… write the next message"
+                "The CLI is working… Enter queues the next message"
             } else {
                 "Message the CLI · Enter to send · Shift+Enter for a new line"
             };
@@ -121,11 +123,15 @@ impl App {
                 (&catalog, discovering),
                 (enabled && installed, on_accent),
             );
-            send = row.send || (row.ready && submit);
+            let typed = enabled && installed && !session.draft.trim().is_empty();
+            send = row.send || (typed && submit);
             stopped = row.stop;
         });
         let open = composer::lists_open(ui.ctx(), id, &self.agent.cli_chat.active().draft);
         self.follow_lists(ui, id, open, None);
+        if trusted {
+            self.cli_composer_drop_zone(ui, frame_resp.response.rect);
+        }
         if stop || stopped {
             self.agent.cli_chat.active_mut().stop();
         }
@@ -133,13 +139,53 @@ impl App {
             self.send_cli_chat();
         }
     }
+
+    /// Dropping a workspace file (an image included) onto the CLI composer writes an
+    /// `@path` text reference into the draft: the headless CLI protocol carries only a text
+    /// prompt, so the CLI reads the file itself, the same as a typed `@` reference.
+    fn cli_composer_drop_zone(&mut self, ui: &Ui, rect: Rect) {
+        let ctx = ui.ctx();
+        if !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        if matches!(dnd::active_drag(ctx), Some(dnd::DragSource::External(_))) {
+            design::drop_target(ui, rect, self.theme.accent, true, true);
+            dnd::set_badge(ctx, "Insert file reference", true);
+        }
+        let dropped = dnd::pending_os_drops(ctx);
+        if dropped.is_empty() {
+            return;
+        }
+        dnd::mark_os_drop_consumed(ctx);
+        for path in dropped {
+            self.insert_cli_file_reference(&path);
+        }
+    }
+
+    fn insert_cli_file_reference(&mut self, path: &std::path::Path) {
+        if !path.is_file() {
+            return self.notify("Drop files, not folders, onto the message", true);
+        }
+        let Some(label) = self.chat_file_label(path) else {
+            return self.notify("Choose a file inside a trusted workspace folder", true);
+        };
+        append_reference(&mut self.agent.cli_chat.active_mut().draft, &label);
+    }
+}
+
+/// Appends an `@label` reference to `draft`, spacing it from any text already there.
+fn append_reference(draft: &mut String, label: &str) {
+    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+        draft.push(' ');
+    }
+    draft.push_str(&composer::reference(label));
+    draft.push(' ');
 }
 
 /// What the composer's bottom row was asked for this frame.
 struct RowAsk {
     send: bool,
     stop: bool,
-    ready: bool,
 }
 
 /// The session's CLI (a picker while the session is fresh) and Send, or Stop while it runs.
@@ -154,7 +200,6 @@ fn bottom_row(
     let mut ask = RowAsk {
         send: false,
         stop: false,
-        ready,
     };
     ui.horizontal(|ui| {
         let glyph =

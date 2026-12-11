@@ -46,7 +46,7 @@ flowchart LR
 
 Key execution invariants in [`src/agent/tools/mod.rs`](src/agent/tools/mod.rs), [`src/agent/tools/guardrails.rs`](src/agent/tools/guardrails.rs), [`src/agent/tools/auto_compact.rs`](src/agent/tools/auto_compact.rs), and [`src/agent/server/mod.rs`](src/agent/server/mod.rs):
 
-- **Prompt-cache stability & tiered TTLs (`short` · `hybrid` · `long`):** Direct tool declarations (`13` static tools), `AGENT` system instructions (`<= 2,400 B`), `<context_envelope>` workspace notes (`skill_index` + `AGENTS.md`), and the deferred `mcp:catalog` sit at byte-identical prefix offsets across turns and restarts ([`src/agent/context/instructions.rs`](src/agent/context/instructions.rs), [`src/agent/context/cache_policy.rs`](src/agent/context/cache_policy.rs)):
+- **Prompt-cache stability & tiered TTLs (`short` · `hybrid` · `long`):** Direct tool declarations (`15` static tools), `AGENT` system instructions (`<= 2,400 B`), `<context_envelope>` workspace notes (`skill_index` + `AGENTS.md`), and the deferred `mcp:catalog` sit at byte-identical prefix offsets across turns and restarts ([`src/agent/context/instructions.rs`](src/agent/context/instructions.rs), [`src/agent/context/cache_policy.rs`](src/agent/context/cache_policy.rs)):
   - **Anthropic (`https://api.anthropic.com`):** `short` uses `5m` `ephemeral`; `hybrid` pins `1h` on `tools`, `system`, and `skill_index` + `AGENTS.md` + `mcp:catalog` before `mcp:hot_schemas` and a `5m` rolling top-level `cache_control`; `long` uses `1h` everywhere.
   - **OpenAI (`https://api.openai.com`):** Binds a deterministic SHA-256 `prompt_cache_key` per `(account, workspace)` and adds `prompt_cache_retention: "24h"` in `hybrid`/`long` mode, falling back if rejected by a model.
   - **Google Gemini:** Preserves deterministic key order across `systemInstruction`, `tools`, and `contents` so Gemini's implicit prefix cache hits; every policy is implicit-only (no explicit `cachedContents` are created).
@@ -125,7 +125,7 @@ External agents access these `12` operations, plus `ocr` where the host offers i
 
 ### Direct-agent tools
 
-Fourteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.rs):
+Fifteen frozen schemas in [`src/agent/tools/facade.rs`](src/agent/tools/facade.rs):
 
 | Tool | Scope | Purpose |
 |---|---|---|

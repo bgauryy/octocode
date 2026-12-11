@@ -21,7 +21,7 @@ fn interrupted_task_survives_restart_and_enters_explicit_continuation_once() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     let mut session = super::super::Session {
         model: "model".into(),
         cwd: "workspace".into(),
@@ -60,7 +60,7 @@ fn subagent_slash_keeps_journal_clean_for_subsequent_agent_turns() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     let mut session = super::super::Session {
         model: "model".into(),
         cwd: "workspace".into(),
@@ -110,7 +110,7 @@ fn a_prompt_that_would_overflow_checkpoints_earlier_turns_and_still_runs() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     let earlier = "old evidence ".repeat(MAX_CONTEXT_BYTES / 13);
     let mut session = super::super::Session {
         model: "model".into(),
@@ -157,7 +157,7 @@ fn a_prompt_too_large_on_its_own_is_refused_without_journaling() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     let mut session = super::super::Session {
         model: "model".into(),
         cwd: "workspace".into(),

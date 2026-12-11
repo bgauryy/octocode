@@ -145,11 +145,15 @@ fn api(settings: PersonalSettings, home: &Path, id: &str, expected: Option<&str>
     );
     verify_revision(&p, expected)?;
     let key = settings.resolve_profile_secret(id, &p)?;
-    let journal = home.join("agent-history").join(revision(&(
-        id,
-        &p,
-        std::env::current_dir()?.canonicalize()?,
-    )));
+    // Keyed by workspace (and, inside, by account) only: editing or switching the profile
+    // keeps the chats, and every API profile of the workspace lists and continues them.
+    let workspace = std::env::current_dir()?.canonicalize()?;
+    let scope = if p.kind == AgentKind::Codex {
+        revision(&("codex", &workspace))
+    } else {
+        revision(&workspace)
+    };
+    let journal = home.join("agent-history").join(scope);
     let servers = profile_servers(&settings, home, &p)?;
     let http_servers = p
         .mcp_servers

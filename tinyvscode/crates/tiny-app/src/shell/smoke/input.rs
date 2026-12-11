@@ -98,7 +98,8 @@ fn parse_keys(text: &str) -> Result<(Key, Modifiers), String> {
 }
 
 impl Smoke {
-    /// Queues the input of an action: `close-window`, `click:<label>` or `key:<keys>`.
+    /// Queues the input of an action: `close-window`, `click:<label>`, `right-click:<label>`,
+    /// `key:<keys>`, …
     /// Returns what went wrong, or `None` when the action is not one of these.
     pub fn queue_input(&mut self, ctx: &Context, action: &str) -> Option<Result<(), String>> {
         let (name, argument) = action.split_once(':').unwrap_or((action, ""));
@@ -113,6 +114,13 @@ impl Smoke {
                     Ok(())
                 }
                 None => Err(format!("no button {argument} on show to click")),
+            },
+            "right-click" => match button_rect(ctx, argument) {
+                Some(rect) => {
+                    self.press(rect.center(), PointerButton::Secondary);
+                    Ok(())
+                }
+                None => Err(format!("no button {argument} on show to right-click")),
             },
             "click-at" => argument
                 .split_once(',')
@@ -150,16 +158,21 @@ impl Smoke {
 
     /// Moves the pointer to `pos`, presses and releases the primary button, a frame each.
     fn click(&mut self, pos: Pos2) {
-        let button = |pressed| Event::PointerButton {
+        self.press(pos, PointerButton::Primary);
+    }
+
+    /// Moves the pointer to `pos`, presses and releases `button`, a frame each.
+    fn press(&mut self, pos: Pos2, button: PointerButton) {
+        let event = |pressed| Event::PointerButton {
             pos,
-            button: PointerButton::Primary,
+            button,
             pressed,
             modifiers: Modifiers::NONE,
         };
         self.input.extend([
             Input::Events(vec![Event::PointerMoved(pos)]),
-            Input::Events(vec![button(true)]),
-            Input::Events(vec![button(false)]),
+            Input::Events(vec![event(true)]),
+            Input::Events(vec![event(false)]),
         ]);
     }
 

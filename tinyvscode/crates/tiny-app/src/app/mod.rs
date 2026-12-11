@@ -78,6 +78,7 @@ use crate::shell::smoke::Smoke;
 use crate::shell::watch::Poke;
 
 pub use actions::{Action, BottomView, FoldOp, OnActive};
+pub(crate) use editing::{last_text_focus, text_field_clipboard};
 pub(crate) use file_ops::{DeleteAsk, Unsaved};
 pub use msg::{Clip, Msg};
 pub use plugins::LoadedPlugin;

@@ -42,7 +42,11 @@ impl App {
             if *s.phase != AcpPhase::Idle {
                 return None;
             }
-            let client = s.client.as_ref()?;
+            let Some(client) = s.client.as_ref() else {
+                return Some(Err(anyhow::anyhow!(
+                    "Connect the agent first, then open the chat."
+                )));
+            };
             let request = match target {
                 Some(id) => client.load_session(id),
                 None => client.new_session(),
@@ -63,8 +67,14 @@ impl App {
             };
             Some(Ok(()))
         });
-        if let Some(Err(err)) = res {
-            self.fail(err);
+        match res {
+            Some(Ok(())) => {}
+            Some(Err(err)) => self.fail(err),
+            // A click during a handshake is refused visibly, never dropped.
+            None => self.notify(
+                "Wait for the current chat to finish connecting, then switch.",
+                false,
+            ),
         }
     }
 }

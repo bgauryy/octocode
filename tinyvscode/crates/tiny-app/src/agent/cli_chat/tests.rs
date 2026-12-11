@@ -237,6 +237,7 @@ fn cli_sessions_get_the_enabled_mcp_servers_unless_turned_off() {
     assert!(app.cli_mcp_servers().is_empty());
 }
 
+mod queue;
 mod scroll;
 
 /// The CLI's own token report ends the turn's footer: whole prompt, its cache figures, output,

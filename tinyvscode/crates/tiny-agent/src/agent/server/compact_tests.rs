@@ -25,7 +25,7 @@ fn checkpoint_shrinks_each_wire_keeps_originals_and_refuses_stale_writers() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     for wire in [
         Wire::OpenAiChat,
         Wire::AnthropicMessages {
@@ -84,7 +84,7 @@ fn failed_checkpoint_and_large_summary_preserve_session_memory() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&d).unwrap();
     let scratch = tempfile::tempdir_in(d).unwrap();
-    let journal = History(scratch.path().to_owned());
+    let journal = History(scratch.path().to_owned(), None);
     let key = "direct-failed";
     let mut s = session();
     let before = s.history.len();
@@ -150,7 +150,7 @@ fn in_turn_projection_preserves_exact_workspace_and_active_tool_rows() {
 fn busy_host(dir: &std::path::Path, key: &str) -> Host {
     use crate::direct::{binding::Binding, server::HarnessConfig};
     use std::{collections::BTreeMap, sync::Arc};
-    let (journal, binding) = Binding::prepare(&History(dir.to_owned()), None, || Ok(None)).unwrap();
+    let (journal, binding) = Binding::prepare(&History(dir.to_owned(), None), None, || Ok(None)).unwrap();
     let mut s = session();
     s.history.push(Message::User("current task".into()));
     journal

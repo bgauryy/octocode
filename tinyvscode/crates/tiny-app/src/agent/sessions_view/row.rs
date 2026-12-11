@@ -97,10 +97,14 @@ pub(super) fn session_row(
     .inner
 }
 
-/// Rename any session; export the open one.
+/// Copy or rename any session; export the open one.
 fn row_menu(ui: &mut Ui, id: &str, title: &str, active: bool) -> Option<super::Selection> {
     use super::{Selection, export::Format};
     let mut chosen = None;
+    if ui.button("Copy title").clicked() {
+        ui.ctx().copy_text(title.to_owned());
+        ui.close();
+    }
     if ui.button("Rename…").clicked() {
         chosen = Some(Selection::Rename(id.to_owned(), title.to_owned()));
     }

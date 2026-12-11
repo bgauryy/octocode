@@ -46,6 +46,10 @@ fn imports_compatible_model_groups_with_origin_scoped_env_references() {
     assert_eq!(anthropic.api_key_env, gateway.api_key_env);
     let gemini = &result.profiles["pi-gateway-3"];
     assert_eq!(gemini.wire, Some(ApiWire::GeminiGenerateContent));
+    assert_eq!(
+        gemini.base_url.as_deref(),
+        Some("https://other.invalid/v1beta")
+    );
     assert_eq!(gemini.auth, AuthKind::Keychain);
     assert!(gemini.credential_ref.is_none());
     assert!(gemini.api_key_env.is_none());
@@ -278,5 +282,26 @@ fn workspace_import_never_binds_credentials_grants_or_programs_and_requires_revi
     assert_eq!(
         settings.config.agent.profiles["workspace-local"].auth,
         AuthKind::None
+    );
+}
+
+#[test]
+fn gemini_base_without_api_version_gains_v1beta_like_the_genai_sdk() {
+    let document = json!({
+        "providers": {
+            "gateway": {
+                "baseUrl": "https://example.invalid/google",
+                "api": "google-generative-ai",
+                "apiKey": "${PI_GATEWAY_KEY}",
+                "models": [{"id": "gemini-model"}]
+            }
+        }
+    });
+    let result = plan(&document, &BTreeMap::new()).unwrap();
+    let gemini = &result.profiles["pi-gateway"];
+    assert_eq!(gemini.wire, Some(ApiWire::GeminiGenerateContent));
+    assert_eq!(
+        gemini.base_url.as_deref(),
+        Some("https://example.invalid/google/v1beta")
     );
 }

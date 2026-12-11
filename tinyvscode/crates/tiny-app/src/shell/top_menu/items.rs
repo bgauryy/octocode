@@ -196,7 +196,9 @@ impl App {
     }
 
     fn menu_edit(&self, ui: &mut Ui, out: &mut Vec<Action>) {
-        let has_editor = matches!(self.tabs.get(self.active_tab), Some(Tab::Editor(_)));
+        // A focused text field (the chat composer, a search box) takes the clipboard too.
+        let has_editor = matches!(self.tabs.get(self.active_tab), Some(Tab::Editor(_)))
+            || crate::app::last_text_focus(ui.ctx()).is_some();
         cmd_item(ui, "Edit: Undo", "Undo", true, out);
         cmd_item(ui, "Edit: Redo", "Redo", true, out);
         design::menu_separator(ui);
@@ -246,7 +248,7 @@ impl App {
         let has_editor = matches!(self.tabs.get(self.active_tab), Some(Tab::Editor(_)));
         if ui
             .add_enabled(
-                has_editor,
+                has_editor || crate::app::last_text_focus(ui.ctx()).is_some(),
                 design::menu_entry("Select All", clip_keys(egui::Key::A), false),
             )
             .clicked()

@@ -225,8 +225,11 @@ impl SessionBrowser {
         }
         ui.weak("In this chat");
         for hit in hits {
-            let label = ui.add(egui::Label::new(egui::RichText::new(hit).small()).truncate());
-            label.on_hover_text(hit);
+            ui.add(
+                egui::Label::new(egui::RichText::new(hit).small())
+                    .selectable(true)
+                    .wrap(),
+            );
         }
     }
 
@@ -254,15 +257,21 @@ impl SessionBrowser {
             ui.weak("In other chats");
         }
         for hit in hits {
-            let text = egui::RichText::new(format!("{} — {}", hit.title, hit.snippet)).small();
             let parked = source.parked_session(&hit.session_id);
             let row = ui
                 .add_enabled(
                     parked.is_some() || source.can_open(),
-                    egui::Button::new(text).frame(false).truncate(),
+                    egui::Button::new(egui::RichText::new(&hit.title).small())
+                        .frame(false)
+                        .truncate(),
                 )
-                .on_hover_text(&hit.snippet)
+                .on_hover_text(&hit.title)
                 .on_disabled_hover_text(source.unavailable_reason());
+            ui.add(
+                egui::Label::new(egui::RichText::new(&hit.snippet).small().weak())
+                    .selectable(true)
+                    .wrap(),
+            );
             publish_button(
                 ui.ctx(),
                 &format!("search-hit:{}", hit.session_id),

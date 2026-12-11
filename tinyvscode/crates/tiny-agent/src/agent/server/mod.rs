@@ -201,8 +201,13 @@ impl Host {
         let cwd = super::history::workspace(p)?;
         let external = self.select_external(p);
         let _lock = self.journal.lock(sid)?;
-        let (history, interrupted, model) = self.journal.load(sid, &cwd)?;
-        let model = model.unwrap_or_else(|| self.harness.default_model.clone());
+        self.journal
+            .adopt(sid, &cwd, self.wire, &self.harness.default_model)?;
+        let (history, interrupted, model) = self.journal.load_for(sid, &cwd, self.wire)?;
+        // A chat moved from another profile keeps its model only where this profile offers it.
+        let model = model
+            .filter(|model| self.harness.models.is_empty() || self.harness.models.contains(model))
+            .unwrap_or_else(|| self.harness.default_model.clone());
         let restored_perms = super::permissions::SessionPermissions::restore(&history);
         let restored_cache =
             super::CachePolicy::restore(&history, self.harness.anthropic_cache_one_hour);
@@ -255,7 +260,7 @@ pub fn serve(
     revalidate: impl Fn() -> Result<Option<String>> + Send + Sync + 'static,
 ) -> Result<()> {
     let (journal, binding) = Binding::prepare(
-        &super::history::History(directory),
+        &super::history::History(directory, Some(wire.tag())),
         secret.as_deref(),
         revalidate,
     )?;

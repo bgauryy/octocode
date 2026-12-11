@@ -369,6 +369,51 @@ fn a_long_history_lays_out_the_rows_on_show_and_filters_without_allocating() {
     }
 }
 
+#[test]
+fn a_row_changed_in_place_rebuilds_the_filtered_list() {
+    let mut rows = long_history_rows();
+    let middle = rows.len() / 2;
+    let caps = AcpCapabilities {
+        can_list_sessions: true,
+        ..Default::default()
+    };
+    let badges = HashMap::new();
+    let mut cache = filters::FilteredCache::default();
+    let mut flags = HashMap::new();
+    let mut sync = |cache: &mut filters::FilteredCache, rows: &[SessionSummary], query: &str| {
+        let source = Source {
+            parked: &[],
+            others: &[],
+            caps: &caps,
+            rows,
+            idle: true,
+            parallel: false,
+            connected: true,
+            current: None,
+            path: std::path::Path::new("."),
+            namespace: "test",
+            store: None,
+            badges: &badges,
+        };
+        cache.sync(0, false, query, &source, &mut flags, 0).unwrap();
+    };
+    sync(&mut cache, &rows, "renamed");
+    assert_eq!(cache.builds, 1);
+    assert!(cache.entries.is_empty());
+    let (ptr, len) = (rows.as_ptr(), rows.len());
+    rows[middle].title = "Renamed middle".into();
+    rows[middle].id = "fresh-session".into();
+    assert_eq!((rows.as_ptr(), rows.len()), (ptr, len));
+    sync(&mut cache, &rows, "renamed");
+    assert_eq!(cache.builds, 2);
+    assert!(matches!(
+        cache.entries.as_slice(),
+        [filters::ListEntry::Session { index, .. }] if *index == middle
+    ));
+    sync(&mut cache, &rows, "renamed");
+    assert_eq!(cache.builds, 2);
+}
+
 fn long_history_rows() -> Vec<SessionSummary> {
     (0..2_000)
         .map(|n| SessionSummary {

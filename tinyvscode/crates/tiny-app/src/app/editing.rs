@@ -297,7 +297,16 @@ impl App {
 
     /// Cut, copy, paste and select all for the editor on show. Copy and cut take the
     /// selection directly; paste gives the text widget the focus and the system's request.
+    /// When another text field (the chat composer, a search box) had the focus last, the
+    /// action goes to that field instead.
     pub(super) fn editor_clipboard(&mut self, clip: Clip) {
+        let editor_widget = match self.tabs.get(self.active_tab) {
+            Some(Tab::Editor(editor)) => editor.view.widget,
+            _ => None,
+        };
+        if let Some(field) = last_text_focus(&self.ctx).filter(|id| Some(*id) != editor_widget) {
+            return text_field_clipboard(&self.ctx, field, clip);
+        }
         let Some(Tab::Editor(editor)) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
@@ -388,4 +397,176 @@ impl App {
             self.spawn(move || Msg::Recolored(path, job()));
         }
     }
+}
+
+fn last_text_focus_key() -> egui::Id {
+    egui::Id::unique("tiny-last-text-focus")
+}
+
+/// Keeps the last text field that had the keyboard focus. Opening a menu takes the focus away,
+/// so the Edit menu needs to know which field Cut, Copy and Paste were meant for.
+pub(super) fn remember_text_focus(ctx: &Context) {
+    let Some(focused) = ctx.memory(egui::Memory::focused) else {
+        return;
+    };
+    if egui::text_edit::TextEditState::load(ctx, focused).is_some() {
+        ctx.data_mut(|data| data.insert_temp(last_text_focus_key(), focused));
+    }
+}
+
+/// The text field [`remember_text_focus`] kept, while it still has an edit state.
+pub(crate) fn last_text_focus(ctx: &Context) -> Option<egui::Id> {
+    ctx.data(|data| data.get_temp::<egui::Id>(last_text_focus_key()))
+        .filter(|id| egui::text_edit::TextEditState::load(ctx, *id).is_some())
+}
+
+/// Cut, copy, paste or select all for a plain text field, from a menu. The menu's click takes
+/// the focus away, which in egui also drops the field's selection; [`restore_text_field`] gives
+/// both back until egui delivers the system's clipboard event to the field.
+pub(crate) fn text_field_clipboard(ctx: &Context, field: egui::Id, clip: Clip) {
+    let range = match clip {
+        // The field clamps the end to its text when it next lays out.
+        Clip::SelectAll => Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(usize::MAX),
+        )),
+        Clip::Cut | Clip::Copy | Clip::Paste => {
+            selection_at_frame_start(ctx, field).or_else(|| {
+                egui::text_edit::TextEditState::load(ctx, field)
+                    .and_then(|state| state.cursor.char_range())
+            })
+        }
+    };
+    let command = match clip {
+        Clip::Cut => Some(egui::ViewportCommand::RequestCut),
+        Clip::Copy => Some(egui::ViewportCommand::RequestCopy),
+        Clip::Paste => Some(egui::ViewportCommand::RequestPaste),
+        Clip::SelectAll => None,
+    };
+    let pending = PendingClip {
+        field,
+        range,
+        asked: ctx.cumulative_frame_nr(),
+    };
+    ctx.data_mut(|data| data.insert_temp(pending_clip_key(), pending));
+    restore(ctx, field, range);
+    if let Some(command) = command {
+        ctx.send_viewport_cmd(command);
+    }
+    ctx.request_repaint();
+}
+
+/// A menu's clipboard action waiting for its field to get the focus and the event back.
+#[derive(Clone, Copy)]
+struct PendingClip {
+    field: egui::Id,
+    range: Option<egui::text::CCursorRange>,
+    asked: u64,
+}
+
+fn pending_clip_key() -> egui::Id {
+    egui::Id::unique("tiny-pending-clip-field")
+}
+
+/// Frames from a menu's Cut, Copy or Paste to the clipboard event: eframe runs the request
+/// after painting the next frame and delivers the event on the one after.
+const CLIP_EVENT_FRAMES: u64 = 2;
+
+fn restore(ctx: &Context, field: egui::Id, range: Option<egui::text::CCursorRange>) {
+    ctx.memory_mut(|memory| memory.request_focus(field));
+    if let (Some(range), Some(mut state)) =
+        (range, egui::text_edit::TextEditState::load(ctx, field))
+    {
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, field);
+    }
+}
+
+/// Runs before the panels each frame: keeps the focus and selection of the field a menu's
+/// clipboard action was meant for until its event arrives, so the field reads the event.
+/// Another click, key or typed text ends the wait; so does an empty clipboard's missing paste.
+pub(super) fn restore_text_field(ctx: &Context) {
+    let Some(pending) = ctx.data(|data| data.get_temp::<PendingClip>(pending_clip_key())) else {
+        return;
+    };
+    let (clip, other) = ctx.input(|input| {
+        let clip = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+            )
+        });
+        let other = input.pointer.any_pressed()
+            || input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                )
+            });
+        (clip, other)
+    });
+    let waiting = ctx.cumulative_frame_nr() <= pending.asked + CLIP_EVENT_FRAMES;
+    if other || (!clip && !waiting) {
+        return ctx.data_mut(|data| data.remove::<PendingClip>(pending_clip_key()));
+    }
+    let focused = ctx.memory(|memory| memory.has_focus(pending.field));
+    if clip || !focused {
+        restore(ctx, pending.field, pending.range);
+    }
+    if clip {
+        ctx.data_mut(|data| data.remove::<PendingClip>(pending_clip_key()));
+    }
+    ctx.request_repaint();
+}
+
+fn right_click_selection_key() -> egui::Id {
+    egui::Id::unique("tiny-right-click-selection")
+}
+
+fn frame_selection_key() -> egui::Id {
+    egui::Id::unique("tiny-frame-selection")
+}
+
+/// The focused field's selection as this frame began, before any widget moved it. A menu's
+/// click ends the field's focus within the frame, and egui's next pass drops its selection.
+fn selection_at_frame_start(ctx: &Context, field: egui::Id) -> Option<egui::text::CCursorRange> {
+    ctx.data(|data| data.get_temp::<(egui::Id, egui::text::CCursorRange)>(frame_selection_key()))
+        .filter(|(focused, _)| *focused == field)
+        .map(|(_, range)| range)
+}
+
+/// Runs before the panels each frame: records the focused field's selection, and keeps it
+/// through a right click. egui moves the caret to any press, the secondary button's too, so
+/// the context menu's Cut and Copy would find nothing selected; the next frame puts it back.
+pub(super) fn keep_text_selection(ctx: &Context) {
+    let kept = ctx.data_mut(|data| {
+        let kept =
+            data.get_temp::<(egui::Id, egui::text::CCursorRange)>(right_click_selection_key());
+        data.remove::<(egui::Id, egui::text::CCursorRange)>(right_click_selection_key());
+        kept
+    });
+    if let Some((field, range)) = kept {
+        restore(ctx, field, Some(range));
+        ctx.request_repaint();
+    }
+    let selection = ctx.memory(egui::Memory::focused).and_then(|field| {
+        egui::text_edit::TextEditState::load(ctx, field)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| (field, range))
+    });
+    let right_press = ctx.input(|input| {
+        input.pointer.button_pressed(egui::PointerButton::Secondary)
+            && !input.pointer.button_pressed(egui::PointerButton::Primary)
+    });
+    ctx.data_mut(|data| {
+        match selection {
+            Some(selection) => {
+                data.insert_temp(frame_selection_key(), selection);
+            }
+            None => data.remove::<(egui::Id, egui::text::CCursorRange)>(frame_selection_key()),
+        }
+        if let Some(selection) = selection.filter(|(_, range)| right_press && !range.is_empty()) {
+            data.insert_temp(right_click_selection_key(), selection);
+        }
+    });
 }

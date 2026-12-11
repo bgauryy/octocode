@@ -235,8 +235,7 @@ fn session_row(ui: &mut Ui, row: &Row, now: u64) -> Option<Action> {
                 }
                 let face = row_face(ui, row, now);
                 publish_button(ui.ctx(), &row.button(), face.rect);
-                let tip = format!("{} · {} · {}", row.kind, row.source, row.detail);
-                let face = face.on_hover_text(tip);
+                let face = face.on_hover_text(row_details(row));
                 face.context_menu(|ui| {
                     if let Some(chosen) = row_menu(ui, row) {
                         action = Some(chosen);
@@ -263,10 +262,23 @@ fn archivable(row: &Row) -> bool {
     }
 }
 
+/// The row's kind, CLI or profile, and details: its tooltip and what Copy details copies.
+fn row_details(row: &Row) -> String {
+    format!("{} · {} · {}", row.kind, row.source, row.detail)
+}
+
 fn row_menu(ui: &mut Ui, row: &Row) -> Option<Action> {
     let mut chosen = None;
     if ui.button("Open").clicked() {
         chosen = Some(Action::Open(row.target.clone()));
+    }
+    if ui.button("Copy title").clicked() {
+        ui.ctx().copy_text(row.title.clone());
+        ui.close();
+    }
+    if ui.button("Copy details").clicked() {
+        ui.ctx().copy_text(row_details(row));
+        ui.close();
     }
     if let Target::Cli(id) = row.target
         && row.status != Status::Running

@@ -283,7 +283,7 @@ fn run_workspace_turn(wire: Wire) {
 }
 
 fn check_resumed_request(root: &std::path::Path, wire: Wire, text: String, exchange: Vec<Value>) {
-    let journal = history::History(root.join("sessions"));
+    let journal = history::History(root.join("sessions"), None);
     journal.prepare().unwrap();
     let history = vec![
         Message::User("edit the notes".into()),
@@ -297,7 +297,7 @@ fn check_resumed_request(root: &std::path::Path, wire: Wire, text: String, excha
         .write("direct-1", "scope", &history, false, "selected")
         .unwrap();
     assert!(journal.load("direct-1", "different workspace").is_err());
-    let reopened = history::History(root.join("sessions"));
+    let reopened = history::History(root.join("sessions"), None);
     let (mut resumed, interrupted, model) = reopened.load("direct-1", "scope").unwrap();
     assert!(!interrupted);
     assert_eq!(model.as_deref(), Some("selected"));

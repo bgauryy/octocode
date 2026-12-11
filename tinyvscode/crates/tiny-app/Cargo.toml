@@ -15,7 +15,9 @@ tiny-core = { path = "../tiny-core" }
 tiny-ui = { path = "../tiny-ui" }
 # `accesskit`: screen readers (VoiceOver, NVDA, Orca) read and edit egui's text widgets; it adds
 # about 120 KB to the release binary (measured 2026-12-08) and stays idle unless a reader asks.
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
+# `clipboard`: the OS clipboard (arboard, smithay on Wayland). Without it egui-winit keeps a
+# window-local string, so Cmd/Ctrl+C/V/X never reach or read other apps.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
 # The egui that eframe re-exports, named directly by a few modules. Neither `default_fonts`
 # (655 KiB) nor `monochrome_emoji_fonts` (726 KiB) is on: `src/look/typeface.rs` bundles 86 KiB of
 # subsets instead (`assets/fonts/README.md`).

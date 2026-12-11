@@ -19,9 +19,21 @@ struct CacheKey {
     query: String,
     rows_ptr: usize,
     rows_len: usize,
-    ends_hash: u64,
+    /// Every row's id, title and update time: a row edited or replaced in place (same
+    /// buffer, same length) must still rebuild the list.
+    rows_hash: u64,
     archive_rev: u64,
     time_bucket: Option<u64>,
+}
+
+/// Hashes each row's identity and what the list shows, without allocating.
+fn rows_hash(rows: &[tiny_core::agent::acp::SessionSummary]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for row in rows {
+        (&row.id, &row.title, row.updated_at_unix).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 #[derive(Default)]
@@ -47,23 +59,13 @@ impl FilteredCache {
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|t| t.as_secs());
-        let ends_hash = egui::util::hash((
-            source
-                .rows
-                .first()
-                .map(|r| (&r.id, &r.title, r.updated_at_unix)),
-            source
-                .rows
-                .last()
-                .map(|r| (&r.id, &r.title, r.updated_at_unix)),
-        ));
         let key = CacheKey {
             slot,
             archived,
             query: raw_query.to_owned(),
             rows_ptr: source.rows.as_ptr().addr(),
             rows_len: source.rows.len(),
-            ends_hash,
+            rows_hash: rows_hash(source.rows),
             archive_rev,
             time_bucket: now.map(|t| t / 60),
         };

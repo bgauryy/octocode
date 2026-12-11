@@ -7,6 +7,7 @@ mod activity_label;
 mod all_sessions;
 mod changes;
 pub(crate) mod chat_plan;
+mod chat_tabs;
 pub(crate) mod cli_chat;
 mod composer;
 pub(crate) mod connections;

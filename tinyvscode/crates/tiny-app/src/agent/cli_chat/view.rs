@@ -14,6 +14,7 @@ impl App {
         self.agent.cli_chat.discover(&self.ctx);
         self.show_agent_panel = true;
         self.ui_state.right_panel_focus = crate::app::ui_state::RightPanelFocus::Agent;
+        self.remember_chat_mode(crate::agent::mode_switch::ChatMode::Cli);
     }
     pub(crate) fn cli_chat_panel(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
@@ -29,7 +30,7 @@ impl App {
         if self.all_sessions_panel(ui) {
             return;
         }
-        let composer = super::composer::HEIGHT;
+        let composer = super::composer::HEIGHT + super::queue::height(self.agent.cli_chat.active());
         let body = (ui.available_height() - composer).max(design::ROW);
         let enabled = self.cli_chat_enabled();
         let suggested = self.suggested_chat_file();
@@ -104,29 +105,73 @@ impl App {
         }
     }
 
+    /// Sends the draft, or queues it while the session runs or messages already wait.
     pub(crate) fn send_cli_chat(&mut self) {
         if !self.cli_chat_enabled() {
             return;
         }
+        let index = self.agent.cli_chat.active;
+        let session = self.agent.cli_chat.active_mut();
+        let prompt = session.draft.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        if session.running() || !session.queue.is_empty() {
+            if session.enqueue(prompt).is_ok() {
+                session.draft.clear();
+            } else {
+                let max = crate::agent::acp::queue::MAX_QUEUED;
+                self.notify(
+                    format!("{max} messages are waiting. Remove one first."),
+                    true,
+                );
+            }
+            return;
+        }
+        if self.start_cli_turn(index, prompt) {
+            self.agent.cli_chat.active_mut().draft.clear();
+        }
+    }
+
+    /// Starts the next waiting batch of every idle session of this workspace whose queue is
+    /// not held. A batch that cannot start returns to its queue, held.
+    pub(crate) fn pump_cli_queues(&mut self) {
+        if !self.cli_chat_enabled() {
+            return;
+        }
+        for index in 0..self.agent.cli_chat.sessions.len() {
+            let Some(batch) = self.agent.cli_chat.sessions[index].next_batch() else {
+                continue;
+            };
+            if !self.start_cli_turn(index, batch.clone()) {
+                self.agent.cli_chat.sessions[index].hold_batch(batch);
+            }
+        }
+    }
+
+    /// Starts one turn of session `index` with `prompt`. Returns whether it started.
+    fn start_cli_turn(&mut self, index: usize, prompt: String) -> bool {
         let launcher = match std::env::current_exe() {
             Ok(path) => path,
             Err(error) => {
                 self.notify(error.to_string(), true);
-                return;
+                return false;
             }
         };
         let socket = self.agent.socket().map(std::path::Path::to_owned);
         let servers = self.cli_mcp_servers();
         let cli = &self.config.cli_chat;
         let state = &mut self.agent.cli_chat;
-        let provider = state.active().provider;
-        let Some(program) = state.program(provider).cloned() else {
-            return;
+        let Some(session) = state.sessions.get(index) else {
+            return false;
         };
-        let session = state.active_mut();
-        let prompt = session.draft.trim().to_owned();
-        if session.running() || prompt.is_empty() {
-            return;
+        let provider = session.provider;
+        let Some(program) = state.program(provider).cloned() else {
+            return false;
+        };
+        let session = &mut state.sessions[index];
+        if session.running() {
+            return false;
         }
         let request = Request {
             provider,
@@ -154,10 +199,13 @@ impl App {
         };
         match headless::start(request, super::CliChat::wake(&self.ctx)) {
             Ok(run) => {
-                session.draft.clear();
                 session.begin(prompt, run);
+                true
             }
-            Err(error) => self.notify(format!("Could not start the CLI: {error:#}"), true),
+            Err(error) => {
+                self.notify(format!("Could not start the CLI: {error:#}"), true);
+                false
+            }
         }
     }
 }

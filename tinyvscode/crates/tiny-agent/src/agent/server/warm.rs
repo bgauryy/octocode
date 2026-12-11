@@ -256,7 +256,7 @@ mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let (journal, binding) =
-            Binding::prepare(&History(dir.path().to_owned()), None, || Ok(None)).unwrap();
+            Binding::prepare(&History(dir.path().to_owned(), None), None, || Ok(None)).unwrap();
         let parent_id = "direct-parent";
         let parent_rows = vec![
             Message::User("Design cache".into()),

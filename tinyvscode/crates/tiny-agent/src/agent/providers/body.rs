@@ -10,6 +10,27 @@ impl Wire {
         self.body_with_instructions(model, messages, instructions::AGENT)
     }
 
+    /// The dialect a journal records, so a chat moved to another dialect replays its tool
+    /// rounds as text ([`crate::agent::history`]).
+    pub(in crate::agent) const fn tag(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai-chat",
+            Self::OpenAiResponses => "openai-responses",
+            Self::AnthropicMessages { .. } => "anthropic-messages",
+            Self::GeminiGenerateContent => "gemini-generate-content",
+        }
+    }
+
+    /// One plain text row (`user` or `assistant`) in this wire's shape.
+    pub(in crate::agent) fn text_row(self, role: &str, text: &str) -> Value {
+        if matches!(self, Self::GeminiGenerateContent) {
+            let role = if role == "assistant" { "model" } else { role };
+            json!({"role":role,"parts":[{"text":text}]})
+        } else {
+            json!({"role":role,"content":text})
+        }
+    }
+
     /// Whether this is one of `OpenAI`'s dialects: a `Bearer` key and `prompt_cache_key`.
     pub(in crate::agent) const fn is_openai(self) -> bool {
         matches!(self, Self::OpenAiChat | Self::OpenAiResponses)
@@ -57,13 +78,7 @@ impl Wire {
                 continue;
             }
             let (role, text) = message.parts();
-            let row = if matches!(self, Self::GeminiGenerateContent) {
-                let role = if role == "assistant" { "model" } else { role };
-                json!({"role":role,"parts":[{"text":text}]})
-            } else {
-                json!({"role":role,"content":text})
-            };
-            rows.push(row);
+            rows.push(self.text_row(role, text));
         }
         match self {
             Self::OpenAiChat => json!({"model":model,"messages":rows}),

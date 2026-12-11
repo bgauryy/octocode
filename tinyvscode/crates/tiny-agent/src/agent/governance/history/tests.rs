@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 #[test]
 fn list_supports_legacy_journals_and_reads_only_the_new_summary() {
     let dir = tempfile::tempdir().unwrap();
-    let h = History(dir.path().into());
+    let h = History(dir.path().into(), None);
     fs::write(
         h.path("direct-old").unwrap(),
         r#"{"version":1,"cwd":"ws","messages":[["user","Old"]],"pending":false}"#,
@@ -41,7 +41,7 @@ fn list_supports_legacy_journals_and_reads_only_the_new_summary() {
 #[test]
 fn recently_active_chat_precedes_a_higher_process_id_after_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let history = History(dir.path().into());
+    let history = History(dir.path().into(), None);
     for (id, seconds) in [("direct-999", 10), ("direct-10", 30)] {
         history
             .write(id, "ws", &[Message::User(id.into())], false, "model")

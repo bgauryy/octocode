@@ -110,7 +110,7 @@ mod tests {
             .join("../../../.octocode/tmp/tiny-opt/history");
         fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(base).unwrap();
-        let history = History(dir.path().into());
+        let history = History(dir.path().into(), None);
         let path = history.path("direct-test").unwrap();
         fs::write(
             &path,

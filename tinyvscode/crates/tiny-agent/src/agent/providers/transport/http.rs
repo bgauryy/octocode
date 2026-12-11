@@ -37,7 +37,9 @@ const MAX_DETAIL_CHARS: usize = 300;
 impl std::fmt::Display for HttpStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.status == 0 {
-            return f.write_str("Invalid provider status");
+            // Curl ended before a status line: refused, unreachable or timed out.
+            return f
+                .write_str("No response from the provider: check its base URL and the network");
         }
         write!(f, "Provider returned HTTP {}", self.status)?;
         match &self.detail {

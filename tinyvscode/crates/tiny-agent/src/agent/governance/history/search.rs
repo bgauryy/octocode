@@ -139,7 +139,7 @@ mod tests {
             .join("../../../.octocode/tmp/tiny-direct-tests");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
-        let history = History(dir.path().to_owned());
+        let history = History(dir.path().to_owned(), None);
         history.prepare().unwrap();
         (dir, history)
     }

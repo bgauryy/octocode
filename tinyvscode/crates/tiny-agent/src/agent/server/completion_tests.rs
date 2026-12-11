@@ -6,7 +6,7 @@ fn a_partial_round_survives_restart_and_finishes_in_place_after_other_events() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let temp = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(temp.path().into());
+    let journal = History(temp.path().into(), None);
     let key = "direct-partial";
     let mut session = Session {
         model: "model".into(),
@@ -65,7 +65,7 @@ fn failed_commit_preserves_history_and_other_chats_can_finish() {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     // A directory at the target forces atomic replacement to fail even for root.
     std::fs::create_dir(dir.path().join("direct-failed.json")).unwrap();
     let mut session = Session {
@@ -111,7 +111,7 @@ fn scratch_journal() -> (tempfile::TempDir, History) {
         .join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     (dir, journal)
 }
 

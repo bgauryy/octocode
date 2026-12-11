@@ -82,7 +82,7 @@ fn parses_all_prompt_block_types_blocks_secrets_and_roundtrips_journal() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.octocode/tmp/tiny-direct-tests");
     std::fs::create_dir_all(&parent).unwrap();
     let dir = tempfile::tempdir_in(parent).unwrap();
-    let journal = History(dir.path().to_owned());
+    let journal = History(dir.path().to_owned(), None);
     journal
         .write(
             "direct-mm-test",

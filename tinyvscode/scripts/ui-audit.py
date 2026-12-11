@@ -195,6 +195,11 @@ SCENES = {
     "chat-sessions": scene(["Chat history", "Recent", "Archived"], chat="done", ACTION="click:Chat history"),
     "chat-unified-sessions": scene(["Sessions", "Review the parser", "Recent", "Update the guide", "Archived"],
                                    chat="sessions", ACTION="click:Sessions"),
+    # Open chats as tabs above the conversation, sharing the dock's width (titles cut to
+    # fit); a click shows the other chat.
+    "chat-tabs": scene(["Update", "Review", "serializer"], chat="tabs"),
+    "chat-tabs-switch": scene(["Update the guide", "Review"], chat="tabs",
+                              ACTION="click:chat-tab:1", absent=["serializer"]),
     "chat-model-menu": scene(["Claude Haiku 5.5"], chat="done", ACTION="click:Session model"),
     "chat-activity": scene(["Activity", "Run the status"], chat="done", ACTION="click:Activity tab"),
     # The chat as an editor tab: the same conversation at the width of the editor.
