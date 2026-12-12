@@ -1,4 +1,4 @@
-// An agent reads every schema view as its lean-protocols signature (`lean`),
+// An agent reads every schema view as its compact signature (`lean`),
 // never the JSON beside it. Each signature must state every fact its JSON
 // row states: each key and whether it is required, each enum and const
 // value, default, bound, format, pattern, note (descriptions carry the
@@ -7,9 +7,8 @@ import {
   renderSignature,
   signatureLegend,
   type SignatureNotation,
-} from '@octocodeai/octocode-lean-protocols';
+} from '../scripts/tool-contract/compact-schema.ts';
 import { describe, expect, it } from 'vitest';
-import { SIGNATURE_OPTIONS } from '../scripts/tool-contract/presentation.ts';
 import { at, list, presentation, tools } from './cli-presentation-fixture.ts';
 import { contractIr } from './contract-ir.ts';
 
@@ -567,7 +566,7 @@ describe('lean schema views', () => {
     const printed = new Set<SignatureNotation>();
     const every = new Set<SignatureNotation>();
     for (const row of allRows) {
-      const { notations } = renderSignature(row.schema, SIGNATURE_OPTIONS);
+      const { notations } = renderSignature(row.schema);
       notations.forEach(notation => every.add(notation));
       if (row.full) notations.forEach(notation => printed.add(notation));
       // The row's own legend: its notations, no other.

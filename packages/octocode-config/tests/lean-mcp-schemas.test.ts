@@ -1,15 +1,16 @@
-// What an MCP host lists for a tool is written by lean-protocols: its bytes,
-// and the meaning of core's schema, unchanged.
+// MCP lists core's published schemas byte for byte, including gated views.
 import {
   DIRECT_TOOL_DEFINITIONS,
   gatedViews,
   publishedInputSchema,
 } from '@octocodeai/octocode-core/schema';
-import { simplifyJsonSchema } from '@octocodeai/octocode-lean-protocols';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { LEAN_JSON_OPTIONS } from '../scripts/tool-contract/presentation.ts';
-import { at, tool as presented, type Json } from './cli-presentation-fixture.ts';
+import {
+  at,
+  tool as presented,
+  type Json,
+} from './cli-presentation-fixture.ts';
 
 const gatedOf = (mcp: Json, key: string): Json =>
   at(mcp, 'gatedViews', key, 'inputSchema');
@@ -33,17 +34,20 @@ describe.each(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool] as const))(
       ),
     ];
 
-    it.each(pairs)('%s is what lean-protocols writes', (_, schema, core) => {
-      expect(JSON.stringify(schema)).toBe(
-        JSON.stringify(simplifyJsonSchema(core, LEAN_JSON_OPTIONS))
-      );
-    });
+    it.each(pairs)(
+      '%s matches the exact bytes of the published input',
+      (_, schema, core) => {
+        expect(JSON.stringify(schema)).toBe(JSON.stringify(core));
+      }
+    );
 
     it.each(pairs)("%s means what core's schema means", (_, schema, core) => {
       expect(schema).toEqual(core);
       const accepts = ajv.compile(core);
       const served = ajv.compile(schema);
-      const sample = JSON.parse(tool.description.match(/Example: (.*)/)?.[1] ?? 'null');
+      const sample = JSON.parse(
+        tool.description.match(/Example: (.*)/)?.[1] ?? 'null'
+      );
       expect(accepts(sample), JSON.stringify(accepts.errors)).toBe(true);
       const [row] = sample.queries;
       const probes = [
@@ -55,13 +59,26 @@ describe.each(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool] as const))(
         { queries: [{ ...row, unknownKey: true }] },
         { queries: Array(101).fill(row) },
         { ...sample, responseChars: -1 },
-        ...Object.keys(row).map(key => ({ queries: [{ ...row, [key]: null }] })),
+        ...Object.keys(row).map(key => ({
+          queries: [{ ...row, [key]: null }],
+        })),
       ];
       for (const probe of probes) {
         expect(served(probe), JSON.stringify(probe)).toBe(accepts(probe));
       }
       expect(served({ ...sample, extra: true })).toBe(false);
       expect(served({ queries: [null] })).toBe(false);
+      const cursor = { cursor: 'issued' };
+      expect(served(cursor)).toBe(true);
+      expect(served({ ...cursor, mainGoal: 'same question' })).toBe(true);
+      for (const bad of [
+        {},
+        { reasoning: 'missing batch' },
+        { ...cursor, ...sample },
+        { ...cursor, responseChars: 200 },
+      ]) {
+        expect(served(bad), JSON.stringify(bad)).toBe(false);
+      }
     });
   }
 );

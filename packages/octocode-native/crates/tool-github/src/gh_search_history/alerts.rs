@@ -210,9 +210,16 @@ fn failure(error: ProviderError, request: &AlertRequest) -> GhFailure {
     if let Some(message) = message {
         failure.message = message;
         failure.error.message = failure.message.clone().into_boxed_str();
-        failure.hints = vec![
-            "`gh auth status` lists the token's scopes; `gh auth refresh -s security_events` adds the scope to the gh CLI's token, or set GITHUB_TOKEN to a token that has it.".to_owned(),
-        ];
+        // Preserve provider-specific recovery (SSO, authentication). The
+        // server may use a different credential from the local GitHub CLI.
+        if failure.hints.is_empty() {
+            let hint = if failure.error.kind == ProviderErrorKind::NotFound {
+                "Check repository access and whether this alert type is enabled."
+            } else {
+                "Check the server token's alert permissions and the account's repository access."
+            };
+            failure = failure.hint(hint);
+        }
     }
     failure
 }

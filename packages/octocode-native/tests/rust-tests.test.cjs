@@ -171,7 +171,7 @@ test('test:dev builds the named crates tests alone, with the features the full s
   assert.deepEqual(packages(built(['octocode-cli'], false)), ['octocode-cli']);
   // The carrier of the features adds none of its own targets to another crate's run.
   const own = targets(built(['octocode-cli'], false));
-  for (const name of packages(full).filter(name => name !== 'octocode-cli')) {
+  for (const name of packages(full).filter(other => other !== 'octocode-cli')) {
     assert.ok(targets(built([name], false)).every(target => !own.includes(target)), name);
   }
   // Every selected crate can be named.

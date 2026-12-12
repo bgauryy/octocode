@@ -106,7 +106,7 @@ impl LspFailure {
         server: &str,
         work: &[octocode_lsp::client::OpenWork],
     ) -> Self {
-        if self.code == ErrorCode::Timeout && !work.is_empty() {
+        if self.code == ErrorCode::Timeout && self.retryable && !work.is_empty() {
             let named = still_working(server, work, std::time::Duration::ZERO);
             self.message = format!("{}. {named}", self.message.trim_end_matches('.'));
         }
@@ -148,10 +148,10 @@ impl LspFailure {
     pub(super) fn from_engine(error: &octocode_engine::error::Error) -> Self {
         let message = error.to_string();
         match error.kind() {
-            ErrorKind::Timeout => Self {
+            ErrorKind::Timeout | ErrorKind::IdleTimeout => Self {
                 code: ErrorCode::Timeout,
                 message,
-                retryable: true,
+                retryable: matches!(error.kind(), ErrorKind::Timeout),
                 lexical_fallback: false,
             },
             ErrorKind::ConnectionClosed => Self {

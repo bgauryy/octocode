@@ -36,7 +36,7 @@ pub(in crate::local_search) fn add_window_reads(
     }
     if context.before > 0 || context.after > 0 {
         row.warnings.push(
-            "A hit on a long line shows part of that line and none of its context lines: the localFetch call here reads both."
+            "Long lines show only part of the hit and no context lines. Read the surrounding source."
                 .to_owned(),
         );
     }

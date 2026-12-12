@@ -138,8 +138,11 @@ fn registry_row(tool: ToolId, query: &Value, answer: Result<Value, ArtifactError
                 error.code,
                 error.hints,
                 error.status,
-                None,
+                error.retryable,
             );
+            if let Some(seconds) = error.retry_after_seconds {
+                row.data["rateLimit"] = serde_json::json!({"retryAfterSeconds": seconds});
+            }
             if let Some(calls) = calls {
                 octocode_runtime_base::response::result::attach_calls(&mut row.data, *calls);
             }

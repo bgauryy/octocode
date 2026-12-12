@@ -541,7 +541,9 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
     );
     let hint = out["hints"][0].as_str().expect("hint");
     assert!(
-        hint.contains("at its ceiling, 6") && hint.contains("the 3 transient retries it shares"),
+        hint.contains("next.confirm")
+            && hint.contains("billed")
+            && hint.contains("3 shared transient retries"),
         "{hint}"
     );
     let confirm = &out["next"]["confirm"];
@@ -554,6 +556,18 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
     let fresh = reply::over_budget(&rows[0], &over, false);
     assert!(fresh["next"].get("confirm").is_none(), "{fresh:#}");
     assert_eq!(fresh["related"][0]["input"]["queries"][0]["maxRequests"], 6);
+    let hint = fresh["hints"][0].as_str().expect("fresh confirmation");
+    assert!(
+        hint.contains("related") && !hint.contains("next.confirm"),
+        "{hint}"
+    );
+    let measured = reply::over_budget(&rows[0], &reply::OverBudget { learned: 1, ..over }, true);
+    assert_eq!(measured["usage"]["calls"], 1);
+    let message = measured["error"].as_str().expect("measured refusal");
+    assert!(
+        message.contains("no evidence") && !message.contains("nothing was sent"),
+        "{message}"
+    );
 }
 
 /// A price is stated in the usage of a row that sent a request.

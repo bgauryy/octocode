@@ -713,6 +713,23 @@ async fn the_answer_takes_no_free_text_from_a_source() {
     );
 }
 
+#[tokio::test]
+async fn osv_recovery_distinguishes_rejection_from_throttling() {
+    for (status, retry) in [(403, false), (429, true)] {
+        let http = registry().osv_pages(vec![(status, json!({}))]);
+        let data = answer(&http, Some("4.17.20"), None).await.expect("a row");
+        assert_eq!(data["sources"][0]["status"], "failed", "{data}");
+        assert_eq!(data["retryable"] == true, retry, "{data}");
+        assert_eq!(
+            data["sources"][0]["why"]
+                .to_string()
+                .contains("Retry later"),
+            retry,
+            "{data}"
+        );
+    }
+}
+
 /// OSV fails on a first page: the row keeps the registry's facts, names OSV
 /// as a failed source and is partial and retryable, with no `advisories` key
 /// to read as clean when no other source lists one.

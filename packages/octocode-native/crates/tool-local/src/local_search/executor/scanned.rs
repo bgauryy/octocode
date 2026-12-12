@@ -598,18 +598,16 @@ fn held_past_budget(
 }
 
 /// The refusal hint for a one-file scope, whose only lead is its read.
-const ONE_FILE_HINT: &str = "Nothing was shown: run the related[] localFetch call (it pages the file whole) or narrow the pattern.";
+const ONE_FILE_HINT: &str = "Nothing was shown: read the file in pages or narrow the pattern.";
 
 /// The refusal hint for a directory scope, naming only the leads offered: a
-/// per-file count (`counted`) and a listing of the scope (`listed`), each by
-/// the tool its related[] call runs (call keys never reach the output).
+/// per-file count (`counted`) and a listing of the scope (`listed`), without assuming
+/// a listing tool is enabled in this session.
 fn directory_hint(counted: bool, listed: bool) -> String {
     let leads = match (counted, listed) {
-        (true, true) => {
-            "run the related[] localSearch call for per-file counts or the structureSearch listing to split the scope, or "
-        }
-        (true, false) => "run the related[] localSearch call for per-file counts, or ",
-        (false, true) => "run the related[] structureSearch listing to split the scope, or ",
+        (true, true) => "use per-file counts, split the scope by directory, or ",
+        (true, false) => "use per-file counts or ",
+        (false, true) => "split the scope by directory or ",
         (false, false) => "",
     };
     format!("Nothing was shown: {leads}narrow path, -g or the pattern.")

@@ -187,32 +187,40 @@ fn recovery(
     {
         return Some(found);
     }
-    let (operation, fields, name): (&str, &[&str], &str) = match reason {
-        Some(ProviderErrorReason::IssueIsPullRequest) => (
-            "pullRequest",
-            &["owner", "repo", "number", "sections"],
-            "readPullRequest",
-        ),
-        // An issue reads `body` and `comments`: those sections carry over.
-        Some(ProviderErrorReason::PullRequestIsIssue) => (
-            "issue",
-            &["owner", "repo", "number", "sections"],
-            "readIssue",
-        ),
+    let (operation, name) = match reason {
+        Some(ProviderErrorReason::IssueIsPullRequest) => ("pullRequest", "readPullRequest"),
+        Some(ProviderErrorReason::PullRequestIsIssue) => ("issue", "readIssue"),
         _ => return None,
     };
     let mut next = Map::new();
-    for field in fields {
-        if let Some(value) = query.get(*field).filter(|value| !value.is_null()) {
-            next.insert((*field).into(), value.clone());
+    for field in ["owner", "repo", "number", "sections", "bots"] {
+        if let Some(value) = query.get(field).filter(|value| !value.is_null()) {
+            next.insert(field.into(), value.clone());
         }
     }
+    // Keep discussion filters only where the same text can be searched.
+    // An implicit issue search means comments, while a PR defaults to patches.
     if operation == "issue"
         && let Some(Value::Array(sections)) = next.get_mut("sections")
     {
         sections.retain(|section| matches!(section.as_str(), Some("body" | "comments")));
         if sections.is_empty() {
             next.remove("sections");
+        }
+    }
+    if query
+        .get("matchString")
+        .is_some_and(|value| !value.is_null())
+    {
+        if operation == "pullRequest" && !next.contains_key("sections") {
+            next.insert("sections".into(), json!(["comments"]));
+        }
+        if next.contains_key("sections") {
+            for field in ["matchString", "caseMode", "regexEngine", "contextLines"] {
+                if let Some(value) = query.get(field).filter(|value| !value.is_null()) {
+                    next.insert(field.into(), value.clone());
+                }
+            }
         }
     }
     next.insert("operation".into(), json!(operation));

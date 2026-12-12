@@ -74,7 +74,7 @@ pub(super) fn require_grammar(
     let mut error = ToolError::new(
         ErrorCode::LanguageRequired,
         format!(
-            "{} selects no grammar by its name ({}): set parser to the grammar the file is written in, or search its text with localSearch.",
+            "No grammar inferred for {} ({}). Set parser to the source grammar.",
             display_name(path),
             extension_label(path)
         ),

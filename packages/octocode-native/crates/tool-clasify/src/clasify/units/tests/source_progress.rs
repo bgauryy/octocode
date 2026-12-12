@@ -206,6 +206,46 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
 }
 
 #[test]
+fn a_resumed_retry_spends_its_own_allowance_after_prior_pages() {
+    use super::super::super::rows::parse_rows;
+
+    let Some(NextPage::Call(call)) =
+        next_page(&walk_row(), ToolId::GhSearchCode, &page_two(), 4, true)
+    else {
+        panic!("the walk continues");
+    };
+    let parse = |query: Value| parse_rows(&[query], None).pop().expect("a source row");
+    let row = parse(call.build()["input"]["queries"][0].clone());
+    let mut judged = shape(
+        &row,
+        Vec::new(),
+        UnitAnswers {
+            answers: Vec::new(),
+            spends: Vec::new(),
+            refused: 0,
+            model: None,
+        },
+    );
+    judged.retries.push(Retry {
+        keys: vec!["src/hooks.ts:4".into()],
+        ceiling: 1,
+    });
+    judged.offer_retry(&row, true);
+    let retry = judged.output["next"]["retry"]["input"]["queries"][0].clone();
+    restored_gate(retry.clone()).expect("a saved retry passes the gate");
+    let retried = parse(retry);
+    assert_eq!(retried.source_progress, row.source_progress);
+    assert_eq!(retried.walk_requests, 4);
+    assert_eq!(retried.max_requests, Some(5));
+    assert_eq!(retried.budget(), Some(1));
+    assert!(
+        judged.output["warnings"][0]
+            .as_str()
+            .is_some_and(|warning| warning.contains("at most 1 request"))
+    );
+}
+
+#[test]
 fn a_walk_reports_the_same_requests_its_cursor_carries_after_a_twin_transfer() {
     use super::super::super::settle_shared_spend;
 

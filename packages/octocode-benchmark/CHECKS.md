@@ -292,16 +292,18 @@ surfaces. The per-tool sections below list the calls.
   folder glob walked through the reply's `next`; an image with noul + choice + box; a choice question whose answer is in one
   section only.
 - Look for: one answer per question with the deciding `lines`; coverage counts; units keyed by path:line or
-  number; the one knowing section wins over `unknown`; `view: details` adds probabilities and confidence;
+  number; the section with direct evidence ranks first; `view: details` adds probabilities and confidence;
   `usage` tokens and request count.
 - Fixed cases (rerun after any change to clasify, its description or how rows share requests; each passes only
   on the stated answer):
-  - Abstain: 8 short support messages, 4 fitting one of 4 labels and 4 fitting none, one `choice` with
-    `unknown`. Pass: all 8 right.
-  - Pick one of many: about 70 file paths as `criteria` plus `none`, three descriptions that each match one
-    file and one that matches none. Pass: the three files chosen at confidence 0.9 or above; the fourth below 0.5.
-  - Extract a value: a manifest, candidates from a version-shaped search plus `none`, one value the file
-    states and one it does not. Pass: the stated value chosen; `none` for the other.
+  - For the next three cases, pair a `choice` over real candidates with a `noul` asking whether any fits.
+    Accept a choice only at noul ≥ 0.7. Require noul < 0.3 for abstention. An unsettled result fails the case.
+  - Classify eight support messages. Four match one of four labels and four match no label.
+    Require four correct choices and four abstentions.
+  - Choose among about 70 paths. Three descriptions each identify a file and a fourth fits no file.
+    Require the three correct paths at choice confidence ≥ 0.9 and one abstention.
+  - Extract a version from a manifest. Use version-shaped candidates and ask separately about a value
+    the manifest states and a missing one. Require the stated value and one abstention.
   - Rows share requests: 48 paths from `structureSearch` as a `source`, one yes/no question. Pass: one request;
     every file whose name states the topic ranks above every file whose name does not.
   - Collapsed log: an 8,000-line access log with one 500 and two 404 lines, `collapse: true`. Pass: one

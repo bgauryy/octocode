@@ -5,13 +5,11 @@ import path from 'node:path';
 import { debugArtifacts, stagedNativeArtifacts, staleArtifacts } from '../artifact-freshness.mjs';
 import { OWN_SCRIPTS, ROOT, collectInternalDependencies, getWorkspaceMap, readJson } from './workspaces.mjs';
 
-// The core layering: the interface (octocode-mcp, the MCP server and the CLI) sits on config
-// (bundled at build time) and native (loaded at runtime); native depends on no workspace package,
-// config only on lean-protocols, whose signature renderer its contract generator runs; mcp-to-cli
-// is a standalone library. A workspace listed here may depend on exactly the packages it maps to.
+// The launcher bundles config and loads native at runtime. Config, native and
+// mcp-to-cli have no dependencies on other workspaces.
 const CORE_LAYERING = {
   '@octocodeai/mcp-to-cli': [],
-  '@octocodeai/config': ['@octocodeai/octocode-lean-protocols'],
+  '@octocodeai/config': [],
   '@octocodeai/octocode-native': [],
   // It bundles native's launcher scripts and installs only the binary of its
   // platform (`optionalDependencies` on the per-platform packages).

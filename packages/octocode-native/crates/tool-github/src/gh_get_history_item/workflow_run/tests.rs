@@ -250,3 +250,52 @@ fn a_run_summary_states_what_differs_from_the_default() {
     let retried = summary(&json!({"id": 1, "run_attempt": 2}), "o", "r");
     assert_eq!(retried["attempt"], 2);
 }
+
+#[tokio::test]
+async fn a_job_log_qualifies_the_supplied_run_id_without_fetching_the_run() {
+    let server = MockServer::start().await;
+    mount_run(&server, &log_of(5)).await;
+    // The fixture lists job 12 under run 5. This request pairs it with run 99.
+    let mut job = run_row();
+    job["runId"] = json!(99);
+    job["jobId"] = json!(12);
+    let data = read(&server, job, None, &Passthrough).await;
+    assert_eq!(data["log"], shown_of(5));
+    assert_eq!(data["runId"], 99);
+    assert!(
+        data["warnings"].to_string().contains("runId unverified"),
+        "{data}"
+    );
+    let requests = server.received_requests().await.expect("recorded");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].url.path().ends_with("/jobs/12/logs"));
+}
+
+#[tokio::test]
+async fn a_missing_log_does_not_report_the_run_as_missing() {
+    let server = MockServer::start().await;
+    mount_run(&server, &log_of(5)).await;
+    for path_name in ["jobs/11/logs", "runs/99"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/o/r/actions/{path_name}")))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({"message":"Not Found"})))
+            .mount(&server)
+            .await;
+    }
+    let provider = one_shot_provider(&server);
+    let context = fixture_context(Duration::from_secs(10), 4 << 20);
+    let mut job = run_row();
+    job["jobId"] = json!(11);
+    let mut run = run_row();
+    run["runId"] = json!(99);
+    for (row, expected) in [
+        (job, "Log for job 11 unavailable in o/r"),
+        (run, "Workflow run 99 not found in o/r"),
+    ] {
+        let request = HistoryItemRequest::from_row(row).expect("valid row");
+        let error = execute(&provider, &request, &context, &Passthrough)
+            .await
+            .expect_err("missing");
+        assert!(error.message.starts_with(expected), "{error:?}");
+    }
+}

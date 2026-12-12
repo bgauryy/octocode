@@ -56,10 +56,10 @@ use lookups::*;
 /// Label for references found from a verified importer anchor.
 const RECOVERED_IMPORTER: &str = "recoveredImporter";
 
-pub(super) const PUSH_DIAGNOSTICS_WAIT_MS: u32 = 1_500;
+pub(super) const DOCUMENT_DIAGNOSTICS_WAIT_MS: u32 = 1_500;
 
-/// How long an empty anchored answer, or one whose document this request
-/// opened, waits for the file's diagnostics. Without a report the row says
+/// Base wait for the diagnostics of an empty anchored answer or a newly
+/// opened file (see `anchor_diagnostics`). Without a report the row says
 /// they are unavailable; it never reads as free of errors.
 const ANCHOR_DIAGNOSTICS_WAIT_MS: u32 = 1_000;
 

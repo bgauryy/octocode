@@ -87,7 +87,10 @@ const diffRowOf = row => {
   const head = rowHead(row);
   if (!head) return row;
   const [sha, , , ...changes] = head.facts;
-  const files = changes.map(change => /^(?:[+-]\d+|\d+:[+-]\d+(?:,\d+:[+-]\d+)*)=(.+)$/.exec(change)?.[1]);
+  const files = changes.map(
+    change =>
+      /^(?:[+-]\d+|\d+:[+-]\d+(?:,\d+:[+-]\d+)*)=(.+)$/.exec(change)?.[1]
+  );
   return {
     commitSha: /^[0-9a-f]{40}$/.test(sha ?? '') ? sha : undefined,
     files: files.length > 0 && files.every(Boolean) ? files : undefined,
@@ -469,20 +472,34 @@ export const ghHistoryCases = [
       // Replacing a term with another used to erase three paths when
       // their totals tied. The third term overlaps the new spelling.
       const renamed = {
-        queries: [{
-          ...input.queries[0],
-          matchString: ['max_column_preview', NEEDLE, 'f1078_max_columns_preview'],
-        }],
+        queries: [
+          {
+            ...input.queries[0],
+            matchString: [
+              'max_column_preview',
+              NEEDLE,
+              'f1078_max_columns_preview',
+            ],
+          },
+        ],
       };
-      const joined = await run.pages('ghSearchHistory', renamed, { label: 'diff rename' });
-      const rename = rowsOf(joined, 'commits').map(diffRowOf).find(
-        row => row?.commitSha === 'ef1611b5f5877a111b8f09fc2bd4cb0438347a5a'
-      );
+      const joined = await run.pages('ghSearchHistory', renamed, {
+        label: 'diff rename',
+      });
+      const rename = rowsOf(joined, 'commits')
+        .map(diffRowOf)
+        .find(
+          row => row?.commitSha === 'ef1611b5f5877a111b8f09fc2bd4cb0438347a5a'
+        );
       run.check(
         'each changed spelling counts even when the total is unchanged',
         rename?.files?.length === 4 &&
-          ['grep-printer/src/standard.rs', 'src/app.rs', 'src/args.rs', 'tests/feature.rs']
-            .every(file => rename.files.includes(file)),
+          [
+            'grep-printer/src/standard.rs',
+            'src/app.rs',
+            'src/args.rs',
+            'tests/feature.rs',
+          ].every(file => rename.files.includes(file)),
         rename
       );
       run.walkCli('ghSearchHistory', input, { label: 'diff walk' });

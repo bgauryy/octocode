@@ -78,43 +78,40 @@ pub fn failure(
         _ => provider_message(&error),
     };
     let mut label = None;
-    let (hint, next): (Option<&str>, Option<Value>) = if error.reason
-        == Some(ProviderErrorReason::BinaryFile)
-    {
-        (
-            Some(
-                "Binary content cannot be returned as text; retrying will not help. ghStructure lists its path and size.",
-            ),
-            None,
-        )
-    } else if error.kind == ProviderErrorKind::Validation
-        && error.status.is_none()
-        && error.reason == Some(ProviderErrorReason::PathIsDirectory)
-    {
-        // The provider confirmed this path is a directory: listing it is
-        // exact, and the lead is the whole repair.
-        (None, Some(json!({ "viewTree": tree_recovery(&at, None) })))
-    } else if repository_not_found(&error) {
-        // Listing a tree of the same repository cannot recover; a search
-        // for its name names the owner that holds it (as on the search
-        // tools).
-        label = Some(REPOSITORY_SEARCH_HINT.to_owned());
-        (
-            None,
-            Some(crate::gh_shared::search::repository_repair(
-                ToolId::GhGetFileContent,
-                query,
-                Some(owner),
-                repo,
-            )),
-        )
-    } else if error.kind == ProviderErrorKind::NotFound {
-        let (hint, next) = path_recovery(query, &at, found);
-        label = hint;
-        (None, next)
-    } else {
-        (provider_hint(&error), None)
-    };
+    let (hint, next): (Option<&str>, Option<Value>) =
+        if error.reason == Some(ProviderErrorReason::BinaryFile) {
+            (
+                Some("Binary content cannot be returned as text. Check file metadata instead."),
+                None,
+            )
+        } else if error.kind == ProviderErrorKind::Validation
+            && error.status.is_none()
+            && error.reason == Some(ProviderErrorReason::PathIsDirectory)
+        {
+            // The provider confirmed this path is a directory: listing it is
+            // exact, and the lead is the whole repair.
+            (None, Some(json!({ "viewTree": tree_recovery(&at, None) })))
+        } else if repository_not_found(&error) {
+            // Listing a tree of the same repository cannot recover; a search
+            // for its name names the owner that holds it (as on the search
+            // tools).
+            label = Some(REPOSITORY_SEARCH_HINT.to_owned());
+            (
+                None,
+                Some(crate::gh_shared::search::repository_repair(
+                    ToolId::GhGetFileContent,
+                    query,
+                    Some(owner),
+                    repo,
+                )),
+            )
+        } else if error.kind == ProviderErrorKind::NotFound {
+            let (hint, next) = path_recovery(query, &at, found);
+            label = hint;
+            (None, next)
+        } else {
+            (provider_hint(&error), None)
+        };
     let mut failure = GhFailure::new(error, message);
     if let Some(hint) = hint.or(label.as_deref()) {
         failure = failure.hint(hint);
@@ -125,8 +122,7 @@ pub fn failure(
 
 /// A file GitHub serves larger than one provider response may hold: no
 /// selection makes it smaller (GitHub serves a file whole), so the tool
-/// cannot serve it, and the row names the limit and the route that can, a
-/// clone of the file read with localFetch.
+/// cannot serve it. Offer a checkout pinned to the same revision.
 fn too_large(at: &RepoPath<'_>) -> GhFailure {
     let limit = octocode_io::budget::PROVIDER_BODY_BYTES;
     let error = ProviderError::new(
@@ -148,8 +144,8 @@ fn too_large(at: &RepoPath<'_>) -> GhFailure {
     failure
 }
 
-/// The route a file too large for one GitHub response takes.
-pub(crate) const TOO_LARGE_HINT: &str = "Clone the file (the related ghCloneRepo call) and read it with localFetch, which streams files up to 1 GiB.";
+/// The runtime may omit the clone lead when local tools are disabled.
+pub(crate) const TOO_LARGE_HINT: &str = "Read the file from a local checkout at the same revision.";
 
 /// The hint of a read that answered not found for a path the tree lists
 /// under that very spelling: its lead lists the directory that answered.

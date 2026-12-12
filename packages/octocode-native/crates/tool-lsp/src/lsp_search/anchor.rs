@@ -102,11 +102,11 @@ impl std::fmt::Display for AnchorError {
             Self::MissingAnchor => f.write_str("lspSearch requires symbolName and line"),
             Self::NoDeclarationOutline { name } => write!(
                 f,
-                "No declaration outline for this file type, so `{name}` cannot anchor by name: send the line that spells it (find it with localSearch)."
+                "No declaration outline for this file type. Send the line that spells `{name}`."
             ),
             Self::UndeclaredSymbol { name } => write!(
                 f,
-                "`{name}` was not found in path: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
+                "`{name}` was not found in path: the file declares no such name. To anchor on a use, search the file for the spelling and send its line."
             ),
             Self::AmbiguousDeclarations {
                 name,

@@ -1,6 +1,6 @@
 use super::*;
 
-/// The stored lean-protocols signature of each query row `name` may serve:
+/// The stored compact signature of each query row `name` may serve:
 /// its whole row, or one without an operation whose tool is unlisted.
 fn served_signatures(name: &str) -> Vec<&'static str> {
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");

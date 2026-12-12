@@ -46,7 +46,7 @@ impl ToolError {
             ErrorKind::InvalidPattern => ErrorCode::InvalidPattern,
             ErrorKind::InvalidGlob => ErrorCode::InvalidGlob,
             ErrorKind::InvalidInput => ErrorCode::InvalidInput,
-            ErrorKind::Timeout => ErrorCode::Timeout,
+            ErrorKind::Timeout | ErrorKind::IdleTimeout => ErrorCode::Timeout,
             ErrorKind::Cancelled => ErrorCode::Cancelled,
             ErrorKind::SourceCorrespondence(error) => return Self::source(*error.clone()),
             _ => ErrorCode::ExecutionFailed,

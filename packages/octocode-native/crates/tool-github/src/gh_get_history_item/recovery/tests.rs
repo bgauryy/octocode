@@ -235,3 +235,62 @@ async fn a_missing_ref_of_a_renamed_repository_names_the_rename() {
     assert!(next.get("atDefaultBranch").is_none(), "{next}");
     assert_eq!(named("viewRefs"), (json!("c"), json!("d")), "{next}");
 }
+
+#[test]
+fn a_wrong_kind_lead_keeps_the_discussion_search_and_bot_filter() {
+    let query = json!({
+        "operation":"issue","owner":"o","repo":"r","number":9,"bots":false,
+        "matchString":["Token"],"caseMode":"sensitive","regexEngine":"literal",
+        "contextLines":{"before":1,"after":2}
+    });
+    let lead = recovery(
+        ProviderErrorKind::NotFound,
+        Some(ProviderErrorReason::IssueIsPullRequest),
+        &query,
+    )
+    .expect("pull request lead");
+    let row = &lead["readPullRequest"]["input"]["queries"][0];
+    let mut expected = query.clone();
+    expected["operation"] = json!("pullRequest");
+    expected["sections"] = json!(["comments"]);
+    assert_eq!(row, &expected);
+
+    let mut mixed = expected;
+    mixed["sections"] = json!(["comments", "patches"]);
+    mixed["include"] = json!(["a.rs"]);
+    let lead = recovery(
+        ProviderErrorKind::NotFound,
+        Some(ProviderErrorReason::PullRequestIsIssue),
+        &mixed,
+    )
+    .expect("issue lead");
+    let mut discussion = query;
+    discussion["sections"] = json!(["comments"]);
+    assert_eq!(lead["readIssue"]["input"]["queries"][0], discussion);
+}
+
+#[test]
+fn an_issue_lead_never_turns_a_patch_search_into_a_comment_search() {
+    let mut query = json!({
+        "operation":"pullRequest","owner":"o","repo":"r","number":9,
+        "matchString":["Token"],"caseMode":"sensitive","regexEngine":"literal",
+        "contextLines":{"before":1,"after":2}
+    });
+    for explicit in [false, true] {
+        if explicit {
+            query["sections"] = json!(["patches"]);
+        }
+        let lead = recovery(
+            ProviderErrorKind::NotFound,
+            Some(ProviderErrorReason::PullRequestIsIssue),
+            &query,
+        )
+        .expect("issue summary");
+        assert_eq!(
+            lead["readIssue"]["input"]["queries"][0],
+            json!({
+                "operation":"issue","owner":"o","repo":"r","number":9
+            })
+        );
+    }
+}

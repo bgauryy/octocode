@@ -3,17 +3,17 @@
 On 2026-12-12 each arm answered the same [30 GitHub questions](../../../questions/github/README.md) once, at
 `--effort high`. The evening round repeated v20 alone, on the build with that day's fixes.
 
-- **The fixes did not cost anything.** v20 now scores 9.70 against 9.63 before, at the same cost. The gap is inside the noise.
-- **No false statements now.** Before the fixes v20 made two (Q15, Q28).
+- **The fixes did not cost anything.** v20 scored 9.70 after them against 9.63 before, at the same cost. The gap is inside the noise.
+- **No false statements after them.** Before, v20 made two (Q15, Q28).
 - **`gh` is still cheaper:** $1.91 against $2.18. v19 cost $3.30.
 - **87% of v20's tokens are read back from the prompt cache, and they are 11% of its bill.** Compare cost, not total tokens.
 
 ## Result
 
-| 30 GitHub questions, one pass | `gh` | v19 | v20 before | **v20 now** |
+| 30 GitHub questions, one pass | `gh` | v19 | v20 before | **v20 after** |
 |---|---:|---:|---:|---:|
 | Quality, morning judge, three answers side by side | **9.73** | 9.60 | 9.60 | |
-| Quality, evening judge, v20 before and now side by side | | | 9.63 | **9.70** |
+| Quality, evening judge, v20 before and after side by side | | | 9.63 | **9.70** |
 | Depth (0–5), evening judge | | | 4.63 | **4.83** |
 | Questions with a false statement | 2 | **0** | 2 | **0** |
 | Cost | **$1.91** | $3.30 | $2.22 | $2.18 |
@@ -21,7 +21,7 @@ On 2026-12-12 each arm answered the same [30 GitHub questions](../../../question
 | Model calls | 155 | 149 | **131** | 132 |
 | Seconds per question | 28 | 33 | 27 | **25** |
 
-Now against before: +0.07 points, 95% interval −0.20 to +0.30; better on 7 questions, worse on 4, equal on 19. Scores of
+After against before: +0.07 points, 95% interval −0.20 to +0.30; better on 7 questions, worse on 4, equal on 19. Scores of
 the two judges do not mix: each compared a different set of answers.
 
 ## Tokens and what they cost
@@ -29,7 +29,7 @@ the two judges do not mix: each compared a different set of answers.
 Claude Code billed `claude-sonnet-5-5` per million tokens: $2 new input, $4 written to the cache (kept one hour), $0.10
 read from it, $10 output. These rates reproduce the host's own totals exactly.
 
-| | `gh` | v19 | v20 before | **v20 now** |
+| | `gh` | v19 | v20 before | **v20 after** |
 |---|---:|---:|---:|---:|
 | Total tokens | 1,511,890 | 4,134,299 | 2,604,427 | 2,731,425 |
 | Read from the cache | 1,195,521 · $0.12 | 3,570,051 · $0.36 | 2,234,159 · $0.22 | 2,366,058 · $0.24 |
@@ -50,7 +50,7 @@ repeats.
 
 Score, cost and tool calls of v20. Questions whose score changed are in bold.
 
-| Question | Before | Now |
+| Question | Before | After |
 |---|---:|---:|
 | Q1 Next.js route-regex result | 10 · $0.089 · 3 | 10 · $0.034 · 2 |
 | **Q2 Repository discovery and bounded absence** | 10 · $0.050 · 6 | 9 · $0.042 · 5 |
@@ -92,12 +92,13 @@ Score, cost and tool calls of v20. Questions whose score changed are in bold.
 
 | | |
 |---|---|
-| v20 now | `20.4.0+3e9f0c01` with uncommitted changes, release build, `github` preset |
+| v20 after | `20.4.0+3e9f0c01` with uncommitted changes, release build, `github` preset |
 | v19, `gh` | `octocode-mcp@19.1.0`; `gh` 2.96.0. Not run again in the evening |
 | Runner | Claude Code `2.1.341`, `claude-sonnet-5-5`, `--effort high`; a fresh agent per question, live GitHub |
 | Judge | `claude-opus-5-5`, `--effort medium`, blind, tool names removed |
 | Order | Morning: `gh`, v19, v20, at least 30 minutes apart. Evening: v20 alone |
 
+- Tool descriptions and schemas changed again later that day; this round measured the build named above.
 - One pass: a difference of a few cents or a tenth of a point is noise.
 - `gh` and v19 were judged with the old v20 answers, never with the new ones.
 - In the morning round, gaps of two points or more on Q15, Q26 and Q30 were not judged a second time.

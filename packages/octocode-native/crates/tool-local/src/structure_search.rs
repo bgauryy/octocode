@@ -83,7 +83,7 @@ fn file_root(
         .unwrap_or_else(|| file.to_string_lossy().into_owned());
     let mut out = ToolError::new(
         ErrorCode::NotADirectory,
-        format!("{name} is a file, not a directory; read it with localFetch or list its parent."),
+        format!("{name} is a file. List its parent directory with tree."),
     );
     if let Some(read) = octocode_tools_shared::source_view::local_fetch_query::open_lead(&name) {
         let lead = Continuation::related_query(read).build();

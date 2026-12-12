@@ -180,7 +180,7 @@ pub(super) fn release_commit_lead(artifact: &ArtifactItem) -> Option<Value> {
     if let Some(directory) = artifact.repository_directory.as_deref() {
         row["path"] = json!(directory);
     }
-    // No field of the row names the release commit: the warning sends the
+    // No field of the row names the release commit: the warning points the
     // reader to this call, so the row needs it.
     Some(
         Continuation::related(ToolId::GhSearchHistory, row)
@@ -218,9 +218,7 @@ fn default_branch_reason(artifact: &ArtifactItem) -> String {
         publish_day(artifact),
         artifact.repository.as_deref().and_then(github_slug),
     ) {
-        (Some(day), Some(_)) => format!(
-            "; the related ghSearchHistory call lists the commits of {scope} up to {day}, newest first"
-        ),
+        (Some(day), Some(_)) => format!(". Check commits for {scope} up to {day}, newest first"),
         _ => String::new(),
     };
     format!("the source on the default branch may be a newer version{lead}")

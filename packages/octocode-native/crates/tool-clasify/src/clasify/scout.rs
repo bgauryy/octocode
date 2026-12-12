@@ -577,7 +577,7 @@ fn whole_text(output: &mut Value, ranged: bool) {
 /// opens the parts judged yes, and the unsettled parts are read apart, by
 /// `next.readUnsettled`, pinned as `next.read` is; with no yes, `next.read` opens the unsettled
 /// parts, and with neither the part each answer names (the nearest miss),
-/// so a judged source keeps one read. A hint names the bands. `readChars`
+/// so a judged source keeps one read. Warn on an uncertain read. `readChars`
 /// counts what `next.read` returns of `lines` (each file line and its
 /// characters); `fresh`: the read is a fresh one, which pages past
 /// `page_chars`.
@@ -589,13 +589,6 @@ fn read_bands(
     page_chars: usize,
 ) {
     let bands = combined::bands(output);
-    let spans = |ranges: &[(u64, u64)]| {
-        ranges
-            .iter()
-            .map(|(start, end)| format!("{start}-{end}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
     let (first, apart) = if !bands.yes.is_empty() {
         (
             &bands.yes,
@@ -635,37 +628,32 @@ fn read_bands(
             json!({"readUnsettled": read}),
         );
     }
+    // A whole-text answer has no bands. For a split source, the read
+    // calls already carry the ranges. State only what limits their use.
+    if output["sections"]
+        .as_array()
+        .is_none_or(|parts| parts.len() <= 1)
+    {
+        return;
+    }
     let (yes, unsettled) = (combined::YES, combined::NO);
-    let hint = match (bands.yes.is_empty(), bands.unsettled.is_empty()) {
-        (false, true) => format!(
-            "Yes ({yes}+): lines {}, next.read; {} below {unsettled} left out.",
-            spans(&bands.yes),
-            octocode_engine::text::counted(
-                u64::try_from(bands.no).unwrap_or(u64::MAX),
-                "part",
-                "parts"
-            ),
+    let warning = match (bands.yes.is_empty(), bands.unsettled.is_empty()) {
+        (false, true) => return,
+        (false, false) if output["next"].get("readUnsettled").is_some() => format!(
+            "next.read opens parts scoring {yes} or higher. next.readUnsettled opens the unsettled parts."
         ),
-        (false, false) => format!(
-            "Yes ({yes}+): lines {}, next.read; unsettled ({unsettled}-{yes}): lines {}, next.readUnsettled; {} below {unsettled} left out.",
-            spans(&bands.yes),
-            spans(&bands.unsettled),
-            octocode_engine::text::counted(
-                u64::try_from(bands.no).unwrap_or(u64::MAX),
-                "part",
-                "parts"
-            ),
-        ),
-        (true, false) => format!(
-            "No part is a yes ({yes}+); next.read opens the unsettled ({unsettled}-{yes}): lines {}.",
-            spans(&bands.unsettled),
-        ),
+        (false, false) => {
+            "next.read excludes unsettled parts. Check their section scores.".to_owned()
+        }
+        (true, false) => {
+            format!("No part scored {yes} or higher. next.read opens only unsettled parts.")
+        }
         (true, true) => format!(
-            "Every part is below {unsettled}; next.read opens each answer's highest part, the nearest miss: lines {}.",
-            spans(&bands.named),
+            "None of the {} parts reached {unsettled}. next.read opens each answer's nearest miss.",
+            bands.no
         ),
     };
-    octocode_runtime_base::response::result::add_hints(output, vec![hint]);
+    octocode_runtime_base::response::paging::push_warnings(output, [warning]);
 }
 
 /// Ask every question of every unit, packed; a unit the window refuses even

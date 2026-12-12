@@ -347,7 +347,7 @@ async fn a_missing_version_names_which_nearest_releases_are_yanked() {
     .await
     .expect_err("missing version");
     assert!(missing.missing_version, "{missing:?}");
-    assert_eq!(missing.yanked, ["2.32.0"], "{missing:?}");
+    assert_eq!(*missing.yanked, ["2.32.0"], "{missing:?}");
 }
 
 /// A release whose own metadata names no repository (requests 2.19.1 names

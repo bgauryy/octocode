@@ -19,7 +19,7 @@ const GITHUB = [
 const text = value => JSON.stringify(value);
 
 /** The tools an MCP session lists, and its instructions, under `extra` settings. */
-async function listing(run, extra) {
+async function listing(run, extra, checkEmpty = false) {
   const env = {
     ...run.env,
     OCTOCODE_TOOLS_PRESET: 'default',
@@ -31,6 +31,50 @@ async function listing(run, extra) {
   const session = await mcpSession(run.bin, { env, cwd: run.cwd });
   try {
     const listed = (await session.request('tools/list', {})).result.tools;
+    if (extra.TOOLS_TO_RUN === 'localFetch') {
+      const { result } = await session.request('tools/call', {
+        name: 'localFetch',
+        arguments: { queries: [{ path: '.' }] },
+      });
+      const text = result?.content?.[0]?.text ?? '';
+      run.check(
+        'directory recovery works with only localFetch enabled',
+        text.includes('notAFile') &&
+          text.includes('file path') &&
+          !text.includes('structureSearch'),
+        text
+      );
+    }
+    // Hosts may ignore schema conditionals. Check native admission too,
+    // even for opt-in tools. Neither refusal may invoke a provider.
+    if (checkEmpty) {
+      for (const { name } of listed) {
+        const { result } = await session.request('tools/call', {
+          name,
+          arguments: {},
+        });
+        const message = result?.content?.[0]?.text ?? '';
+        run.check(
+          `${name}: empty input explains both request forms`,
+          result?.isError === true &&
+            message.includes('queries') &&
+            message.includes('cursor'),
+          message
+        );
+        const mixed = await session.request('tools/call', {
+          name,
+          arguments: { queries: [], cursor: 'opaque' },
+        });
+        const rejection = mixed.result?.content?.[0]?.text ?? '';
+        run.check(
+          `${name}: mixed request recommends copying the issued cursor`,
+          mixed.result?.isError === true &&
+            rejection.includes('cursor alone') &&
+            rejection.includes('queries'),
+          rejection
+        );
+      }
+    }
     // What a tool says about itself, without its example call: a name there can be a search term.
     const said = listed.map(tool => ({
       tool: tool.name,
@@ -47,13 +91,17 @@ async function listing(run, extra) {
 }
 
 /** Every tool name the binary knows (the CLI lists them all). */
-function known(run) {
-  const reply = run.cli('schema', {}).reply;
-  const names =
-    text(reply).match(
-      /"(gh[A-Z]\w+|local[A-Z]\w+|structureSearch|lspSearch|artifactSearch|securityCheck|clasify)"/g
-    ) ?? [];
-  return [...new Set(names.map(name => name.slice(1, -1)))].sort();
+function known(run, extra = {}) {
+  const result = spawnSync(run.bin, ['schema', '--json'], {
+    cwd: run.cwd,
+    env: { ...run.env, ...extra },
+    encoding: 'utf8',
+  });
+  if (result.status !== 0)
+    throw new Error(result.stderr || 'CLI schema failed');
+  const names = JSON.parse(result.stdout).tools.map(tool => tool.name);
+  if (!names.length) throw new Error('No tool names in CLI catalog');
+  return names.sort();
 }
 
 export const surfaceCases = [
@@ -63,7 +111,7 @@ export const surfaceCases = [
     async run => {
       const local = await listing(run, { OCTOCODE_TOOLS_PRESET: 'local' });
       run.check(
-        'preset local lists the five local tools',
+        'preset local lists the four local tools',
         text(local.tools) === text(LOCAL),
         local.tools
       );
@@ -135,6 +183,49 @@ export const surfaceCases = [
           `${name}: instructions fit 4,096 characters`,
           session.instructions.length <= 4096,
           session.instructions.length
+        );
+      }
+    },
+  ],
+  [
+    'surface',
+    'each one-tool allowlist keeps its instructions, descriptions and schema usable',
+    async run => {
+      const extra = {
+        OCTOCODE_TYPESAFE_KEY: 'synthetic-preview-key',
+        OCTOCODE_ENABLE_LOCAL: 'true',
+        OCTOCODE_ENABLE_SECURITY: 'true',
+        OCTOCODE_ENABLE_CLONE: 'true',
+      };
+      const names = known(run, extra);
+      const full = await listing(
+        run,
+        {
+          ...extra,
+          OCTOCODE_TOOLS_PRESET: 'full',
+        },
+        true
+      );
+      run.check(
+        'Keyed full and CLI expose all fourteen tools',
+        names.length === 14 &&
+          names.includes('clasify') &&
+          text(names) === text(full.tools),
+        { names, listed: full.tools }
+      );
+      for (const name of names) {
+        const session = await listing(run, { ...extra, TOOLS_TO_RUN: name });
+        const shown = [
+          session.instructions,
+          ...session.said.map(t => t.text),
+        ].join('\n');
+        const leaks = names.filter(
+          peer => peer !== name && shown.includes(peer)
+        );
+        run.check(
+          `${name}: only this tool is listed and no disabled peer is recommended`,
+          text(session.tools) === text([name]) && leaks.length === 0,
+          { tools: session.tools, leaks }
         );
       }
     },
@@ -215,6 +306,106 @@ export const surfaceCases = [
       // Preview is local: a synthetic key exercises configuration without
       // loading the user's home .env or contacting a billing provider.
       const key = 'synthetic-preview-key';
+      // Exercise the served example, including the readerless case. Only
+      // previews are sent and the host is a loopback endpoint with no service.
+      for (const [mode, settings] of Object.entries({
+        full: {},
+        memory: { OCTOCODE_STORAGE_MODE: 'memory' },
+        alone: { OCTOCODE_TOOLS_PRESET: 'default', TOOLS_TO_RUN: 'clasify' },
+      })) {
+        const env = {
+          ...run.env,
+          ...settings,
+          OCTOCODE_TYPESAFE_KEY: key,
+          OCTOCODE_TYPESAFE_HOST: 'http://127.0.0.1:1',
+        };
+        const session = await mcpSession(run.bin, { env, cwd: run.cwd });
+        try {
+          const tools = (await session.request('tools/list', {})).result.tools;
+          const tool = tools.find(t => t.name === 'clasify');
+          const example = JSON.parse(
+            tool.description.match(/^Example: (.+)$/m)[1]
+          );
+          // Never modify an advertised request to make a billing test pass.
+          const safe =
+            example.queries.length > 0 &&
+            example.queries.every(
+              row => row.preview === true && row.maxRequests === 1
+            );
+          run.check(
+            `${mode}: copied example previews with a one-request cap`,
+            safe,
+            example
+          );
+          if (!safe) continue;
+          const call = async input => {
+            const message = await session.request('tools/call', {
+              name: 'clasify',
+              arguments: input,
+            });
+            return JSON.parse(message.result.content[0].text);
+          };
+          const reply = await call(example);
+          run.check(
+            `${mode}: the advertised clasify example previews without billing`,
+            reply.results?.[0]?.data?.preview?.requestsPlanned === 1 &&
+              reply.results[0].data.preview.requestsCeiling === 1 &&
+              !/"usage"|"costUsd"|"billed"/.test(text(reply)),
+            text(reply).slice(0, 300)
+          );
+          if (mode === 'full') {
+            const local = path => ({ tool: 'localFetch', query: { path } });
+            const resources = {
+              first: local('local/tree/parent/child/a.txt'),
+              second: local('local/tree/parent/b.txt'),
+            };
+            const row = {
+              operation: 'evaluate',
+              predicates: ['Does the file contain a?'],
+              preview: true,
+              resources,
+            };
+            const plan = async maxRequests =>
+              data(await call({ queries: [{ ...row, maxRequests }] })).preview;
+            const normal = await plan(undefined);
+            const tight = await plan(1);
+            const loose = await plan(40);
+            run.check(
+              'preview prices both files even when the first round exceeds the cap',
+              normal?.requestsPlanned === 2 &&
+                normal.requestsCeiling >= 2 &&
+                normal.requestsCeiling < 40 &&
+                tight?.requestsPlanned === 2 &&
+                tight.requestsCeiling === normal.requestsCeiling &&
+                loose?.requestsCeiling === normal.requestsCeiling,
+              [normal, tight, loose].map(p => [
+                p?.requestsPlanned,
+                p?.requestsCeiling,
+              ])
+            );
+          }
+          if (mode === 'alone') {
+            const { content, ...row } = example.queries[0];
+            const bad = await call({
+              queries: [
+                {
+                  ...row,
+                  source: { tool: 'localFetch', query: { path: 'a.txt' } },
+                },
+              ],
+            });
+            run.check(
+              'disabled reader repair names content and omits an unusable example',
+              Boolean(content) &&
+                text(bad).includes('content instead') &&
+                !text(bad).includes('Example:'),
+              text(bad).slice(0, 300)
+            );
+          }
+        } finally {
+          await session.close();
+        }
+      }
       const preview = run.cli('clasify', query, {
         env: { ...run.env, OCTOCODE_TYPESAFE_KEY: key },
       }).reply;

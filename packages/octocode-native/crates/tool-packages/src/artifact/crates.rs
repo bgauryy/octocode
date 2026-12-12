@@ -282,7 +282,7 @@ pub(crate) async fn crates(
         let missing = || {
             super::versions::discouraged_last(
                 ArtifactError {
-                    yanked: yanked.clone(),
+                    yanked: yanked.clone().into(),
                     ..super::versions::version_not_found(
                         ArtifactType::Crates,
                         &artifact.package_name,

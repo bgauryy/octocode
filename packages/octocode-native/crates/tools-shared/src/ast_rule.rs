@@ -86,16 +86,14 @@ pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and
 pub fn diagnostic_recovery(code: &str, engine: Option<&str>) -> Option<String> {
     let text = match code {
         "structural.language.unsupported" => {
-            "Set parser to the grammar the file is written in, or search its text with localSearch."
+            "Set parser only for source written in a supported grammar. Otherwise search the text."
         }
-        "structural.file.tooLarge" => {
-            "Search its text with localSearch, or read line ranges with localFetch."
-        }
+        "structural.file.tooLarge" => "Search the text or read line ranges.",
         "structural.content.tooLarge" => {
-            "Target a smaller file; for this one, read bounded ranges with localFetch or search text with localSearch."
+            "Target a smaller file or search the text in bounded ranges."
         }
         "syntaxTree.budget.deadline" => {
-            "Nodes past this stop are not listed on any page; query them with a match pattern or read their lines with localFetch."
+            "Later pages omit these nodes. Use a match pattern or read their lines."
         }
         _ => return engine.map(str::to_owned),
     };

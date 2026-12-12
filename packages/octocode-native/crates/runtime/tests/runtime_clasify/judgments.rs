@@ -330,7 +330,8 @@ async fn egress_preview_discloses_literal_input_and_can_be_mixed_with_a_live_row
     let out = clasify(&runtime, vec![preview.clone(), content_row()]).await;
     let data = &out["results"][0]["data"]["preview"];
     assert_eq!(data["selection"]["content"], preview["content"], "{out}");
-    assert_eq!(data["requestsCeiling"], preview["maxRequests"]);
+    // The row costs one request at most; a looser `maxRequests` does not raise it.
+    assert_eq!(data["requestsCeiling"], 1, "{out}");
     assert!(!data.to_string().contains("user-only-reasoning"));
     assert_eq!(sent(&server).await.len(), 1);
     assert!(out["results"][1]["data"]["answers"].is_object(), "{out}");

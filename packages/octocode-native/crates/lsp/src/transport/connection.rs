@@ -378,7 +378,11 @@ impl JsonRpcConnection {
                         "{reason}; LSP connection retired as wedged after {timeouts} consecutive timeouts of a server that showed no activity"
                     ));
                 }
-                Err(Error::timeout(reason))
+                Err(if unanswered.idle.is_some() {
+                    Error::with_kind(ErrorKind::IdleTimeout, reason)
+                } else {
+                    Error::timeout(reason)
+                })
             }
         }
     }

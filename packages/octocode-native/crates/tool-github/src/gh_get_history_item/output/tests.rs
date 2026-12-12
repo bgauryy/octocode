@@ -25,3 +25,17 @@ fn a_missing_item_is_recovered_by_its_number_or_ref_not_a_path_listing() {
         assert!(!hint.contains("related"), "{hint:?}");
     }
 }
+
+#[test]
+fn a_workflow_404_names_the_identifier_used_for_the_read() {
+    let mut query = json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 5});
+    let run = Output
+        .error_hint(ErrorCode::NotFound, &query)
+        .expect("run hint");
+    assert!(run.contains("runId") && !run.contains("jobId"), "{run}");
+    query["jobId"] = json!(12);
+    let job = Output
+        .error_hint(ErrorCode::NotFound, &query)
+        .expect("job hint");
+    assert!(job.contains("jobId") && !job.contains("runId"), "{job}");
+}

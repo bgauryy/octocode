@@ -1894,10 +1894,7 @@ fn unknown_field_message(
                 .is_some_and(|sent| sent.iter().any(|sent| *sent == *alone)))
         && sibling_requirement(issue).is_none()
     {
-        return format!(
-            "'{field}' is not allowed beside {alone} in the request. {}",
-            alone_rule(&alone, &[field])
-        );
+        return alone_rule(&alone, &[field]);
     }
     if let Some(requires) = sibling_requirement(issue) {
         // Beside the field a request holds alone (`cursor`): a resumed call
@@ -2652,7 +2649,7 @@ fn alone_rule(alone: &str, others: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "A {alone} call takes the {alone} alone: send {{\"{alone}\":\"…\"}} as the reply's next gives it, without {others}; a new request sends {others} without {alone}."
+        "Resume the request with {alone} alone. Copy {{\"{alone}\":\"…\"}} from next. Omit {others}."
     )
 }
 

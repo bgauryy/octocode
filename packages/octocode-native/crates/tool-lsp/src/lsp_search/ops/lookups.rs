@@ -337,9 +337,11 @@ async fn member_symbols(
             Ok(readiness) if readiness != Some(Readiness::Timeout) => {
                 match cancellable(cancel, client.load_project_of(file.clone())).await? {
                     Ok(_) => true,
-                    Err(error) => {
-                        !matches!(error.kind(), octocode_engine::error::ErrorKind::Timeout)
-                    }
+                    Err(error) => !matches!(
+                        error.kind(),
+                        octocode_engine::error::ErrorKind::Timeout
+                            | octocode_engine::error::ErrorKind::IdleTimeout
+                    ),
                 }
             }
             _ => false,
@@ -665,7 +667,7 @@ impl Operation<'_, '_> {
             cancellable(
                 self.cancel,
                 self.client
-                    .get_push_diagnostics(self.path.to_owned(), Some(PUSH_DIAGNOSTICS_WAIT_MS)),
+                    .get_push_diagnostics(self.path.to_owned(), Some(DOCUMENT_DIAGNOSTICS_WAIT_MS)),
             )
             .await??
         };
@@ -678,13 +680,13 @@ impl Operation<'_, '_> {
         let items = diagnostic_items(report);
         let mut row = items_payload(query, "diagnostics", dedupe_diagnostics(items), self.budget);
         if !published {
-            mark_diagnostics_unpublished(&mut row, query, PUSH_DIAGNOSTICS_WAIT_MS);
+            mark_diagnostics_unpublished(&mut row, query, DOCUMENT_DIAGNOSTICS_WAIT_MS);
         }
         if superseded {
             octocode_runtime_base::response::paging::push_warnings(
                 &mut row,
                 [format!(
-                    "The server published these diagnostics before the document's last change and sent no newer report while it worked or in the {PUSH_DIAGNOSTICS_WAIT_MS} ms after; a server that publishes only when its diagnostics change (typescript-language-server) has nothing newer to say."
+                    "The server published these diagnostics before the document's last change and sent no newer report while it worked or in the {DOCUMENT_DIAGNOSTICS_WAIT_MS} ms after; a server that publishes only when its diagnostics change (typescript-language-server) has nothing newer to say."
                 )],
             );
         }

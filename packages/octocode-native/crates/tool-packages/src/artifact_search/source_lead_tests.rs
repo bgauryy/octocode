@@ -78,7 +78,11 @@ async fn a_default_branch_row_leads_to_its_directorys_commits_up_to_its_publish_
     );
     let warnings = data["warnings"].to_string();
     assert!(warnings.contains("may be a newer version"), "{data}");
-    assert!(warnings.contains("ghSearchHistory"), "{data}");
+    assert!(
+        warnings.contains("Check commits for packages/pkg up to 2023-05-05")
+            && !warnings.contains("ghSearchHistory"),
+        "{data}"
+    );
 }
 
 /// A source off GitHub is the URL git clones, and the row says GitHub tools

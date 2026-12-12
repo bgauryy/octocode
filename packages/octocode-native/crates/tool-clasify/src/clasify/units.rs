@@ -15,7 +15,7 @@
 //! one page here: `coverage.totalUnits` counts it, and `next.nextPage` is the
 //! same row over the tool's next page.
 //!
-//! What a unit is, for any tool: each element of a top-level array of `data`
+//! What a unit is, for any tool: each element of a top-level evidence array
 //! is a row; a row that lists child rows ([`CHILD_ROWS`]) is their context
 //! and each child is the unit (a file's hits, a pull request's comments, a
 //! directory's entries); a row without them is the unit itself (a commit, a
@@ -143,6 +143,53 @@ fn path_of<'a>(parent: Option<&'a Value>, unit: &'a Value, key: &'a str) -> Opti
         })
 }
 
+/// The sealed reader page still carries guidance and scope disclosures.
+/// These are never evidence, even on a page with no results. Keep the
+/// selection identical for preview, pricing and evaluation.
+const SOURCE_MESSAGES: [&str; 4] = [
+    "warnings",
+    octocode_runtime_base::contracts::envelope::NOTICES,
+    "timedNotices",
+    "hints",
+];
+
+/// Unit coverage counts the page alone. Disclose limits of the underlying
+/// search separately, retaining the reader's recovery on an empty page.
+fn source_warnings(output: &mut Value, tool: &str, data: &Value, page_rows: usize) {
+    let mut warnings = Vec::new();
+    let reasons = data["partialReasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if data["terminalLimit"] == true || data["isPartial"] == true || !reasons.is_empty() {
+        let scope = if data["terminalLimit"] == true {
+            "reached a terminal limit"
+        } else {
+            "is partial"
+        };
+        let why = if reasons.is_empty() {
+            String::new()
+        } else {
+            format!(" ({reasons})")
+        };
+        warnings.push(format!("{tool} source {scope}{why}."));
+    }
+    for field in SOURCE_MESSAGES {
+        if field == "hints" && page_rows > 0 {
+            continue;
+        }
+        for message in data[field].as_array().into_iter().flatten() {
+            if let Some(text) = message.as_str().or_else(|| message["text"].as_str()) {
+                warnings.push(format!("{tool} source: {text}"));
+            }
+        }
+    }
+    octocode_runtime_base::response::paging::push_warnings(output, warnings);
+}
+
 /// The units of one page of a tool's `data`, in page order; `query` is the
 /// tool's query that listed them, a localSearch source as the command it
 /// was written as, read as the query the command states.
@@ -173,7 +220,12 @@ fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
         return units;
     };
     for (collection, rows) in fields {
-        let Some(rows) = rows.as_array().filter(|_| collection != "related") else {
+        if matches!(collection.as_str(), "related" | "partialReasons")
+            || SOURCE_MESSAGES.contains(&collection.as_str())
+        {
+            continue;
+        }
+        let Some(rows) = rows.as_array() else {
             continue;
         };
         for (at, row) in rows.iter().enumerate() {
@@ -398,6 +450,7 @@ pub(super) fn judge_source(
         Ok(judged) => judged,
         Err(over) => return RowOutcome::OverBudget(over),
     };
+    source_warnings(&mut judged.output, name, &data, page_rows);
     // Deciding hits in rank order: the order their units are listed.
     let ranked = rank_deciding(&judged);
     reads(&mut judged.output, tool, query, &data, &ranked, can_resume);
@@ -745,6 +798,10 @@ pub(super) fn judge_items(
 /// ([`super::kinds`]): each kind is a unit named by the line it first
 /// appears on. The kinds are the source the row named, so a row without
 /// `maxRequests` judges them all.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's units: its runtime, its source and where its retry goes"
+)]
 pub(super) fn judge_kinds(
     evaluator: &Evaluator,
     evaluations: &Evaluations,
@@ -753,6 +810,7 @@ pub(super) fn judge_kinds(
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     gate: &GateLease,
+    can_resume: bool,
 ) -> RowOutcome {
     let units = super::kinds::kinds(text)
         .into_iter()
@@ -776,7 +834,10 @@ pub(super) fn judge_kinds(
         context,
         gate,
     ) {
-        Ok(judged) => RowOutcome::Units(Ok(judged)),
+        Ok(mut judged) => {
+            judged.offer_retry(row, can_resume);
+            RowOutcome::Units(Ok(judged))
+        }
         Err(over) => RowOutcome::OverBudget(over),
     }
 }
@@ -1006,7 +1067,7 @@ const RETRY_KEYS: usize = octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
 pub struct Retry {
     /// The keys of the units left unanswered, in page order.
     pub keys: Vec<String>,
-    /// The ceiling of asking only them: the retry's `maxRequests`.
+    /// Additional requests allowed for these units, excluding prior pages.
     pub ceiling: u64,
 }
 
@@ -1174,8 +1235,8 @@ impl UnitsOutcome {
     /// Offers the units left unanswered again, priced: in a runtime that
     /// keeps saved work, `next.retry` is the same row over only those units
     /// (`retryUnits`, which only an issued call carries) with `maxRequests`
-    /// at their ceiling; in one that keeps nothing, the related retry is the
-    /// whole row at its own ceiling, and its hint says so.
+    /// covering prior pages plus their ceiling. With no saved state the
+    /// related retry is the whole row. Both disclose the new bill alone.
     pub(super) fn offer_retry(&mut self, row: &Row, can_resume: bool) {
         let Some(query) = row.query.as_object().filter(|_| !self.retries.is_empty()) else {
             return;
@@ -1197,13 +1258,15 @@ impl UnitsOutcome {
             )
             .is_ok()
         };
+        // Row::budget subtracts the walk carried by the cloned query.
+        let maximum = |ceiling: u64| json!(row.walk_requests.saturating_add(ceiling));
         if !can_resume {
             let Some(ceiling) = self.price.ceiling else {
                 return;
             };
             let mut query = query.clone();
             query.remove(super::rows::RETRY_UNITS);
-            query.insert("maxRequests".into(), json!(ceiling));
+            query.insert("maxRequests".into(), maximum(ceiling));
             let call = Value::Object(query);
             if !valid(&call) {
                 return;
@@ -1219,10 +1282,11 @@ impl UnitsOutcome {
                 &mut self.output,
                 call.required().build(),
             );
+            let cost = octocode_engine::text::counted(ceiling, "request", "requests");
             octocode_runtime_base::response::paging::push_warnings(
                 &mut self.output,
-                vec![format!(
-                    "{units} left unanswered by a transient failure. This command keeps no saved work, so the related retry asks every unit of the row again (billed, at most {ceiling} requests)."
+                [format!(
+                    "{units} left unanswered. Without saved work the related retry asks every unit again (billed, at most {cost})."
                 )],
             );
             return;
@@ -1232,7 +1296,7 @@ impl UnitsOutcome {
         for retry in &self.retries {
             let mut query = query.clone();
             query.insert(super::rows::RETRY_UNITS.into(), json!(retry.keys));
-            query.insert("maxRequests".into(), json!(retry.ceiling));
+            query.insert("maxRequests".into(), maximum(retry.ceiling));
             let call = Value::Object(query);
             if !valid(&call) {
                 return;
@@ -1251,17 +1315,18 @@ impl UnitsOutcome {
         let which = match calls.len() {
             1 => "next.retry asks only them again".to_owned(),
             parts => format!(
-                "next.retry through next.retry{parts} ask only them again, {RETRY_KEYS} units each"
+                "next.retry through next.retry{parts} ask only them again, up to {RETRY_KEYS} units each"
             ),
         };
         octocode_runtime_base::response::result::attach_calls(
             &mut self.output,
             Value::Object(calls),
         );
-        octocode_runtime_base::response::result::add_hints(
+        let cost = octocode_engine::text::counted(total, "request", "requests");
+        octocode_runtime_base::response::paging::push_warnings(
             &mut self.output,
-            vec![format!(
-                "{units} left unanswered by a transient failure: {which} (billed, at most {total} requests)."
+            [format!(
+                "{units} left unanswered. {which} (billed, at most {cost})."
             )],
         );
     }

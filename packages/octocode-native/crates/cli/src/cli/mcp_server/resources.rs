@@ -9,7 +9,7 @@ use rmcp::model::{Resource, ResourceContents, ResourceTemplate};
 use std::sync::LazyLock;
 
 const MARKDOWN: &str = "text/markdown";
-/// A contract view: lean-protocols signatures and field meanings, as text.
+/// A contract view: compact signatures and field meanings, as text.
 const TEXT: &str = "text/plain";
 
 struct Reference {

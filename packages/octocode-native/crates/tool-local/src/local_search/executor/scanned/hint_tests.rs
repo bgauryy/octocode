@@ -4,19 +4,15 @@
 const INTERNAL_KEYS: [&str; 3] = ["readFile", "viewFileCount", "listScope"];
 
 /// Each lead the hint names is one the refusal offers, and only those,
-/// named by the tool its related[] call runs.
+/// without promising an optional tool.
 #[test]
-fn a_directory_hint_names_only_offered_leads_by_tool() {
+fn a_directory_hint_names_only_offered_actions() {
     for counted in [false, true] {
         for listed in [false, true] {
             let hint = super::directory_hint(counted, listed);
+            assert_eq!(hint.contains("per-file counts"), counted, "{hint}");
             assert_eq!(
-                hint.contains("related[] localSearch call for per-file counts"),
-                counted,
-                "{hint}"
-            );
-            assert_eq!(
-                hint.contains("structureSearch listing to split the scope"),
+                hint.contains("split the scope by directory"),
                 listed,
                 "{hint}"
             );
@@ -55,12 +51,12 @@ fn a_matching_limit_in_every_file_asks_for_another_pattern() {
     assert!(!hint.contains("regexEngine"), "{hint}");
 }
 
-/// A one-file refusal names its localFetch lead by tool.
+/// A one-file refusal works with or without the optional read.
 #[test]
-fn a_one_file_hint_names_the_localfetch_call() {
+fn a_one_file_hint_describes_the_read() {
     let hint = super::ONE_FILE_HINT;
     assert!(
-        hint.contains("related[] localFetch call (it pages the file whole)"),
+        hint.contains("read the file in pages") && !hint.contains("localFetch"),
         "{hint}"
     );
     for key in INTERNAL_KEYS {

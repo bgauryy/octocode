@@ -52,7 +52,9 @@ fn a_default_branch_source_says_it_may_be_a_newer_version() {
     dated.published_at = Some("2026-05-05".into());
     let warning = source_warning(&dated).expect("warns");
     assert!(
-        warning.contains("ghSearchHistory") && warning.contains("types/node up to 2026-05-05"),
+        !warning.contains("ghSearchHistory")
+            && warning.contains("Check commits")
+            && warning.contains("types/node up to 2026-05-05"),
         "{warning}"
     );
     assert!(super::release_commit_lead(&dated).is_some());

@@ -109,7 +109,7 @@ fn map_ranks_the_most_depended_on_file_first() {
         .unwrap_or_else(|| panic!("{core}"));
     let names = declarations
         .iter()
-        .map(|d| d["name"].as_str().unwrap_or_default())
+        .map(|d| d["symbolName"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
     assert_eq!(names, ["core", "unrelated"], "{core}");
     assert_eq!(declarations[0]["params"], "(value)", "{core}");

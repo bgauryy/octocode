@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Offline gate: dotted field paths in skill and doc prose, and in native hint, warning and lead strings, against the generated tool contract and the config contract. */
+/** Offline gate: dotted field paths in skill and doc prose, and in native hint, warning and lead strings, against the generated tool contract and the config contract; and the package name in `npx` commands. */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -10,6 +10,10 @@ import { ROOT } from './lib/workspaces.mjs';
 
 const TOOL_CONTRACT = 'packages/octocode-config/contract/tool-contract.json';
 const CONFIG_CONTRACT = 'packages/octocode-config/config-contract.json';
+/** The launcher's published name; its command name alone is the v19 package on npm. */
+const LAUNCHER = JSON.parse(readFileSync(join(ROOT, 'packages/octocode-mcp/package.json'), 'utf8')).name;
+/** `npx [flags] octocode-mcp`, unless a version pins the old package on purpose. */
+const UNSCOPED_INSTALL = /\bnpx\s+(?:-\S+\s+)*octocode-mcp(?![\w@-])/g;
 const EXCEPTIONS = new URL('./vocabulary-exceptions.json', import.meta.url);
 const NATIVE_HINTS = 'packages/octocode-native/crates/*/src: files or folders named for leads, hints, warnings or notices, tests excluded';
 /** A native source file whose path names a hint, warning, lead or notice producer, outside test code. */
@@ -27,7 +31,7 @@ const HELP = `Usage: node skills-dev/octocode-dev/scripts/check-vocabulary.mjs [
 Checks every \`parent.child\` field path in inline code across skills, docs and package docs, and in the string
 literals of native hint, warning and lead modules (${NATIVE_HINTS}): when the tool contract
 (${TOOL_CONTRACT}) or config contract (${CONFIG_CONTRACT}) declares \`parent\` but no such child,
-the prose names a retired or invented field. Fenced code, file names and unknown parents are not checked.
+the prose names a retired or invented field. An \`npx\` command, in fenced code too, names ${LAUNCHER}. Other fenced code, file names and unknown parents are not checked.
 A path that is right in another vocabulary is listed with its reason in vocabulary-exceptions.json; an entry
 that matches nothing fails, so the list only shrinks. Example JSON calls are validated against live schemas by
 check-research-guidance.mjs.`;
@@ -62,13 +66,21 @@ function applyExceptions(findings, exceptions) {
   return [...kept, ...stale];
 }
 
+/** Each `npx` command that names the launcher without its scope, so it would install the v19 package. */
+export function installFindings(text) {
+  return text.split('\n').flatMap((line, index) => [...line.matchAll(UNSCOPED_INSTALL)]
+    .map(([token]) => ({ line: index + 1, token, message: `installs the v19 package; the published name is ${LAUNCHER}` })));
+}
+
 export function checkVocabulary({ root = ROOT, vocabulary = loadVocabulary(root), exceptions = readExceptions() } = {}) {
   const extensions = trackedExtensions(root);
   const files = guidanceFiles(root);
   const hints = nativeHintFiles(root);
   const raw = [
-    ...files.flatMap(file => proseFindings(readFileSync(join(root, file), 'utf8'), vocabulary, extensions)
-      .map(finding => ({ file, ...finding }))),
+    ...files.flatMap(file => {
+      const text = readFileSync(join(root, file), 'utf8');
+      return [...proseFindings(text, vocabulary, extensions), ...installFindings(text)].map(finding => ({ file, ...finding }));
+    }),
     ...hints.flatMap(file => rustFindings(readFileSync(join(root, file), 'utf8'), vocabulary, extensions)
       .map(finding => ({ file, ...finding }))),
   ];

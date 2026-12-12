@@ -41,12 +41,13 @@ pub(super) async fn materialize_page(
     else {
         return Ok(None);
     };
-    // A read that failed leaves text unwritten: repeating the materialize
-    // from this call's own offset reads it again (what the snapshot already
-    // holds is not read twice).
+    // Always advance unfinished walks. A fresh request can also offer one
+    // replay for transient reads. Its explicit offset (even zero) keeps
+    // another failure from issuing the same cursor indefinitely.
+    let replay = outcome.retryable && query.materialize_offset.is_none();
     let resume = outcome
         .next_offset
-        .or_else(|| outcome.retryable.then_some(offset))
+        .or_else(|| replay.then_some(offset))
         .map(|offset| MaterializeResume { offset });
     // Folders at the listing's depth are listed, not written: `location.skipped`
     // names each (`<path>/`), so a local search below them is not mistaken
@@ -137,7 +138,7 @@ pub(super) struct MaterializeResume {
 }
 
 /// A materialized checkout that misses files the listing names leaves the
-/// row partial until `next.continueMaterialize` writes the rest.
+/// row partial even when there is no further work to offer.
 pub(super) fn mark_materialize_partial(value: &mut Value) {
     if value.get("location").is_none() {
         return;
@@ -312,7 +313,7 @@ pub(super) async fn materialize_tree(
         next_offset: has_more.then_some(writer.cursor),
         warnings,
         gap: writer.skips.leaves_a_gap(),
-        retryable: !writer.skips.unreadable.is_empty(),
+        retryable: writer.skips.retryable,
     }))
 }
 

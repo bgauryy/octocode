@@ -290,7 +290,7 @@ fn a_file_that_fits_is_one_request_judging_every_unit_once() {
 
 /// A source with yes parts and unsettled ones: `next.read` opens the yes
 /// parts, and the unsettled are their own continuation, `next.readUnsettled`,
-/// pinned as the read is (never a loose related call); the hint names both.
+/// pinned as the read is (never a loose related call); the warning names both.
 #[test]
 fn the_unsettled_parts_beside_a_yes_are_their_own_read() {
     let mocked = Mocked::start();
@@ -326,8 +326,31 @@ fn the_unsettled_parts_beside_a_yes_are_their_own_read() {
     same["input"]["queries"][0]["ranges"] = read["input"]["queries"][0]["ranges"].clone();
     assert_eq!(&same, read, "{row:#}");
     assert!(row.get("related").is_none(), "{row:#}");
-    let hints = row["hints"].to_string();
-    assert!(hints.contains("next.readUnsettled"), "{hints}");
+    let warnings = row["warnings"].to_string();
+    assert!(warnings.contains("next.readUnsettled"), "{warnings}");
+    assert!(!warnings.contains("lines "), "{warnings}");
+}
+
+#[test]
+fn fallback_reads_disclose_what_they_open_after_guidance_filtering() {
+    let mocked = Mocked::start();
+    for (marked, reason) in [(vec![(4, "MAYBE")], "unsettled"), (vec![], "nearest miss")] {
+        let (row, _) = mocked.judge("src/lib.rs", &functions(30, &marked));
+        let mut envelope = json!({"results":[{"index":0,"data":row}]});
+        octocode_runtime_base::response::workflow_lead::retain_guidance(
+            octocode_runtime_base::id::ToolId::Clasify,
+            &mut envelope,
+            &Value::Null,
+        );
+        let served = &envelope["results"][0]["data"];
+        assert!(served["next"]["read"].is_object(), "{served:#}");
+        assert!(served["next"].get("readUnsettled").is_none(), "{served:#}");
+        let warnings = served["warnings"].to_string();
+        assert!(
+            warnings.contains(reason) && warnings.contains("next.read"),
+            "{served:#}"
+        );
+    }
 }
 
 /// A unit the provider's window refuses even alone is halved and its halves

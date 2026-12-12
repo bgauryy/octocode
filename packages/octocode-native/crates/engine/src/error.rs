@@ -24,6 +24,8 @@ pub enum ErrorKind {
     Rpc(Box<RpcError>),
     /// A request or write exceeded its deadline.
     Timeout,
+    /// Request timed out without recent server activity. Retrying repeats the wait.
+    IdleTimeout,
     /// The JSON-RPC connection is closed or failed (EOF, protocol fault,
     /// broken write, or retired after a timeout).
     ConnectionClosed,

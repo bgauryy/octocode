@@ -500,6 +500,7 @@ fn a_file_whose_name_selects_no_grammar_asks_for_parser_in_every_operation() {
                 error.message.contains(name),
                 "{operation} {name}: {error:?}"
             );
+            assert!(!error.message.contains("localSearch"), "{error:?}");
             // Its text stays one read away.
             let read = &error.calls.as_deref().expect("a read")["read"];
             assert_eq!(read["tool"], "localFetch", "{operation} {name}: {error:?}");
@@ -530,15 +531,14 @@ fn symbols_of_a_grammar_without_an_extractor_lead_to_the_fetch_outline() {
     assert_eq!(out["errorCode"], "symbolsUnsupported", "{out}");
     let text = out.to_string();
     assert!(!text.contains("Set parser"), "{out}");
-    assert_eq!(
-        out["hints"],
-        json_fixture(
-            r#"[
-                "symbols does not outline .json files; the related[] localFetch request outlines this one, or search it with localSearch."
-            ]"#
-        ),
+    // A host can hide the reader. Keep recovery in the executable lead alone.
+    assert!(
+        out["error"]
+            .as_str()
+            .is_some_and(|message| message.contains(".json")),
         "{out}"
     );
+    assert!(out.get("hints").is_none(), "{out}");
     let read =
         octocode_runtime_base::test_support::checks::related_call(&out, "localFetch", |_| true);
     assert_eq!(read["tool"], "localFetch", "{out}");

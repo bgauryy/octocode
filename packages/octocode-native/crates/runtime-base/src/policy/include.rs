@@ -20,7 +20,7 @@ pub fn parent_glob_warning(include: &[String], exclude: &[String]) -> Option<Str
 
 /// The empty result's fact when include/exclude left the walk no file: one
 /// text for every tool that walks a scope (localSearch, structureSearch).
-pub const GLOB_MISS_HINT: &str = "Nothing searched: include/exclude matched no file. A glob with `/` matches from `path`, not the workspace root, so `src/*.rs` is `path`/src/*.rs: start it with `**/` to match at any depth. The related[] structureSearch request lists the names to fix the globs.";
+pub const GLOB_MISS_HINT: &str = "Nothing searched. No files passed the glob filters.";
 
 /// The empty result's fact when the only files include/exclude matched are
 /// `withheld` ones the security path policy keeps from every walk: the
@@ -42,7 +42,16 @@ pub fn glob_miss_hint(
         let folder = folder.map(|glob| {
             format!("`{glob}` names a folder, not the files in it: write `{glob}**`.",)
         });
-        return [folder, globs_as_read(include, exclude)]
+        // The optional listing can be disabled. Explain the glob itself.
+        let anchored = include
+            .iter()
+            .chain(exclude)
+            .any(|glob| glob.contains('/') && !glob.starts_with("**/") && !glob.ends_with('/'));
+        let path_hint = anchored.then(|| {
+            "Globs with `/` start at the search path. Prefix with `**/` to match at any depth."
+                .to_owned()
+        });
+        return [folder, path_hint, globs_as_read(include, exclude)]
             .into_iter()
             .flatten()
             .fold(GLOB_MISS_HINT.into(), |hint, said| {

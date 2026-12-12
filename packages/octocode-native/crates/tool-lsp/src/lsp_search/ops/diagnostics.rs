@@ -9,8 +9,9 @@ use super::*;
 /// document this request opened (`opened`), wait at most
 /// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all: the answer stands without the
 /// report, and a loaded server's CPU is often other callers' work. Any other
-/// answer reads what the server already sent. A server
-/// that pulls is asked whenever no current push report exists. `None` when
+/// answer reads what the server already sent. A pull provider is asked
+/// whenever no current push report exists. A newly opened Rust file gets
+/// the document diagnostics window for its first pull. `None` when
 /// none arrive in time or the request fails; only cancellation is an error.
 pub(super) async fn anchor_diagnostics(
     client: &NativeLspClient,
@@ -21,8 +22,16 @@ pub(super) async fn anchor_diagnostics(
     let wait = empty || opened;
     let pulls = client.has_capability("diagnosticProvider".to_owned());
     let pull = async {
+        // rust-analyzer can return a first hover before it finishes computing
+        // diagnostics. Use the document diagnostics window without restarting it
+        // or waiting the full provider request timeout for a silent server.
+        let wait_ms = if opened && client.config().language_id.as_deref() == Some("rust") {
+            DOCUMENT_DIAGNOSTICS_WAIT_MS
+        } else {
+            ANCHOR_DIAGNOSTICS_WAIT_MS
+        };
         Ok::<_, LspFailure>(
-            within_window(cancel, client.get_diagnostics(path.to_owned()))
+            within_window(cancel, wait_ms, client.get_diagnostics(path.to_owned()))
                 .await?
                 .and_then(Result::ok),
         )
@@ -36,6 +45,7 @@ pub(super) async fn anchor_diagnostics(
             // then.
             let waited = within_window(
                 cancel,
+                ANCHOR_DIAGNOSTICS_WAIT_MS,
                 client.get_push_diagnostics(path.to_owned(), Some(ANCHOR_DIAGNOSTICS_WAIT_MS)),
             )
             .await?;
@@ -82,13 +92,13 @@ pub(super) async fn anchor_diagnostics(
         .map(|report| diagnostic_items(Some(report))))
 }
 
-/// `wait` bounded by [`ANCHOR_DIAGNOSTICS_WAIT_MS`]: `None` when that window
-/// ends first. Only cancellation is an error.
+/// `None` when the window ends first. Only cancellation is an error.
 async fn within_window<T>(
     cancel: &dyn CancellationCheck,
+    wait_ms: u32,
     wait: impl std::future::Future<Output = T>,
 ) -> Result<Option<T>, LspFailure> {
-    let window = std::time::Duration::from_millis(ANCHOR_DIAGNOSTICS_WAIT_MS.into());
+    let window = std::time::Duration::from_millis(wait_ms.into());
     Ok(cancellable(cancel, tokio::time::timeout(window, wait))
         .await?
         .ok())

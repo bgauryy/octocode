@@ -21,7 +21,7 @@ For how existing code works or why it changed, use `octocode-research`. For a li
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-engineer --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-engineer --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini`, or `all` (`--global` installs user-wide; `--dry-run` previews).
@@ -29,7 +29,7 @@ npx -y octocode-mcp skill install octocode-engineer --platform codex --project-d
 
 ## Requirements and scripts
 
-Node.js runs the bundled scripts; `git` (read-only) powers `hotspots.mjs` and `scan-signals.mjs --diff`; [Octocode MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md) or CLI supplies `lspSearch`, `astSearch`, `localSearch`, and `graphQuery`.
+Node.js runs the bundled scripts; `git` (read-only) powers `hotspots.mjs` and `scan-signals.mjs --diff`; [Octocode MCP](https://github.com/bgauryy/octocode/blob/main/docs/OCTOCODE_MCP.md) or CLI supplies `lspSearch`, `structureSearch`, `localSearch`, and `graphQuery`.
 
 | Script / path | Purpose |
 |---|---|

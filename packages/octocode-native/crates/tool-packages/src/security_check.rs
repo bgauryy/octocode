@@ -324,20 +324,7 @@ async fn advisory(
     let aliases = follow_aliases(&mut results, net).await;
     let mut data = source::into_row(json!({}), &results, View::Whole);
     if let Some(failed) = osv_failed {
-        let why = format!(
-            "{}; GitHub's record stands alone. Retry later.",
-            osv::unread_reason(&failed)
-        );
-        let entry =
-            json!({"source": "osv", "status": "failed", "errorCode": failed.code, "why": why});
-        match data["sources"].as_array_mut() {
-            Some(sources) => sources.insert(0, entry),
-            None => data["sources"] = json!([entry]),
-        }
-        // OSV may answer a retry, as on a package row.
-        data["retryable"] = json!(true);
-        // The OSV entry states why; the warnings do not repeat it.
-        source::source_failed(&mut data, &[]);
+        osv::record_failure(&mut data, &failed, "; GitHub's record stands alone");
     }
     github.apply(&mut data);
     // The answer leads; the whole record follows it, paged and uncapped.

@@ -73,9 +73,28 @@ fails when one drifts.
 
 ### Homebrew
 
-The `bgauryy/octocode` tap ships the Node-based `octocode` 2.0.0 installer, not this
-binary; use npm. `node skills-dev/octocode-dev/scripts/dev.mjs brew:formula` renders
-the native `octocode-mcp` formula from the published platform packages.
+The [native formula](homebrew/octocode-mcp.rb) installs the standalone Rust
+binary on macOS and glibc Linux, for ARM64 or x86-64. It requires no Node
+runtime. The public `bgauryy/octocode` tap still lists the older `octocode`
+installer. The native formula awaits publication as `Formula/octocode-mcp.rb`.
+
+The formula and [npm launcher](../octocode-mcp/README.md) use the same
+platform packages. After publishing the launcher, release maintainers run
+`node skills-dev/octocode-dev/scripts/dev.mjs brew:formula` to refresh the
+formula. The generator checks the launcher's exact pins and the registry
+integrity of every archive. The formula tests a file read and MCP initialization.
+
+### Run the standalone server
+
+Point the MCP client at the installed executable with `args` set to `["mcp"]`.
+A bare command also serves MCP when stdin is a pipe. Both entry points use
+the [official Rust SDK](https://github.com/modelcontextprotocol/rust-sdk)
+over stdio. Run `octocode-mcp schema` for the CLI.
+
+Both installations provide the command `octocode-mcp`. If you keep both,
+use the absolute path of the native executable in your client. For Homebrew,
+`$(brew --prefix)/bin/octocode-mcp` resolves through the stable Homebrew link.
+Keep the npm package local to a project or use npx to avoid a global bin conflict.
 
 ### From source (requires Rust)
 
@@ -177,7 +196,7 @@ stdout by its status, page state, warnings, hints and runnable continuation comm
 counters and `related[]` leads are `# ` notes on stderr (`crates/cli/src/cli/lines.rs`), and so is progress when
 stderr is a terminal. A call
 rejected before it runs prints on stdout as a failed row does. `--json`
-prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration; its views print each schema as a lean-protocols signature after the legend of its notation, and `--json` prints the JSON Schema form for programs. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), unless `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`) picks the set and overrides them. Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
+prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration; its views print each schema as a compact signature after the legend of its notation, and `--json` prints the JSON Schema form for programs. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), unless `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`) picks the set and overrides them. Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
 
 | Command | What it does |
 |---|---|

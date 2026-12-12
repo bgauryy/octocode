@@ -2,7 +2,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { data, errorOf, rows, warningsOf } from './harness.mjs';
+import {
+  Run,
+  data,
+  environment,
+  errorOf,
+  mcpSession,
+  rows,
+  warningsOf,
+} from './harness.mjs';
 import {
   EXPECT,
   FILES,
@@ -73,6 +81,51 @@ const sitesName = (file, row, name) =>
         : at.startsWith(`${name}(`))
     );
   });
+
+// Memory storage keeps the two processes out of the shared server pool.
+// Each must answer hover on its first open, before a diagnostic request.
+async function coldRustHover(run, input) {
+  const env = environment({
+    work: run.cwd,
+    home: fs.mkdtempSync(path.join(run.env.TMPDIR, 'rust-')),
+    tmp: run.env.TMPDIR,
+    extra: {
+      OCTOCODE_TOOLS_PRESET: 'full',
+      OCTOCODE_STORAGE_MODE: 'memory',
+      OCTOCODE_LSP_PREWARM: 'off',
+    },
+  });
+  const mcp = await mcpSession(run.bin, { env, cwd: run.cwd });
+  const cold = new Run({
+    bin: run.bin,
+    cwd: run.cwd,
+    env,
+    mcp,
+    tools: run.tools,
+  });
+  cold.current = run.current;
+  cold.sent = run.sent;
+  try {
+    const reply = await cold.call('lspSearch', input, {
+      label: 'cold Rust hover',
+    });
+    const result = data(reply);
+    run.check(
+      'cold hover gives the Rust signature',
+      result?.hover?.contents?.value?.includes(EXPECT.rustHelper.hover),
+      reply
+    );
+    // A successful server response omits its healthy receipt. An unavailable
+    // diagnostic report remains visible and must fail even on both surfaces.
+    run.check(
+      'cold hover has no diagnostic gaps or warnings',
+      result?.hover && !result.lsp && !warningsOf(reply).length,
+      reply
+    );
+  } finally {
+    run.check('cold Rust MCP session closes', await mcp.close());
+  }
+}
 
 export const localCases = [
   [
@@ -1288,52 +1341,51 @@ export const localCases = [
         spawnSync('rust-analyzer', ['--version'], { env: run.env }).status !== 0
       )
         return run.unverified('Rust operations', 'rust-analyzer not found');
+      const helper = {
+        path: 'rs/src/main.rs',
+        symbolName: 'helper',
+        line: EXPECT.rustHelper.definition,
+      };
+      const hoverInput = { queries: [{ ...helper, operation: 'hover' }] };
+      await coldRustHover(run, hoverInput);
+      // Keep the persistent-session comparison separate from the cold probe.
+      // Open the document before either surface can save a definition.
+      const report = await run.call('lspSearch', {
+        queries: [{ operation: 'diagnostic', path: helper.path }],
+      });
+      run.check(
+        'clean Rust diagnostics',
+        report.results?.[0]?.status === 'empty' &&
+          data(report)?.category === 'noDiagnostics' &&
+          !warningsOf(report).length,
+        report
+      );
+      const hover = await run.call('lspSearch', hoverInput);
+      run.check(
+        'hover',
+        data(hover)?.hover?.contents?.value?.includes(EXPECT.rustHelper.hover),
+        data(hover)
+      );
       const def = await run.call('lspSearch', {
-        queries: [
-          {
-            operation: 'definition',
-            path: 'rs/src/main.rs',
-            line: 6,
-            symbolName: 'helper',
-          },
-        ],
+        queries: [{ ...helper, operation: 'definition', line: 6 }],
       });
       const refs = await run.call('lspSearch', {
-        queries: [
-          {
-            operation: 'references',
-            path: 'rs/src/main.rs',
-            line: 1,
-            symbolName: 'helper',
-          },
-        ],
-      });
-      const hover = await run.call('lspSearch', {
-        queries: [
-          {
-            operation: 'hover',
-            path: 'rs/src/main.rs',
-            line: 1,
-            symbolName: 'helper',
-          },
-        ],
+        queries: [{ ...helper, operation: 'references' }],
       });
       run.check(
         'definition',
-        lspAt(def).includes(`main.rs:${EXPECT.rustHelper.definition}`),
-        lspAt(def)
+        text(at(def)) === text([`${helper.path}:${helper.line}`]),
+        at(def)
       );
       run.check(
         'references',
-        EXPECT.rustHelper.references.every(line =>
-          lspAt(refs).includes(`main.rs:${line}`)
-        ),
-        lspAt(refs)
-      );
-      run.check(
-        'hover',
-        text(data(hover)).includes(EXPECT.rustHelper.hover),
-        data(hover)
+        text(at(refs).sort()) ===
+          text(
+            EXPECT.rustHelper.references
+              .map(line => `${helper.path}:${line}`)
+              .sort()
+          ),
+        at(refs)
       );
     },
   ],

@@ -2,9 +2,8 @@
 // serves `tools/list`, `initialize`, `schema` and `<tool> --help` without
 // Node. Every schema view is a core Zod schema emitted once as JSON: `query`
 // is the row MCP lists, and each `--select operation=X` that operation's row.
-// An agent reads each row as its lean-protocols signature (`lean`), made here
-// from that JSON; the JSON, in lean-protocols' form too, stays for programs
-// (`schema --json`) and for MCP `tools/list`, which must be JSON Schema. Execution takes one canonical JSON envelope.
+// Build compact text from the actual MCP envelope. The programmatic query
+// view keeps core's standalone row export, including its own definition scope.
 import {
   AGENT_TEXT,
   MCP_INSTRUCTION_PARTS,
@@ -24,9 +23,9 @@ import {
 import {
   renderSignature,
   signatureLegend,
-  simplifyJsonSchema,
+  queryRow,
   type SignatureNotation,
-} from '@octocodeai/octocode-lean-protocols';
+} from './compact-schema.ts';
 import { toolPackage } from '../../src/contracts/tool-package.ts';
 import { outputFields } from './output-view.ts';
 
@@ -144,41 +143,11 @@ export function toolHelpSection(definition: Definition): string {
   return lines.join('\n');
 }
 
-/**
- * How a JSON view is written for an MCP host: lean-protocols' form, with the
- * limits and the refusal of unknown keys kept as keywords a client can check.
- */
-export const LEAN_JSON_OPTIONS = {
-  mode: 'preserve',
-} as const;
-
-const leanJson = (schema: Json): Json =>
-  simplifyJsonSchema(schema, LEAN_JSON_OPTIONS);
-
-/** How a row reads as a signature: one field per line, and a strict mark where no other key is taken. */
-export const SIGNATURE_OPTIONS = { multiline: true, showStrict: true } as const;
-
-/** A row's lean-protocols form: its signature, and the legend of just the notations it uses. */
-interface Lean {
-  signature: string;
-  legend: string;
-}
-
-/**
- * Every row's signature with the legend of just the notations it uses; the
- * notations of a row the several-tool output prints (`schema --view full`:
- * each tool's query or gated row) land in `used`, for the legend it states once.
- */
-function leanOf(schema: Json, used?: Set<SignatureNotation>): Lean {
-  const { declarations, body, notations } = renderSignature(
-    schema,
-    SIGNATURE_OPTIONS
-  );
+/** Store text once for CLI and MCP resources. Full catalogs share a legend. */
+function helpFor(schema: Json, used?: Set<SignatureNotation>) {
+  const { signature, notations } = renderSignature(schema);
   for (const notation of notations) used?.add(notation);
-  return {
-    signature: [...declarations, body].join('\n'),
-    legend: signatureLegend(notations),
-  };
+  return { signature, legend: signatureLegend(notations) };
 }
 
 /** One `schema` view: a description beside one emitted row schema. */
@@ -264,38 +233,30 @@ function rendered(definition: Definition, used: Set<SignatureNotation>) {
   const listed = toolPackage(name) === 'octocode-mcp';
   const cliDescription = forCli(definition.description);
   const mcpDescription = listed ? definition.description : cliDescription;
-  const inputSchema = leanJson(publishedInputSchema(definition));
-  const row = leanJson(publishedRowSchema(definition));
+  const inputSchema = publishedInputSchema(definition);
+  const row = publishedRowSchema(definition);
   // The input and row a host serves while the tools named by its keys
   // (sorted, joined with ",") are unlisted: no gated operation they run.
-  const gated = Object.fromEntries(
-    Object.entries(gatedViews(definition)).map(([key, gatedView]) => [
-      key,
-      {
-        inputSchema: leanJson(gatedView.inputSchema),
-        querySchema: leanJson(gatedView.querySchema),
-      },
-    ])
-  );
+  const gated = gatedViews(definition);
   const gatedViewsOf = Object.keys(gated).length ? { gatedViews: gated } : {};
   const selections = selectedRowSchemas(definition);
   return {
     // What an agent reads for each row below: the query row, each gated
     // row by its key, and each selection by its key.
     lean: {
-      query: leanOf(row, used),
+      query: helpFor(queryRow(inputSchema), used),
       ...(Object.keys(gated).length && {
         gated: Object.fromEntries(
           Object.entries(gated).map(([key, gatedView]) => [
             key,
-            leanOf(gatedView.querySchema, used),
+            helpFor(queryRow(gatedView.inputSchema), used),
           ])
         ),
       }),
       selections: Object.fromEntries(
         Object.entries(selections).map(([selected, schema]) => [
           selected,
-          leanOf(schema),
+          helpFor(schema),
         ])
       ),
     },

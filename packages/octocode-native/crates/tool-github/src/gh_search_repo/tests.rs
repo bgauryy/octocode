@@ -652,6 +652,6 @@ fn a_topic_repair_supplies_the_array_the_contract_requires() {
         .expect("repair");
     let topics: serde_json::Value = serde_json::from_str(value).expect("JSON");
     assert_eq!(topics, json!(["rust"]));
-    let input = json!({"queries":[{"filters":{"topics": topics}}]});
+    let input = json!({"queries":[{"operation":"search","filters":{"topics": topics}}]});
     assert!(octocode_runtime_base::contracts::validate("ghSearchRepo", input).is_ok());
 }

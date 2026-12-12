@@ -426,7 +426,9 @@ fn a_name_the_file_does_not_declare_is_refused() {
     // all as the absolute path it resolved to.
     assert!(!refusal.contains("/w/a.rs"), "{refusal}");
     assert!(
-        refusal.contains("line") && refusal.contains("localSearch"),
+        refusal.contains("line")
+            && refusal.contains("search the file")
+            && !refusal.contains("localSearch"),
         "{refusal}"
     );
 }

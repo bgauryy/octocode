@@ -131,7 +131,7 @@ pub(in super::super) fn attach_recovery_next(value: &mut Value, query: &LspSearc
 }
 
 /// The recovery of an anchor that resolves to nothing.
-pub(crate) const ANCHOR_HINT: &str = "Symbol anchor not found: find the exact name and line with localSearch (where it is spelled) or structureSearch (where it is declared), as the related calls do, then retry; do not guess another identity.";
+pub(crate) const ANCHOR_HINT: &str = "Symbol anchor not found. Check the exact spelling and declaration line before retrying. Do not guess another identity.";
 
 pub(in super::super) fn anchor_recovery(
     value: &mut Value,

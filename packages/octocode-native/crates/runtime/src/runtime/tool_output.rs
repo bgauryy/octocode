@@ -26,8 +26,7 @@ impl ToolOutputOf for ToolId {
             Self::GhStructure => &octocode_tool_github::gh_structure::Output,
             Self::GraphBuild | Self::GraphQuery => &octocode_tool_graph::ast_graph::Output,
             Self::SecurityCheck => &octocode_tool_packages::security_check::Output,
-            // Listings own no hooks; the code-shape operations' hooks are
-            // keyed by error codes listings never raise.
+            // Listings and syntax matches share invalidPattern. The hook reads the operation.
             Self::StructureSearch => &octocode_tool_ast::ast_search::Output,
             Self::GhSearchHistory => &octocode_tool_github::gh_search_history::Output,
             Self::ArtifactSearch => &octocode_tool_packages::artifact_search::Output,

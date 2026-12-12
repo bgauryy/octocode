@@ -4,7 +4,7 @@ Load when building, testing or pruning Rust, running a Rust dev tool, or pointin
 
 ## Cargo builds
 
-- Judge speed and memory only on `build` or `--profile profiling`; `build:dev` is opt-level 0.
+- Judge speed and memory only on `build` or `--profile profiling`; `build:dev` compiles our crates at opt-level 0, except the secret scanner (2).
 - Machine-specific linker or sccache settings: copy `packages/octocode-native/.cargo/config.local.example.toml` to `config.local.toml` (gitignored).
 - Build slots live in `os.tmpdir()/octocode-build-slots/`, shared by every session and isolated copy. `build:dev`, `build`, `test:rust`, `coverage:rust`, `test:dev`, `lint:rust` (and `check`), `lint:own`, `check:features`, `mutants`, `fuzz`, `miri` and `llvm-lines` each hold one for the whole run; a dead holder's slot is reclaimed, a nested wrapper reuses its slot, `OCTOCODE_BUILD_SLOTS` overrides the count.
 - JS/TS test scripts run through `<repo>/scripts/test-tmp.mjs`: `TMPDIR` (and Chromium's `MAC_CHROMIUM_TMPDIR`) point at `.octocode/tmp/t/<package>-<pid>/`, removed when the run ends; a checkout path too long for a unix socket under it is refused. `agents-communication` and `test:rust` keep their own roots (backlog items tagged `temp-data`).
@@ -19,6 +19,7 @@ Load when building, testing or pruning Rust, running a Rust dev tool, or pointin
 Versions and the dated nightly are pinned in `packages/octocode-native/dev-tools.json`; `dev rust:tools` prints the install command for anything missing or different and installs nothing. Package scripts run as `yarn workspace @octocodeai/octocode-native <script>`; `scripts/` in this section is `packages/octocode-native/scripts/`.
 
 - `test:rust`: one `cargo test --no-run` build, then libtest over every test binary (each under the `scripts/test-binaries.cjs` watchdog) and nextest over `PROCESS_TESTS` (`scripts/rust-tests.cjs`, which also holds the selections) at once. `scripts/test-watchdog.cjs` fails a test still running 10 minutes after libtest's slow-test line. A script test keeps `bacon.toml` and the `cargo dev-test` alias equal to the selections.
+- `test:dev --crate <name>`: builds and runs only that crate's tests, with the features of the full selection, so both share every other compiled crate. After an edit in a low crate it compiles that crate alone. `octocode-cli` carries the features, so its test target keeps a name of its own.
 - `shear` (unused dependencies, unlinked files; library crates set `doctest = false`, and a doctest fails it) and `deny` (`deny.toml`) run in `verify` and CI.
 - `coverage:rust [--html | --lcov --output-path lcov.info | --summary-only]`; delete `target/llvm-cov-target` afterwards.
 - `check:features` (cargo-hack) after changing `[features]` or `#[cfg(feature)]`.

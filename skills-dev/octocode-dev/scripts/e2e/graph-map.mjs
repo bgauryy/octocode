@@ -40,11 +40,14 @@ function graphCli(run) {
         maxBuffer: 2 ** 28,
       }
     );
+    let reply;
     try {
-      return JSON.parse(ran.stdout);
+      reply = JSON.parse(ran.stdout);
     } catch {
-      return { unparsed: (ran.stdout + ran.stderr).slice(0, 1500) };
+      reply = { unparsed: (ran.stdout + ran.stderr).slice(0, 1500) };
     }
+    run.checkOutput(tool, reply);
+    return reply;
   };
 }
 
@@ -102,6 +105,16 @@ export const graphMapCases = [
       const built = graph('graphBuild', { queries: [{ path: scope }] });
       if (!run.check('graphBuild builds the folder', !errorOf(built), built))
         return;
+      const stats = graph('graphQuery', {
+        queries: [{ operation: 'stats', path: scope, view: 'details' }],
+      });
+      const languages = first(stats)?.languages;
+      run.check(
+        'stats returns language counts from the built graph',
+        Array.isArray(languages) &&
+          languages.some(row => row.files > 0 && row.linking),
+        stats
+      );
       const at = (target, extra = {}) => ({
         path: scope,
         target: `${scope}/${target}`,
@@ -233,7 +246,8 @@ export const graphMapCases = [
           top.fanIn >= imported[most] &&
           top.fanOut === 0 &&
           (top.declarations ?? []).some(
-            d => d.name === 'core' && d.params === '(value)' && d.refs >= 2
+            d =>
+              d.symbolName === 'core' && d.params === '(value)' && d.refs >= 2
           ) &&
           !text(top).includes('return value + 1'),
         top

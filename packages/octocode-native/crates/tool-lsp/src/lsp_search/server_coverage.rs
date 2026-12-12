@@ -358,7 +358,7 @@ pub(super) fn capped_without_exact(
     octocode_runtime_base::response::paging::push_warnings(
         row,
         Some(format!(
-            "No listed symbol is named `{name}` exactly; the cap may have cut it: the related structureSearch lists the declarations of that name."
+            "No exact `{name}` listed. The cap may hide it. Check declarations for that name."
         )),
     );
     let mut lead = serde_json::json!({

@@ -2,7 +2,21 @@
 
 Octocode's GitHub, package and local code research tools, as an MCP server and a CLI in one package and one command. Run bare by an MCP client, `octocode-mcp` is the MCP server over stdio; `octocode-mcp <command>` runs a CLI command (a research tool, `schema`, `auth`, `config`, `install`, `skill` and more). Typed bare in a terminal, it prints help; `octocode-mcp mcp` starts the server by hand.
 
-The package requires Node.js 24.15 or later and runs the native Octocode binary for your platform. Run it with `npx -y @octocodeai/octocode-mcp`, or install it with `npm install -g @octocodeai/octocode-mcp` and drop `npx -y`. The installed command starts the platform binary through a Node launcher. Keep the MCP session open to reuse the process. Integrations can use `resolveInstalledNativeBin()` from `@octocodeai/octocode-mcp/native` to start an installed binary directly. Fall back to the launcher when it returns `undefined`.
+The npm launcher requires Node.js 24.15 or later. Run `npx -y @octocodeai/octocode-mcp` or install it with `npm install -g @octocodeai/octocode-mcp`. Both start the same Rust MCP server and CLI as the [standalone binary](https://github.com/bgauryy/octocode/tree/main/packages/octocode-native#install). That binary can also run directly without Node.
+
+## Use the Rust server from Node
+
+With `@octocodeai/octocode-mcp` installed in your project, the public `/native` export gives a stdio client the executable and arguments to launch.
+
+```js
+import { resolveNativeBin } from '@octocodeai/octocode-mcp/native';
+
+const native = await resolveNativeBin();
+if ('error' in native) throw new Error(native.error);
+const server = { command: native.bin, args: ['mcp'] };
+```
+
+Pass `server` to your MCP client's stdio transport. Keep the session open for subsequent calls. The resolver can download a missing platform package. For an installed-only lookup, `resolveInstalledNativeBin()` returns the path or `undefined`.
 
 ## Connect a client
 

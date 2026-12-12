@@ -369,7 +369,7 @@ pub(super) fn skipped_target_hint(
             meta.len() <= octocode_tools_shared::source_view::prepare::MAX_STREAM_SOURCE_BYTES
         });
         if readable {
-            format!("Nothing searched: the target file was skipped ({reasons}). Read it with localFetch.")
+            format!("Nothing searched: the target file was skipped ({reasons}). Inspect the file directly.")
         } else {
             format!(
                 "Nothing searched: the target file was skipped ({reasons}); it is past every local reader's size ceiling."

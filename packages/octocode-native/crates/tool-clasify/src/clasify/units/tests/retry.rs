@@ -200,14 +200,22 @@ fn spent_shared_retries_leave_transient_units_that_next_retry_asks_again_alone()
     assert_eq!(again["retryUnits"], json!(failed), "{first:#}");
     assert!(again["maxRequests"].as_u64() >= Some(1), "{first:#}");
     assert_eq!(again["content"], query["content"]);
+    let mut envelope = json!({"results":[{"index":0,"data":first}]});
+    octocode_runtime_base::response::workflow_lead::retain_guidance(
+        ToolId::Clasify,
+        &mut envelope,
+        &Value::Null,
+    );
+    let served = &envelope["results"][0]["data"];
+    assert_eq!(&served["next"]["retry"], retry);
     assert!(
-        first["hints"]
+        served["warnings"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|hint| hint
-                .as_str()
-                .is_some_and(|hint| hint.contains("next.retry asks only them"))),
+            .any(|hint| hint.as_str().is_some_and(|hint| hint
+                .contains("next.retry asks only them")
+                && hint.contains("billed"))),
         "{first:#}"
     );
 
@@ -348,7 +356,7 @@ fn unanswered_units_past_the_array_bound_take_more_retries() {
     assert_eq!(part("retry")["maxRequests"], 4, "{next:#}");
     assert_eq!(part("retry2")["retryUnits"], json!(["1", "2"]), "{next:#}");
     assert_eq!(part("retry2")["maxRequests"], 5, "{next:#}");
-    let hint = outcome.output["hints"][0].as_str().expect("hint");
+    let hint = outcome.output["warnings"][0].as_str().expect("warning");
     assert!(
         hint.contains("next.retry through next.retry2")
             && hint.contains(&format!("{RETRY_KEYS} units each"))
@@ -356,4 +364,59 @@ fn unanswered_units_past_the_array_bound_take_more_retries() {
         "{hint}"
     );
     assert_eq!(RETRY_KEYS, octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS);
+}
+
+#[test]
+fn collapsed_kinds_offer_the_failed_line_and_can_replay_it() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(0),
+        handle: provider.executor.handle().clone(),
+    };
+    let query = json!({
+        "operation":"evaluate","collapse":true,
+        "source":{"tool":"localFetch","query":{"path":"run.log"}},
+        "questions":{"keep":{"type":"noul","instructions":"Was the job successful?"}}
+    });
+    let run = |query: &Value, saved| {
+        let row = super::super::super::rows::parse_rows(std::slice::from_ref(query), None)
+            .pop()
+            .expect("one row");
+        let context = ExecutionContext {
+            cancellation: octocode_io::cancellation::Cancellation::new(),
+            deadline: Some(Instant::now() + Duration::from_secs(60)),
+            response_window: None,
+            github_credential: None,
+        };
+        let gate = reader.evaluator.gate();
+        match judge_kinds(
+            &reader.evaluator,
+            &Evaluations::default(),
+            &row,
+            "FAIL\nFAIL",
+            &reader,
+            &context,
+            &gate,
+            saved,
+        ) {
+            RowOutcome::Units(Ok(units)) => units.finish(),
+            _ => panic!("a collapsed source"),
+        }
+    };
+    let first = run(&query, true);
+    let retry = &first["next"]["retry"]["input"]["queries"][0];
+    assert_eq!(retry["retryUnits"], json!(["1"]), "{first:#}");
+    assert_eq!(retry["collapse"], true);
+    assert_eq!(first["coverage"]["error"], 1);
+    let fresh = run(&query, false);
+    assert!(fresh["next"].get("retry").is_none());
+    assert_eq!(
+        fresh["related"][0]["input"]["queries"][0]["collapse"], true,
+        "{fresh:#}"
+    );
+    provider.heal();
+    let answered = run(retry, true);
+    assert_eq!(answered["coverage"]["answered"], 1, "{answered:#}");
+    assert_eq!(answered["units"]["1"]["keep"]["noul"], 0.9);
+    assert!(answered["next"].get("retry").is_none());
 }

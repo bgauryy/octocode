@@ -639,8 +639,9 @@ pub(super) fn attach_continuations(
                 call,
             );
         }
-    } else if page.has_more() {
-        // The rest of the listing itself: reading it writes nothing more.
+    } else if page.has_more() && !page.entries.is_empty() {
+        // A resumed materialization writes files without listing any entries.
+        // Only an advancing listing can issue a positive rowOffset.
         let mut next_query = query_row(query, &[]);
         if query.materialize == Some(true)
             && let Some(row) = next_query.as_object_mut()

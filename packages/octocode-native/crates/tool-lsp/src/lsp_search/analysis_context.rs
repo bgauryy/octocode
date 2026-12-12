@@ -46,7 +46,7 @@ pub(super) fn annotate_diagnostics(
             row,
             octocode_runtime_base::response::paging::PartialReason::DocumentAnalysisErrors,
             &[format!(
-                "The language server reported {} in this document, which may hide uses beyond its lines: this result is not complete semantic coverage.",
+                "{} in this document may hide uses elsewhere. Coverage is incomplete.",
                 octocode_engine::text::counted(
                     errors.len(),
                     "error diagnostic",

@@ -344,7 +344,7 @@ pub(super) fn not_a_file(q: &LocalFetchQuery, kind: NotAFile) -> LocalFetchResul
         local_fetch_query::path(q).to_owned(),
         ErrorCode::NotAFile,
         format!(
-            "{} is a directory, not a file; list it with structureSearch, then read a file in it.",
+            "{} is a directory, not a file. Pass a file path inside it.",
             local_fetch_query::path(q)
         ),
     );
@@ -423,7 +423,7 @@ fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
         scope.outside_message(display)
     } else if failure.sparse_checkout {
         format!(
-            "Path does not exist: {display}. It lies in a sparse checkout, so it may exist outside the checked-out paths: re-clone with a path that covers it, or read it with ghGetFileContent."
+            "Path does not exist: {display}. This sparse checkout may omit it. Check the remote or include this path in the checkout."
         )
     } else if let Some(bare) = failure
         .corrected

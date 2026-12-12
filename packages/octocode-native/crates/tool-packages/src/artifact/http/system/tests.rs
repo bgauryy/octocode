@@ -75,6 +75,18 @@ async fn rate_limits_follow_retry_after() {
             .await
             .expect("the last answer is returned");
         assert_eq!(response.status, 429);
+        let delay = response
+            .headers
+            .iter()
+            .find(|(k, _)| k == "retry-after")
+            .unwrap()
+            .1
+            .parse::<u64>()
+            .unwrap();
+        match retry_after.parse::<u64>() {
+            Ok(seconds) => assert_eq!(delay, seconds),
+            Err(_) => assert!(delay > 120),
+        }
         assert!(started.elapsed() < Duration::from_secs(10), "{retry_after}");
         assert_eq!(
             server.received_requests().await.unwrap_or_default().len(),

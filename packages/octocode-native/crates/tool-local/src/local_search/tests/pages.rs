@@ -470,7 +470,7 @@ fn a_one_file_scan_past_its_held_bound_leads_to_a_read_of_that_file() {
             error
                 .hints
                 .iter()
-                .any(|hint| hint.contains("related[] localFetch call")),
+                .any(|hint| hint.contains("read the file in pages")),
             "{view}: {:?}",
             error.hints
         );

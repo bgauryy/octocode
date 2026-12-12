@@ -46,6 +46,39 @@ test('parity ignores cursors, timings and cache fields and names the paths that 
   ]);
 });
 
+test('LSP parity checks diagnostics, saved-answer warnings and source', () => {
+  const sourcePath = 'rs/src/main.rs';
+  const live = {
+    results: [
+      {
+        data: {
+          files: [
+            { path: sourcePath, matches: [`1:${linesOf(sourcePath)[0]}`] },
+          ],
+        },
+      },
+    ],
+  };
+  const pending = structuredClone(live);
+  pending.results[0].data.lsp = {
+    analysisContext: { diagnostics: 'unavailable' },
+  };
+  assert.match(
+    differences(normalized(pending), normalized(live))[0],
+    /^\.results\.0\.data\.lsp:/
+  );
+  const saved = structuredClone(live);
+  saved.results[0].data.warnings = [
+    'Answered from the definition saved for this unchanged workspace.',
+  ];
+  const stale = structuredClone(saved);
+  stale.results[0].data.files[0].matches = ['1:fn helper() {}'];
+  const compare = reply => differences(normalized(saved), normalized(reply));
+  assert.deepEqual(compare(structuredClone(saved)), []);
+  assert.match(compare(live)[0], /^\.results\.0\.data\.warnings:/);
+  assert.match(compare(stale)[0], /^\.results\.0\.data\.files\.0\.matches\.0:/);
+});
+
 test('selector values are read from enums and consts at any depth, and only for operation and view', () => {
   const schema = {
     properties: {
@@ -223,4 +256,28 @@ test('changed files are read from every history row shape', async () => {
     'crates/mbe/src/parser.rs',
     'docs/new.md',
   ]);
+});
+
+test('Core checks raw graph replies before transport normalization', async () => {
+  const run = new Run({});
+  await run.case('graph', 'wire', async () => {
+    for (const files of [1, '1']) {
+      run.checkOutput('graphQuery', {
+        results: [
+          {
+            index: 0,
+            data: {
+              graph: { id: 'snapshot' },
+              operation: 'stats',
+              languages: [{ language: 'js', files }],
+            },
+          },
+        ],
+      });
+    }
+  });
+  assert.deepEqual(
+    Object.values(run.cases[0].checks).map(check => check.ok),
+    [true, false]
+  );
 });

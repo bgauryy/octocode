@@ -21,9 +21,10 @@ async fn github(
         .await;
     let workspace = Workspace::new();
     let persistent = resumable.then(|| workspace.persistent_cli());
-    let mut command = persistent
-        .as_ref()
-        .map_or_else(|| workspace.cli(), |persistent| persistent.cli());
+    let mut command = match &persistent {
+        Some(persistent) => persistent.cli(),
+        None => workspace.cli(),
+    };
     command
         .env("GITHUB_API_URL", format!("{}/api/v3", server.uri()))
         .env("GITHUB_TOKEN", &workspace.token);
@@ -337,7 +338,8 @@ async fn interrupted_call_exits_130() -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = command.spawn().unwrap();
-    let started = std::time::Instant::now();
+    // No limit of its own: the first start of a new binary can take many
+    // seconds, and the runner ends a test that hangs.
     while !server
         .received_requests()
         .await
@@ -349,11 +351,6 @@ async fn interrupted_call_exits_130() -> Result<(), String> {
             return Err(format!(
                 "clasify exited before reaching the provider: {status}"
             ));
-        }
-        if started.elapsed() > std::time::Duration::from_secs(15) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("clasify did not reach the provider within 15 seconds".into());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

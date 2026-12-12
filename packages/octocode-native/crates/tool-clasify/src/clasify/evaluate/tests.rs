@@ -174,3 +174,33 @@ fn a_row_measures_its_request_once() {
         .len();
     assert_eq!(sent, 1);
 }
+
+#[test]
+fn a_cap_reached_after_the_first_round_names_the_actual_confirmation() {
+    let query = serde_json::json!({
+        "operation":"evaluate","content":"x","maxRequests":1,
+        "questions":{"q":{"type":"noul","instructions":"Is it?"}}
+    });
+    let row = super::super::rows::parse_rows(&[query], None)
+        .pop()
+        .expect("row");
+    for saved in [false, true] {
+        let mut error = ClassificationError::new(
+            ErrorCode::ClassificationOverBudget,
+            "Limit reached.",
+            "Narrow the source.",
+        );
+        offer_ceiling(&row, &mut error, 3, saved);
+        let out = super::super::reply::failed(&row, &error, None, saved);
+        let hint = out["hints"][0].as_str().expect("recovery");
+        assert_eq!(hint.contains("next.confirm"), saved, "{out}");
+        assert_eq!(hint.contains("related"), !saved, "{out}");
+        assert!(hint.contains("billed"));
+        let call = if saved {
+            &out["next"]["confirm"]
+        } else {
+            &out["related"][0]
+        };
+        assert_eq!(call["input"]["queries"][0]["maxRequests"], 3);
+    }
+}

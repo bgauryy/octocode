@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { isDeepStrictEqual } from 'node:util';
+import { directToolOutputSchema } from '@octocodeai/config/schema';
 import { walk } from '../walk.mjs';
 import { ROOT } from '../lib/workspaces.mjs';
 
@@ -259,6 +261,16 @@ export class Run {
     return { reply, status: ran.status };
   }
 
+  /** Replay native JSON through Core before normalizing CLI/MCP differences. */
+  checkOutput(tool, reply) {
+    const parsed = directToolOutputSchema(tool).safeParse(reply);
+    this.check(
+      `Core accepts the serialized ${tool} reply unchanged`,
+      parsed.success && isDeepStrictEqual(parsed.data, reply),
+      parsed.success ? 'Core rewrote the reply' : parsed.error.issues
+    );
+  }
+
   /** One call on MCP and on the CLI; the MCP reply, parsed. A parity difference fails the case. */
   async call(tool, input, { cli = true, label } = {}) {
     this.record(tool, input);
@@ -277,6 +289,12 @@ export class Run {
     } catch {
       reply = { unparsed: text.slice(0, 2000) };
     }
+    // Protocol errors are outside the tool output contract.
+    if (
+      message.result &&
+      (!message.result.isError || Array.isArray(reply?.results))
+    )
+      this.checkOutput(tool, reply);
     const entry = {
       label,
       tool,

@@ -83,6 +83,7 @@ pub(super) fn evaluate_row(
                         dispatcher,
                         context,
                         gate,
+                        can_resume,
                     ),
                     Err(error) => rejected(error, None),
                 };
@@ -142,30 +143,19 @@ pub(super) fn evaluate_row(
 
 /// A row its `maxRequests` stopped after its first round (a refusal's retry
 /// or split the cap does not hold) offers the same row at the whole plan's
-/// `ceiling`, `next.confirm`, billed.
+/// `ceiling` as a billed confirmation.
 fn offer_ceiling(row: &Row, error: &mut ClassificationError, ceiling: u64, can_resume: bool) {
     if error.code != ErrorCode::ClassificationOverBudget
         || row.max_requests.is_none_or(|max| ceiling <= max)
     {
         return;
     }
-    let Some(query) = super::reply::priced_query(row, Some(ceiling)) else {
+    let Some((call, channel)) = super::reply::confirmation(row, ceiling, can_resume) else {
         return;
     };
-    let call = if can_resume {
-        octocode_runtime_base::response::result::Continuation::continued(
-            octocode_runtime_base::id::ToolId::Clasify,
-            query,
-        )
-    } else {
-        octocode_runtime_base::response::result::Continuation::related(
-            octocode_runtime_base::id::ToolId::Clasify,
-            query,
-        )
-    };
-    error.leads.push(("confirm".into(), call.build()));
+    error.leads.push(("confirm".into(), call));
     error.hints = vec![format!(
-        "next.confirm runs the same row with maxRequests at its ceiling, {ceiling}: the requests a refusal adds (billed)."
+        "{channel} reruns the row with maxRequests raised to {ceiling} (billed)."
     )];
 }
 

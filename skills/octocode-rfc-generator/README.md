@@ -23,7 +23,7 @@ With no option to propose yet, use `octocode-brainstorming` (web evidence) or `o
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-rfc-generator --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-rfc-generator --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

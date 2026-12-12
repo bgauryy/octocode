@@ -3,7 +3,7 @@
 //! Zod contract MCP uses). Only runtime availability is joined here: the
 //! catalog lists enabled tools, and per-tool views carry `availability` and
 //! `run`. An agent reads each view as text, every schema in it as the
-//! lean-protocols signature the presentation stores ([`text`]); `--json`
+//! compact signature the presentation stores ([`text`]); `--json`
 //! prints the machine form these functions build.
 mod grammar;
 mod output;
@@ -546,7 +546,7 @@ fn admitted(row: &Value, field: &str) -> Option<Vec<String>> {
 }
 
 /// The row a query view serves, as JSON for programs and as the
-/// lean-protocols form an agent reads (`signature`, `legend`).
+/// compact form an agent reads (`signature`, `legend`).
 pub(super) struct QueryRow<'a> {
     pub schema: &'a Value,
     pub lean: &'a Value,

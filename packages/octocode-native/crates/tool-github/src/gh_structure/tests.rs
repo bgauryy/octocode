@@ -39,6 +39,7 @@ async fn materialize_never_writes_a_provider_path_outside_its_root() {
         assert!(writer.write(&entry, read()).await.expect("write"));
     }
     assert!(!outside.exists());
+    assert!(!writer.skips.retryable, "invalid paths cannot be retried");
     assert_eq!(writer.written, 1);
     assert_eq!(
         std::fs::read(root.join("ok/kept.txt")).expect("kept"),
@@ -64,8 +65,7 @@ fn materialize_skips_name_each_path_once_and_warn_with_counts() {
             ("b.dat".into(), "binary".into()),
             ("c".into(), "unsupported entry".into()),
         ],
-        binary: Vec::new(),
-        withheld: Vec::new(),
+        ..MaterializeSkips::default()
     };
     let warnings = skips.warnings();
     assert_eq!(warnings.len(), 2, "{warnings:?}");

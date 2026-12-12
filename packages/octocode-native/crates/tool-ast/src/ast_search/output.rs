@@ -6,9 +6,16 @@ use serde_json::Value;
 
 pub struct Output;
 impl ToolOutput for Output {
-    fn error_hint(&self, code: ErrorCode, _query: &Value) -> Option<&'static str> {
+    fn error_hint(&self, code: ErrorCode, query: &Value) -> Option<&'static str> {
         Some(match code {
-            ErrorCode::InvalidPattern => octocode_tools_shared::ast_rule::INVALID_PATTERN_HINT,
+            ErrorCode::InvalidPattern if query["operation"] == "match" => {
+                octocode_tools_shared::ast_rule::INVALID_PATTERN_HINT
+            }
+            ErrorCode::InvalidPattern
+                if query["operation"] == "files" && query.get("nameRegex").is_some() =>
+            {
+                "Use a valid nameRegex for the entry name. Put path globs in include."
+            }
             // The typed error and terminalLimit (plus a findText lead
             // when a literal was searched) are the whole answer.
             ErrorCode::FileTooLarge => octocode_runtime_base::response::output::NO_HINT,
@@ -16,12 +23,12 @@ impl ToolOutput for Output {
                 "Set parser to the grammar of the source files (e.g. \"typescript\", \"rust\")."
             }
             ErrorCode::LanguageUnsupported => {
-                "Use localFetch to read the file or localSearch to search its text. Set parser only when the source is written in a supported grammar."
+                "Search the text directly. Set parser only for a supported grammar."
             }
             // The message names the file's own grammar and both repairs.
             ErrorCode::LanguageMismatch => octocode_runtime_base::response::output::NO_HINT,
             ErrorCode::SymbolsUnsupported => {
-                "Use localFetch view:symbols for document headings/keys or localSearch for text. Set parser or parserGlobs only for source written in a supported grammar."
+                "Check document headings or keys directly. Set parser or parserGlobs only for a supported grammar."
             }
             ErrorCode::LanguageDirectoryRequired => {
                 "For a single file, use parser instead of parserGlobs."

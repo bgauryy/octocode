@@ -87,6 +87,14 @@ test('mcp tests run in stage 2 right after config tests', () => {
   ]);
 });
 
+test('graph package tests use the build from the first stage', () => {
+  assert.equal(stageOf('graph tests'), 1);
+  assert.deepEqual(gates.find(gate => gate.name === 'graph tests').run, [
+    'yarn',
+    ['workspace', '@octocodeai/octocode-graph', 'test:run'],
+  ]);
+});
+
 test('contract regeneration is one locked run that typechecks core before anything else', async () => {
   const { STEPS } = await import('./contracts-regen.mjs');
   assert.equal(STEPS[0][0], 'core typecheck');

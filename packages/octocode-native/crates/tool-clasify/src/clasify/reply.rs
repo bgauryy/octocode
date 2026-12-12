@@ -239,7 +239,29 @@ pub(super) fn past_ceiling(calls: u64, ceiling: u64) -> Option<String> {
     ))
 }
 
-/// A row refused before anything was sent: its first round is past what
+/// Keep the confirmation channel and its description together. A walk
+/// already accounts for earlier pages, so its cap must include them.
+pub(super) fn confirmation(
+    row: &Row,
+    ceiling: u64,
+    can_resume: bool,
+) -> Option<(Value, &'static str)> {
+    use octocode_runtime_base::response::result::Continuation;
+    let query = priced_query(row, Some(ceiling.saturating_add(row.walk_requests)))?;
+    Some(if can_resume {
+        (
+            Continuation::continued(ToolId::Clasify, query).build(),
+            "next.confirm",
+        )
+    } else {
+        (
+            Continuation::related(ToolId::Clasify, query).build(),
+            "The related call",
+        )
+    })
+}
+
+/// A row refused before the first round: its plan is past what
 /// bounds it ([`Limit`]). It states the price and offers the same row with
 /// `maxRequests` raised to the ceiling, its transient retries included
 /// (`next.confirm`, billed).
@@ -252,8 +274,8 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     };
     let retries = match over.room {
         0 => String::new(),
-        1 => " and the 1 transient retry it shares".to_owned(),
-        room => format!(" and the {room} transient retries it shares"),
+        1 => " including 1 shared transient retry".to_owned(),
+        room => format!(" including {room} shared transient retries"),
     };
     let bound = match over.limit {
         Limit::Max(max) if row.walk_requests > 0 => format!(
@@ -272,7 +294,7 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     };
     let error = if over.spent == 0 {
         format!(
-            "{what} would send {} provider {requests}, at most {ceiling} (requestsCeiling) with every re-ask, split and transient retry it can add; {bound}, so nothing was sent.",
+            "{what} would send {} provider {requests}, at most {ceiling} with retries and splits. {bound}, so no evidence was sent.",
             over.price.planned,
         )
     } else {
@@ -290,7 +312,7 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     };
     let error = match over.whole_windows {
         Some(window) => format!(
-            "{error} No request of this model was taken here yet, so each is priced at its whole window ({window} input tokens)."
+            "{error} The prompt size is unknown, so each request is priced at its whole window ({window} input tokens)."
         ),
         None => error,
     };
@@ -315,27 +337,16 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     }
     usage.extend(price_fields(over.price, over.price.tokens));
     failure["usage"] = Value::Object(usage);
-    octocode_runtime_base::response::result::add_hints(
-        &mut failure,
-        vec![format!(
-            "next.confirm runs the same row with maxRequests at its ceiling, {ceiling}: those requests{retries} (billed); or narrow the source: fewer files, hits or resources."
-        )],
-    );
-    if let Some(mut query) = row.query.as_object().cloned() {
-        // The walk's requests already sent count against `maxRequests`.
-        query.insert(
-            "maxRequests".into(),
-            json!(ceiling.saturating_add(row.walk_requests)),
+    if let Some((call, channel)) = confirmation(row, ceiling, can_resume) {
+        octocode_runtime_base::response::result::add_hints(
+            &mut failure,
+            vec![format!(
+                "{channel} reruns the row at its ceiling{retries} (billed). To reduce the cost, narrow the source."
+            )],
         );
-        let query = Value::Object(query);
-        let call = if can_resume {
-            octocode_runtime_base::response::result::Continuation::continued(ToolId::Clasify, query)
-        } else {
-            octocode_runtime_base::response::result::Continuation::related(ToolId::Clasify, query)
-        };
         octocode_runtime_base::response::result::attach_calls(
             &mut failure,
-            json!({"confirm": call.build()}),
+            json!({"confirm": call}),
         );
     }
     failure

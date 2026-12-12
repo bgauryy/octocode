@@ -19,9 +19,10 @@ use std::ops::Range;
 /// next. A request size, never a limit on what is read.
 const FIRST_READ_BYTES: usize = 1 << 20;
 
-/// What a shown log leaves out, stated once on each row that shows one.
+/// The output requires runId, but the log endpoint takes only jobId.
+/// Qualify that echoed input on every window alongside the display rule.
 pub(super) const VIEW_NOTE: &str =
-    "Logs leave out ANSI escapes and the timestamp GitHub starts each line with.";
+    "Fetched by jobId. Supplied runId unverified. Timestamps and ANSI escapes omitted.";
 
 /// The line GitHub marks a step's failure with.
 const ERROR_MARK: &str = "##[error]";

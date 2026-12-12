@@ -868,4 +868,5 @@ module.exports = {
   sameVersion,
   sanitizeUrl,
   verifyBinaryVersion,
+  verifyIntegrity,
 };

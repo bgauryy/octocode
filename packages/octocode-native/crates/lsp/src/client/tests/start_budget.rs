@@ -97,7 +97,10 @@ fn initialize_fails_at_the_base_when_the_server_shows_nothing() {
             .await
             .expect("join")
             .expect_err("an idle server fails");
-        assert_eq!(error.kind(), &octocode_engine::error::ErrorKind::Timeout);
+        assert_eq!(
+            error.kind(),
+            &octocode_engine::error::ErrorKind::IdleTimeout
+        );
         assert_eq!(clock.elapsed(started), base());
     });
 }

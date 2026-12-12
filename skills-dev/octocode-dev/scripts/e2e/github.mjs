@@ -4,6 +4,7 @@ import { tapedCommand, tapedFetch } from '../providers/tape.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
+import { providerPageCases } from './provider-pages.mjs';
 import { GUTTER, listingEntries, rowLine, unnumbered } from './fixtures.mjs';
 
 const OWNER = 'BurntSushi';
@@ -136,7 +137,24 @@ export function issueRow(row) {
   };
 }
 
+/** A positive walk must actually use opaque cursors and end in evidence. */
+function checkWalk(run, tool, pages) {
+  const steps = pages.slice(0, -1).map(page => page.next);
+  const cursors = steps.map(step => step?.input?.cursor);
+  run.check(
+    `${tool} follows distinct cursors to a final evidence page`,
+    steps.length > 0 &&
+      steps.every(step => step?.tool === tool) &&
+      cursors.every(cursor => typeof cursor === 'string' && cursor.length) &&
+      new Set(cursors).size === steps.length &&
+      pages.every(page => !errorOf(page) && !data(page).partialReasons) &&
+      !pages.at(-1).next,
+    { pages: pages.length, distinct: new Set(cursors).size }
+  );
+}
+
 export const githubCases = [
+  ...providerPageCases,
   [
     'ghSearchRepo',
     'get, search, list',
@@ -188,6 +206,56 @@ export const githubCases = [
     },
   ],
   [
+    'ghSearchRepo',
+    'small search pages and a missing owner in a mixed batch',
+    async run => {
+      const truth = ghApi(`repos/${OWNER}/${REPO}`);
+      // Keep the provider page size from the ordinary search. Only the
+      // response budget splits that page, so the same recording suffices.
+      const input = {
+        queries: [
+          { operation: 'search', owner: OWNER, keywords: [REPO], limit: 3 },
+        ],
+        responseChars: 320,
+      };
+      const pages = await run.pages('ghSearchRepo', input, { max: 10 });
+      checkWalk(run, 'ghSearchRepo', pages);
+      const found = pages.flatMap(page => reposOf(page, OWNER));
+      const total = data(pages[0]).pagination?.total;
+      const names = found.map(row => row.repo);
+      run.check(
+        'all reported repositories appear once under the requested owner',
+        names.length === total &&
+          new Set(names).size === total &&
+          found.every(row => row.owner === OWNER && row.repo) &&
+          found.some(
+            row => row.repo === REPO && row.description === truth.description
+          ),
+        { total, names }
+      );
+      run.walkCli('ghSearchRepo', input);
+      const mixed = await run.call('ghSearchRepo', {
+        queries: [
+          repo({ operation: 'get' }),
+          { operation: 'search', repo: REPO },
+        ],
+      });
+      const [good, bad] = mixed.results ?? [];
+      run.check(
+        'a repo without owner fails only its own row and names the missing scope',
+        good?.index === 0 &&
+          reposOf(mixed, OWNER)[0]?.description === truth.description &&
+          bad?.index === 1 &&
+          bad.status === 'error' &&
+          bad.data?.errorCode === 'invalidInput' &&
+          /owner/.test(bad.data.error) &&
+          !bad.data.next &&
+          !mixed.next,
+        mixed
+      );
+    },
+  ],
+  [
     'ghStructure',
     'tree, refs, languages',
     async run => {
@@ -222,6 +290,68 @@ export const githubCases = [
         languages.every(name => text(data(lang)).includes(name)),
         { want: languages }
       );
+    },
+  ],
+  [
+    'ghStructure',
+    'pinned pages and a relative glob repair',
+    async run => {
+      const commit = ghApi(`repos/${OWNER}/${REPO}/commits/${TAG}`).sha;
+      const expected = ghApi(
+        `repos/${OWNER}/${REPO}/contents/crates?ref=${TAG}`
+      )
+        .map(entry => entry.path + (entry.type === 'dir' ? '/' : ''))
+        .sort();
+      const tree = repo({
+        operation: 'tree',
+        path: 'crates',
+        ref: TAG,
+        maxDepth: 1,
+      });
+      const input = { queries: [{ ...tree, limit: 3 }] };
+      const pages = await run.pages('ghStructure', input, {
+        max: expected.length,
+      });
+      checkWalk(run, 'ghStructure', pages);
+      const paths = pages.flatMap(page =>
+        listingEntries(data(page)).map(entry => entry.path)
+      );
+      run.check(
+        'every page stays on the tag commit and the walk equals its full directory',
+        pages.every(page => data(page).commitSha === commit) &&
+          text(paths.toSorted()) === text(expected),
+        { paths, expected, commit }
+      );
+      run.walkCli('ghStructure', input);
+      const empty = await run.call('ghStructure', {
+        queries: [{ ...tree, include: ['crates/core/'] }],
+      });
+      const repair = data(empty).related?.find(
+        call => call.tool === 'ghStructure'
+      );
+      const corrected = repair?.input?.queries?.[0];
+      run.check(
+        'a repeated root yields an empty listing and a pinned relative glob',
+        empty.results?.[0]?.status === 'empty' &&
+          data(empty).files?.length === 0 &&
+          !empty.next &&
+          corrected?.ref === commit &&
+          corrected.path === tree.path &&
+          text(corrected.include) === text(['core/']) &&
+          !corrected.materialize,
+        empty
+      );
+      if (repair) {
+        const fixed = await run.call(repair.tool, repair.input);
+        run.check(
+          'the advertised repair returns only the requested directory',
+          data(fixed).commitSha === commit &&
+            !fixed.next &&
+            text(listingEntries(data(fixed)).map(entry => entry.path)) ===
+              text(['crates/core/']),
+          fixed
+        );
+      }
     },
   ],
   [
@@ -347,8 +477,26 @@ export const githubCases = [
     'hits hold the keyword; pages',
     async run => {
       const input = { queries: [repo({ keywords: ['fn main'], limit: 2 })] };
-      const reply = await run.call('ghSearchCode', input);
-      const matches = (data(reply).files ?? []).flatMap(file =>
+      const pages = await run.pages('ghSearchCode', input);
+      checkWalk(run, 'ghSearchCode', pages);
+      const commits = pages.map(page => data(page).commitSha);
+      run.check(
+        'all search pages name the same resolved commit',
+        /^[a-f0-9]{40}$/.test(commits[0]) && new Set(commits).size === 1,
+        commits
+      );
+      const files = pages.flatMap(page => data(page).files ?? []);
+      const paths = files.flatMap(file => [file.path, ...(file.alsoAt ?? [])]);
+      const reported = data(pages[0]).reportedFiles;
+      run.check(
+        'this small search returns every reported file exactly once over MCP',
+        reported > 0 &&
+          paths.length === reported &&
+          new Set(paths).size === reported &&
+          paths.every(Boolean),
+        { reported, paths }
+      );
+      const matches = files.flatMap(file =>
         (file.matches ?? []).map(match => match.value ?? match)
       );
       run.check(
@@ -359,10 +507,36 @@ export const githubCases = [
       );
       run.check(
         'hits name the commit they were read at',
-        /[0-9a-f]{40}/.test(text(reply)),
-        Object.keys(data(reply))
+        pages.every(page => /[0-9a-f]{40}/.test(text(page))),
+        pages.map(page => Object.keys(data(page)))
       );
       run.walkCli('ghSearchCode', input);
+      const excluded = await run.call('ghSearchCode', {
+        queries: [{ ...input.queries[0], exclude: ['**'] }],
+      });
+      run.check(
+        'excluding all paths explains the missing hits and ends without a retry',
+        excluded.results?.[0]?.status === 'empty' &&
+          data(excluded).files?.length === 0 &&
+          data(excluded).reportedFiles === reported &&
+          /exclude/.test(text(data(excluded).warnings)) &&
+          !data(excluded).partialReasons &&
+          !data(excluded).next &&
+          !excluded.next,
+        excluded
+      );
+      const invalid = await run.call('ghSearchCode', {
+        queries: [{ owner: OWNER, ref: TAG, keywords: ['fn main'] }],
+      });
+      run.check(
+        'an owner-wide search cannot claim to resolve a single ref',
+        data(invalid).errorCode === 'invalidInput' &&
+          /ref/.test(errorOf(invalid)) &&
+          /repo/.test(errorOf(invalid)) &&
+          !invalid.next &&
+          !data(invalid).next,
+        invalid
+      );
     },
   ],
   [
@@ -541,7 +715,7 @@ export const githubCases = [
         text(data(details)).length > text(data(resolve)).length,
         Object.keys(data(details))
       );
-      const search = await run.call('artifactSearch', {
+      const searchInput = {
         queries: [
           {
             operation: 'search',
@@ -551,7 +725,8 @@ export const githubCases = [
             view: 'summary',
           },
         ],
-      });
+      };
+      const search = await run.call('artifactSearch', searchInput);
       // A summary hit is an ArtifactLine ("<name>[@<version>] …") or, when
       // a value spells no token, the row object naming its package.
       const hits = data(search)?.artifacts ?? [];
@@ -565,6 +740,46 @@ export const githubCases = [
               : typeof hit?.packageName === 'string'
           ),
         data(search)
+      );
+      // Rebuild the recorded provider page, never claim the registry ended.
+      // One hit per reply is the worst case with this fixture.
+      const split = [];
+      const seen = new Set();
+      let next = { ...searchInput, responseChars: 420 };
+      for (
+        let page = 0;
+        page < hits.length && next && split.length < hits.length;
+        page++
+      ) {
+        const reply = await run.call('artifactSearch', next, {
+          cli: page === 0,
+        });
+        const chunk = data(reply)?.artifacts ?? [];
+        if (errorOf(reply) || !chunk.length) break;
+        split.push(...chunk);
+        next = reply.next?.input;
+        if (next) {
+          if (
+            reply.next.tool !== 'artifactSearch' ||
+            typeof next.cursor !== 'string' ||
+            seen.has(next.cursor)
+          ) {
+            run.check(
+              'artifact page returns a fresh cursor for the same tool',
+              false,
+              reply.next
+            );
+            break;
+          }
+          seen.add(next.cursor);
+        }
+      }
+      run.check(
+        'smaller artifact pages preserve the ordered first result set and its remaining scope',
+        seen.size > 1 &&
+          text(split) === text(hits) &&
+          Boolean(next) === Boolean(search.next),
+        { split, hits, hasMore: Boolean(next) }
       );
     },
   ],
@@ -604,7 +819,7 @@ export const githubCases = [
           ),
         { osv: ids.map(names => names[0]) }
       );
-      const details = await run.call('securityCheck', {
+      const detailPages = await run.pages('securityCheck', {
         queries: [
           {
             operation: 'package',
@@ -614,11 +829,26 @@ export const githubCases = [
             view: 'details',
           },
         ],
+        responseChars: 8000,
       });
+      const details = detailPages[0];
       run.check(
         'view details holds the whole records',
         text(data(details)).length > text(data(pkg)).length,
         Object.keys(data(details))
+      );
+      // An advisory can straddle pages. Check the union of identifiers and
+      // the independent evidence at the end, not the count of fragments.
+      const records = detailPages.map(page => data(page));
+      const reported = text(records.flatMap(row => row?.advisories ?? []));
+      run.check(
+        'the security details walk reaches the scorecard and retains every OSV advisory',
+        detailPages.length > 1 &&
+          detailPages.every(page => !errorOf(page)) &&
+          !detailPages.at(-1).next &&
+          ids.every(names => names.some(name => reported.includes(name))) &&
+          Boolean(records.at(-1)?.scorecard),
+        { pages: detailPages.length, tail: Object.keys(records.at(-1) ?? {}) }
       );
       const url = await run.call('securityCheck', {
         queries: [{ operation: 'url', url: 'pkg:npm/lodash@4.17.20' }],

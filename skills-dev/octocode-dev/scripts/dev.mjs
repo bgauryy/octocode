@@ -76,9 +76,10 @@ const TASKS = {
     ],
   ],
   'build:publish': [
-    'Resolution check, all-platform native build, MCP publish build',
+    'Resolution and published core checks, all-platform native build, MCP publish build',
     [
       script('prepublish.mjs'),
+      yarn('workspace', '@octocodeai/config', 'check:core-contract-sync:published'),
       yarn('workspace', '@octocodeai/octocode-native', 'build:all'),
       yarn('workspace', '@octocodeai/octocode-mcp', 'build'),
     ],
@@ -175,7 +176,7 @@ const TASKS = {
   ],
   // The whole release gate set as a dependency graph with one summary table (gates.mjs).
   gates: [
-    'Release gate set in one run: build:dev beside the sibling core tests and typecheck, then deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, mcp tests, docs:verify and skills:check side by side, then check beside the local e2e tier on that build, then test:rust alone; one summary table, exit 1 on any failure',
+    'Release gate set in one run: build:dev beside the sibling core tests and typecheck, then deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, mcp tests, graph tests, docs:verify and skills:check side by side, then check beside the local e2e tier on that build, then test:rust alone; one summary table, exit 1 on any failure',
     [script('gates.mjs')],
   ],
   'lint:rust': [

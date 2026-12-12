@@ -141,7 +141,7 @@ fn flag_other_projects(
         .collect::<Vec<_>>()
         .join(", ");
     let note = format!(
-        "{} file(s) the answer leaves out spell this name in code, in projects the server did not load: {listed}. The related text searches read them; anchor lspSearch at a use there to ask that project's server.",
+        "{} file(s) the answer leaves out spell this name in code, in projects the server did not load: {listed}. Anchor lspSearch at a use there to ask that project's server.",
         others.values().map(Vec::len).sum::<usize>()
     );
     super::super::failure::flag_partial(row, query, UNANSWERED_REASON, Some(&note), scope);

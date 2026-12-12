@@ -60,7 +60,7 @@ fn timed_out_request_sends_cancel_and_keeps_the_connection() {
             .request("textDocument/references", Value::Null, 50)
             .await
             .expect_err("server never answers in time");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert!(error.reason.contains("timed out"));
         assert!(
             connection.is_alive(),
@@ -131,7 +131,7 @@ fn second_consecutive_timeout_retires_the_connection() {
                 .request("textDocument/definition", Value::Null, 50)
                 .await
                 .expect_err("server never answers");
-            assert_eq!(error.kind(), &ErrorKind::Timeout);
+            assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         }
         assert!(
             !connection.is_alive(),

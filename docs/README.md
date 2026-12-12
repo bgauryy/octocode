@@ -29,7 +29,6 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 | Load a standalone context-engineering cheat sheet and thinking prompt for KV caching, MCP/skills, memory, topologies, safety, and evals | [Agentic systems cheat sheet](OCTOCODE_AGENTIC_CHEAT_SHEET.md) |
 | Coordinate local coding-agent sessions with durable mail, shared docs, records, and path leases | [Agents communication](../packages/octocode-agents-communication/README.md) |
 | Inspect live DOM, network/HAR traffic, console errors, and coverage in Chrome | [Browser tools](../packages/octocode-browser-tools/README.md) |
-| Shrink Zod 4 tool schemas for agents and validate every call against the original schema | [Lean protocols](../packages/octocode-lean-protocols/README.md) |
 | Install reusable research, orchestration, workflow, review, and debugging skills | [Agent skills](../skills/README.md) |
 
 ## Storage, security, and privacy
@@ -43,4 +42,4 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 
 - **Language support:** [Supported grammars and features](../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) · [Language server setup](OCTOCODE_CLI.md#language-servers)
 - **Editor and agent plugins:** [VS Code extension](../packages/octocode-vscode/README.md) · [Claude Code plugin](../packages/octocode-claude-plugin/README.md) · [Codex plugin](../packages/octocode-codex-plugin/README.md)
-- **Evaluations:** [Benchmark suite and scorecards](../packages/octocode-benchmark/README.md)
+- **Evaluations:** [v20 vs v19 and GitHub CLI](v19-v20-tool-efficiency.md) · [One-page PDF](octocode-v19-v20.pdf) · [Source tables](benchmark-sources.md) · [Benchmark suite and scorecards](../packages/octocode-benchmark/README.md)

@@ -93,7 +93,11 @@ fn unresolved_anchors_lead_to_localsearch_and_structuresearch_for_the_line() {
         }
         let hint = row["hints"].to_string();
         assert!(
-            hint.contains("localSearch") && hint.contains("structureSearch"),
+            hint.contains("exact spelling")
+                && hint.contains("line")
+                && !hint.contains("related")
+                && !hint.contains("localSearch")
+                && !hint.contains("structureSearch"),
             "{row}"
         );
     }

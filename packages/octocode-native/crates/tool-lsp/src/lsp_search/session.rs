@@ -43,7 +43,7 @@ pub(super) fn discover_server(
                 .map(|extension| format!(".{}", extension.to_string_lossy()))
                 .unwrap_or_else(|| "this".to_owned());
             format!(
-                "No language server configured for {extension} files. Add a server in ~/.octocode/lsp-servers.json; use localSearch or localFetch meanwhile."
+                "No language server configured for {extension} files. Configure ~/.octocode/lsp-servers.json or inspect the source directly."
             )
         };
         return Err(fail(ErrorCode::ServerUnavailable, &message));
@@ -117,7 +117,7 @@ pub(super) fn resolve_workspace(
             };
             // No file was given: no inferred root of one is stated.
             let note = (!root_only).then(|| format!(
-                "The project root inferred for this file ({inferred}) is outside the allowed roots, so the language server runs at {} instead; pass an authorized workspaceRoot to choose another.",
+                "Inferred root {inferred} is outside the allowed roots. Server runs at {}. Override with an authorized workspaceRoot.",
                 paths.redact(&allowed)
             ));
             Ok((allowed, note))

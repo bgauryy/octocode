@@ -11,7 +11,7 @@ octo() { node packages/octocode-mcp/dist/index.js "$@"; }
 | Step | What it proves | Time |
 |---|---|---|
 | [1. Set up](#1-set-up) | The tree builds with the local core | 5 min |
-| [2. Gates](#2-gates) | Build, lint, types, contract, docs, all Rust tests, local end-to-end | 10 min |
+| [2. Gates](#2-gates) | Build, lint, types, contract, docs, all Rust tests, local end-to-end | 13 min |
 | [3. End to end](#3-end-to-end-on-every-tool) | Every tool, on the CLI and MCP, against the source | 5 min |
 | [4. GitHub search](#4-github-search-by-hand) | AND, OR and NOT answer what GitHub answers | 5 min |
 | [5. Input spellings](#5-input-spellings) | Natural spellings run; refusals keep every filter | 2 min |
@@ -39,7 +39,9 @@ dev gates                      # one summary table; exit 0 means every gate pass
 ```
 
 While working on one crate, run only its tests: `dev test:dev --crate octocode-tool-github`. `dev slots` shows who
-holds the build slots.
+holds the build slots. The gates took 12 min 34 s on 2026-12-12 with both slots within reach; a build in another
+repository that holds them adds its whole time. Nobody edits or builds in this tree while they run: a rebuild replaces the
+binary under the tests.
 
 The gates skip the long tests. Run them once before a release (4 min); on 2026-12-12 they found a paging defect and a
 broken test that no gate had seen:
@@ -112,7 +114,7 @@ octo ghSearchRepo    '{"queries":[{"operation":"search","keywords":["ripgrep"],"
 
 Done for this release ([round](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/GITHUB-30.md)):
 
-| 30 GitHub questions, 2026-12-12 | `gh` | v19 | v20 before the fixes | v20 now |
+| 30 GitHub questions, 2026-12-12 | `gh` | v19 | v20 before the fixes | v20 after |
 |---|---:|---:|---:|---:|
 | Quality (0–10), three arms judged together | **9.73** | 9.60 | 9.60 | |
 | Quality, the two v20 builds judged together | | | 9.63 | **9.70** |
@@ -153,8 +155,9 @@ Decided, so not limits:
 
 ## Before the release commit
 
-- [ ] Stop tracking the Scala language server's files, which hold home-directory paths, before anything is pushed:
-  `git rm -r --cached .metals .scala-build` (both are in `.gitignore` now)
+- [ ] Stop tracking the Scala language server's files, which hold home-directory paths:
+  `git rm -r --cached .metals .scala-build` (both are in `.gitignore` now). An older copy has been on GitHub since
+  2026-11-08, so this cleans the tree, not the history
 - [x] Three stray backup files (`*.ts.orig`) are deleted in core; the commit there records it
 
 ## Release
@@ -162,7 +165,7 @@ Decided, so not limits:
 Publishing is the owner's step, in this order:
 
 1. Core 21.9.0 (`../octocode-mcp-host/packages/octocode-core`).
-2. Pin it in `packages/octocode-config` and `packages/octocode-lean-protocols`, run `dev contracts:regen`, then step 2
+2. Pin it in `packages/octocode-config`, run `dev contracts:regen`, then step 2
    again. The generated contract must not change.
 3. Every platform package, then `@octocodeai/octocode-mcp`: [publishing guide](packages/octocode-native/docs/PUBLISHING.md).
    npm serves 20.3.2 as `latest`, so the [upgrade note](docs/V20.md#upgrade-from-2032) has readers.

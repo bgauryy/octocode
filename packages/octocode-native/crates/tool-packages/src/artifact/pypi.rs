@@ -425,7 +425,7 @@ async fn pypi_release_json(
                         "{package_name} has no unyanked version matching \"{specifier}\"; yanked {yanked} matches"
                     ));
                     error.nearest = vec![yanked.to_owned()];
-                    error.yanked = error.nearest.clone();
+                    error.yanked = error.nearest.clone().into();
                     return Err(error);
                 }
                 return Err(pypi_version_not_found(
@@ -462,7 +462,7 @@ fn pypi_version_not_found(project: &Value, name: &str, requested: &str) -> Artif
         .collect::<Vec<_>>();
     super::versions::discouraged_last(
         ArtifactError {
-            yanked: yanked.clone(),
+            yanked: yanked.clone().into(),
             ..super::versions::version_not_found(ArtifactType::Pypi, name, requested, &all)
         },
         |version| yanked.iter().any(|known| known == version),

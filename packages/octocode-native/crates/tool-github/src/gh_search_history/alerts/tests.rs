@@ -147,13 +147,54 @@ async fn a_refused_listing_names_the_scope_and_the_repository() {
                 failure.message
             );
         }
-        assert!(
-            failure
-                .hints
-                .iter()
-                .any(|hint| hint.contains("gh auth refresh -s security_events")),
-            "{:?}",
-            failure.hints
-        );
+        let hint = failure.hints.join(" ");
+        assert!(!hint.contains("gh auth"), "{hint}");
+        if operation == "dependabotAlert" {
+            assert!(hint.contains("enabled"), "{hint}");
+        } else {
+            assert!(hint.contains("alert permissions"), "{hint}");
+        }
     }
+}
+
+#[tokio::test]
+async fn alert_errors_keep_sso_and_authentication_recovery() {
+    let server = MockServer::start().await;
+    let url = "https://github.com/orgs/o/sso";
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/code-scanning/alerts"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("x-github-sso", format!("required; url={url}"))
+                .set_body_json(json!({"message": "SAML enforcement"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/dependabot/alerts"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"message": "Bad credentials"})),
+        )
+        .mount(&server)
+        .await;
+    let provider = one_shot_provider(&server);
+    let refused = |operation: &str| {
+        search(
+            &provider,
+            json!({"operation": operation, "owner": "o", "repo": "r"}),
+        )
+    };
+    let sso = refused("codeScanningAlert")
+        .await
+        .expect_err("SSO required");
+    assert_eq!(sso.error.sso_url.as_deref(), Some(url));
+    assert_eq!(sso.hints.len(), 1);
+    assert!(sso.hints[0].contains("ssoUrl"), "{:?}", sso.hints);
+    let auth = refused("dependabotAlert")
+        .await
+        .expect_err("bad credentials");
+    assert_eq!(
+        auth.hints,
+        [octocode_runtime_base::response::rows::GITHUB_AUTH_RECOVERY_HINT]
+    );
 }

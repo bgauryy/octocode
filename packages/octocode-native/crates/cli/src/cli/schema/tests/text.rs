@@ -1,4 +1,4 @@
-//! What an agent reads: every schema as the lean-protocols signature the
+//! What an agent reads: every schema as the compact signature the
 //! presentation stores, after the legend of its notation; never the JSON.
 use super::*;
 use crate::cli::schema::text;

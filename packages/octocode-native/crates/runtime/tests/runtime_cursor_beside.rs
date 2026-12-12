@@ -233,7 +233,7 @@ async fn a_field_beside_a_cursor_at_another_value_is_refused_naming_the_saved_va
         assert!(failed, "{sent}: {refused}");
         assert_eq!(refused["errorCode"], "invalidInput", "{sent}: {refused}");
         let error = refused["error"].as_str().unwrap_or_default();
-        assert!(error.contains("beside cursor"), "{sent}: {error}");
+        assert!(error.contains("cursor alone"), "{sent}: {error}");
         assert!(
             error.contains("The cursor's query holds") && error.contains(saved),
             "{sent}: {error}"

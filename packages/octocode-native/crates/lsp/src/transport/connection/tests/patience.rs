@@ -108,7 +108,7 @@ fn request_times_out_at_the_base_when_the_server_shows_no_cpu() {
             .request("textDocument/references", Value::Null, BASE_MS)
             .await
             .expect_err("a hung server times out");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert!(
             error.reason.contains("timed out after 1000ms"),
             "{}",
@@ -136,7 +136,7 @@ fn negligible_cpu_growth_is_not_progress() {
             .request("textDocument/references", Value::Null, BASE_MS)
             .await
             .expect_err("idle server times out");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert_eq!(clock.elapsed(started), Duration::from_millis(1_000));
     });
 }
@@ -180,7 +180,7 @@ fn request_times_out_once_cpu_progress_stalls() {
             .request("textDocument/references", Value::Null, BASE_MS)
             .await
             .expect_err("progress stalled");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert_eq!(clock.elapsed(started), Duration::from_millis(1_500));
     });
 }
@@ -289,7 +289,7 @@ fn a_leaked_token_with_no_new_reports_times_out_at_the_base() {
             .await
             .expect("the request ends on its own")
             .expect_err("a leaked token is not progress");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert_eq!(clock.elapsed(started), Duration::from_millis(1_000));
     });
 }
@@ -375,7 +375,7 @@ fn a_hung_server_times_out_at_the_base_under_a_caller_without_a_deadline() {
         )
         .await
         .expect_err("a hung server times out");
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+        assert_eq!(error.kind(), &ErrorKind::IdleTimeout);
         assert_eq!(clock.elapsed(started), Duration::from_millis(1_000));
     });
 }

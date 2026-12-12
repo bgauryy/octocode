@@ -170,6 +170,7 @@ impl SystemArtifactHttp {
                     ErrorCode::ProviderError,
                     "Artifact registry redirects are not followed.",
                 )
+                .permanent()
                 .with_status(status.as_u16()));
             }
             return Ok((response, attempt, sent));
@@ -201,7 +202,7 @@ impl SystemArtifactHttp {
                         &mut received_headers,
                         sent.elapsed(),
                     );
-                    let headers = FRESHNESS_HEADERS
+                    let mut headers: Vec<_> = FRESHNESS_HEADERS
                         .into_iter()
                         .flat_map(|name| {
                             received_headers
@@ -212,6 +213,19 @@ impl SystemArtifactHttp {
                                 })
                         })
                         .collect();
+                    // Carry only a normalized wait, never arbitrary response headers.
+                    if status == 429
+                        && let Some(wait) = octocode_io::retry::retry_after_delay(
+                            &received_headers,
+                            Duration::MAX,
+                            std::time::SystemTime::now(),
+                        )
+                    {
+                        let seconds = wait
+                            .as_secs()
+                            .saturating_add(u64::from(wait.subsec_nanos() != 0));
+                        headers.push(("retry-after".to_owned(), seconds.to_string()));
+                    }
                     return Ok(ArtifactHttpResponse {
                         status,
                         body: body.into(),
@@ -297,6 +311,7 @@ fn body_too_large() -> ArtifactError {
         ErrorCode::ProviderError,
         "Artifact registry response exceeded the configured body limit.",
     )
+    .permanent()
 }
 
 fn body_undecodable() -> ArtifactError {

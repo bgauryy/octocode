@@ -153,7 +153,9 @@ pub(super) fn row(
         if let Some(tokens) = price.tokens {
             preview["inputTokensAtMost"] = json!(tokens);
         }
-        if let Some(ceiling) = row.max_requests.or(price.ceiling) {
+        // Admission already applied the cap. For a rejected first round it
+        // returns the price of next.confirm, just as the live refusal does.
+        if let Some(ceiling) = price.ceiling.or(row.max_requests) {
             preview["requestsCeiling"] = json!(ceiling);
         }
     } else if let Some(ceiling) = row.max_requests {

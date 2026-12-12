@@ -246,7 +246,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `url` | URL parsing and validation |
 | `toml` (build, development) | `build.rs` reads the path dependencies of the manifests the build identity hashes; manifest parsing in architecture guard tests |
 | `base64`, `regex`, `sha2`, `tempfile`, `wiremock` (development) | Encodings, pattern checks, digests, filesystem fixtures, and mock HTTP servers in tests |
-| `getrandom`, `hyper`, `hyper-util` (optional, `dev-unify`) | Feature unification for development builds: the features the test selection's dev-dependencies turn on |
+| `getrandom`, `hyper`, `hyper-util`, `zerocopy` (optional, `dev-unify`) | Feature unification for development builds: the features the test selection's dev-dependencies turn on |
 | `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-lsp`, `octocode-github`, `octocode-io`, `octocode-runtime-base`, `octocode-providers`, `octocode-tool-ast`, `octocode-tool-clasify`, `octocode-tool-github`, `octocode-tool-graph`, `octocode-tool-local`, `octocode-tool-lsp`, `octocode-tool-packages`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
 | `octocode-security` (development) | Redaction placeholders and limits the tests assert against |
 | `octocode-test-support` (development) | Fixtures for tests: the wiremock mounts and the conformance grammar |

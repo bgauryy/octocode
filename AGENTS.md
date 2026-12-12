@@ -44,7 +44,6 @@ The launcher, plugins and the VS Code extension are thin adapters with no tool l
 | `packages/octocode-agents-communication` | `@octocodeai/octocode-agents-communication` | MCP server + CLI for cross-agent messages, identity and path leases |
 | `packages/octocode-browser-tools` | `@octocodeai/octocode-browser-tools` | Chrome DevTools MCP server + CLI for live-browser work; owns its skill in `packages/octocode-browser-tools/skills/` (self-contained, staged with the public skills by `stage-skills.mjs`) |
 | `packages/mcp-to-cli` | `@octocodeai/mcp-to-cli` (private) | Library mapping MCP tools and instructions to a Zod CLI and back |
-| `packages/octocode-lean-protocols` | `@octocodeai/octocode-lean-protocols` | Library that makes Zod 4 schemas ready for agents: lean JSON Schema for tool APIs, compact signatures for prompts, validation against the original schema |
 | `packages/octocode-benchmark` | none (docs) | Checks and benchmarks as behavioral docs: tool, security and skill checks, comparisons, scorecards |
 
 Other folders: `skills/` public Agent Skills (a skill that reads API keys is a private workspace whose built `scripts/keys.mjs` carries `getKey` from `@octocodeai/config`: process → home `.env` → workspace `.env`); `skills-dev/` skills for this repo (`.agents/skills/` symlinks to
@@ -120,7 +119,7 @@ Native change → rebuild native and the affected interface → restart MCP → 
   that lists the files still held.
 - Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev` beside `core tests` and
   `core typecheck`, then `deny`, `shear`, `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`,
-  `mcp tests`, `docs:verify` and `skills:check` side by side, then `check` beside `e2e local` (`dev e2e --tier local` on that
+  `mcp tests`, `graph tests`, `docs:verify` and `skills:check` side by side, then `check` beside `e2e local` (`dev e2e --tier local` on that
   build), then `test:rust` alone; one summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
   (`skills-dev/octocode-dev/scripts/e2e/`) in the same step; run `dev e2e --tier all` before a release.
 - `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say

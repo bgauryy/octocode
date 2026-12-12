@@ -572,6 +572,7 @@ fn not_found_message(
         Subject::WorkflowRun(run) => {
             format!("Workflow run {run} not found in {owner}/{repo}")
         }
+        Subject::JobLog(job) => format!("Log for job {job} unavailable in {owner}/{repo}"),
     };
     if repository_proved {
         item

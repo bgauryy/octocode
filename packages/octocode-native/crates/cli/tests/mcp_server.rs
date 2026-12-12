@@ -50,12 +50,14 @@ fn serves_the_2025_era_over_stdio() {
     let names = tool_names(&list);
     assert!(names.contains(&"localSearch"), "{names:?}");
     assert!(!names.contains(&"run"), "only canonical tools are listed");
-    // initialize serves core's composition for exactly the tools it lists.
+    // initialize serves core's composition for exactly the tools it lists; the
+    // fixture keeps nothing on disk, so no route that needs a kept checkout.
     assert_eq!(
         instructions,
-        octocode_runtime_base::contracts::compose_instructions(
+        octocode_runtime_base::contracts::compose_for_storage(
             octocode_runtime_base::contracts::cli_presentation().expect("embedded presentation"),
             |name| names.contains(&name),
+            false,
         )
     );
     let tool = list["result"]["tools"]
@@ -354,7 +356,7 @@ fn the_tool_flow_is_readable_as_a_resource() {
         "resources/read",
         json!({"uri":ast_uri.replace("{operation}", "match")}),
     );
-    // The operation's row as an agent reads it: the stored lean-protocols
+    // The operation's row as an agent reads it: the stored compact
     // signature after its legend, as text.
     let content = &read["result"]["contents"][0];
     let details = content["text"].as_str().expect("operation resource");

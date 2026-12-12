@@ -24,7 +24,7 @@ To weigh code trade-offs or delete proven dead code and unused instructions, use
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-agentic --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-agentic --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

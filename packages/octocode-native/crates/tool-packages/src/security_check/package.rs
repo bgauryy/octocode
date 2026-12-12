@@ -466,7 +466,6 @@ fn osv_unanswered(
         Some(version) => format!("{}@{version}", confirmed.name),
         None => confirmed.name.clone(),
     });
-    let why = format!("{}. Retry later.", super::osv::unread_reason(error));
     let ids = results
         .iter()
         .flat_map(|result| &result.advisories)
@@ -512,15 +511,7 @@ fn osv_unanswered(
     data["answer"] = json!(format!(
         "{osv}, so {target} was not checked against it. {github}"
     ));
-    let entry = json!({"source": "osv", "status": "failed", "errorCode": error.code, "why": why});
-    match data["sources"].as_array_mut() {
-        Some(sources) => sources.insert(0, entry),
-        None => data["sources"] = json!([entry]),
-    }
-    // OSV's failure is one a retry may clear, as its error said before.
-    data["retryable"] = json!(true);
-    // The OSV entry states why; the warnings do not repeat it.
-    super::source::source_failed(data, &[]);
+    super::osv::record_failure(data, error, "");
 }
 
 /// The `lookalikeName` caution of a confirmed package whose registry has a

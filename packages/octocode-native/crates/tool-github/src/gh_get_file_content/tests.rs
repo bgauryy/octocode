@@ -129,6 +129,12 @@ fn a_file_past_the_response_limit_is_unservable_and_offers_a_clone() {
         "{}",
         failed.message
     );
+    // A restricted catalog may drop the clone call and all local tools.
+    let hint = failed.hints.join(" ");
+    assert!(hint.contains("local checkout"), "{hint}");
+    for unavailable in ["related", "ghCloneRepo", "localFetch"] {
+        assert!(!hint.contains(unavailable), "{hint}");
+    }
     let calls = failed.calls.as_deref().expect("a route");
     let clone = &calls["clone"];
     assert_eq!(clone["tool"], "ghCloneRepo", "{calls}");

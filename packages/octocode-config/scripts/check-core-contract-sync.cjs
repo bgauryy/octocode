@@ -1,108 +1,108 @@
 'use strict';
-// Release gate: the tool contract octocode-config generated (and that
-// octocode-native embeds from contract/ at build time) must match the
-// @octocodeai/octocode-core the packages depend on.
-//
-// Usage: node scripts/check-core-contract-sync.cjs
-//
-// Downloads the npm-published core version pinned in octocode-config's
-// package.json and checks contract/ against THAT — what a clean install of the
-// released packages delivers. (Freshness against the installed core is
-// `check:tool-contract`.) Run it before publishing native.
-
+// Run the real generator in an isolated install. The enforcement fingerprint
+// alone intentionally excludes instructions, examples and published schemas.
 const { execFileSync } = require('node:child_process');
-const { readFileSync, mkdtempSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} = require('node:fs');
 const { join, resolve } = require('node:path');
-const { pathToFileURL } = require('node:url');
 
-const configRoot = resolve(__dirname, '..');
-const repoRoot = resolve(configRoot, '..', '..');
-const { fingerprint } = JSON.parse(
-  readFileSync(join(configRoot, 'contract', 'tool-contract.json'), 'utf8')
-);
+const config = resolve(__dirname, '..');
+const name = '@octocodeai/octocode-core';
+const readPackage = dir =>
+  JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 
-/// Download the npm-published core at the version config ships against (its
-/// own dependency pin; the root has only dev resolutions) and return the
-/// extracted package directory (caller removes tempRoot).
-function fetchPublishedCore(tempRoot) {
-  const pin = (file, field) => {
-    const pkg = JSON.parse(readFileSync(file, 'utf8'));
-    return pkg[field] && pkg[field]['@octocodeai/octocode-core'];
-  };
-  const version =
-    pin(join(configRoot, 'package.json'), 'dependencies') ||
-    pin(join(repoRoot, 'package.json'), 'resolutions');
-  if (!version) {
-    console.error(
-      'contract-sync: no @octocodeai/octocode-core version pinned in packages/octocode-config/package.json dependencies.'
-    );
-    process.exit(1);
-  }
+function corePin(manifest) {
+  const version = manifest.dependencies?.[name];
   if (
+    typeof version !== 'string' ||
     !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)
   ) {
     throw new Error(
-      'Published contract verification requires an exact npm version for @octocodeai/octocode-core; local paths, protocols, tags, and ranges cannot prove release parity.'
+      `Expected an exact ${name} version in config dependencies.`
     );
   }
-  const spec = `@octocodeai/octocode-core@${version}`;
-  console.log(`contract-sync: checking against published ${spec} …`);
-  // A full install (not `npm pack`) so the published dist can import its own
-  // runtime dependencies (zod, …) when we load the contract builder.
+  return version;
+}
+
+function verifyInstall(source, root, version) {
+  const actual = readPackage(join(root, 'node_modules', name));
+  if (actual.name !== name || actual.version !== version) {
+    throw new Error(
+      `Expected ${name}@${version}, installed ${actual.name}@${actual.version}.`
+    );
+  }
+  // A copied entry point resolves imports inside the clean install. Running
+  // the checkout's generator directly would read the workspace override.
+  for (const dir of ['scripts', 'src/contracts', 'contract']) {
+    cpSync(join(source, dir), join(root, dir), { recursive: true });
+  }
   execFileSync(
-    'npm',
-    [
-      'install',
-      spec,
-      '--prefix',
-      tempRoot,
-      '--ignore-scripts',
-      '--no-save',
-      '--no-audit',
-      '--no-fund',
-      '--silent',
-    ],
-    { encoding: 'utf8' }
-  );
-  return {
-    dir: join(tempRoot, 'node_modules', '@octocodeai', 'octocode-core'),
-    spec,
-  };
-}
-
-async function checkAgainst(coreDir, label) {
-  const core = await import(
-    pathToFileURL(join(coreDir, 'dist', 'schema.js')).href
-  );
-  const current = core.buildEnforcementContractIr().fingerprint;
-  if (current !== fingerprint) {
-    console.error('contract-sync: FINGERPRINT MISMATCH');
-    console.error(
-      `  octocode-config contract/: ${fingerprint}`
-    );
-    console.error(`  ${label} computes:        ${current}`);
-    console.error(
-      '  Fix: `node skills-dev/octocode-dev/scripts/dev.mjs contracts:regen` against the intended core, align the core dependency version, or publish the matching core first.'
-    );
-    process.exit(1);
-  }
-  console.log(
-    `contract-sync: OK — ${label} fingerprint ${current.slice(0, 12)}… matches octocode-config contract/.`
+    process.execPath,
+    ['scripts/generate-tool-contract.ts', '--check=fast'],
+    {
+      cwd: root,
+      stdio: 'pipe',
+    }
   );
 }
 
-async function main() {
-  const tempRoot = mkdtempSync(join(tmpdir(), 'octocode-core-sync-'));
+function main(args) {
+  const version = corePin(readPackage(config));
+  const packed =
+    args.length === 2 && args[0] === '--packed' && args[1].endsWith('.tgz');
+  const published =
+    !args.length || (args.length === 1 && args[0] === '--published');
+  if (!published && !packed)
+    throw new Error('Expected --published or --packed <core.tgz>.');
+  const spec = packed ? resolve(args[1]) : `${name}@${version}`;
+  const parent = resolve(config, '../../.octocode/tmp/contract-sync');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'install-'));
   try {
-    const { dir, spec } = fetchPublishedCore(tempRoot);
-    await checkAgainst(dir, `published ${spec}`);
+    console.log(
+      `contract-sync: checking ${packed ? 'packed candidate' : 'published package'} ${spec}`
+    );
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ private: true, type: 'module' })
+    );
+    execFileSync(
+      'npm',
+      [
+        'install',
+        '--prefix',
+        root,
+        '--workspaces=false',
+        '--ignore-scripts',
+        '--no-save',
+        '--no-audit',
+        '--no-fund',
+        '--loglevel=error',
+        spec,
+      ],
+      { cwd: root, stdio: 'inherit' }
+    );
+    verifyInstall(config, root, version);
+    console.log(
+      `contract-sync: ${name}@${version} matches all generated JSON and Rust headers.`
+    );
   } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
-main().catch(error => {
-  console.error('contract-sync: failed:', error.message);
-  process.exit(1);
-});
+module.exports = { corePin, verifyInstall };
+if (require.main === module) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    console.error('contract-sync:', error.message);
+    process.exitCode = 1;
+  }
+}

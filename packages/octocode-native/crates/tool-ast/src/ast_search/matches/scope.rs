@@ -425,13 +425,19 @@ impl UnreadExtensions {
         [
             extension_filter::unread_diagnostic(
                 extension_filter::UNSUPPORTED_LANGUAGE,
-                ("Structural search has no grammar for", "files: none was searched."),
+                (
+                    "Structural search has no grammar for",
+                    "files: none was searched.",
+                ),
                 &self.ungrammared,
-                "Search their text with localSearch, or map their names to a grammar with parserGlobs.",
+                "Search the text or map file names to a grammar with parserGlobs.",
             ),
             extension_filter::unread_diagnostic(
                 "structural.language.mismatch",
-                (&format!("parser {parser} reads no"), "file: none was searched."),
+                (
+                    &format!("parser {parser} reads no"),
+                    "file: none was searched.",
+                ),
                 &self.outside_parser,
                 "Omit parser: each extension then selects its own grammar.",
             ),

@@ -66,24 +66,28 @@ core Zod schemas ── buildEnforcementContractIr ──▶ contract/tool-contr
             └── tool-contract/rust.ts (typify) ▶ contract/tool_types.rs ──────────┤
                                                contract/tool_types_base.rs ───────┤
 core Zod schemas ── tool-contract/presentation.ts
-      └── octocode-lean-protocols ───────────────▶ contract/cli-presentation.json ┘
+      └── compact-schema.ts ─────────────────────▶ contract/cli-presentation.json ┘
 ```
 
-**What an agent reads is written by `@octocodeai/octocode-lean-protocols`**, the
-workspace package. `presentation.ts` passes every schema through it: the JSON
-Schema an MCP host lists (`simplifyJsonSchema`, with limits and the refusal of
-unknown keys kept as keywords), and the compact signature that the CLI's
-`schema` views and the MCP contract resources show (`renderSignature`).
-`tests/lean-mcp-schemas.test.ts` fails when a listed schema is not that
-package's output or means something else than core's schema;
-`tests/lean-signatures.test.ts` does the same for signatures. Native still
-validates each call with the full contract in `tool-contract.json`.
+`presentation.ts` preserves core's published input schema for MCP `tools/list`.
+At build time, `compact-schema.ts` turns its `queries.items` and local `$defs`
+into text for CLI `schema`. The same renderer handles gated tools and selected
+operation rows, including those exposed as MCP contract resources. The CLI
+needs no server connection. `--json` keeps the original schemas and native
+validates calls with `tool-contract.json`. Tests compare the listing with core
+and check the fields, bounds, defaults and notes in every signature.
 
 Native keeps no copy, pin, or regeneration script: cargo reruns `build.rs`
 when `contract/` changes, and the build fails if the files disagree on the
 fingerprint. The contract itself owns that fingerprint; package-version
-bookkeeping is not a build input. `check:core-contract-sync:published` compares
-it with the npm-published core dependency and gates releases.
+bookkeeping is not a build input. The fingerprint excludes presentation changes.
+Before platform builds, `dev build:publish` runs `check:core-contract-sync:published`.
+It installs the exact core dependency from npm in a fresh directory, then runs
+the generator there to compare every JSON file and both Rust headers. A local
+workspace override cannot satisfy this check. Before publication, run
+`yarn workspace @octocodeai/config check:core-contract-sync:packed /absolute/path/to/core.tgz`
+with the candidate from `npm pack`. This separate check also verifies the
+package identity and version. The normal contract check compares the Rust bodies.
 
 **Naming is owned by core.** Each tool yields `<Tool>Query` (one row),
 `<Tool>Input` (bulk envelope), and `<Tool>Output` (result envelope). A schema
@@ -124,6 +128,35 @@ preserving Cargo's freshness checks when their contracts are unchanged.
 Regenerating needs `cargo install cargo-typify --version 0.8.0 --locked`. Where core's
 output schema is open (`unknown[]` payloads), the generated type is open too:
 tightening a payload shape is a core schema change, never a hand-written type.
+
+### Changing shared fields
+
+Define a public row once in Core. Use a stable schema id when the Rust producer
+or a TypeScript consumer needs to name it. Mark identifying text with
+`identity()` so later pages retain the name. Use `evidenceCollection()` for
+independently pageable lists. Keep caller input, normalized input and the
+serialized response distinct when testing defaults, omitted fields and null.
+
+Run `contracts:regen` from the repository root, then build the graph package.
+Its declaration generator reads the same bundle as Rust. Run the config tests
+and `check:tool-contract`, then verify the native producers and local end-to-end
+cases against the rebuilt binary. The end-to-end harness parses native replies
+with Core's `directToolOutputSchema` before comparing normalized output.
+
+The config test `wire-types.test.ts` compares the fresh bundle with
+[`open-wire-fields.json`](tests/open-wire-fields.json). Paths start at a named
+definition. An open array element, unrestricted property, or open record needs
+an explicit entry. Remove entries when fields become typed. To add one, review
+the producer and document why a fixed shape would lose information. A caller
+can supply arbitrary JSON in classification content, instructions and criteria.
+Provider extensions and detector-specific dictionaries can also be open.
+An intersection may constrain a field more than one branch alone suggests.
+
+[`wire-replies.json`](tests/wire-replies.json) contains accepted and rejected
+result data. The config and runtime-base tests wrap each case in the same
+single-row response. Both validators must agree with the authored result and
+preserve every accepted reply. These cases complement the generated input
+fixtures that check admission, diagnostics and normalization.
 
 ## Invariants
 

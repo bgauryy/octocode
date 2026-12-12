@@ -562,7 +562,7 @@ fn kept_spellings(
 
 /// Where a [`QualifiedMiss`] note sends its reader. The empty page's hint
 /// says it; the diagnostic beside matches leaves it to its code's reference.
-const RECOVERY: &str = "The related structureSearch rule with `any` lists every spelling found.";
+const RECOVERY: &str = "Use an `any` rule to match all spellings.";
 
 impl QualifiedMiss {
     /// The note that counts the longer spellings (a hint on an empty page, a

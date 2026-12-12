@@ -1,5 +1,5 @@
 //! What an agent reads from `schema` and the MCP contract resources: every
-//! view as text, each schema in it as the lean-protocols signature that
+//! view as text, each schema in it as the compact signature that
 //! `octocode-config` stores beside the JSON row (`lean`), with the legend of
 //! just the notations it uses, once per output. Nothing here renders a
 //! schema: it prints what the presentation stores, after the same runtime

@@ -9,7 +9,7 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | Route (server instructions) | Served when listed |
 |---|---|
 | local first: layout, names → structureSearch → localSearch text, counts → localFetch read | `structureSearch`, `localSearch`, `localFetch` |
-| .git is never readable: local rows state commitSha, ref and remote | `localSearch` |
+| Relative paths start at workspace root. .git is never readable: local rows state commitSha, ref and remote | `localSearch` |
 | code shape: declarations, calls, nesting → structureSearch match or symbols | `structureSearch` |
 | definitions, callers, uses → lspSearch at a hit's line; "every caller" needs it | `lspSearch` |
 | GitHub: ghSearchRepo find · ghStructure tree, refs · ghSearchCode text · ghGetFileContent read | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
@@ -20,6 +20,7 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | project-wide structure → graphBuild (writes .octocode/graph) → graphQuery dependents, cycles, impact, issues | `graphBuild`, `graphQuery` |
 | many reads in another repo → ghStructure materialize:true → localSearch | `ghStructure`, `localSearch`, `localFetch` |
 | a whole repo → ghCloneRepo → localSearch | `ghCloneRepo`, `localSearch` |
-| keep hits by meaning, or judge unread files, logs, images, URLs → clasify source:{tool, query} → next.read | `clasify` |
+| keep hits by meaning, files or images via enabled readers → clasify source:{tool, query} → next.read | `clasify` |
+| URLs → clasify source:{url} → next.read | `clasify`, `localFetch` |
 
 Prefer the local checkout for code and GitHub for discussion. Trace `entry → transformations → state → output → consumers`; change tools when the next claim needs different evidence. Batch independent queries, wait for dependent results, and reuse observed paths, lines and refs.

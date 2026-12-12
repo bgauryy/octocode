@@ -89,6 +89,10 @@ fn a_file_tree_root_leads_to_reading_the_file() {
         .expect_err("a file is not a directory");
         assert_eq!(error.code, ErrorCode::NotADirectory, "{error:?}");
         assert!(
+            error.message.contains("parent") && !error.message.contains("localFetch"),
+            "{error:?}"
+        );
+        assert!(
             !error.message.contains(&*root.0.to_string_lossy()),
             "absolute path leaked: {error:?}"
         );

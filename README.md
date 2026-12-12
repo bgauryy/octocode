@@ -17,21 +17,25 @@ Octocode helps you answer questions about code and show where the answer came fr
 
 ## Benchmarks: v20 vs v19 vs `gh` CLI
 
+[**Benchmark summary**](docs/v19-v20-tool-efficiency.md) · [One-page PDF](docs/octocode-v19-v20.pdf) · [Source tables](docs/benchmark-sources.md)
+
 v20 answers about as well as v19 (the last published version) and the `gh` CLI. It costs less than v19. Against `gh`, the
 cost went both ways: lower on 2026-12-10, higher on 2026-12-12, when the same model spent far less on thinking.
 
-**Latest, 2026-12-12: 10 GitHub questions, side by side, one pass**
+**Latest, 2026-12-12: 30 GitHub questions, one pass at high effort**
 
 | | **v20** (`github` preset) | v19 | `gh` CLI |
 |---|---:|---:|---:|
-| Answer quality (0–10) | 9.0 | 9.1 | 9.1 |
-| Cost | $0.46 | $0.56 | **$0.38** |
-| Tool calls (failed) | 40 (2) | 39 (0) | 46 (9) |
-| Session time, total | **182 s** | 186 s | 216 s |
+| Answer quality (0–10), judged together | 9.60 | 9.60 | **9.73** |
+| v20 again, after that day's fixes | **9.70** | | |
+| Questions with a false statement | **0** (2 before the fixes) | **0** | 2 |
+| Cost | $2.18 | $3.30 | **$1.91** |
+| Tool calls | **138** | 169 | 204 |
+| Seconds per question | **25** | 33 | 28 |
 
-v20 lost one question to both others, beat v19 on one, and tied the rest. Ten questions once show a direction, not a
-settled ratio.
-[Per question, and why the two days differ](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md)
+One pass shows a direction, not a settled ratio.
+[Per question and by token class](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/GITHUB-30.md) ·
+[10 questions at the host's default effort, and why the two days differ](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md)
 
 **2026-12-10: the full set.** Every arm got the same questions on the same Claude Code host and model, and a blind judge
 graded each answer in both orders. Costs of the two days are not comparable with each other.
@@ -85,7 +89,7 @@ No arm won a single question: a win needs both judging orders to agree by at lea
 
 ## Install
 
-One npm package, `octocode-mcp`, is both the MCP server and the CLI: an MCP client runs it bare, and `npx -y @octocodeai/octocode-mcp <command>` runs a CLI command. It requires Node.js 24.15 or later. Prebuilt binaries cover macOS on Apple Silicon or Intel, Linux on x64 or ARM64 (glibc, or musl such as Alpine), and Windows on x64 or ARM64. [Native installation](packages/octocode-native/README.md#install)
+The Rust binary runs both the MCP server and the CLI. Use `npx -y @octocodeai/octocode-mcp` with Node.js 24.15 or later, or run the standalone `octocode-mcp` binary without Node. Both accept `mcp` for the stdio server and `schema` for CLI discovery. Prebuilt binaries cover macOS on Apple Silicon or Intel, Linux on x64 or ARM64 (glibc, or musl such as Alpine), and Windows on x64 or ARM64. [Native installation](packages/octocode-native/README.md#install)
 
 ### Connect your agent over MCP
 
@@ -181,7 +185,7 @@ npx -y @octocodeai/octocode-mcp skill install octocode-research --platform codex
 | Get set up and investigate code | [octocode-get-started](skills/octocode-get-started/SKILL.md), [octocode-research](skills/octocode-research/SKILL.md), [octocode-debugging](skills/octocode-debugging/SKILL.md) |
 | Explore dependencies and visualize a repository | [octocode-graph](packages/octocode-graph/skills/octocode-graph/SKILL.md) |
 | Evaluate ideas and design changes | [octocode-brainstorming](skills/octocode-brainstorming/SKILL.md), [octocode-engineer](skills/octocode-engineer/SKILL.md), [octocode-rfc-generator](skills/octocode-rfc-generator/SKILL.md), [octocode-generate](skills/octocode-generate/SKILL.md) |
-| Review, test and document code | [octocode-pr-review](skills/octocode-pr-review/SKILL.md), [octocode-test-plan](skills/octocode-test-plan/SKILL.md), [octocode-roast](skills/octocode-roast/SKILL.md), [octocode-clean-agentic-code](skills/octocode-clean-agentic-code/SKILL.md), [octocode-documentation](skills/octocode-documentation/SKILL.md) |
+| Review, test and document code | [octocode-pr-review](skills/octocode-pr-review/SKILL.md), [octocode-test-plan](skills/octocode-test-plan/SKILL.md), [octocode-roast](skills/octocode-roast/SKILL.md), [octocode-documentation](skills/octocode-documentation/SKILL.md) |
 | Research the web or operate a browser | [octocode-scraping](skills/octocode-scraping/SKILL.md), [octocode-browser-tools](packages/octocode-browser-tools/skills/octocode-browser-tools/SKILL.md) |
 | Build agent workflows and coordinate work | [octocode-agentic](skills/octocode-agentic/SKILL.md), [octocode-skills](skills/octocode-skills/SKILL.md), [octocode-workflows](skills/octocode-workflows/SKILL.md), [octocode-orchestrator](skills/octocode-orchestrator/SKILL.md), [octocode-messages-proxy](skills/octocode-messages-proxy/SKILL.md) |
 

@@ -278,6 +278,22 @@ mod kept_answers {
     }
 
     #[tokio::test]
+    async fn registry_throttle_preserves_only_a_numeric_retry_delay() {
+        for (value, expected) in [("120", Some(120)), ("invalid", None)] {
+            let http = Scripted::new(vec![(429, "", &[("retry-after", value)])]);
+            let error = read(
+                &http,
+                &KeptAnswers::new(None),
+                &ReusedSince::default(),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.retry_after_seconds, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn a_repeat_asks_with_its_validator_and_a_304_answers_the_same_value() {
         let http = Scripted::new(vec![
             (200, "{\"v\":1}", &[("etag", "\"e1\"")]),

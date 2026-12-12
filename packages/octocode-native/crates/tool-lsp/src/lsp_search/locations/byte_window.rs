@@ -384,7 +384,7 @@ pub(super) fn row_units(entry: &Value, content: String) -> usize {
 /// The disclosure of the `bytes` before the declaration on line `line`.
 fn prefix_marker(bytes: usize, line: u64) -> String {
     format!(
-        "… {bytes} bytes omitted before the window on line {line}; the related localFetch reads them."
+        "… {bytes} bytes omitted before the window on line {line}. Read the preceding source for context."
     )
 }
 

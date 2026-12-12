@@ -256,3 +256,27 @@ fn saved_rows_may_pass_the_batch_limit_a_fresh_call_keeps() {
     let refused = prepare_rows("localFetch", input).expect_err("a fresh batch is capped");
     assert!(refused.issues[0].message.contains("exceeds the maximum"));
 }
+
+#[test]
+fn replies_match_core_on_the_wire() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../../../octocode-config/tests/wire-replies.json"
+    ))
+    .expect("shared tool reply cases");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let tool = case["tool"].as_str().expect("fixture tool");
+        let mut reply = json!({"results": [{"index": 0, "data": case["data"]}]});
+        let original = reply.clone();
+        let result = crate::contracts::validate_output_in_place(tool, &mut reply);
+        assert_eq!(
+            result.is_ok(),
+            case["accepted"].as_bool().unwrap(),
+            "{}: {result:?}",
+            case["id"]
+        );
+        if result.is_ok() {
+            assert_eq!(reply, original, "{}", case["id"]);
+        }
+    }
+}

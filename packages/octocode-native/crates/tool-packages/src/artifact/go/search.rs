@@ -88,7 +88,7 @@ pub(super) async fn go_walk(
                     "Go search pages are walked one registry token at a time; the walk stopped at page {hop} of {page}."
                 );
                 error.hints = vec![
-                    "Follow an earlier page's nextPage to continue with its exact registry token (one request each).".into(),
+                    "Resume from the previous page using its next cursor (one request per page).".into(),
                 ];
             }
             error

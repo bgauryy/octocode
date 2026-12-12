@@ -16,6 +16,7 @@
 //! and a file they never reach ranks 0.
 use super::*;
 use crate::ast_graph::algorithms::{personalized_page_rank, rank_tie_class};
+use octocode_contract_types::GraphMapDeclaration;
 
 /// The edge kinds a map ranks by: a file's dependencies on another file.
 const MAP_EDGES: [EdgeKind; 4] = [
@@ -173,21 +174,22 @@ impl Query<'_> {
                 .strip_prefix(file_key)
                 .and_then(|rest| rest.strip_prefix('#'))
                 .unwrap_or(key);
-            let mut row = Map::new();
-            row.insert("name".into(), json!(name));
-            row.insert("kind".into(), json!(g.t.str(node.detail)));
-            row.insert("line".into(), json!(line));
             let (params, returns) = g.signature(symbol, self.cancel)?;
-            if let Some(params) = params {
-                row.insert("params".into(), json!(params));
-            }
-            if let Some(returns) = returns {
-                row.insert("returns".into(), json!(returns));
-            }
-            if refs > 0 {
-                row.insert("refs".into(), json!(refs));
-            }
-            out.push(Value::Object(row));
+            // Each source file has a u32 node id, so the distinct count fits i64.
+            let refs = i64::try_from(refs).map_err(|_| {
+                GraphOutput::error(
+                    ErrorCode::ScopeTooBroad,
+                    "map reference count exceeds the wire range",
+                )
+            })?;
+            out.push(json!(GraphMapDeclaration {
+                symbol_name: name.to_owned(),
+                kind: g.t.str(node.detail).to_owned(),
+                line: i64::from(line),
+                params,
+                returns,
+                refs: (refs > 0).then_some(refs),
+            }));
         }
         Ok(out)
     }

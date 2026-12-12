@@ -111,6 +111,7 @@ pub(crate) struct View {
 
 /// A registry answer as [`RegistryClient::answer`] got it.
 pub(crate) struct Answered {
+    retry_after: Option<u32>,
     pub status: u16,
     pub body: Body,
     /// Where a body the registry just sent is kept (scope, identity); `None`
@@ -125,6 +126,7 @@ pub(crate) struct Answered {
 impl Answered {
     fn kept(kept: SavedAnswer) -> Self {
         Self {
+            retry_after: None,
             status: kept.answer.status,
             body: Body::Kept(Box::new(kept)),
             fetched: None,
@@ -279,6 +281,7 @@ impl RegistryClient<'_> {
             validator: None,
         };
         let Answered {
+            retry_after,
             status,
             body,
             fetched,
@@ -287,7 +290,14 @@ impl RegistryClient<'_> {
         match status {
             200..=299 => {}
             404 if not_found_is_empty => return Ok(None),
-            status => return Err(registry_error(artifact_type, status, body.bytes())),
+            status => {
+                return Err(registry_error(
+                    artifact_type,
+                    status,
+                    body.bytes(),
+                    retry_after,
+                ));
+            }
         }
         let value = match (viewed, &body) {
             (Some(value), _) => Some(value),
@@ -338,6 +348,7 @@ impl RegistryClient<'_> {
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Result<Option<T>, ArtifactError> {
         let Answered {
+            retry_after,
             status,
             body,
             fetched,
@@ -346,7 +357,14 @@ impl RegistryClient<'_> {
         match status {
             200..=299 => {}
             404 if not_found_is_empty => return Ok(None),
-            status => return Err(registry_error(artifact_type, status, body.bytes())),
+            status => {
+                return Err(registry_error(
+                    artifact_type,
+                    status,
+                    body.bytes(),
+                    retry_after,
+                ));
+            }
         }
         decode(body.bytes()).map(Some).ok_or_else(|| {
             // A successful replacement supersedes the old representation even
@@ -465,6 +483,7 @@ impl RegistryClient<'_> {
             (None, SharedBody::Text(text)) => Some(text.clone()),
             (None, SharedBody::Bytes(_)) => None,
         };
+        let retry_after = retry_after(status, &headers);
         let kept_now = self.keep(&scope, &identity, status, headers, text);
         if !kept_now
             && matches!(status, 401 | 403 | 404 | 410 | 451)
@@ -473,6 +492,7 @@ impl RegistryClient<'_> {
             store.forget(&scope, &identity);
         }
         Ok(Answered {
+            retry_after,
             status,
             body: Body::Sent(body),
             fetched: Some((scope, identity)),
@@ -663,15 +683,37 @@ pub(super) fn response_body(
     match response.status {
         200..=299 => Ok(Some(response.body)),
         404 if not_found_is_empty => Ok(None),
-        status => Err(registry_error(artifact_type, status, &response.body)),
+        status => Err(registry_error(
+            artifact_type,
+            status,
+            &response.body,
+            retry_after(status, &response.headers),
+        )),
     }
+}
+
+fn retry_after(status: u16, headers: &[(String, String)]) -> Option<u32> {
+    if status != 429 {
+        return None;
+    }
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?
+        .1
+        .parse()
+        .ok()
 }
 
 /// A registry's non-2xx answer under the status table GitHub answers share
 /// ([`ProviderErrorKind::from_status`]): the same status reports the same
 /// `errorCode` from every provider. The message names the registry, the
 /// status, and the registry's own reason when it gives one.
-fn registry_error(artifact_type: ArtifactType, status: u16, body: &[u8]) -> ArtifactError {
+fn registry_error(
+    artifact_type: ArtifactType,
+    status: u16,
+    body: &[u8],
+    retry_after_seconds: Option<u32>,
+) -> ArtifactError {
     let kind = ProviderErrorKind::from_status(status);
     let registry = artifact_type::as_str(artifact_type);
     let (summary, advice) = match kind {
@@ -681,7 +723,11 @@ fn registry_error(artifact_type: ArtifactType, status: u16, body: &[u8]) -> Arti
         ),
         ProviderErrorKind::RateLimited => (
             format!("{registry} rate limit reached (HTTP {status})"),
-            " Retry later.",
+            if retry_after_seconds.is_some() {
+                ""
+            } else {
+                " Retry later."
+            },
         ),
         ProviderErrorKind::NotFound => (
             format!("{registry} registry has no such resource (HTTP {status})"),
@@ -704,7 +750,10 @@ fn registry_error(artifact_type: ArtifactType, status: u16, body: &[u8]) -> Arti
         Some(detail) => format!("{summary}: {detail}.{advice}"),
         None => format!("{summary}.{advice}"),
     };
-    ArtifactError::new(kind.code(), message).with_status(status)
+    ArtifactError {
+        retry_after_seconds,
+        ..ArtifactError::new(kind.code(), message).with_status(status)
+    }
 }
 
 /// The reason a JSON registry error body gives (`errors[0].detail`,

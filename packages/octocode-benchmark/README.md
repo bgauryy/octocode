@@ -22,10 +22,10 @@ Does Octocode give an AI agent accurate, source-backed answers with less latency
 
 ## Latest: 30 GitHub questions (`2026-12-12`)
 
-| One pass, `--effort high` | `gh` CLI | v19 | v20 before its fixes | **v20 now** |
+| One pass, `--effort high` | `gh` CLI | v19 | v20 before its fixes | **v20 after them** |
 |---|---:|---:|---:|---:|
 | Quality, three answers judged together | **9.73** | 9.60 | 9.60 | |
-| Quality, v20 before and now judged together | | | 9.63 | **9.70** |
+| Quality, v20 before and after judged together | | | 9.63 | **9.70** |
 | Questions with a false statement | 2 | **0** | 2 | **0** |
 | Cost | **$1.91** | $3.30 | $2.22 | $2.18 |
 | Tool calls | 204 | 169 | 152 | **138** |

@@ -1,6 +1,7 @@
 //! The snapshot manifest written beside `graph.bin`.
 use super::super::ANALYSIS_VERSION;
 use super::*;
+use octocode_contract_types::GraphLanguageStat;
 use octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION;
 
 /// The snapshot was extracted, bound and projected by this binary's
@@ -320,7 +321,11 @@ pub(super) fn manifest(input: &ManifestInput) -> Value {
         "linkageByLanguage": input.projection.calls.linkage_by_language(),
         "callExtractionByLanguage": call_extraction,
         "languages": input.built.languages.iter().map(|(language, files, linking)| {
-            json!({"language": language, "files": files, "linking": linking})
+            GraphLanguageStat {
+                language: language.clone(),
+                files: i64::from(*files),
+                linking: Some(linking.clone()),
+            }
         }).collect::<Vec<_>>(),
         "diagnostics": {"total": tables.diagnostics.len(), "byCode": by_code},
         "inputs": input.inputs,

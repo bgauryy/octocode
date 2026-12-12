@@ -374,6 +374,12 @@ pub struct ArtifactError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// Internal transport facts, published only through the shared row envelope.
+    /// `u32` (136 years) keeps the error small, as `yanked`'s boxed slice does.
+    #[serde(skip)]
+    pub retry_after_seconds: Option<u32>,
+    #[serde(skip)]
+    pub retryable: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<String>,
     /// The repair lead (`next`) of the failure, when one call fixes it.
@@ -395,7 +401,7 @@ pub struct ArtifactError {
     /// The versions of `nearest` the registry marks yanked: published, and
     /// no release to move to.
     #[serde(skip)]
-    pub yanked: Vec<String>,
+    pub yanked: Box<[String]>,
     /// A package the registry does not know: what it counts of the names one
     /// edit away ([`super::lookalike`]); the tool's repair lead reads them.
     /// Boxed: an error stays small on every path that returns one.
@@ -415,12 +421,14 @@ impl ArtifactError {
             code,
             message: message.into(),
             status: None,
+            retry_after_seconds: None,
+            retryable: None,
             hints: vec![],
             calls: None,
             nearest: vec![],
             searchable_name: false,
             missing_version: false,
-            yanked: vec![],
+            yanked: Box::default(),
             near: None,
         }
     }
@@ -448,6 +456,11 @@ impl ArtifactError {
     pub(crate) fn point_at_version(&mut self) {
         self.drop_version_hint();
         self.hints.push(NEAREST_VERSIONS_HINT.to_owned());
+    }
+
+    pub(crate) fn permanent(mut self) -> Self {
+        self.retryable = Some(false);
+        self
     }
 
     pub fn with_status(mut self, status: u16) -> Self {

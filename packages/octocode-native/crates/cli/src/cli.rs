@@ -310,7 +310,7 @@ async fn dispatch(
             0
         }
         Command::Schema { tool, view, select } => {
-            // An agent reads the text, each schema in it as its lean-protocols
+            // An agent reads the text, each schema in it as its compact
             // signature; `--json` is the machine form programs parse.
             let (view, select) = (view.as_deref(), select.as_deref());
             let printed = machine_catalog(runtime)

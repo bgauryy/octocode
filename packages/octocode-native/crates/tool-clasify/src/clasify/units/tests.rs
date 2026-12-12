@@ -8,6 +8,50 @@ fn keys(data: &Value) -> Vec<String> {
     units.into_iter().map(|unit| unit.key).collect()
 }
 
+#[test]
+fn a_readers_guidance_never_becomes_paid_evidence() {
+    let mut data = json_fixture(
+        r#"{
+        "artifacts": [],
+        "hints": ["Try one term."],
+        "related": [{"tool":"artifactSearch"}],
+        "partialReasons": ["deadline"],
+        "warnings": ["Only one registry replied."],
+        "notices": ["Cached results."],
+        "timedNotices": [{"text":"Limited scope."}],
+        "terminalLimit": true
+    }"#,
+    );
+    assert!(page_unit_states(&data, &json!({})).is_empty());
+    let mut output = json!({"coverage":{"totalUnits":0,"answered":0}});
+    source_warnings(&mut output, "artifactSearch", &data, 0);
+    let warnings = output["warnings"].to_string();
+    for message in [
+        "Try one term.",
+        "Only one registry replied.",
+        "Cached results.",
+        "Limited scope.",
+        "deadline",
+        "terminal",
+    ] {
+        assert!(warnings.contains(message), "{warnings}");
+    }
+    assert_eq!(output["coverage"]["totalUnits"], 0);
+    let package = json!({"packageName":"serde","description":"a package"});
+    data["artifacts"] = json!([package]);
+    assert_eq!(keys(&data), ["serde"]);
+    assert_eq!(page_unit_states(&data, &json!({})), vec![package]);
+    let mut output = json!({"warnings":["Existing caveat."]});
+    source_warnings(&mut output, "artifactSearch", &data, 1);
+    assert_eq!(output["warnings"][0], "Existing caveat.");
+    assert!(
+        output["warnings"]
+            .to_string()
+            .contains("Only one registry replied.")
+    );
+    assert!(!output["warnings"].to_string().contains("Try one term."));
+}
+
 /// A search page: each hit of each file, named `path:line`; the file's
 /// other lists (its declarations) are context, not units.
 #[test]

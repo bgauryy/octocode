@@ -32,7 +32,22 @@ fn a_glob_that_matched_only_withheld_files_says_so() {
             !hint.contains("matched no file") && !hint.contains("**/"),
             "{hint}"
         );
-        assert!(hint.len() < GLOB_MISS_HINT.len(), "{hint}");
+        assert!(!hint.contains("Globs as read"), "{hint}");
+    }
+}
+
+#[test]
+fn a_glob_miss_explains_path_anchoring_only_for_path_patterns() {
+    let name = glob_miss_hint(0, &["*.rs".to_owned()], &[]);
+    let path = glob_miss_hint(0, &["src/*.rs".to_owned()], &[]);
+    let exclude = glob_miss_hint(0, &[], &["src/*.rs".to_owned()]);
+    assert!(!name.contains("**/"), "{name}");
+    for hint in [path, exclude] {
+        assert!(hint.contains("**/"), "{hint}");
+        assert!(
+            !hint.contains("related") && !hint.contains("structureSearch"),
+            "{hint}"
+        );
     }
 }
 

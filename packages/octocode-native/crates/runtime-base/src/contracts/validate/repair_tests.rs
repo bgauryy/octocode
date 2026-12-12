@@ -201,7 +201,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
         (
             "localFetch",
             json_fixture(r#"{"cursor": "issued", "queries": [{"path": "a.ts"}]}"#),
-            r#"A cursor call takes the cursor alone: send {"cursor":"…"} as the reply's next gives it, without 'queries'; a new request sends 'queries' without cursor."#,
+            r#"Resume the request with cursor alone. Copy {"cursor":"…"} from next. Omit 'queries'."#,
         ),
         (
             // A row that is wrong beside the cursor: the cursor rule leads.
@@ -212,7 +212,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
                     "queries": [{"sort": {"by": "stars", "order": "desc"}}]
                 }"#,
             ),
-            r#"A cursor call takes the cursor alone: send {"cursor":"…"} as the reply's next gives it, without 'queries'; a new request sends 'queries' without cursor."#,
+            r#"Resume the request with cursor alone. Copy {"cursor":"…"} from next. Omit 'queries'."#,
         ),
         (
             // A former sort value names the value it is now, in any spelling.

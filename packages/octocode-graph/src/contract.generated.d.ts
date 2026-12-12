@@ -184,7 +184,7 @@ byCode?: {
 }
 }
 octocodeVersion?: string
-languages?: unknown[]
+languages?: GraphLanguageStat[]
 callConfidence?: ("high" | "medium" | "low")
 confidence?: ("high" | "medium" | "low")
 kind?: string
@@ -210,15 +210,15 @@ relationsAdded?: number
 relationsRemoved?: number
 nodes?: number
 edges?: number
-changed?: unknown[]
-configChanges?: unknown[]
+changed?: string[]
+configChanges?: GraphConfigChange[]
 affectedEntrypoints?: number
 testsToRun?: number
 testFunctions?: number
-components?: unknown[]
+components?: string[]
 unmapped?: number
-notes?: unknown[]
-unlinkedPathImports?: unknown[]
+notes?: GraphNote[]
+unlinkedPathImports?: GraphUnlinkedImport[]
 precision?: ("symbol" | "file")
 allAffected?: boolean
 byDepth?: {
@@ -255,7 +255,7 @@ graph?: string
 new?: number
 existing?: number
 resolved?: number
-resolvedFindings?: unknown[]
+resolvedFindings?: GraphResolvedFinding[]
 })
 rankBy?: string
 found?: boolean
@@ -982,6 +982,42 @@ framework: "rust"
 name?: string
 parameterized?: false
 kind?: "declaration"
+})
+export type GraphWitnessHop = (GraphImport | {
+from: string
+to: string
+via: GraphImport
+})
+export type GraphFindingSite = ({
+path: string
+line?: number
+} | {
+from: string
+to: string
+line: (number | null)
+} | {
+message: string
+lines?: number[]
+})
+export type GraphMention = (string | {
+path: string
+line: number
+} | {
+id: number
+sourceOrigin: OutputGraphSourceOrigin
+})
+export type GraphNote = (string | {
+detector?: string
+detectors?: string[]
+skipped?: string
+filter?: string
+explanation?: string
+shared?: {
+[k: string]: unknown
+}
+evaluated?: {
+[k: string]: unknown
+}
 })
 
 export interface GraphContract {
@@ -3812,23 +3848,23 @@ pageRank?: number
 commits?: number
 share?: number
 linked?: boolean
-nodes?: unknown[]
-witness?: unknown[]
-files?: unknown[]
-candidates?: unknown[]
-declarations?: unknown[]
+nodes?: string[]
+witness?: GraphCycleHop[]
+files?: string[]
+candidates?: (OutputGraphNodeEvidence | string)[]
+declarations?: GraphMapDeclaration[]
 evidence?: (string | {
-members?: unknown[]
-witness?: unknown[]
-suggestedCuts?: unknown[]
-dirs?: unknown[]
-exports?: unknown[]
-sites?: unknown[]
-mentionedIn?: (unknown[] | {
-[k: string]: unknown[]
+members?: string[]
+witness?: GraphWitnessHop[]
+suggestedCuts?: GraphImport[]
+dirs?: string[]
+exports?: string[]
+sites?: GraphFindingSite[]
+mentionedIn?: (GraphMention[] | {
+[k: string]: GraphMention[]
 })
 textMentions?: {
-[k: string]: unknown[]
+[k: string]: GraphMention[]
 }
 [k: string]: unknown
 })
@@ -3856,6 +3892,10 @@ branches: OutputOriginBranch[]
 export interface OutputOriginalSourceRange {
 sourceId: string
 rawRange: OutputSourceByteRange
+}
+export interface GraphCycleHop {
+from: string
+line?: number
 }
 export interface OutputGraphNodeEvidence {
 sourceDigest?: string
@@ -3890,6 +3930,41 @@ next?: {
 [k: string]: unknown
 }[]
 [k: string]: unknown
+}
+export interface GraphMapDeclaration {
+symbolName: string
+kind: string
+line: number
+params?: string
+returns?: string
+refs?: number
+}
+export interface GraphImport {
+from: string
+to: string
+line?: number
+}
+export interface GraphLanguageStat {
+language: string
+files: number
+linking?: string
+}
+export interface GraphConfigChange {
+path: string
+scope: string
+seeded?: boolean
+keys?: string[]
+}
+export interface GraphUnlinkedImport {
+path: string
+line: number
+message: string
+}
+export interface GraphResolvedFinding {
+id: string
+detector?: string
+subject?: string
+title?: string
 }
 export interface GraphQueryOutputError {
 error: string

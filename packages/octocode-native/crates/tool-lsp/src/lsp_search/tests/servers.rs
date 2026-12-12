@@ -227,7 +227,9 @@ async fn markdown_without_a_server_offers_supported_source_recovery() {
     let message = result["error"].as_str().expect("error");
     assert!(!message.contains("structureSearch"), "{result}");
     assert!(
-        message.contains("localSearch") && message.contains("localFetch"),
+        message.contains("inspect the source")
+            && !message.contains("localSearch")
+            && !message.contains("localFetch"),
         "{result}"
     );
     assert!(message.contains("lsp-servers.json"), "{result}");

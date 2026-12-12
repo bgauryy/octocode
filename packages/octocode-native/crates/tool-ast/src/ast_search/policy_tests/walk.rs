@@ -445,7 +445,10 @@ fn a_skipped_file_is_one_skip_with_one_diagnostic() {
         .expect("too large");
     let recovery = large["recovery"].as_str().expect("recovery");
     assert!(
-        recovery.contains("localSearch") && recovery.contains("localFetch"),
+        recovery.contains("Search the text")
+            && recovery.contains("line ranges")
+            && !recovery.contains("localFetch")
+            && !recovery.contains("localSearch"),
         "{recovery}"
     );
     assert!(!recovery.contains("maxFileBytes"), "{recovery}");

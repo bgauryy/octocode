@@ -45,7 +45,7 @@ folder), and only that skill's tools. Then read the transcript:
 | **Cost** | characters read, calls, time | not more than the baseline for the same request; a skill that adds ceremony is a regression |
 
 Rate each skill 1–5 on these, one line of evidence each, in the [scorecard](briefs/SCORECARD.md). For
-clean-up skills use the [clean-skill acceptance checks](briefs/check-cleanup.md).
+the cleanup flow of `octocode-engineer` use the [cleanup acceptance checks](briefs/check-cleanup.md).
 
 ## Improve a skill
 

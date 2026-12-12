@@ -1,6 +1,11 @@
 {
   "$defs": {
     "_h0": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "_h1": {
       "items": {
         "anyOf": [
           {
@@ -28,7 +33,7 @@
                       "type": "string"
                     },
                     "ecosystemSpecific": {
-                      "$ref": "#/$defs/_h59"
+                      "$ref": "#/$defs/_h56"
                     },
                     "packageName": {
                       "type": "string"
@@ -41,7 +46,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "database_specific": {
-                            "$ref": "#/$defs/_h59"
+                            "$ref": "#/$defs/_h56"
                           },
                           "events": {
                             "items": {
@@ -259,15 +264,10 @@
       },
       "type": "array"
     },
-    "_h1": {
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
-    },
     "_h10": {
       "$ref": "#/$defs/ghGetHistoryItemNext",
       "additionalProperties": {
-        "$ref": "#/$defs/_h343"
+        "$ref": "#/$defs/_h344"
       },
       "patternProperties": {
         "^(?:body)$": {
@@ -340,19 +340,19 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h246"
+            "$ref": "#/$defs/_h247"
           },
           {
             "additionalProperties": false,
             "properties": {
               "endLine": {
-                "$ref": "#/$defs/_h32"
+                "$ref": "#/$defs/_h30"
               },
               "kind": {
                 "type": "string"
               },
               "line": {
-                "$ref": "#/$defs/_h32"
+                "$ref": "#/$defs/_h30"
               },
               "symbolName": {
                 "type": "string"
@@ -374,10 +374,10 @@
     "_h101": {
       "anyOf": [
         {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         {
-          "$ref": "#/$defs/_h250"
+          "$ref": "#/$defs/_h240"
         }
       ]
     },
@@ -764,13 +764,13 @@
       "additionalProperties": false,
       "properties": {
         "bytes": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "dirCount": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "fileCount": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -782,7 +782,7 @@
     },
     "_h112": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h1"
+        "$ref": "#/$defs/_h0"
       },
       "propertyNames": {
         "type": "string"
@@ -830,7 +830,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine"
@@ -928,19 +928,19 @@
             "items": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/_h246"
+                  "$ref": "#/$defs/_h247"
                 },
                 {
                   "additionalProperties": false,
                   "properties": {
                     "endLine": {
-                      "$ref": "#/$defs/_h32"
+                      "$ref": "#/$defs/_h30"
                     },
                     "kind": {
                       "type": "string"
                     },
                     "line": {
-                      "$ref": "#/$defs/_h32"
+                      "$ref": "#/$defs/_h30"
                     },
                     "symbolName": {
                       "type": "string"
@@ -966,7 +966,7 @@
             "const": 0
           },
           "matchedLines": {
-            "$ref": "#/$defs/_h250"
+            "$ref": "#/$defs/_h240"
           },
           "matches": {
             "items": {
@@ -1095,10 +1095,10 @@
                     "$ref": "#/$defs/_h358"
                   },
                   "matchCount": {
-                    "$ref": "#/$defs/_h1"
+                    "$ref": "#/$defs/_h0"
                   },
                   "matches": {
-                    "$ref": "#/$defs/_h344"
+                    "$ref": "#/$defs/_h345"
                   },
                   "path": {
                     "type": "string"
@@ -1116,14 +1116,12 @@
               {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/_h347"
+                    "$ref": "#/$defs/_h348"
                   },
                   {
                     "additionalProperties": {},
                     "properties": {
-                      "matches": {
-                        "$ref": "#/$defs/_h357"
-                      }
+                      "matches": {}
                     },
                     "required": [
                       "matches"
@@ -1160,10 +1158,10 @@
                         "$ref": "#/$defs/_h358"
                       },
                       "matchCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "matches": {
-                        "$ref": "#/$defs/_h344"
+                        "$ref": "#/$defs/_h345"
                       },
                       "name": {
                         "type": "string"
@@ -1226,7 +1224,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -1292,7 +1290,7 @@
           "$ref": "#/$defs/AstParserGlobs"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "rowOffset": {
           "$ref": "#/$defs/_h65"
@@ -1357,7 +1355,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine"
@@ -1419,7 +1417,7 @@
                 "type": "boolean"
               },
               "forks": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "homepage": {
                 "type": "string"
@@ -1437,7 +1435,7 @@
                 ]
               },
               "openIssuesCount": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "owner": {
                 "type": "string"
@@ -1449,10 +1447,10 @@
                 "type": "string"
               },
               "sizeKiB": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "stars": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "topics": {
                 "$ref": "#/$defs/_h21"
@@ -1593,7 +1591,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -1689,7 +1687,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -1794,7 +1792,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "ref": {
           "$ref": "#/$defs/_h14"
@@ -1837,7 +1835,7 @@
           "$ref": "#/$defs/_h101"
         },
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "importRole": {
           "$ref": "#/$defs/_h362"
@@ -1846,7 +1844,7 @@
           "type": "string"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "message": {
           "type": "string"
@@ -1915,7 +1913,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "regexEngine": {
           "$ref": "#/$defs/RegexEngine"
@@ -1996,13 +1994,13 @@
                 "type": "string"
               },
               "endLine": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "kind": {
                 "type": "string"
               },
               "line": {
-                "$ref": "#/$defs/_h32"
+                "$ref": "#/$defs/_h30"
               },
               "path": {
                 "type": "string"
@@ -2012,10 +2010,10 @@
                   "additionalProperties": false,
                   "properties": {
                     "column": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "line": {
-                      "$ref": "#/$defs/_h32"
+                      "$ref": "#/$defs/_h30"
                     },
                     "through": {
                       "$ref": "#/$defs/_h97"
@@ -2073,7 +2071,7 @@
           "type": "object"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "workflowRun"
@@ -2122,7 +2120,7 @@
           "$ref": "#/$defs/_h306"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "commit"
@@ -2134,7 +2132,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h30"
+          "$ref": "#/$defs/_h31"
         },
         "ref": {
           "$ref": "#/$defs/_h14"
@@ -2168,10 +2166,10 @@
       "additionalProperties": false,
       "properties": {
         "character": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "line": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -2202,7 +2200,7 @@
           "$ref": "#/$defs/_h70"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "commit"
@@ -2229,7 +2227,7 @@
       "additionalProperties": false,
       "properties": {
         "advisories": {
-          "$ref": "#/$defs/_h0"
+          "$ref": "#/$defs/_h1"
         },
         "note": {
           "type": "string"
@@ -2412,7 +2410,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "type": "object"
@@ -2443,7 +2441,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -2519,7 +2517,7 @@
       "items": {
         "allOf": [
           {
-            "$ref": "#/$defs/_h356"
+            "$ref": "#/$defs/_h357"
           },
           {
             "pattern": "\\S"
@@ -2561,7 +2559,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -2583,10 +2581,10 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
-          "$ref": "#/$defs/_h74"
+          "$ref": "#/$defs/_h75"
         },
         "filters": {
-          "$ref": "#/$defs/_h342"
+          "$ref": "#/$defs/_h343"
         },
         "limit": {
           "$ref": "#/$defs/_h116"
@@ -2719,7 +2717,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -2879,7 +2877,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "ref": {
           "$ref": "#/$defs/_h14"
@@ -2974,7 +2972,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -3130,10 +3128,10 @@
                 "$ref": "#/$defs/_h15"
               },
               "matchCount": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "matchedLineCount": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "matches": {
                 "$ref": "#/$defs/_h198"
@@ -3151,7 +3149,7 @@
                 "type": "string"
               },
               "termCounts": {
-                "$ref": "#/$defs/_h250"
+                "$ref": "#/$defs/_h240"
               },
               "worktree": {
                 "$ref": "#/$defs/_h140"
@@ -3186,10 +3184,10 @@
                         "$ref": "#/$defs/_h15"
                       },
                       "matchCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "matchedLineCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "matches": {
                         "$ref": "#/$defs/_h198"
@@ -3210,7 +3208,7 @@
                         "not": {}
                       },
                       "termCounts": {
-                        "$ref": "#/$defs/_h250"
+                        "$ref": "#/$defs/_h240"
                       },
                       "worktree": {
                         "$ref": "#/$defs/_h140"
@@ -3254,7 +3252,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -3320,7 +3318,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -3548,7 +3546,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -3816,7 +3814,7 @@
         "$ref": "#/$defs/graphBuildContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h331"
+        "$ref": "#/$defs/_h332"
       },
       "type": "object"
     },
@@ -3830,7 +3828,7 @@
           "$ref": "#/$defs/_h303"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "dependabotAlert"
@@ -3920,7 +3918,7 @@
           "$ref": "#/$defs/_h307"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "codeScanningAlert"
@@ -3946,7 +3944,7 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "matchString": {
           "$ref": "#/$defs/TextMatchTerms"
@@ -3961,7 +3959,7 @@
           "$ref": "#/$defs/_h5"
         },
         "path": {
-          "$ref": "#/$defs/_h30"
+          "$ref": "#/$defs/_h31"
         },
         "ref": {
           "$ref": "#/$defs/_h14"
@@ -4138,7 +4136,7 @@
             "additionalProperties": {},
             "properties": {
               "column": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "declaration": {
                 "$ref": "#/$defs/_h101"
@@ -4147,13 +4145,13 @@
                 "$ref": "#/$defs/_h101"
               },
               "endLine": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "line": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "matchedLines": {
-                "$ref": "#/$defs/_h250"
+                "$ref": "#/$defs/_h240"
               },
               "value": {
                 "type": "string"
@@ -4354,7 +4352,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -4459,7 +4457,7 @@
           "$ref": "#/$defs/_h65"
         },
         "pageSize": {
-          "$ref": "#/$defs/_h243"
+          "$ref": "#/$defs/_h244"
         },
         "repo": {
           "$ref": "#/$defs/_h6"
@@ -4537,7 +4535,7 @@
           "$ref": "#/$defs/AstParser"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "rowOffset": {
           "$ref": "#/$defs/_h65"
@@ -4590,7 +4588,7 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
-          "$ref": "#/$defs/_h74"
+          "$ref": "#/$defs/_h75"
         },
         "operation": {
           "const": "get"
@@ -4649,7 +4647,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -4782,13 +4780,13 @@
       "additionalProperties": false,
       "properties": {
         "chars": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "count": {
           "$ref": "#/$defs/_h15"
         },
         "counted": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -4818,7 +4816,7 @@
             "$ref": "#/$defs/_h101"
           },
           "endLine": {
-            "$ref": "#/$defs/_h32"
+            "$ref": "#/$defs/_h30"
           },
           "importRole": {
             "$ref": "#/$defs/_h362"
@@ -4827,7 +4825,7 @@
             "type": "string"
           },
           "line": {
-            "$ref": "#/$defs/_h32"
+            "$ref": "#/$defs/_h30"
           },
           "message": {
             "type": "string"
@@ -4839,7 +4837,7 @@
             "$ref": "#/$defs/OutputLspRange"
           },
           "remainingDepth": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "resume": {
             "type": "string"
@@ -4974,7 +4972,7 @@
           "$ref": "#/$defs/_h98"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "snapshot": {
           "$ref": "#/$defs/_h82"
@@ -5092,7 +5090,7 @@
           "additionalProperties": false,
           "properties": {
             "anchorErrorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "compilation": {
               "additionalProperties": false,
@@ -5125,7 +5123,7 @@
               ]
             },
             "errorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             }
           },
           "type": "object"
@@ -5175,7 +5173,7 @@
           ]
         },
         "receipt": {
-          "$ref": "#/$defs/_h59"
+          "$ref": "#/$defs/_h56"
         },
         "source": {
           "enum": [
@@ -5245,7 +5243,7 @@
             "type": "string"
           },
           "fullBodyChars": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "id": {
             "type": "string"
@@ -5301,10 +5299,10 @@
       "additionalProperties": false,
       "properties": {
         "committedFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "remainingFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -5323,7 +5321,7 @@
       "additionalProperties": false,
       "properties": {
         "query": {
-          "$ref": "#/$defs/_h59"
+          "$ref": "#/$defs/_h56"
         },
         "tool": {
           "$ref": "#/$defs/_h326"
@@ -5469,6 +5467,12 @@
       "type": "object"
     },
     "_h240": {
+      "items": {
+        "$ref": "#/$defs/_h0"
+      },
+      "type": "array"
+    },
+    "_h241": {
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -5496,7 +5500,7 @@
       ],
       "type": "object"
     },
-    "_h241": {
+    "_h242": {
       "enum": [
         "external-package",
         "not-declared-in-repo",
@@ -5508,19 +5512,19 @@
         "recovered-declaration"
       ]
     },
-    "_h242": {
+    "_h243": {
       "default": 50,
       "maximum": 100,
       "minimum": 1,
       "type": "integer"
     },
-    "_h243": {
+    "_h244": {
       "maximum": 1000,
       "minimum": 1,
       "type": "integer",
       "x-cursor": true
     },
-    "_h244": {
+    "_h245": {
       "additionalProperties": false,
       "properties": {
         "block": {
@@ -5551,7 +5555,7 @@
       ],
       "type": "object"
     },
-    "_h245": {
+    "_h246": {
       "additionalProperties": {
         "$ref": "#/$defs/_h3"
       },
@@ -5561,12 +5565,12 @@
       },
       "type": "object"
     },
-    "_h246": {
+    "_h247": {
       "pattern": "^[1-9][0-9]*(?:-[1-9][0-9]*)?:",
       "title": "OutlineLine",
       "type": "string"
     },
-    "_h247": {
+    "_h248": {
       "$ref": "#/$defs/ghGetFileContentNext",
       "additionalProperties": {
         "$ref": "#/$defs/ghGetFileContentContinueCall"
@@ -5576,7 +5580,7 @@
       },
       "type": "object"
     },
-    "_h248": {
+    "_h249": {
       "additionalProperties": false,
       "properties": {
         "operation": {
@@ -5603,16 +5607,6 @@
         "owner",
         "repo"
       ],
-      "type": "object"
-    },
-    "_h249": {
-      "$ref": "#/$defs/artifactSearchNext",
-      "additionalProperties": {
-        "$ref": "#/$defs/artifactSearchContinueCall"
-      },
-      "propertyNames": {
-        "$ref": "#/$defs/_h163"
-      },
       "type": "object"
     },
     "_h25": {
@@ -5644,16 +5638,20 @@
       "type": "object"
     },
     "_h250": {
-      "items": {
-        "$ref": "#/$defs/_h1"
+      "$ref": "#/$defs/artifactSearchNext",
+      "additionalProperties": {
+        "$ref": "#/$defs/artifactSearchContinueCall"
       },
-      "type": "array"
+      "propertyNames": {
+        "$ref": "#/$defs/_h163"
+      },
+      "type": "object"
     },
     "_h251": {
       "additionalProperties": false,
       "properties": {
         "count": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "first": {
           "type": "string"
@@ -5788,7 +5786,7 @@
               "type": "string"
             },
             "index": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             }
           },
           "required": [
@@ -5845,7 +5843,7 @@
     "_h261": {
       "anyOf": [
         {
-          "$ref": "#/$defs/_h334"
+          "$ref": "#/$defs/_h335"
         },
         {
           "additionalProperties": false,
@@ -6110,7 +6108,7 @@
         "$ref": "#/$defs/ghSearchRepoContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h341"
+        "$ref": "#/$defs/_h342"
       },
       "type": "object"
     },
@@ -6146,10 +6144,10 @@
           "const": "unsupported"
         },
         "groupIndex": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "index": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "label": {
           "$ref": "#/$defs/_h43"
@@ -6493,7 +6491,7 @@
           "$ref": "#/$defs/_h70"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "pullRequest"
@@ -6708,10 +6706,10 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         },
         "before": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         }
       },
       "type": "object"
@@ -6794,21 +6792,10 @@
       ]
     },
     "_h30": {
-      "allOf": [
-        {
-          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
-          "x-patternMessage": "Paths cannot contain control characters."
-        },
-        {
-          "pattern": "^(?:[^/\\\\.\\sA-Za-z][^/\\\\]*|[A-Za-z](?:[^/\\\\:][^/\\\\]*)?|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+|\\s+[^/\\\\\\s][^/\\\\]*)(?:\\/(?:[^/\\\\.][^/\\\\]*|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+))*\\/?$",
-          "x-patternMessage": "Set a non-empty repo-relative path without . or .. segments, drive prefixes or backslashes."
-        },
-        {
-          "pattern": "^[^*?[\\]{}]+$",
-          "x-patternMessage": "Set a literal path prefix without globs."
-        }
-      ],
-      "type": "string"
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "SourceLine",
+      "type": "integer"
     },
     "_h300": {
       "items": {
@@ -6920,7 +6907,7 @@
           "type": "string"
         },
         {
-          "$ref": "#/$defs/_h59"
+          "$ref": "#/$defs/_h56"
         },
         {
           "items": {},
@@ -6948,6 +6935,133 @@
       ]
     },
     "_h31": {
+      "allOf": [
+        {
+          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "x-patternMessage": "Paths cannot contain control characters."
+        },
+        {
+          "pattern": "^(?:[^/\\\\.\\sA-Za-z][^/\\\\]*|[A-Za-z](?:[^/\\\\:][^/\\\\]*)?|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+|\\s+[^/\\\\\\s][^/\\\\]*)(?:\\/(?:[^/\\\\.][^/\\\\]*|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+))*\\/?$",
+          "x-patternMessage": "Set a non-empty repo-relative path without . or .. segments, drive prefixes or backslashes."
+        },
+        {
+          "pattern": "^[^*?[\\]{}]+$",
+          "x-patternMessage": "Set a literal path prefix without globs."
+        }
+      ],
+      "type": "string"
+    },
+    "_h310": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "unmapped"
+        },
+        "reason": {
+          "$ref": "#/$defs/OutputUnmappedReason"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "_h311": {
+      "additionalProperties": false,
+      "properties": {
+        "form": {
+          "const": "unsupportedGroup"
+        },
+        "groupIndex": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "required": [
+        "groupIndex",
+        "form"
+      ],
+      "type": "object"
+    },
+    "_h312": {
+      "additionalProperties": false,
+      "properties": {
+        "analysisCurrent": {
+          "type": "boolean"
+        },
+        "fresh": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fresh",
+        "analysisCurrent"
+      ],
+      "type": "object"
+    },
+    "_h313": {
+      "items": {
+        "enum": [
+          "path",
+          "matches",
+          "matchedLines"
+        ]
+      },
+      "maxItems": 3,
+      "minItems": 1,
+      "type": "array"
+    },
+    "_h314": {
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^[^\\s*^~<>=|,[\\]()]+$",
+      "type": "string",
+      "x-patternMessage": "This ecosystem requires one exact version, not a range."
+    },
+    "_h315": {
+      "$ref": "#/$defs/localFetchNext",
+      "additionalProperties": {
+        "$ref": "#/$defs/localFetchContinueCall"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_h85"
+      },
+      "type": "object"
+    },
+    "_h316": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/_h141"
+        },
+        "start": {
+          "$ref": "#/$defs/_h141"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "_h317": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "_h318": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "type": "integer",
+      "x-requiredMessage": "more lines: block:true for the whole declaration or section, or ranges"
+    },
+    "_h319": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "_h32": {
       "anyOf": [
         {
           "$ref": "#/$defs/_h9"
@@ -7185,122 +7299,6 @@
         }
       ]
     },
-    "_h310": {
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "const": "unmapped"
-        },
-        "reason": {
-          "$ref": "#/$defs/OutputUnmappedReason"
-        }
-      },
-      "required": [
-        "kind",
-        "reason"
-      ],
-      "type": "object"
-    },
-    "_h311": {
-      "additionalProperties": false,
-      "properties": {
-        "form": {
-          "const": "unsupportedGroup"
-        },
-        "groupIndex": {
-          "$ref": "#/$defs/_h1"
-        }
-      },
-      "required": [
-        "groupIndex",
-        "form"
-      ],
-      "type": "object"
-    },
-    "_h312": {
-      "additionalProperties": false,
-      "properties": {
-        "analysisCurrent": {
-          "type": "boolean"
-        },
-        "fresh": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "fresh",
-        "analysisCurrent"
-      ],
-      "type": "object"
-    },
-    "_h313": {
-      "items": {
-        "enum": [
-          "path",
-          "matches",
-          "matchedLines"
-        ]
-      },
-      "maxItems": 3,
-      "minItems": 1,
-      "type": "array"
-    },
-    "_h314": {
-      "maxLength": 100,
-      "minLength": 1,
-      "pattern": "^[^\\s*^~<>=|,[\\]()]+$",
-      "type": "string",
-      "x-patternMessage": "This ecosystem requires one exact version, not a range."
-    },
-    "_h315": {
-      "$ref": "#/$defs/localFetchNext",
-      "additionalProperties": {
-        "$ref": "#/$defs/localFetchContinueCall"
-      },
-      "propertyNames": {
-        "$ref": "#/$defs/_h85"
-      },
-      "type": "object"
-    },
-    "_h316": {
-      "additionalProperties": false,
-      "properties": {
-        "end": {
-          "$ref": "#/$defs/_h141"
-        },
-        "start": {
-          "$ref": "#/$defs/_h141"
-        }
-      },
-      "required": [
-        "start",
-        "end"
-      ],
-      "type": "object"
-    },
-    "_h317": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
-    },
-    "_h318": {
-      "default": 0,
-      "maximum": 100,
-      "minimum": 0,
-      "type": "integer",
-      "x-requiredMessage": "more lines: block:true for the whole declaration or section, or ranges"
-    },
-    "_h319": {
-      "maxLength": 8000,
-      "minLength": 1,
-      "type": "string"
-    },
-    "_h32": {
-      "maximum": 9007199254740991,
-      "minimum": 1,
-      "title": "SourceLine",
-      "type": "integer"
-    },
     "_h320": {
       "maxLength": 100,
       "minLength": 1,
@@ -7355,10 +7353,11 @@
           "type": "string"
         },
         {
-          "$ref": "#/$defs/_h59"
+          "$ref": "#/$defs/_h56"
         },
         {
-          "$ref": "#/$defs/_h357"
+          "items": {},
+          "type": "array"
         }
       ]
     },
@@ -7478,10 +7477,22 @@
       "type": "string"
     },
     "_h331": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/GraphMention"
+        },
+        "type": "array"
+      },
+      "propertyNames": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "_h332": {
       "pattern": "^(?:expandScan(?:[2-9]|[1-9][0-9]+)?|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h332": {
+    "_h333": {
       "anyOf": [
         {
           "$ref": "#/$defs/_h190"
@@ -7494,7 +7505,7 @@
         }
       ]
     },
-    "_h333": {
+    "_h334": {
       "enum": [
         "patch",
         "minor",
@@ -7502,7 +7513,7 @@
         "unknown"
       ]
     },
-    "_h334": {
+    "_h335": {
       "additionalProperties": false,
       "properties": {
         "by": {
@@ -7516,13 +7527,13 @@
       },
       "type": "object"
     },
-    "_h335": {
+    "_h336": {
       "default": 0,
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
     },
-    "_h336": {
+    "_h337": {
       "enum": [
         "occurrence",
         "declaration",
@@ -7530,7 +7541,7 @@
         "document"
       ]
     },
-    "_h337": {
+    "_h338": {
       "items": {
         "enum": [
           "contains",
@@ -7545,7 +7556,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h338": {
+    "_h339": {
       "additionalProperties": false,
       "properties": {
         "source": {
@@ -7556,17 +7567,6 @@
         "source"
       ],
       "type": "object"
-    },
-    "_h339": {
-      "enum": [
-        "modifiedAt",
-        "bytes",
-        "totalLines"
-      ],
-      "x-replacedValues": {
-        "lineCount": "totalLines",
-        "sizeBytes": "bytes"
-      }
     },
     "_h34": {
       "anyOf": [
@@ -7637,6 +7637,17 @@
       ]
     },
     "_h340": {
+      "enum": [
+        "modifiedAt",
+        "bytes",
+        "totalLines"
+      ],
+      "x-replacedValues": {
+        "lineCount": "totalLines",
+        "sizeBytes": "bytes"
+      }
+    },
+    "_h341": {
       "additionalProperties": {
         "$ref": "#/$defs/_h83"
       },
@@ -7645,11 +7656,11 @@
       },
       "type": "object"
     },
-    "_h341": {
+    "_h342": {
       "pattern": "^(?:nextPage|split|retry(?:[2-9]|[1-9][0-9]+)?|restart(?:[2-9]|[1-9][0-9]+)?)$",
       "type": "string"
     },
-    "_h342": {
+    "_h343": {
       "additionalProperties": false,
       "properties": {
         "archive": {
@@ -7658,7 +7669,7 @@
       },
       "type": "object"
     },
-    "_h343": {
+    "_h344": {
       "anyOf": [
         {
           "$ref": "#/$defs/ghGetHistoryItemContinueCall"
@@ -7668,7 +7679,7 @@
         }
       ]
     },
-    "_h344": {
+    "_h345": {
       "items": {
         "anyOf": [
           {
@@ -7682,7 +7693,7 @@
       },
       "type": "array"
     },
-    "_h345": {
+    "_h346": {
       "items": {
         "pattern": "^\\S+ [0-9a-f]{7,64}$",
         "title": "GitHubRepoCommit",
@@ -7690,7 +7701,7 @@
       },
       "type": "array"
     },
-    "_h346": {
+    "_h347": {
       "anyOf": [
         {
           "$ref": "#/$defs/ghSearchCodeContinueCall"
@@ -7700,7 +7711,7 @@
         }
       ]
     },
-    "_h347": {
+    "_h348": {
       "additionalProperties": {},
       "properties": {
         "path": {
@@ -7712,21 +7723,12 @@
       ],
       "type": "object"
     },
-    "_h348": {
+    "_h349": {
       "enum": [
         "include",
         "exclude",
         "only"
       ]
-    },
-    "_h349": {
-      "additionalProperties": {
-        "$ref": "#/$defs/_h357"
-      },
-      "propertyNames": {
-        "type": "string"
-      },
-      "type": "object"
     },
     "_h35": {
       "anyOf": [
@@ -8017,18 +8019,27 @@
       }
     },
     "_h356": {
-      "pattern": "^[^\\x00-\\x1F\\x7F]*$",
-      "x-patternMessage": "Set a value without control characters."
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/OutputGraphNodeEvidence"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "type": "array"
     },
     "_h357": {
-      "items": {},
-      "type": "array"
+      "pattern": "^[^\\x00-\\x1F\\x7F]*$",
+      "x-patternMessage": "Set a value without control characters."
     },
     "_h358": {
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h246"
+            "$ref": "#/$defs/_h247"
           },
           {
             "$ref": "#/$defs/OutputEnclosing"
@@ -8183,7 +8194,7 @@
                 "type": "string"
               },
               "downloadsMonthly": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "ecosystem": {
                 "enum": [
@@ -8245,7 +8256,7 @@
                 "type": "string"
               },
               "recentDownloads": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "ref": {
                 "type": "string"
@@ -8378,7 +8389,7 @@
     "_h38": {
       "allOf": [
         {
-          "$ref": "#/$defs/_h356"
+          "$ref": "#/$defs/_h357"
         },
         {
           "pattern": "\\S"
@@ -8716,7 +8727,7 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
-          "$ref": "#/$defs/_h74"
+          "$ref": "#/$defs/_h75"
         },
         "filters": {
           "additionalProperties": false,
@@ -8935,10 +8946,10 @@
                 "const": true
               },
               "fullPatchChars": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "matchCount": {
-                "$ref": "#/$defs/_h1"
+                "$ref": "#/$defs/_h0"
               },
               "patch": {
                 "type": "string"
@@ -9088,7 +9099,7 @@
               "additionalProperties": false,
               "properties": {
                 "by": {
-                  "$ref": "#/$defs/_h339"
+                  "$ref": "#/$defs/_h340"
                 },
                 "order": {
                   "$ref": "#/$defs/SortOrder",
@@ -9183,10 +9194,10 @@
           "$ref": "#/$defs/_h289"
         },
         "groupIndex": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "index": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "label": {
           "$ref": "#/$defs/_h43"
@@ -9280,10 +9291,10 @@
           "additionalProperties": false,
           "properties": {
             "branchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "tagCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             }
           },
           "title": "RefSummary",
@@ -9313,7 +9324,7 @@
       "additionalProperties": {},
       "properties": {
         "cfgGatedFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "importerScan": {
           "enum": [
@@ -9325,10 +9336,10 @@
           "const": "workspaceRoot"
         },
         "outOfReachFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "packageImporters": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "reason": {
           "type": "string"
@@ -9341,16 +9352,16 @@
           ]
         },
         "textOnlyFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "tooLargeFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unreadOutOfReach": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "verifiedImporterFiles": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "type": "object"
@@ -9378,10 +9389,10 @@
             "type": "string"
           },
           "endLine": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "fullBodyChars": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "id": {
             "type": [
@@ -9396,7 +9407,7 @@
             ]
           },
           "line": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "outdated": {
             "type": "boolean"
@@ -9422,6 +9433,13 @@
       "type": "array"
     },
     "_h56": {
+      "additionalProperties": {},
+      "propertyNames": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "_h57": {
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -9471,12 +9489,12 @@
       },
       "type": "array"
     },
-    "_h57": {
+    "_h58": {
       "pattern": "\\S",
       "type": "string",
       "x-patternMessage": "Set a non-blank path."
     },
-    "_h58": {
+    "_h59": {
       "anyOf": [
         {
           "additionalProperties": false,
@@ -9640,13 +9658,6 @@
       ],
       "title": "GraphQueryImpact"
     },
-    "_h59": {
-      "additionalProperties": {},
-      "propertyNames": {
-        "type": "string"
-      },
-      "type": "object"
-    },
     "_h6": {
       "pattern": "^(?:\\w[\\w.-]*|\\.[\\w-][\\w.-]*|\\.\\.[\\w.-]+)$",
       "type": "string",
@@ -9660,10 +9671,10 @@
       },
       "properties": {
         "after": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         },
         "before": {
-          "$ref": "#/$defs/_h335"
+          "$ref": "#/$defs/_h336"
         }
       },
       "type": "object"
@@ -9720,7 +9731,7 @@
                 "$ref": "#/$defs/_h227"
               },
               "legend": {
-                "$ref": "#/$defs/_h59"
+                "$ref": "#/$defs/_h56"
               },
               "lines": {
                 "$ref": "#/$defs/SourceLineRange"
@@ -9861,7 +9872,7 @@
           "$ref": "#/$defs/_h70"
         },
         "limit": {
-          "$ref": "#/$defs/_h242"
+          "$ref": "#/$defs/_h243"
         },
         "operation": {
           "const": "issue"
@@ -9895,7 +9906,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h246"
+            "$ref": "#/$defs/_h247"
           },
           {
             "$ref": "#/$defs/OutputDeclaration"
@@ -9925,13 +9936,13 @@
       "additionalProperties": false,
       "properties": {
         "eligible": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "excluded": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "linked": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "population": {
           "const": "syntax-call-sites"
@@ -9940,7 +9951,7 @@
           "$ref": "#/$defs/_h370"
         },
         "sites": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -9982,10 +9993,10 @@
                         "$ref": "#/$defs/_h100"
                       },
                       "matchCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "matchedLines": {
-                        "$ref": "#/$defs/_h250"
+                        "$ref": "#/$defs/_h240"
                       },
                       "matches": {
                         "$ref": "#/$defs/_h136"
@@ -10051,19 +10062,49 @@
       "type": "object"
     },
     "_h72": {
+      "additionalProperties": {},
+      "properties": {
+        "alternatives": {
+          "items": {
+            "$ref": "#/$defs/LspAnchorAlternative"
+          },
+          "type": "array"
+        },
+        "foundAtColumn": {
+          "$ref": "#/$defs/_h15"
+        },
+        "foundAtLine": {
+          "$ref": "#/$defs/_h15"
+        },
+        "lineDeviation": {
+          "$ref": "#/$defs/_h0"
+        },
+        "occurrence": {
+          "$ref": "#/$defs/_h0"
+        },
+        "occurrencesOnLine": {
+          "$ref": "#/$defs/_h0"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "_h73": {
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "lines": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "title": "TestCodeExcluded",
       "type": "object"
     },
-    "_h73": {
+    "_h74": {
       "additionalProperties": false,
       "properties": {
         "exclude": {
@@ -10164,7 +10205,7 @@
       ],
       "type": "object"
     },
-    "_h74": {
+    "_h75": {
       "items": {
         "enum": [
           "owner",
@@ -10191,7 +10232,7 @@
       "minItems": 1,
       "type": "array"
     },
-    "_h75": {
+    "_h76": {
       "additionalProperties": false,
       "properties": {
         "content": {
@@ -10237,7 +10278,7 @@
           "$ref": "#/$defs/AstParserGlobs"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "rowOffset": {
           "$ref": "#/$defs/_h65"
@@ -10271,7 +10312,7 @@
       "title": "StructureSearchQueryMatch",
       "type": "object"
     },
-    "_h76": {
+    "_h77": {
       "additionalProperties": false,
       "properties": {
         "content": {
@@ -10311,7 +10352,7 @@
           "$ref": "#/$defs/AstParserGlobs"
         },
         "path": {
-          "$ref": "#/$defs/_h57"
+          "$ref": "#/$defs/_h58"
         },
         "rowOffset": {
           "$ref": "#/$defs/_h65"
@@ -10349,9 +10390,9 @@
       "title": "StructureSearchQueryMatchPaths",
       "type": "object"
     },
-    "_h77": {
+    "_h78": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h338"
+        "$ref": "#/$defs/_h339"
       },
       "minProperties": 1,
       "propertyNames": {
@@ -10359,7 +10400,7 @@
       },
       "type": "object"
     },
-    "_h78": {
+    "_h79": {
       "items": {
         "additionalProperties": {},
         "properties": {
@@ -10368,7 +10409,7 @@
           },
           "files": {
             "items": {
-              "$ref": "#/$defs/_h347"
+              "$ref": "#/$defs/_h348"
             },
             "type": "array"
           },
@@ -10395,47 +10436,20 @@
       },
       "type": "array"
     },
-    "_h79": {
-      "additionalProperties": {},
-      "properties": {
-        "alternatives": {
-          "$ref": "#/$defs/_h357"
-        },
-        "foundAtColumn": {
-          "$ref": "#/$defs/_h15"
-        },
-        "foundAtLine": {
-          "$ref": "#/$defs/_h15"
-        },
-        "lineDeviation": {
-          "$ref": "#/$defs/_h1"
-        },
-        "occurrence": {
-          "$ref": "#/$defs/_h1"
-        },
-        "occurrencesOnLine": {
-          "$ref": "#/$defs/_h1"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "_h8": {
       "additionalProperties": false,
       "properties": {
         "remaining": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "resetEpochSeconds": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "resource": {
           "type": "string"
         },
         "retryAfterSeconds": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "type": "object"
@@ -10444,7 +10458,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/_h246"
+            "$ref": "#/$defs/_h247"
           },
           {
             "additionalProperties": false,
@@ -10550,7 +10564,7 @@
     "_h88": {
       "$ref": "#/$defs/ghSearchCodeNext",
       "additionalProperties": {
-        "$ref": "#/$defs/_h346"
+        "$ref": "#/$defs/_h347"
       },
       "patternProperties": {
         "^(?:nextPage)$": {
@@ -10617,7 +10631,7 @@
           "additionalProperties": false,
           "properties": {
             "assets": {
-              "$ref": "#/$defs/_h77"
+              "$ref": "#/$defs/_h78"
             },
             "background": {
               "$ref": "#/$defs/ClassificationContext"
@@ -10672,7 +10686,7 @@
           "additionalProperties": false,
           "properties": {
             "assets": {
-              "$ref": "#/$defs/_h77"
+              "$ref": "#/$defs/_h78"
             },
             "background": {
               "$ref": "#/$defs/ClassificationContext"
@@ -10739,7 +10753,7 @@
           "additionalProperties": false,
           "properties": {
             "assets": {
-              "$ref": "#/$defs/_h77"
+              "$ref": "#/$defs/_h78"
             },
             "background": {
               "$ref": "#/$defs/ClassificationContext"
@@ -10772,7 +10786,7 @@
               "$ref": "#/$defs/ClasifyQuestions"
             },
             "resources": {
-              "$ref": "#/$defs/_h245"
+              "$ref": "#/$defs/_h246"
             },
             "source": {
               "not": {}
@@ -10935,7 +10949,7 @@
           "$ref": "#/$defs/ClasifyQuestions"
         },
         "resources": {
-          "$ref": "#/$defs/_h245"
+          "$ref": "#/$defs/_h246"
         },
         "view": {
           "$ref": "#/$defs/ClasifyView"
@@ -10964,7 +10978,7 @@
       "additionalProperties": false,
       "properties": {
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "path": {
           "type": "string"
@@ -11141,7 +11155,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -11212,7 +11226,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -11283,7 +11297,7 @@
               "type": "boolean"
             },
             "next": {
-              "$ref": "#/$defs/_h249"
+              "$ref": "#/$defs/_h250"
             },
             "observedAt": {
               "type": "string"
@@ -11656,10 +11670,10 @@
       "title": "AstParser"
     },
     "AstParserGlobs": {
-      "$ref": "#/$defs/_h340"
+      "$ref": "#/$defs/_h341"
     },
     "AstParserGlobsContinuationInput": {
-      "$ref": "#/$defs/_h340"
+      "$ref": "#/$defs/_h341"
     },
     "AstRule": {
       "additionalProperties": false,
@@ -11971,19 +11985,19 @@
                   "$ref": "#/$defs/_h278"
                 },
                 "inputTokensAtMost": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "redaction": {
                   "type": "string"
                 },
                 "requestsCeiling": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "requestsPlanned": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "selection": {
-                  "$ref": "#/$defs/_h59"
+                  "$ref": "#/$defs/_h56"
                 }
               },
               "required": [
@@ -12123,7 +12137,7 @@
               "$ref": "#/$defs/_h4"
             },
             "readChars": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -12298,7 +12312,7 @@
                         "$ref": "#/$defs/_h4"
                       },
                       "readChars": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "redacted": {
                         "type": "boolean"
@@ -12387,16 +12401,16 @@
       "additionalProperties": false,
       "properties": {
         "calls": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "inputTokens": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "inputTokensAtMost": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "outputTokens": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "refused": {
           "$ref": "#/$defs/_h15"
@@ -12405,10 +12419,10 @@
           "$ref": "#/$defs/_h395"
         },
         "requestsCeiling": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "requestsPlanned": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "walkCalls": {
           "$ref": "#/$defs/_h15"
@@ -12481,7 +12495,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "assets": {
-                                "$ref": "#/$defs/_h77"
+                                "$ref": "#/$defs/_h78"
                               },
                               "background": {
                                 "$ref": "#/$defs/ClassificationContext"
@@ -12527,7 +12541,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "assets": {
-                                "$ref": "#/$defs/_h77"
+                                "$ref": "#/$defs/_h78"
                               },
                               "background": {
                                 "$ref": "#/$defs/ClassificationContext"
@@ -12635,7 +12649,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "query": {
-                                        "$ref": "#/$defs/_h59"
+                                        "$ref": "#/$defs/_h56"
                                       },
                                       "tool": {
                                         "$ref": "#/$defs/_h326"
@@ -12663,7 +12677,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "assets": {
-                                "$ref": "#/$defs/_h77"
+                                "$ref": "#/$defs/_h78"
                               },
                               "background": {
                                 "$ref": "#/$defs/ClassificationContext"
@@ -12690,7 +12704,7 @@
                                 "$ref": "#/$defs/ClasifyQuestions"
                               },
                               "resources": {
-                                "$ref": "#/$defs/_h245"
+                                "$ref": "#/$defs/_h246"
                               },
                               "view": {
                                 "$ref": "#/$defs/ClasifyViewContinuationInput"
@@ -12732,7 +12746,7 @@
                             "$ref": "#/$defs/ClasifyQuestions"
                           },
                           "resources": {
-                            "$ref": "#/$defs/_h245"
+                            "$ref": "#/$defs/_h246"
                           },
                           "view": {
                             "$ref": "#/$defs/ClasifyViewContinuationInput"
@@ -12814,28 +12828,28 @@
       "additionalProperties": false,
       "properties": {
         "answered": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "error": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "quiet": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "remainingSections": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "terminalReason": {
           "$ref": "#/$defs/_h43"
         },
         "totalSections": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unassessed": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unsupported": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -12919,7 +12933,7 @@
       "properties": {
         "bytes": {
           "items": {
-            "$ref": "#/$defs/_h1"
+            "$ref": "#/$defs/_h0"
           },
           "maxItems": 2,
           "minItems": 2,
@@ -12987,7 +13001,7 @@
               "$ref": "#/$defs/_h43"
             },
             "read": {
-              "$ref": "#/$defs/_h332"
+              "$ref": "#/$defs/_h333"
             },
             "sections": {
               "$ref": "#/$defs/_h382"
@@ -13022,7 +13036,7 @@
               "$ref": "#/$defs/_h43"
             },
             "read": {
-              "$ref": "#/$defs/_h332"
+              "$ref": "#/$defs/_h333"
             },
             "sections": {
               "$ref": "#/$defs/_h382"
@@ -13051,19 +13065,19 @@
       "additionalProperties": false,
       "properties": {
         "calls": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "inputTokens": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "knownUsageCalls": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "models": {
           "$ref": "#/$defs/_h284"
         },
         "outputTokens": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "remainingInputTokensEstimate": {
           "$ref": "#/$defs/_h15"
@@ -13072,13 +13086,13 @@
           "type": "boolean"
         },
         "requestsCeiling": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "requestsPlanned": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unknownUsageCalls": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -13094,22 +13108,22 @@
       "additionalProperties": false,
       "properties": {
         "answered": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "error": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "quiet": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "totalUnits": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unassessed": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "withheld": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -13367,7 +13381,7 @@
           "additionalProperties": {},
           "properties": {
             "bytes": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "$ref": "#/$defs/_h43"
@@ -13385,7 +13399,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "fileCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -13597,13 +13611,13 @@
               "type": "string"
             },
             "continuesLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "error": {
               "type": "string"
@@ -13630,7 +13644,7 @@
               "$ref": "#/$defs/_h15"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchKeys": {
               "$ref": "#/$defs/_h185"
@@ -13645,7 +13659,7 @@
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h247"
+              "$ref": "#/$defs/_h248"
             },
             "observedAt": {
               "type": "string"
@@ -13678,10 +13692,10 @@
               "type": "boolean"
             },
             "returnedLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "selectedMatchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
               "$ref": "#/$defs/_h216"
@@ -13690,7 +13704,7 @@
               "type": "string"
             },
             "startLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "symlinkTarget": {
               "type": "string"
@@ -13699,7 +13713,7 @@
               "type": "boolean"
             },
             "totalLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "view": {
               "const": "symbols"
@@ -13728,13 +13742,13 @@
               "type": "string"
             },
             "continuesLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "error": {
               "type": "string"
@@ -13761,7 +13775,7 @@
               "$ref": "#/$defs/_h15"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchKeys": {
               "$ref": "#/$defs/_h185"
@@ -13776,7 +13790,7 @@
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h247"
+              "$ref": "#/$defs/_h248"
             },
             "observedAt": {
               "type": "string"
@@ -13809,10 +13823,10 @@
               "type": "boolean"
             },
             "returnedLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "selectedMatchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
               "$ref": "#/$defs/_h216"
@@ -13821,7 +13835,7 @@
               "type": "string"
             },
             "startLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "symlinkTarget": {
               "type": "string"
@@ -13830,7 +13844,7 @@
               "type": "boolean"
             },
             "totalLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "view": {
               "const": "symbols"
@@ -13859,13 +13873,13 @@
               "type": "string"
             },
             "continuesLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "error": {
               "type": "string"
@@ -13892,7 +13906,7 @@
               "$ref": "#/$defs/_h15"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchKeys": {
               "$ref": "#/$defs/_h185"
@@ -13907,7 +13921,7 @@
               "const": true
             },
             "next": {
-              "$ref": "#/$defs/_h247"
+              "$ref": "#/$defs/_h248"
             },
             "observedAt": {
               "type": "string"
@@ -13940,10 +13954,10 @@
               "type": "boolean"
             },
             "returnedLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "selectedMatchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
               "$ref": "#/$defs/_h216"
@@ -13952,7 +13966,7 @@
               "type": "string"
             },
             "startLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "symlinkTarget": {
               "type": "string"
@@ -13961,7 +13975,7 @@
               "type": "boolean"
             },
             "totalLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "view": {
               "const": "symbols"
@@ -14338,10 +14352,10 @@
               "additionalProperties": {},
               "properties": {
                 "changedFilesCount": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "listed": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "reason": {
                   "type": "string"
@@ -14359,7 +14373,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "additions": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "author": {
                         "type": "string"
@@ -14392,7 +14406,7 @@
                         "type": "object"
                       },
                       "changedFileCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "closedAt": {
                         "type": "string"
@@ -14401,10 +14415,10 @@
                         "$ref": "#/$defs/_h55"
                       },
                       "commentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "commitCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "commits": {
                         "$ref": "#/$defs/_h167"
@@ -14413,7 +14427,7 @@
                         "type": "string"
                       },
                       "deletions": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "draft": {
                         "const": true
@@ -14425,7 +14439,7 @@
                         "$ref": "#/$defs/_h353"
                       },
                       "fullBodyChars": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "headCommitSha": {
                         "type": "string"
@@ -14470,13 +14484,13 @@
                         "$ref": "#/$defs/_h55"
                       },
                       "reviewCommentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "reviews": {
                         "$ref": "#/$defs/_h231"
                       },
                       "reviewThreadsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "sectionPagination": {
                         "$ref": "#/$defs/_h138"
@@ -14495,7 +14509,7 @@
                         "type": "string"
                       },
                       "totalCommentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "unsearchedFiles": {
                         "$ref": "#/$defs/_h21"
@@ -14519,16 +14533,16 @@
                         "type": "string"
                       },
                       "changedFileCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "comments": {
                         "$ref": "#/$defs/_h55"
                       },
                       "commentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "commitCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "commits": {
                         "$ref": "#/$defs/_h167"
@@ -14540,7 +14554,7 @@
                         "$ref": "#/$defs/_h353"
                       },
                       "fullBodyChars": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "headCommitSha": {
                         "$ref": "#/$defs/_h43"
@@ -14570,7 +14584,7 @@
                         "$ref": "#/$defs/_h55"
                       },
                       "reviewCommentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "reviews": {
                         "$ref": "#/$defs/_h231"
@@ -14726,13 +14740,13 @@
                     "$ref": "#/$defs/_h55"
                   },
                   "commentsCount": {
-                    "$ref": "#/$defs/_h1"
+                    "$ref": "#/$defs/_h0"
                   },
                   "createdAt": {
                     "type": "string"
                   },
                   "fullBodyChars": {
-                    "$ref": "#/$defs/_h1"
+                    "$ref": "#/$defs/_h0"
                   },
                   "labels": {
                     "$ref": "#/$defs/_h21"
@@ -14848,7 +14862,7 @@
           "additionalProperties": {},
           "properties": {
             "additions": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "author": {
               "type": "string"
@@ -14857,7 +14871,7 @@
               "type": "string"
             },
             "changedFileCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "type": "string"
@@ -14872,7 +14886,7 @@
               "$ref": "#/$defs/_h16"
             },
             "deletions": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "error": {
               "type": "string"
@@ -14965,16 +14979,16 @@
           "additionalProperties": {},
           "properties": {
             "aheadBy": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "baseCommitSha": {
               "type": "string"
             },
             "behindBy": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "changedFileCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commits": {
               "items": {
@@ -15166,7 +15180,7 @@
               "type": "boolean"
             },
             "jobCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "jobId": {
               "$ref": "#/$defs/_h15"
@@ -15365,7 +15379,7 @@
     },
     "ghGetHistoryItemNext": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h343"
+        "$ref": "#/$defs/_h344"
       },
       "patternProperties": {
         "^(?:body)$": {
@@ -15910,10 +15924,10 @@
               "type": "string"
             },
             "repoCommits": {
-              "$ref": "#/$defs/_h345"
+              "$ref": "#/$defs/_h346"
             },
             "reportedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "retryable": {
               "type": "boolean"
@@ -15996,10 +16010,10 @@
               "type": "string"
             },
             "repoCommits": {
-              "$ref": "#/$defs/_h345"
+              "$ref": "#/$defs/_h346"
             },
             "reportedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "retryable": {
               "type": "boolean"
@@ -16029,7 +16043,7 @@
     },
     "ghSearchCodeNext": {
       "additionalProperties": {
-        "$ref": "#/$defs/_h346"
+        "$ref": "#/$defs/_h347"
       },
       "patternProperties": {
         "^(?:nextPage)$": {
@@ -16107,7 +16121,7 @@
                         "$ref": "#/$defs/_h5"
                       },
                       "path": {
-                        "$ref": "#/$defs/_h30"
+                        "$ref": "#/$defs/_h31"
                       },
                       "ref": {
                         "$ref": "#/$defs/_h14"
@@ -16116,7 +16130,7 @@
                         "$ref": "#/$defs/_h6"
                       },
                       "testCode": {
-                        "$ref": "#/$defs/_h348"
+                        "$ref": "#/$defs/_h349"
                       }
                     },
                     "required": [
@@ -16241,7 +16255,7 @@
                         "type": "string"
                       },
                       "commentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "createdAt": {
                         "type": "string"
@@ -16262,7 +16276,7 @@
                         "type": "string"
                       },
                       "reactionCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "repo": {
                         "type": "string"
@@ -16278,7 +16292,7 @@
                         "type": "string"
                       },
                       "totalCommentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "updatedAt": {
                         "type": "string"
@@ -16370,7 +16384,7 @@
                         "type": "string"
                       },
                       "commentsCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "createdAt": {
                         "type": "string"
@@ -16385,7 +16399,7 @@
                         "type": "string"
                       },
                       "reactionCount": {
-                        "$ref": "#/$defs/_h1"
+                        "$ref": "#/$defs/_h0"
                       },
                       "repo": {
                         "type": "string"
@@ -16570,7 +16584,7 @@
               "additionalProperties": {},
               "properties": {
                 "commits": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "path": {
                   "type": "string"
@@ -17219,7 +17233,7 @@
                             "$ref": "#/$defs/_h5"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h30"
+                            "$ref": "#/$defs/_h31"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h14"
@@ -17349,7 +17363,7 @@
                             "$ref": "#/$defs/_h5"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h30"
+                            "$ref": "#/$defs/_h31"
                           },
                           "ref": {
                             "$ref": "#/$defs/_h14"
@@ -17614,7 +17628,7 @@
         "$ref": "#/$defs/ghSearchRepoContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h341"
+        "$ref": "#/$defs/_h342"
       },
       "type": "object"
     },
@@ -17636,7 +17650,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "fields": {
-                            "$ref": "#/$defs/_h74"
+                            "$ref": "#/$defs/_h75"
                           },
                           "filters": {
                             "additionalProperties": false,
@@ -17749,10 +17763,10 @@
                         "additionalProperties": false,
                         "properties": {
                           "fields": {
-                            "$ref": "#/$defs/_h74"
+                            "$ref": "#/$defs/_h75"
                           },
                           "filters": {
-                            "$ref": "#/$defs/_h342"
+                            "$ref": "#/$defs/_h343"
                           },
                           "limit": {
                             "$ref": "#/$defs/_h116"
@@ -17868,7 +17882,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -17984,7 +17998,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18100,7 +18114,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18216,7 +18230,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18332,7 +18346,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18448,7 +18462,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18564,7 +18578,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18680,7 +18694,7 @@
               "$ref": "#/$defs/ErrorCode"
             },
             "excludedCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "files": {
               "$ref": "#/$defs/_h92"
@@ -18830,7 +18844,7 @@
                           "sort": {
                             "anyOf": [
                               {
-                                "$ref": "#/$defs/_h334"
+                                "$ref": "#/$defs/_h335"
                               },
                               {
                                 "additionalProperties": false,
@@ -18850,7 +18864,7 @@
                             ]
                           },
                           "testCode": {
-                            "$ref": "#/$defs/_h348"
+                            "$ref": "#/$defs/_h349"
                           }
                         },
                         "required": [
@@ -19115,19 +19129,19 @@
         {
           "properties": {
             "calls": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "commitSha": {
               "type": "string"
             },
             "counts": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "error": {
               "type": "string"
@@ -19190,7 +19204,7 @@
               "type": "string"
             },
             "scan": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "scip": {
               "enum": [
@@ -19208,7 +19222,7 @@
               "type": "boolean"
             },
             "unfinishedJobBytes": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "warnings": {
               "$ref": "#/$defs/_h21"
@@ -19222,19 +19236,19 @@
         {
           "properties": {
             "calls": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "commitSha": {
               "type": "string"
             },
             "counts": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "error": {
               "type": "string"
@@ -19297,7 +19311,7 @@
               "type": "string"
             },
             "scan": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "scip": {
               "enum": [
@@ -19315,7 +19329,7 @@
               "type": "boolean"
             },
             "unfinishedJobBytes": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "warnings": {
               "$ref": "#/$defs/_h21"
@@ -19329,19 +19343,19 @@
         {
           "properties": {
             "calls": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "commitSha": {
               "type": "string"
             },
             "counts": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "error": {
               "type": "string"
@@ -19404,7 +19418,7 @@
               "type": "string"
             },
             "scan": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "scip": {
               "enum": [
@@ -19422,7 +19436,7 @@
               "type": "boolean"
             },
             "unfinishedJobBytes": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "warnings": {
               "$ref": "#/$defs/_h21"
@@ -19440,7 +19454,7 @@
         "$ref": "#/$defs/graphBuildContinueCall"
       },
       "propertyNames": {
-        "$ref": "#/$defs/_h331"
+        "$ref": "#/$defs/_h332"
       },
       "type": "object"
     },
@@ -19517,6 +19531,43 @@
       ],
       "type": "object"
     },
+    "GraphConfigChange": {
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "$ref": "#/$defs/_h21"
+        },
+        "path": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "seeded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "GraphCycleHop": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "line": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "type": "object"
+    },
     "GraphEdgeconfidence": {
       "default": "high",
       "enum": [
@@ -19529,10 +19580,211 @@
       "$ref": "#/$defs/_h327"
     },
     "GraphEdgeedges": {
-      "$ref": "#/$defs/_h337"
+      "$ref": "#/$defs/_h338"
     },
     "GraphEdgeedgesContinuationInput": {
-      "$ref": "#/$defs/_h337"
+      "$ref": "#/$defs/_h338"
+    },
+    "GraphFindingSite": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "line": {
+              "$ref": "#/$defs/_h0"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "line": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/_h0"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "line"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "lines": {
+              "$ref": "#/$defs/_h240"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GraphImport": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "line": {
+          "$ref": "#/$defs/_h0"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "GraphLanguageStat": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/_h0"
+        },
+        "language": {
+          "type": "string"
+        },
+        "linking": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "files"
+      ],
+      "type": "object"
+    },
+    "GraphMapDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "line": {
+          "$ref": "#/$defs/_h0"
+        },
+        "params": {
+          "type": "string"
+        },
+        "refs": {
+          "$ref": "#/$defs/_h0"
+        },
+        "returns": {
+          "type": "string"
+        },
+        "symbolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbolName",
+        "kind",
+        "line"
+      ],
+      "type": "object"
+    },
+    "GraphMention": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "line": {
+              "$ref": "#/$defs/_h0"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "line"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/_h0"
+            },
+            "sourceOrigin": {
+              "$ref": "#/$defs/OutputGraphSourceOrigin"
+            }
+          },
+          "required": [
+            "id",
+            "sourceOrigin"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GraphNote": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detector": {
+              "type": "string"
+            },
+            "detectors": {
+              "$ref": "#/$defs/_h21"
+            },
+            "evaluated": {
+              "$ref": "#/$defs/_h56"
+            },
+            "explanation": {
+              "type": "string"
+            },
+            "filter": {
+              "type": "string"
+            },
+            "shared": {
+              "$ref": "#/$defs/_h56"
+            },
+            "skipped": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ]
     },
     "GraphPagelimit": {
       "default": 50,
@@ -19588,25 +19840,25 @@
                             "additionalProperties": false,
                             "properties": {
                               "directReferences": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "groups": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "nonReferenceValues": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "sites": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "slots": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "unsupportedGroups": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               },
                               "unsupportedSlots": {
-                                "$ref": "#/$defs/_h1"
+                                "$ref": "#/$defs/_h0"
                               }
                             },
                             "required": [
@@ -19678,19 +19930,22 @@
                   "additionalProperties": false,
                   "properties": {
                     "existing": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "graph": {
                       "type": "string"
                     },
                     "new": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "resolved": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "resolvedFindings": {
-                      "$ref": "#/$defs/_h357"
+                      "items": {
+                        "$ref": "#/$defs/GraphResolvedFinding"
+                      },
+                      "type": "array"
                     }
                   },
                   "type": "object"
@@ -19701,23 +19956,13 @@
               "$ref": "#/$defs/_h327"
             },
             "calls": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "candidates": {
-              "items": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/OutputGraphNodeEvidence"
-                  },
-                  {
-                    "type": "string"
-                  }
-                ]
-              },
-              "type": "array"
+              "$ref": "#/$defs/_h356"
             },
             "checked": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "type": "string"
@@ -19726,7 +19971,7 @@
               "$ref": "#/$defs/_h327"
             },
             "counts": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "coverage": {
               "additionalProperties": false,
@@ -19764,7 +20009,7 @@
               "type": "string"
             },
             "depth": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "diagnostics": {
               "additionalProperties": false,
@@ -19773,7 +20018,7 @@
                   "$ref": "#/$defs/_h112"
                 },
                 "total": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 }
               },
               "required": [
@@ -19800,28 +20045,28 @@
               "additionalProperties": false,
               "properties": {
                 "checkpointedFiles": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "maxMemoryOnlyBytes": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "maxSpillBytes": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "memoryOnlyFiles": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "parsedFiles": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "resumedFiles": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "reusedFiles": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "spilledBytes": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 }
               },
               "required": [
@@ -19858,7 +20103,7 @@
               "$ref": "#/$defs/_h27"
             },
             "imports": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "interpretation": {
               "additionalProperties": false,
@@ -19890,7 +20135,10 @@
               "type": "string"
             },
             "languages": {
-              "$ref": "#/$defs/_h357"
+              "items": {
+                "$ref": "#/$defs/GraphLanguageStat"
+              },
+              "type": "array"
             },
             "linkage": {
               "$ref": "#/$defs/_h68"
@@ -19970,7 +20218,7 @@
               "type": "array"
             },
             "scan": {
-              "$ref": "#/$defs/_h59"
+              "$ref": "#/$defs/_h56"
             },
             "sourceEvidence": {
               "$ref": "#/$defs/OutputSourceEvidence"
@@ -19982,7 +20230,7 @@
               "additionalProperties": {},
               "properties": {
                 "affectedEntrypoints": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "allAffected": {
                   "type": "boolean"
@@ -19994,64 +20242,70 @@
                   "$ref": "#/$defs/_h112"
                 },
                 "changed": {
-                  "$ref": "#/$defs/_h357"
+                  "$ref": "#/$defs/_h21"
                 },
                 "components": {
-                  "$ref": "#/$defs/_h357"
+                  "$ref": "#/$defs/_h21"
                 },
                 "configChanges": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphConfigChange"
+                  },
+                  "type": "array"
                 },
                 "cyclesAdded": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "cyclesResolved": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "depthLimited": {
                   "type": "boolean"
                 },
                 "dynamicToStatic": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "edges": {
                   "$ref": "#/$defs/_h27"
                 },
                 "entrypoints": {
-                  "$ref": "#/$defs/_h59"
+                  "$ref": "#/$defs/_h56"
                 },
                 "fileRoles": {
                   "$ref": "#/$defs/_h112"
                 },
                 "filesAdded": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "filesChanged": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "filesRemoved": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "health": {
-                  "$ref": "#/$defs/_h59"
+                  "$ref": "#/$defs/_h56"
                 },
                 "hiddenBelowTier": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "maxDepth": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "method": {
                   "type": "string"
                 },
                 "minTier": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "nodes": {
                   "$ref": "#/$defs/_h27"
                 },
                 "notes": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphNote"
+                  },
+                  "type": "array"
                 },
                 "precision": {
                   "enum": [
@@ -20063,31 +20317,34 @@
                   "type": "string"
                 },
                 "relationsAdded": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "relationsRemoved": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "since": {
                   "type": "string"
                 },
                 "staticToDynamic": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "targetCommits": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "testFunctions": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "testsToRun": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "unlinkedPathImports": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphUnlinkedImport"
+                  },
+                  "type": "array"
                 },
                 "unmapped": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 }
               },
               "type": "object"
@@ -20174,7 +20431,7 @@
               "additionalProperties": {},
               "properties": {
                 "filteredByConfidence": {
-                  "$ref": "#/$defs/_h1"
+                  "$ref": "#/$defs/_h0"
                 },
                 "operation": {
                   "const": "witnesses"
@@ -20581,7 +20838,7 @@
                                 "$ref": "#/$defs/_h43"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h241"
+                                "$ref": "#/$defs/_h242"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h43"
@@ -20638,7 +20895,7 @@
                                 "$ref": "#/$defs/_h43"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h241"
+                                "$ref": "#/$defs/_h242"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h43"
@@ -20707,7 +20964,7 @@
                                 "$ref": "#/$defs/_h43"
                               },
                               "reason": {
-                                "$ref": "#/$defs/_h241"
+                                "$ref": "#/$defs/_h242"
                               },
                               "receiverType": {
                                 "$ref": "#/$defs/_h43"
@@ -22578,6 +22835,27 @@
     "GraphReferencetarget": {
       "$ref": "#/$defs/_h43"
     },
+    "GraphResolvedFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "detector": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "GraphScopegraph": {
       "$ref": "#/$defs/_h291"
     },
@@ -22595,6 +22873,53 @@
     },
     "GraphScopepathContinuationInput": {
       "$ref": "#/$defs/_h43"
+    },
+    "GraphUnlinkedImport": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/_h0"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "message"
+      ],
+      "type": "object"
+    },
+    "GraphWitnessHop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GraphImport"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "via": {
+              "$ref": "#/$defs/GraphImport"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "via"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "KeptRepositories": {
       "enum": [
@@ -22636,13 +22961,13 @@
               "type": "string"
             },
             "continuesLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "error": {
               "type": "string"
@@ -22666,7 +22991,7 @@
               "$ref": "#/$defs/_h15"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchKeys": {
               "$ref": "#/$defs/_h185"
@@ -22714,13 +23039,13 @@
               "type": "boolean"
             },
             "returnedLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "root": {
               "type": "string"
             },
             "selectedMatchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
               "$ref": "#/$defs/_h216"
@@ -22729,7 +23054,7 @@
               "type": "string"
             },
             "startLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "symlinkTarget": {
               "type": "string"
@@ -22738,7 +23063,7 @@
               "type": "boolean"
             },
             "totalLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -22773,13 +23098,13 @@
               "type": "string"
             },
             "continuesLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "coverage": {
               "$ref": "#/$defs/_h16"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "error": {
               "type": "string"
@@ -22803,7 +23128,7 @@
               "$ref": "#/$defs/_h15"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchKeys": {
               "$ref": "#/$defs/_h185"
@@ -22851,13 +23176,13 @@
               "type": "boolean"
             },
             "returnedLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "root": {
               "type": "string"
             },
             "selectedMatchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "sourceLineRanges": {
               "$ref": "#/$defs/_h216"
@@ -22866,7 +23191,7 @@
               "type": "string"
             },
             "startLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "symlinkTarget": {
               "type": "string"
@@ -22875,7 +23200,7 @@
               "type": "boolean"
             },
             "totalLines": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -23162,7 +23487,7 @@
         {
           "properties": {
             "binarySkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "type": "string"
@@ -23186,7 +23511,7 @@
               "$ref": "#/$defs/_h17"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -23198,13 +23523,13 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedLineCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "next": {
               "$ref": "#/$defs/_h257"
@@ -23252,7 +23577,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "upstream": {
               "type": "string"
@@ -23272,7 +23597,7 @@
         {
           "properties": {
             "binarySkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "type": "string"
@@ -23296,7 +23621,7 @@
               "$ref": "#/$defs/_h17"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -23308,13 +23633,13 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedLineCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "next": {
               "$ref": "#/$defs/_h257"
@@ -23362,7 +23687,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "upstream": {
               "type": "string"
@@ -23382,7 +23707,7 @@
         {
           "properties": {
             "binarySkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "commitSha": {
               "type": "string"
@@ -23406,7 +23731,7 @@
               "$ref": "#/$defs/_h17"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -23418,13 +23743,13 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedLineCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "next": {
               "$ref": "#/$defs/_h257"
@@ -23472,7 +23797,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "upstream": {
               "type": "string"
@@ -23585,6 +23910,86 @@
       },
       "type": "object"
     },
+    "LspAnchorAlternative": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "foundAtColumn": {
+              "$ref": "#/$defs/_h15"
+            },
+            "occurrence": {
+              "$ref": "#/$defs/_h0"
+            },
+            "symbolName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "occurrence",
+            "foundAtColumn"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "foundAtColumn": {
+              "$ref": "#/$defs/_h15"
+            },
+            "foundAtLine": {
+              "$ref": "#/$defs/_h30"
+            },
+            "lineDeviation": {
+              "$ref": "#/$defs/_h0"
+            }
+          },
+          "required": [
+            "foundAtLine",
+            "foundAtColumn",
+            "lineDeviation"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LspRelatedInformation": {
+      "additionalProperties": {},
+      "properties": {
+        "location": {
+          "additionalProperties": {},
+          "properties": {
+            "column": {
+              "$ref": "#/$defs/_h15"
+            },
+            "endLine": {
+              "$ref": "#/$defs/_h30"
+            },
+            "line": {
+              "$ref": "#/$defs/_h30"
+            },
+            "path": {
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/OutputLspRange"
+            },
+            "uri": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "location"
+      ],
+      "type": "object"
+    },
     "lspSearchContinueCall": {
       "additionalProperties": false,
       "properties": {
@@ -23654,10 +24059,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -23687,7 +24092,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -23705,7 +24110,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -23726,7 +24131,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -23797,10 +24202,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -23830,7 +24235,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -23848,7 +24253,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -23869,7 +24274,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -23940,10 +24345,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -23973,7 +24378,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -23991,7 +24396,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -24012,7 +24417,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -24083,10 +24488,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -24116,7 +24521,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -24134,7 +24539,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -24155,7 +24560,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -24226,10 +24631,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -24259,7 +24664,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -24277,7 +24682,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -24298,7 +24703,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -24369,10 +24774,10 @@
               "$ref": "#/$defs/_h23"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedFiles": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matches": {
               "$ref": "#/$defs/_h208"
@@ -24402,7 +24807,7 @@
               "type": "string"
             },
             "recoveredAliasReferences": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "redacted": {
               "type": "boolean"
@@ -24420,7 +24825,7 @@
               "type": "string"
             },
             "resolvedSymbol": {
-              "$ref": "#/$defs/_h79"
+              "$ref": "#/$defs/_h72"
             },
             "retryable": {
               "type": "boolean"
@@ -24441,7 +24846,7 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "unexpandedParents": {
               "$ref": "#/$defs/_h22"
@@ -24534,7 +24939,7 @@
                             "$ref": "#/$defs/_h401"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24568,7 +24973,7 @@
                             "$ref": "#/$defs/_h401"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24609,7 +25014,7 @@
                             "const": "references"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24650,7 +25055,7 @@
                             "const": "references"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24692,7 +25097,7 @@
                             "const": "callers"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24733,7 +25138,7 @@
                             ]
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24768,7 +25173,7 @@
                             "const": "subtypes"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24800,7 +25205,7 @@
                             "const": "hover"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24835,7 +25240,7 @@
                             ]
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "workspaceRoot": {
                             "$ref": "#/$defs/_h69"
@@ -24857,7 +25262,7 @@
                             "const": "workspaceSymbol"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolName": {
                             "$ref": "#/$defs/_h43"
@@ -24910,10 +25315,10 @@
       "minProperties": 1,
       "properties": {
         "max": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "min": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "type": "object",
@@ -24929,10 +25334,10 @@
       "additionalProperties": false,
       "properties": {
         "max": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "min": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "type": "object"
@@ -24974,16 +25379,16 @@
       "additionalProperties": false,
       "properties": {
         "column": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "docStartLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "embeds": {
           "$ref": "#/$defs/_h21"
         },
         "endLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "exported": {
           "const": true
@@ -25001,7 +25406,7 @@
           "type": "string"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "members": {
           "items": {
@@ -25010,7 +25415,7 @@
           "type": "array"
         },
         "membersUnlisted": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "modifiers": {
           "items": {
@@ -25032,7 +25437,7 @@
           "type": "string"
         },
         "parentLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "parseAssessment": {
           "$ref": "#/$defs/OutputParseAssessment"
@@ -25056,7 +25461,7 @@
           "$ref": "#/$defs/OutputSourceByteRange"
         },
         "startLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "symbolName": {
           "type": "string"
@@ -25076,22 +25481,22 @@
       "additionalProperties": false,
       "properties": {
         "docStartLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "kind": {
           "type": "string"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "parent": {
           "type": "string"
         },
         "parentLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "sourceDigest": {
           "$ref": "#/$defs/_h282"
@@ -25103,7 +25508,7 @@
           "$ref": "#/$defs/OutputSourceByteRange"
         },
         "startLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "symbolName": {
           "type": "string"
@@ -25128,13 +25533,13 @@
           "type": "string"
         },
         "depth": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "edge": {
           "type": "string"
         },
         "edgeLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "from": {
           "type": "string"
@@ -25143,7 +25548,7 @@
           "type": "string"
         },
         "packageDistance": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "risk": {
           "enum": [
@@ -25178,7 +25583,7 @@
           "type": "string"
         },
         "endLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "exported": {
           "type": "boolean"
@@ -25196,11 +25601,11 @@
           "type": "string"
         },
         "line": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "next": {
           "items": {
-            "$ref": "#/$defs/_h59"
+            "$ref": "#/$defs/_h56"
           },
           "type": "array"
         },
@@ -25260,7 +25665,7 @@
       "additionalProperties": {},
       "properties": {
         "candidates": {
-          "$ref": "#/$defs/_h357"
+          "$ref": "#/$defs/_h356"
         },
         "category": {
           "enum": [
@@ -25284,13 +25689,16 @@
           "$ref": "#/$defs/_h15"
         },
         "commits": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "declarations": {
-          "$ref": "#/$defs/_h357"
+          "items": {
+            "$ref": "#/$defs/GraphMapDeclaration"
+          },
+          "type": "array"
         },
         "depth": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "direction": {
           "enum": [
@@ -25305,7 +25713,7 @@
           "$ref": "#/$defs/_h15"
         },
         "endLine": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "evidence": {
           "anyOf": [
@@ -25316,35 +25724,47 @@
               "additionalProperties": {},
               "properties": {
                 "dirs": {
-                  "$ref": "#/$defs/_h357"
+                  "$ref": "#/$defs/_h21"
                 },
                 "exports": {
-                  "$ref": "#/$defs/_h357"
+                  "$ref": "#/$defs/_h21"
                 },
                 "members": {
-                  "$ref": "#/$defs/_h357"
+                  "$ref": "#/$defs/_h21"
                 },
                 "mentionedIn": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/_h357"
+                      "items": {
+                        "$ref": "#/$defs/GraphMention"
+                      },
+                      "type": "array"
                     },
                     {
-                      "$ref": "#/$defs/_h349"
+                      "$ref": "#/$defs/_h331"
                     }
                   ]
                 },
                 "sites": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphFindingSite"
+                  },
+                  "type": "array"
                 },
                 "suggestedCuts": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphImport"
+                  },
+                  "type": "array"
                 },
                 "textMentions": {
-                  "$ref": "#/$defs/_h349"
+                  "$ref": "#/$defs/_h331"
                 },
                 "witness": {
-                  "$ref": "#/$defs/_h357"
+                  "items": {
+                    "$ref": "#/$defs/GraphWitnessHop"
+                  },
+                  "type": "array"
                 }
               },
               "type": "object"
@@ -25352,7 +25772,7 @@
           ]
         },
         "files": {
-          "$ref": "#/$defs/_h357"
+          "$ref": "#/$defs/_h21"
         },
         "from": {
           "type": "string"
@@ -25373,7 +25793,7 @@
           "$ref": "#/$defs/_h321"
         },
         "nodes": {
-          "$ref": "#/$defs/_h357"
+          "$ref": "#/$defs/_h21"
         },
         "occurrenceId": {
           "$ref": "#/$defs/_h43"
@@ -25403,7 +25823,7 @@
           "type": "number"
         },
         "siteCount": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "sourceDigest": {
           "$ref": "#/$defs/_h43"
@@ -25441,7 +25861,10 @@
           "type": "string"
         },
         "witness": {
-          "$ref": "#/$defs/_h357"
+          "items": {
+            "$ref": "#/$defs/GraphCycleHop"
+          },
+          "type": "array"
         }
       },
       "title": "GraphResultRow",
@@ -25508,19 +25931,22 @@
           "$ref": "#/$defs/_h15"
         },
         "count": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "message": {
           "type": "string"
         },
         "relatedInformation": {
-          "$ref": "#/$defs/_h357"
+          "items": {
+            "$ref": "#/$defs/LspRelatedInformation"
+          },
+          "type": "array"
         },
         "severity": {
           "anyOf": [
@@ -25533,7 +25959,7 @@
               ]
             },
             {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             }
           ]
         },
@@ -25557,10 +25983,10 @@
           "$ref": "#/$defs/_h100"
         },
         "matchCount": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "matchedLines": {
-          "$ref": "#/$defs/_h250"
+          "$ref": "#/$defs/_h240"
         },
         "matches": {
           "$ref": "#/$defs/_h136"
@@ -25601,10 +26027,10 @@
           ]
         },
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "path": {
           "type": "string"
@@ -25690,7 +26116,7 @@
               "$ref": "#/$defs/_h101"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "importRole": {
               "$ref": "#/$defs/_h362"
@@ -25699,7 +26125,7 @@
               "type": "string"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "message": {
               "type": "string"
@@ -25753,7 +26179,7 @@
               "$ref": "#/$defs/_h101"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "importRole": {
               "$ref": "#/$defs/_h362"
@@ -25762,7 +26188,7 @@
               "type": "string"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "message": {
               "type": "string"
@@ -25816,7 +26242,7 @@
               "$ref": "#/$defs/_h101"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "importRole": {
               "$ref": "#/$defs/_h362"
@@ -25825,7 +26251,7 @@
               "type": "string"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "message": {
               "type": "string"
@@ -25879,7 +26305,7 @@
               "$ref": "#/$defs/_h101"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "importRole": {
               "$ref": "#/$defs/_h362"
@@ -25888,7 +26314,7 @@
               "type": "string"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "message": {
               "type": "string"
@@ -25950,10 +26376,10 @@
           "$ref": "#/$defs/_h15"
         },
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         }
       },
       "required": [
@@ -26071,16 +26497,16 @@
       "additionalProperties": false,
       "properties": {
         "length": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "offset": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "oversized": {
           "const": true
         },
         "total": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unit": {
           "enum": [
@@ -26108,7 +26534,7 @@
               "$ref": "#/$defs/_h316"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "parsed"
@@ -26130,7 +26556,7 @@
               "const": "syntaxRecovery"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "recovered"
@@ -26150,7 +26576,7 @@
               "const": "assessmentUnavailable"
             },
             "scope": {
-              "$ref": "#/$defs/_h336"
+              "$ref": "#/$defs/_h337"
             },
             "status": {
               "const": "notAssessed"
@@ -26169,10 +26595,10 @@
       "additionalProperties": false,
       "properties": {
         "endByte": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "startByte": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         }
       },
       "required": [
@@ -26242,10 +26668,10 @@
       "additionalProperties": {},
       "properties": {
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "line": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         }
       },
       "required": [
@@ -26309,7 +26735,7 @@
               ]
             },
             "byteLength": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "digest": {
               "$ref": "#/$defs/_h282"
@@ -26348,7 +26774,7 @@
               ]
             },
             "byteLength": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "digest": {
               "$ref": "#/$defs/_h282"
@@ -26387,7 +26813,7 @@
               ]
             },
             "byteLength": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "digest": {
               "$ref": "#/$defs/_h282"
@@ -26419,7 +26845,7 @@
               "const": 2
             },
             "byteLength": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "digest": {
               "$ref": "#/$defs/_h282"
@@ -26451,7 +26877,7 @@
               "const": 2
             },
             "byteLength": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "digest": {
               "$ref": "#/$defs/_h282"
@@ -26485,7 +26911,7 @@
           "additionalProperties": false,
           "properties": {
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "sourceDigest": {
               "$ref": "#/$defs/_h282"
@@ -26512,7 +26938,7 @@
           "additionalProperties": false,
           "properties": {
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "text": {
               "type": "string"
@@ -26533,10 +26959,10 @@
               "$ref": "#/$defs/_h15"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "sourceDigest": {
               "$ref": "#/$defs/_h282"
@@ -26568,10 +26994,10 @@
               "$ref": "#/$defs/_h15"
             },
             "endLine": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             },
             "line": {
-              "$ref": "#/$defs/_h32"
+              "$ref": "#/$defs/_h30"
             }
           },
           "required": [
@@ -26670,19 +27096,19 @@
               "type": "boolean"
             },
             "column": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "count": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "enclosing": {
               "$ref": "#/$defs/_h101"
             },
             "endColumn": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "endLine": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "headerOrigin": {
               "$ref": "#/$defs/OutputSourceOrigin"
@@ -26691,13 +27117,16 @@
               "$ref": "#/$defs/OutputSourceByteRange"
             },
             "line": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "matchedLines": {
-              "$ref": "#/$defs/_h250"
+              "$ref": "#/$defs/_h240"
             },
             "matchIndices": {
-              "$ref": "#/$defs/_h357"
+              "items": {
+                "$ref": "#/$defs/TextMatchIndex"
+              },
+              "type": "array"
             },
             "metavarRanges": {
               "additionalProperties": {
@@ -26739,7 +27168,7 @@
       "additionalProperties": false,
       "properties": {
         "byteLength": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "id": {
           "$ref": "#/$defs/_h43"
@@ -26840,16 +27269,16 @@
       "title": "PartialReason"
     },
     "QueryAsset": {
-      "$ref": "#/$defs/_h338"
+      "$ref": "#/$defs/_h339"
     },
     "QueryAssets": {
-      "$ref": "#/$defs/_h77"
+      "$ref": "#/$defs/_h78"
     },
     "QueryAssetSource": {
       "$ref": "#/$defs/_h2"
     },
     "QueryClasify": {
-      "$ref": "#/$defs/_h31"
+      "$ref": "#/$defs/_h32"
     },
     "QueryClasifyContent": {
       "$ref": "#/$defs/_h325"
@@ -26897,7 +27326,7 @@
       "additionalProperties": false,
       "properties": {
         "offset": {
-          "$ref": "#/$defs/_h1"
+          "$ref": "#/$defs/_h0"
         },
         "unit": {
           "enum": [
@@ -26988,10 +27417,10 @@
       "additionalProperties": false,
       "properties": {
         "endLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         },
         "startLine": {
-          "$ref": "#/$defs/_h32"
+          "$ref": "#/$defs/_h30"
         }
       },
       "required": [
@@ -27032,10 +27461,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27044,7 +27473,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27143,10 +27572,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -27175,10 +27604,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27187,7 +27616,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27286,10 +27715,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -27318,10 +27747,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27330,7 +27759,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27429,10 +27858,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -27461,10 +27890,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27473,7 +27902,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27572,10 +28001,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -27604,10 +28033,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27616,7 +28045,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27715,10 +28144,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -27747,10 +28176,10 @@
         {
           "properties": {
             "advisories": {
-              "$ref": "#/$defs/_h0"
+              "$ref": "#/$defs/_h1"
             },
             "advisoryCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "affected": {
               "type": "boolean"
@@ -27759,7 +28188,7 @@
               "type": "string"
             },
             "cautions": {
-              "$ref": "#/$defs/_h56"
+              "$ref": "#/$defs/_h57"
             },
             "commitSha": {
               "type": "string"
@@ -27858,10 +28287,10 @@
               "type": "boolean"
             },
             "unfixedInMajorCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upgradeKind": {
-              "$ref": "#/$defs/_h333"
+              "$ref": "#/$defs/_h334"
             },
             "upgradeNote": {
               "type": "string"
@@ -28225,7 +28654,7 @@
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h78"
+              "$ref": "#/$defs/_h79"
             },
             "error": {
               "type": "string"
@@ -28240,10 +28669,10 @@
               "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "filesSkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -28258,7 +28687,7 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "modifiedAt": {
               "type": "string"
@@ -28333,10 +28762,10 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "totalAvailable": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -28371,7 +28800,7 @@
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h78"
+              "$ref": "#/$defs/_h79"
             },
             "error": {
               "type": "string"
@@ -28386,10 +28815,10 @@
               "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "filesSkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -28404,7 +28833,7 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "modifiedAt": {
               "type": "string"
@@ -28479,10 +28908,10 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "totalAvailable": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -28517,7 +28946,7 @@
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h78"
+              "$ref": "#/$defs/_h79"
             },
             "error": {
               "type": "string"
@@ -28532,10 +28961,10 @@
               "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "filesSkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -28550,7 +28979,7 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "modifiedAt": {
               "type": "string"
@@ -28625,10 +29054,10 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "totalAvailable": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -28663,7 +29092,7 @@
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h78"
+              "$ref": "#/$defs/_h79"
             },
             "error": {
               "type": "string"
@@ -28678,10 +29107,10 @@
               "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "filesSkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -28696,7 +29125,7 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "modifiedAt": {
               "type": "string"
@@ -28771,10 +29200,10 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "totalAvailable": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -28809,7 +29238,7 @@
               "$ref": "#/$defs/_h16"
             },
             "diagnostics": {
-              "$ref": "#/$defs/_h78"
+              "$ref": "#/$defs/_h79"
             },
             "error": {
               "type": "string"
@@ -28824,10 +29253,10 @@
               "$ref": "#/$defs/_h12"
             },
             "filesScanned": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "filesSkipped": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "hints": {
               "$ref": "#/$defs/RowHints"
@@ -28842,7 +29271,7 @@
               "type": "boolean"
             },
             "matchCount": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "modifiedAt": {
               "type": "string"
@@ -28917,10 +29346,10 @@
               "type": "boolean"
             },
             "testCodeExcluded": {
-              "$ref": "#/$defs/_h72"
+              "$ref": "#/$defs/_h73"
             },
             "totalAvailable": {
-              "$ref": "#/$defs/_h1"
+              "$ref": "#/$defs/_h0"
             },
             "upstream": {
               "type": "string"
@@ -29002,7 +29431,7 @@
                             "const": "tree"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "view": {
                             "$ref": "#/$defs/StructureSearchView"
@@ -29075,7 +29504,7 @@
                             "const": "files"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "permissions": {
                             "pattern": "^[0-7]{3,4}$",
@@ -29107,7 +29536,7 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "by": {
-                                    "$ref": "#/$defs/_h339"
+                                    "$ref": "#/$defs/_h340"
                                   },
                                   "order": {
                                     "$ref": "#/$defs/SortOrder"
@@ -29136,7 +29565,7 @@
                             ]
                           },
                           "testCode": {
-                            "$ref": "#/$defs/_h348"
+                            "$ref": "#/$defs/_h349"
                           },
                           "view": {
                             "$ref": "#/$defs/StructureSearchView"
@@ -29193,7 +29622,7 @@
                             "$ref": "#/$defs/AstParserGlobsContinuationInput"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "rule": {
                             "$ref": "#/$defs/_h39"
@@ -29257,7 +29686,7 @@
                             "$ref": "#/$defs/AstParserGlobsContinuationInput"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "rule": {
                             "$ref": "#/$defs/_h39"
@@ -29304,7 +29733,7 @@
                             "$ref": "#/$defs/AstParser"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           }
                         },
                         "required": [
@@ -29382,7 +29811,7 @@
                             "$ref": "#/$defs/AstParserGlobsContinuationInput"
                           },
                           "path": {
-                            "$ref": "#/$defs/_h57"
+                            "$ref": "#/$defs/_h58"
                           },
                           "symbolFilter": {
                             "$ref": "#/$defs/AstSymbolFilterContinuationInput"
@@ -29439,10 +29868,30 @@
       ]
     },
     "TestCode": {
-      "$ref": "#/$defs/_h348"
+      "$ref": "#/$defs/_h349"
     },
     "TestCodeContinuationInput": {
-      "$ref": "#/$defs/_h348"
+      "$ref": "#/$defs/_h349"
+    },
+    "TextMatchIndex": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/_h0"
+        },
+        "lineOffset": {
+          "$ref": "#/$defs/_h0"
+        },
+        "start": {
+          "$ref": "#/$defs/_h0"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "lineOffset"
+      ],
+      "type": "object"
     },
     "TextMatchTerms": {
       "items": {
@@ -29757,7 +30206,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "8682b8300dab2753b8076bc40ff128bb5024a7d62a4830dc48240d887a851a89",
+  "fingerprint": "c5cf1de95b5560c03c444b2cc0acb1dca361452cba7bd130b3aabb51f3c4f216",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,
@@ -30166,7 +30615,7 @@
                       "$ref": "#/$defs/GraphBuildData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -30432,7 +30881,7 @@
                       "$ref": "#/$defs/_h114"
                     },
                     {
-                      "$ref": "#/$defs/_h58"
+                      "$ref": "#/$defs/_h59"
                     },
                     {
                       "$ref": "#/$defs/_h177"
@@ -30525,7 +30974,7 @@
                       "$ref": "#/$defs/GraphQueryData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -30609,6 +31058,11 @@
           "/data/pagination/oversized",
           "/data/partialReasons",
           "/data/retryable",
+          "/data/rows/*/candidates/*/selectionByteRange",
+          "/data/rows/*/candidates/*/selectionOrigin",
+          "/data/rows/*/candidates/*/sourceDigest",
+          "/data/rows/*/candidates/*/sourceOrigin",
+          "/data/rows/*/candidates/*/sourceRange",
           "/data/rows/*/from",
           "/data/sourceEvidence",
           "/data/target/selectionByteRange",
@@ -30623,6 +31077,7 @@
         ],
         "required": [
           "/data/baseline/id",
+          "/data/baseline/resolvedFindings/*/id",
           "/data/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
           "/data/candidates/*/selectionOrigin/segments/*/branches/*/origin/rawRange",
           "/data/candidates/*/selectionOrigin/segments/*/sourceRange",
@@ -30636,6 +31091,7 @@
           "/data/hops/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
           "/data/hops/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
           "/data/hops/*/sourceOrigin/segments/*/sourceRange",
+          "/data/languages/*/language",
           "/data/node/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
           "/data/node/selectionOrigin/segments/*/branches/*/origin/rawRange",
           "/data/node/selectionOrigin/segments/*/sourceRange",
@@ -30647,6 +31103,37 @@
           "/data/rows/*/bindingOrigin/segments/*/branches/*/origin/rawRange",
           "/data/rows/*/bindingOrigin/segments/*/sourceRange",
           "/data/rows/*/bindingSourceRange",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/origin/rawRange",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/sourceRange",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/sourceRange",
+          "/data/rows/*/declarations/*/symbolName",
+          "/data/rows/*/evidence/mentionedIn/*/*/path",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/sourceRange",
+          "/data/rows/*/evidence/mentionedIn/*/path",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/sourceRange",
+          "/data/rows/*/evidence/sites/*/from",
+          "/data/rows/*/evidence/sites/*/path",
+          "/data/rows/*/evidence/sites/*/to",
+          "/data/rows/*/evidence/suggestedCuts/*/from",
+          "/data/rows/*/evidence/suggestedCuts/*/to",
+          "/data/rows/*/evidence/textMentions/*/*/path",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/sourceRange",
+          "/data/rows/*/evidence/witness/*/from",
+          "/data/rows/*/evidence/witness/*/to",
+          "/data/rows/*/evidence/witness/*/via/from",
+          "/data/rows/*/evidence/witness/*/via/to",
           "/data/rows/*/recipient/sourceOrigin",
           "/data/rows/*/recipient/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
           "/data/rows/*/recipient/sourceOrigin/segments/*/branches/*/origin/rawRange",
@@ -30663,6 +31150,10 @@
           "/data/rows/*/sourceOrigin/segments/*/branches/*/origin/rawRange",
           "/data/rows/*/sourceOrigin/segments/*/sourceRange",
           "/data/rows/*/sourceRange",
+          "/data/rows/*/witness/*/from",
+          "/data/summary/configChanges/*/path",
+          "/data/summary/configChanges/*/scope",
+          "/data/summary/unlinkedPathImports/*/path",
           "/data/target/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange",
           "/data/target/selectionOrigin/segments/*/branches/*/origin/rawRange",
           "/data/target/selectionOrigin/segments/*/sourceRange",
@@ -30808,6 +31299,7 @@
           "/data/interpretation/conditionCompatibility",
           "/data/interpretation/execution",
           "/data/interpretation/kind",
+          "/data/languages/*/files",
           "/data/linkage/eligible",
           "/data/linkage/excluded",
           "/data/linkage/linked",
@@ -30900,11 +31392,132 @@
           "/data/rows/*/bindingOrigin/segments/*/sourceRange/startByte",
           "/data/rows/*/bindingSourceRange/endByte",
           "/data/rows/*/bindingSourceRange/startByte",
+          "/data/rows/*/candidates/*/parseAssessment/range/end",
+          "/data/rows/*/candidates/*/parseAssessment/range/end/character",
+          "/data/rows/*/candidates/*/parseAssessment/range/end/line",
+          "/data/rows/*/candidates/*/parseAssessment/range/start",
+          "/data/rows/*/candidates/*/parseAssessment/range/start/character",
+          "/data/rows/*/candidates/*/parseAssessment/range/start/line",
+          "/data/rows/*/candidates/*/parseAssessment/reason",
+          "/data/rows/*/candidates/*/parseAssessment/scope",
+          "/data/rows/*/candidates/*/parseAssessment/status",
+          "/data/rows/*/candidates/*/selectionByteRange/endByte",
+          "/data/rows/*/candidates/*/selectionByteRange/startByte",
+          "/data/rows/*/candidates/*/selectionOrigin/analysisUnitId",
+          "/data/rows/*/candidates/*/selectionOrigin/segments",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/analysis",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/kind",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange/endByte",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin/rawRange/startByte",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/origin/sourceId",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/contributors/*/reason",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/kind",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/origin",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/origin/rawRange/endByte",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/origin/rawRange/startByte",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/origin/sourceId",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/branches/*/reason",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/sourceRange/endByte",
+          "/data/rows/*/candidates/*/selectionOrigin/segments/*/sourceRange/startByte",
+          "/data/rows/*/candidates/*/sourceOrigin/analysisUnitId",
+          "/data/rows/*/candidates/*/sourceOrigin/segments",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/analysis",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/kind",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/origin",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/endByte",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/startByte",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/sourceId",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/contributors/*/reason",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/kind",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/origin",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/origin/rawRange/endByte",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/origin/rawRange/startByte",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/origin/sourceId",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/branches/*/reason",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/sourceRange/endByte",
+          "/data/rows/*/candidates/*/sourceOrigin/segments/*/sourceRange/startByte",
+          "/data/rows/*/candidates/*/sourceRange/endByte",
+          "/data/rows/*/candidates/*/sourceRange/startByte",
+          "/data/rows/*/candidates/*/testIdentity/framework",
+          "/data/rows/*/candidates/*/testIdentity/suite",
           "/data/rows/*/confidence",
           "/data/rows/*/construct",
+          "/data/rows/*/declarations/*/kind",
+          "/data/rows/*/declarations/*/line",
           "/data/rows/*/derivation/rule",
           "/data/rows/*/derivation/version",
           "/data/rows/*/edge",
+          "/data/rows/*/evidence/mentionedIn/*/*/id",
+          "/data/rows/*/evidence/mentionedIn/*/*/line",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/analysisUnitId",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/analysis",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/kind",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/sourceId",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/contributors/*/reason",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/kind",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/origin",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/origin/sourceId",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/branches/*/reason",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/sourceRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/*/sourceOrigin/segments/*/sourceRange/startByte",
+          "/data/rows/*/evidence/mentionedIn/*/id",
+          "/data/rows/*/evidence/mentionedIn/*/line",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/analysisUnitId",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/analysis",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/kind",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/origin",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/sourceId",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/contributors/*/reason",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/kind",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/origin",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/origin/sourceId",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/branches/*/reason",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/sourceRange/endByte",
+          "/data/rows/*/evidence/mentionedIn/*/sourceOrigin/segments/*/sourceRange/startByte",
+          "/data/rows/*/evidence/sites/*/line",
+          "/data/rows/*/evidence/sites/*/message",
+          "/data/rows/*/evidence/textMentions/*/*/id",
+          "/data/rows/*/evidence/textMentions/*/*/line",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/analysisUnitId",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/analysis",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/kind",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/origin/sourceId",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/contributors/*/reason",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/kind",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/origin",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange/endByte",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/origin/rawRange/startByte",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/origin/sourceId",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/branches/*/reason",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/sourceRange/endByte",
+          "/data/rows/*/evidence/textMentions/*/*/sourceOrigin/segments/*/sourceRange/startByte",
+          "/data/rows/*/evidence/witness/*/via",
           "/data/rows/*/id",
           "/data/rows/*/line",
           "/data/rows/*/parseAssessment",
@@ -31014,6 +31627,8 @@
           "/data/sourceEvidence/units/*/regions/*/endByte",
           "/data/sourceEvidence/units/*/regions/*/startByte",
           "/data/sourceEvidence/units/*/representationId",
+          "/data/summary/unlinkedPathImports/*/line",
+          "/data/summary/unlinkedPathImports/*/message",
           "/data/target/parseAssessment/range/end",
           "/data/target/parseAssessment/range/end/character",
           "/data/target/parseAssessment/range/end/line",
@@ -31132,7 +31747,7 @@
             "$ref": "#/$defs/_h114"
           },
           {
-            "$ref": "#/$defs/_h58"
+            "$ref": "#/$defs/_h59"
           },
           {
             "$ref": "#/$defs/_h177"
@@ -31696,7 +32311,7 @@
               },
               "queries": {
                 "items": {
-                  "$ref": "#/$defs/_h31"
+                  "$ref": "#/$defs/_h32"
                 },
                 "maxItems": 5,
                 "minItems": 1,
@@ -31769,7 +32384,7 @@
                       "$ref": "#/$defs/ClasifyData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -32619,7 +33234,7 @@
                       "$ref": "#/$defs/GhSearchRepoData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -32889,7 +33504,7 @@
                       "$ref": "#/$defs/_h70"
                     },
                     "limit": {
-                      "$ref": "#/$defs/_h242"
+                      "$ref": "#/$defs/_h243"
                     },
                     "listed": {
                       "$ref": "#/$defs/_h390"
@@ -32913,7 +33528,7 @@
                       "$ref": "#/$defs/_h98"
                     },
                     "path": {
-                      "$ref": "#/$defs/_h30"
+                      "$ref": "#/$defs/_h31"
                     },
                     "ref": {
                       "$ref": "#/$defs/_h14"
@@ -32922,7 +33537,7 @@
                       "$ref": "#/$defs/_h6"
                     },
                     "testCode": {
-                      "$ref": "#/$defs/_h348"
+                      "$ref": "#/$defs/_h349"
                     }
                   },
                   "required": [
@@ -33092,7 +33707,7 @@
                           "$ref": "#/$defs/GhSearchCodeData"
                         },
                         "index": {
-                          "$ref": "#/$defs/_h1"
+                          "$ref": "#/$defs/_h0"
                         },
                         "meta": {
                           "$ref": "#/$defs/_h13"
@@ -33180,7 +33795,7 @@
                           "type": "object"
                         },
                         "index": {
-                          "$ref": "#/$defs/_h1"
+                          "$ref": "#/$defs/_h0"
                         },
                         "meta": {
                           "$ref": "#/$defs/_h13"
@@ -33324,7 +33939,7 @@
             "$ref": "#/$defs/_h70"
           },
           "limit": {
-            "$ref": "#/$defs/_h242"
+            "$ref": "#/$defs/_h243"
           },
           "listed": {
             "$ref": "#/$defs/_h390"
@@ -33348,7 +33963,7 @@
             "$ref": "#/$defs/_h98"
           },
           "path": {
-            "$ref": "#/$defs/_h30"
+            "$ref": "#/$defs/_h31"
           },
           "ref": {
             "$ref": "#/$defs/_h14"
@@ -33357,7 +33972,7 @@
             "$ref": "#/$defs/_h6"
           },
           "testCode": {
-            "$ref": "#/$defs/_h348"
+            "$ref": "#/$defs/_h349"
           }
         },
         "required": [
@@ -33557,7 +34172,7 @@
                 "items": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/_h73"
+                      "$ref": "#/$defs/_h74"
                     },
                     {
                       "$ref": "#/$defs/_h223"
@@ -33638,7 +34253,7 @@
                       "$ref": "#/$defs/GhStructureData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -33732,7 +34347,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "$ref": "#/$defs/_h73"
+            "$ref": "#/$defs/_h74"
           },
           {
             "$ref": "#/$defs/_h223"
@@ -33973,7 +34588,7 @@
                       "$ref": "#/$defs/GhGetFileContentData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -34482,7 +35097,7 @@
                       "$ref": "#/$defs/GhSearchHistoryData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -35172,7 +35787,7 @@
                       "$ref": "#/$defs/GhGetHistoryItemData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -35940,7 +36555,7 @@
                       "$ref": "#/$defs/ArtifactSearchData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -36311,7 +36926,7 @@
                       "$ref": "#/$defs/GhCloneRepoData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -36594,7 +37209,7 @@
                       "$ref": "#/$defs/LocalSearchData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -36912,10 +37527,10 @@
                       "$ref": "#/$defs/_h45"
                     },
                     {
-                      "$ref": "#/$defs/_h75"
+                      "$ref": "#/$defs/_h76"
                     },
                     {
-                      "$ref": "#/$defs/_h76"
+                      "$ref": "#/$defs/_h77"
                     },
                     {
                       "$ref": "#/$defs/_h207"
@@ -37103,7 +37718,7 @@
                       "$ref": "#/$defs/StructureSearchData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -37331,6 +37946,9 @@
           "/data/files/*/*~1/*/matches/*/headerOrigin/segments/*/sourceRange/startByte",
           "/data/files/*/*~1/*/matches/*/headerSourceRange/endByte",
           "/data/files/*/*~1/*/matches/*/headerSourceRange/startByte",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/end",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/lineOffset",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/start",
           "/data/files/*/*~1/*/matches/*/metavarRanges/*/*/column",
           "/data/files/*/*~1/*/matches/*/metavarRanges/*/*/endColumn",
           "/data/files/*/*~1/*/matches/*/metavarRanges/*/*/endLine",
@@ -37479,6 +38097,9 @@
           "/data/files/*/matches/*/headerOrigin/segments/*/sourceRange/startByte",
           "/data/files/*/matches/*/headerSourceRange/endByte",
           "/data/files/*/matches/*/headerSourceRange/startByte",
+          "/data/files/*/matches/*/matchIndices/*/end",
+          "/data/files/*/matches/*/matchIndices/*/lineOffset",
+          "/data/files/*/matches/*/matchIndices/*/start",
           "/data/files/*/matches/*/metavarRanges/*/*/column",
           "/data/files/*/matches/*/metavarRanges/*/*/endColumn",
           "/data/files/*/matches/*/metavarRanges/*/*/endLine",
@@ -37710,10 +38331,10 @@
             "$ref": "#/$defs/_h45"
           },
           {
-            "$ref": "#/$defs/_h75"
+            "$ref": "#/$defs/_h76"
           },
           {
-            "$ref": "#/$defs/_h76"
+            "$ref": "#/$defs/_h77"
           },
           {
             "$ref": "#/$defs/_h207"
@@ -38133,7 +38754,7 @@
                       "$ref": "#/$defs/_h272"
                     },
                     {
-                      "$ref": "#/$defs/_h244"
+                      "$ref": "#/$defs/_h245"
                     },
                     {
                       "$ref": "#/$defs/_h183"
@@ -38219,7 +38840,7 @@
                       "$ref": "#/$defs/LocalFetchData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -38314,7 +38935,7 @@
             "$ref": "#/$defs/_h272"
           },
           {
-            "$ref": "#/$defs/_h244"
+            "$ref": "#/$defs/_h245"
           },
           {
             "$ref": "#/$defs/_h183"
@@ -38743,7 +39364,7 @@
                       "$ref": "#/$defs/LspSearchData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -38797,6 +39418,9 @@
           "/data/coverage/verifiedImporterFiles",
           "/data/files/*/*~1/*/matches/*/from/source",
           "/data/files/*/*~1/*/matches/*/metavarRanges",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/line",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/path",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/uri",
           "/data/files/*/*~1/*/matches/*/source",
           "/data/files/*/*~1/*/matches/*/sourceDigest",
           "/data/files/*/*~1/*/matches/*/sourceOrigin",
@@ -38808,6 +39432,9 @@
           "/data/files/*/*~1/*/worktree",
           "/data/files/*/matches/*/from/source",
           "/data/files/*/matches/*/metavarRanges",
+          "/data/files/*/matches/*/relatedInformation/*/location/line",
+          "/data/files/*/matches/*/relatedInformation/*/location/path",
+          "/data/files/*/matches/*/relatedInformation/*/location/uri",
           "/data/files/*/matches/*/source",
           "/data/files/*/matches/*/sourceDigest",
           "/data/files/*/matches/*/sourceOrigin",
@@ -38822,6 +39449,9 @@
           "/data/matchCount",
           "/data/matchedFiles",
           "/data/matches/*/from/source",
+          "/data/matches/*/relatedInformation/*/location/line",
+          "/data/matches/*/relatedInformation/*/location/path",
+          "/data/matches/*/relatedInformation/*/location/uri",
           "/data/matches/*/source",
           "/data/matches/*/to/source",
           "/data/matches/*/via/line",
@@ -38993,6 +39623,9 @@
           "/data/files/*/*~1/*/matches/*/headerSourceRange/endByte",
           "/data/files/*/*~1/*/matches/*/headerSourceRange/startByte",
           "/data/files/*/*~1/*/matches/*/kind",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/end",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/lineOffset",
+          "/data/files/*/*~1/*/matches/*/matchIndices/*/start",
           "/data/files/*/*~1/*/matches/*/message",
           "/data/files/*/*~1/*/matches/*/metavarRanges/*/*/column",
           "/data/files/*/*~1/*/matches/*/metavarRanges/*/*/endColumn",
@@ -39027,6 +39660,14 @@
           "/data/files/*/*~1/*/matches/*/range/start",
           "/data/files/*/*~1/*/matches/*/range/start/character",
           "/data/files/*/*~1/*/matches/*/range/start/line",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/end",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/end/character",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/end/line",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/start",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/start/character",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/location/range/start/line",
+          "/data/files/*/*~1/*/matches/*/relatedInformation/*/message",
           "/data/files/*/*~1/*/matches/*/sites/*/line",
           "/data/files/*/*~1/*/matches/*/sourceOrigin/analysisUnitId",
           "/data/files/*/*~1/*/matches/*/sourceOrigin/segments",
@@ -39100,6 +39741,9 @@
           "/data/files/*/matches/*/headerSourceRange/endByte",
           "/data/files/*/matches/*/headerSourceRange/startByte",
           "/data/files/*/matches/*/kind",
+          "/data/files/*/matches/*/matchIndices/*/end",
+          "/data/files/*/matches/*/matchIndices/*/lineOffset",
+          "/data/files/*/matches/*/matchIndices/*/start",
           "/data/files/*/matches/*/message",
           "/data/files/*/matches/*/metavarRanges/*/*/column",
           "/data/files/*/matches/*/metavarRanges/*/*/endColumn",
@@ -39134,6 +39778,14 @@
           "/data/files/*/matches/*/range/start",
           "/data/files/*/matches/*/range/start/character",
           "/data/files/*/matches/*/range/start/line",
+          "/data/files/*/matches/*/relatedInformation/*/location",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/end",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/end/character",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/end/line",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/start",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/start/character",
+          "/data/files/*/matches/*/relatedInformation/*/location/range/start/line",
+          "/data/files/*/matches/*/relatedInformation/*/message",
           "/data/files/*/matches/*/sites/*/line",
           "/data/files/*/matches/*/sourceOrigin/analysisUnitId",
           "/data/files/*/matches/*/sourceOrigin/segments",
@@ -39200,6 +39852,14 @@
           "/data/matches/*/range/start",
           "/data/matches/*/range/start/character",
           "/data/matches/*/range/start/line",
+          "/data/matches/*/relatedInformation/*/location",
+          "/data/matches/*/relatedInformation/*/location/range/end",
+          "/data/matches/*/relatedInformation/*/location/range/end/character",
+          "/data/matches/*/relatedInformation/*/location/range/end/line",
+          "/data/matches/*/relatedInformation/*/location/range/start",
+          "/data/matches/*/relatedInformation/*/location/range/start/character",
+          "/data/matches/*/relatedInformation/*/location/range/start/line",
+          "/data/matches/*/relatedInformation/*/message",
           "/data/matches/*/sites/*/line",
           "/data/matches/*/to",
           "/data/matches/*/to/range",
@@ -39218,6 +39878,10 @@
           "/data/matches/*/via/range/start/line",
           "/data/matches/*/via/sites/*/line",
           "/data/pagination/offset",
+          "/data/resolvedSymbol/alternatives/*/foundAtColumn",
+          "/data/resolvedSymbol/alternatives/*/foundAtLine",
+          "/data/resolvedSymbol/alternatives/*/lineDeviation",
+          "/data/resolvedSymbol/alternatives/*/occurrence",
           "/data/sourceEvidence/representations",
           "/data/sourceEvidence/representations/*/byteLength",
           "/data/sourceEvidence/representations/*/id",
@@ -39727,13 +40391,13 @@
                       "$ref": "#/$defs/_h283"
                     },
                     {
-                      "$ref": "#/$defs/_h240"
+                      "$ref": "#/$defs/_h241"
                     },
                     {
                       "$ref": "#/$defs/_h228"
                     },
                     {
-                      "$ref": "#/$defs/_h248"
+                      "$ref": "#/$defs/_h249"
                     }
                   ],
                   "x-checks": [
@@ -39868,7 +40532,7 @@
                       "$ref": "#/$defs/SecurityCheckData"
                     },
                     "index": {
-                      "$ref": "#/$defs/_h1"
+                      "$ref": "#/$defs/_h0"
                     },
                     "meta": {
                       "$ref": "#/$defs/_h13"
@@ -40001,13 +40665,13 @@
             "$ref": "#/$defs/_h283"
           },
           {
-            "$ref": "#/$defs/_h240"
+            "$ref": "#/$defs/_h241"
           },
           {
             "$ref": "#/$defs/_h228"
           },
           {
-            "$ref": "#/$defs/_h248"
+            "$ref": "#/$defs/_h249"
           }
         ],
         "x-checks": [

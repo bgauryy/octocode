@@ -67,6 +67,7 @@ pub(super) enum Subject<'a> {
     Commit(&'a str),
     Compare { base: &'a str, head: &'a str },
     WorkflowRun(u64),
+    JobLog(u64),
 }
 pub(super) fn subject(query: &Q) -> Subject<'_> {
     match query {
@@ -84,7 +85,10 @@ pub(super) fn subject(query: &Q) -> Subject<'_> {
             base: q.base_ref.as_str(),
             head: q.head_ref.as_str(),
         },
-        Q::WorkflowRun(q) => Subject::WorkflowRun(q.run_id.get()),
+        Q::WorkflowRun(q) => match q.job_id {
+            Some(job) => Subject::JobLog(job.get()),
+            None => Subject::WorkflowRun(q.run_id.get()),
+        },
     }
 }
 pub(crate) fn owner(query: &Q) -> &str {

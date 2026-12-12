@@ -314,9 +314,9 @@ fn unread_diagnostic(extensions: &std::collections::BTreeSet<String>) -> Option<
         ),
         extensions,
         if documents {
-            "Outline one document with localFetch view symbols, or search their text with localSearch."
+            "Check document headings and keys or search the text directly."
         } else {
-            "Search their text with localSearch, or map their names to a grammar with parserGlobs."
+            "Search the text or map file names to a grammar with parserGlobs."
         },
     )
 }

@@ -52,6 +52,30 @@ fn a_content_preview_states_its_plan_and_sends_nothing() {
 }
 
 #[test]
+fn a_loose_request_cap_does_not_inflate_a_bounded_preview() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let mut query = json!({
+        "operation": "evaluate",
+        "content": "one short entry",
+        "questions": {"keep": {"type": "noul", "instructions": "Is it short?"}}
+    });
+    let plan = previewed(&reader, &query);
+    let ceiling = plan["requestsCeiling"].as_u64().expect("bounded plan");
+    assert!((1..40).contains(&ceiling));
+    query["maxRequests"] = json!(40);
+    let loose = previewed(&reader, &query);
+    assert_eq!(loose["requestsCeiling"], ceiling, "{loose:#}");
+    query["maxRequests"] = json!(1);
+    let tight = previewed(&reader, &query);
+    assert_eq!(tight["requestsCeiling"], 1, "{tight:#}");
+    assert!(provider.bodies().is_empty(), "previews send no requests");
+}
+
+#[test]
 fn a_preview_without_captured_text_states_no_plan() {
     let provider = Transient::start();
     let reader = Judging {

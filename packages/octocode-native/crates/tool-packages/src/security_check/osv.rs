@@ -278,10 +278,16 @@ async fn check_advisory(net: &Net<'_>, id: &str) -> Result<SourceResult, Artifac
 /// OSV failed in a way a later call may not. A rejected request or a cancelled
 /// call does not resume.
 fn can_resume(error: &ArtifactError) -> bool {
+    if error.retryable == Some(false) {
+        return false;
+    }
     match (error.code, error.status) {
         (ErrorCode::Cancelled, _) => false,
         (_, Some(status)) => octocode_io::retry::classify_status(status).is_retryable(),
-        (_, None) => true,
+        (_, None) => {
+            use octocode_runtime_base::id::error_codes::{ErrorClass, class};
+            answered_unreadably(error) || class(error.code) == ErrorClass::Transient
+        }
     }
 }
 
@@ -305,6 +311,22 @@ fn transport_failure(mut error: ArtifactError, target: &str) -> ArtifactError {
         what.trim_end_matches('.')
     );
     error
+}
+
+/// Keep the reason and the retry offer in sync with OSV pagination. A
+/// different failed source may already have made the row retryable.
+pub(super) fn record_failure(data: &mut Value, error: &ArtifactError, context: &str) {
+    let mut why = format!("{}{context}.", unread_reason(error));
+    if can_resume(error) {
+        why.push_str(" Retry later.");
+        data["retryable"] = json!(true);
+    }
+    let entry = json!({"source": "osv", "status": "failed", "errorCode": error.code, "why": why});
+    match data["sources"].as_array_mut() {
+        Some(sources) => sources.insert(0, entry),
+        None => data["sources"] = json!([entry]),
+    }
+    super::source::source_failed(data, &[]);
 }
 
 /// Why OSV did not answer, from the failure's code and HTTP status only: an
@@ -444,3 +466,14 @@ pub(super) use versions::{is_whole_tag, written_ranges_clear};
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn cancelled_osv_does_not_offer_a_retry_or_erase_another_sources_retry() {
+    let cancelled = ArtifactError::new(ErrorCode::Cancelled, "cancelled");
+    for mut row in [json!({}), json!({"retryable":true})] {
+        let prior = row["retryable"].clone();
+        record_failure(&mut row, &cancelled, "");
+        assert_eq!(row["retryable"], prior);
+        assert!(!row["sources"][0]["why"].to_string().contains("Retry"));
+    }
+}

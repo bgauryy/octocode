@@ -451,7 +451,7 @@ async fn a_missing_version_names_which_nearest_versions_are_yanked() {
     .await
     .expect_err("missing");
     assert!(missing.missing_version, "{missing:?}");
-    assert_eq!(missing.yanked, ["1.0.200"], "{missing:?}");
+    assert_eq!(*missing.yanked, ["1.0.200"], "{missing:?}");
     assert!(
         missing.nearest.iter().any(|version| version == "1.0.200"),
         "the yanked release stays among the nearest: {missing:?}"

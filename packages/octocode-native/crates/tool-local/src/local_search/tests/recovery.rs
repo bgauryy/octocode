@@ -151,7 +151,7 @@ fn sized(path: &std::path::Path, len: u64) {
 }
 
 #[test]
-fn a_skipped_target_names_localfetch_only_where_it_reads() {
+fn a_skipped_target_suggests_direct_reading_only_where_it_works() {
     let root = workspace();
     let ceiling = octocode_engine::search::text_search::DEFAULT_MAX_LINE_SEARCH_FILE_BYTES;
     let stream = octocode_tools_shared::source_view::prepare::MAX_STREAM_SOURCE_BYTES;
@@ -164,7 +164,12 @@ fn a_skipped_target_names_localfetch_only_where_it_reads() {
         let row = search(root.path(), &path.to_string_lossy(), serde_json::json!({}));
         let hints = row["hints"].to_string();
         assert!(hints.contains("Nothing searched"), "{row}");
-        assert_eq!(hints.contains("localFetch"), reads, "{name}: {row}");
+        assert_eq!(
+            hints.contains("Inspect the file directly"),
+            reads,
+            "{name}: {row}"
+        );
+        assert!(!hints.contains("localFetch"), "{name}: {row}");
         // The skip, not the scope, explains the miss: the same search from
         // the root would skip the same file again, so no wider search leads.
         assert!(
